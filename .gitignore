@@ -1,0 +1,6 @@
+/.work/
+/build/
+/out/
+/.vs/
+/.idea/
+/CMakeUserPresets.json
