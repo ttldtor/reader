@@ -56,6 +56,15 @@ intermediate storage and allocator overhead can coexist. Invalid ranges and encr
 inputs fail before their corresponding data is decoded. Layout/CSS, image/font
 rendering, DRM decryption, KFX and PDF are outside this core.
 
+Qualification includes full published
+[SICP](https://github.com/twcamper/sicp-kindle/blob/ac3391c200c0796b376c80d97913e1d359a87994/sicp.mobi)
+(HUFF/CDIC in both hybrid parts),
+[Pro Git](https://github.com/marcelmay/lib-mobi/blob/f561c201d447a3498af60be7f33fd08b7ea3067d/core/src/test/resources/progit-en.984.mobi)
+(combined MOBI6/KF8 with auxiliary flow data), and
+[The Origin of Species](https://github.com/kroo/mobi-python/blob/e442fe03f2b5de670a37c4ae755df282b980d1ce/test/CharlesDarwin.mobi)
+(PalmDOC MOBI6/Windows-1252). Those books are private corpus inputs and are not
+bundled with the library.
+
 Read [NOTICE.md](NOTICE.md) for the upstream MIT attribution. This component is still
 part of Reader's source tree; its target boundary and installed-consumer checks make
 later extraction possible without assigning an unrelated project license.

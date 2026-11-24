@@ -34,7 +34,9 @@ markup edits. These aggregate charges can exceed the final book size; increasing
 Reader input limit does not remove the independent metadata/work limits. Malformed
 indices fail rather than falling back to reading unreconstructed KF8 fragments.
 A flat version-8 container is accepted only when both SKEL and FRAG fields explicitly
-mark their indices absent and its content is recognizable HTML.
+mark their indices absent, its content is recognizable HTML and it does not
+declare multiple flows. Explicit multi-flow content requires structural KF8
+reconstruction; an invalid declaration does not fall back to flat HTML.
 
 ## Images
 
@@ -89,7 +91,19 @@ Manifest fingerprints detect ordinary file/name/size/time changes; they are not 
 
 The format tests use original small books with genuine embedded PNG data. They check namespaced FB2, deflated FB2.ZIP, multiple EPUB spine documents, explicit nav/NCX and heading fallback, notes outside the linear spine, and Unicode local filenames. They assert that navigation targets resolve to the intended source blocks, and cover malformed inputs, DRM, traversal, remote image references and resource limits.
 
-MOBI tests cover original MOBI6/PalmDOC/HUFF and KF8 structures, malformed offsets and dictionary cycles, budget failures, encryption rejection and deterministic input mutations. Qualification also uses a separately produced KF8 fixture and privately retained published MOBI6/KF8 editions. Genuine HUFF and combined MOBI6/KF8 corpus coverage is not established; those paths have synthetic tests.
+MOBI tests cover original MOBI6/PalmDOC/HUFF and KF8 structures, malformed offsets
+and dictionary cycles, budget failures, encryption rejection and deterministic
+input mutations. Genuine corpus qualification additionally uses:
+
+- [SICP, second edition](https://github.com/twcamper/sicp-kindle/tree/ac3391c200c0796b376c80d97913e1d359a87994): a full combined MOBI6/KF8 file with HUFF/CDIC in both parts.
+- [Pro Git](https://github.com/marcelmay/lib-mobi/blob/f561c201d447a3498af60be7f33fd08b7ea3067d/core/src/test/resources/progit-en.984.mobi): a full combined file whose KF8 includes an auxiliary flow beyond the PalmDOC main-text length.
+- [The Origin of Species, sixth edition](https://github.com/kroo/mobi-python/blob/e442fe03f2b5de670a37c4ae755df282b980d1ce/test/CharlesDarwin.mobi): standalone MOBI6 with PalmDOC compression and Windows-1252 text.
+
+Checks compare decoded bytes with a pinned independent MIT decoder, resolve
+navigation/image references, decode retained images and load the documents through
+Reader. An independently produced HUFF/uncompressed pair also has equal normalized
+text and image fingerprints. These input books remain private qualification data;
+they are not bundled with Reader or copied into committed test fixtures.
 
 Those focused checks do not establish fidelity for every book or terminal. Terminal rendering, focus, interactive scrolling and restoration require their own verification described in the [developer guide](developers.md).
 
