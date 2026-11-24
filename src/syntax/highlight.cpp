@@ -4,6 +4,7 @@
 #include <ILexer.h>
 
 #include <Lexilla.h>
+#include <SciLexer.h>
 
 #include <algorithm>
 #include <array>
@@ -62,6 +63,53 @@ void resetAnnotations(Document &document, SyntaxMode mode) {
         span.token = mode == SyntaxMode::OFF ? CodeToken::NONE : span.authoredToken;
       }
     }
+  }
+}
+
+void normalizeCodeSpaces(std::string &text) {
+  constexpr std::string_view NO_BREAK_SPACE = "\xc2\xa0";
+  constexpr std::string_view NARROW_NO_BREAK_SPACE = "\xe2\x80\xaf";
+
+  for (std::size_t offset = 0; offset < text.size();) {
+    const auto suffix = std::string_view(text).substr(offset);
+    const auto width = suffix.starts_with(NO_BREAK_SPACE)          ? NO_BREAK_SPACE.size()
+                       : suffix.starts_with(NARROW_NO_BREAK_SPACE) ? NARROW_NO_BREAK_SPACE.size()
+                                                                   : 0;
+
+    if (width == 0) {
+      ++offset;
+      continue;
+    }
+
+    // Normalize only the private lexer/detector copy. Keep its byte offsets
+    // identical to the authored UTF-8, including spaces split across spans.
+    std::fill_n(text.data() + offset, width, ' ');
+    offset += width;
+  }
+}
+
+CodeToken legacyLispToken(int style) noexcept {
+  // The pinned legacy Lisp module has numeric styles but no named-style metadata.
+  switch (style) {
+  case SCE_LISP_COMMENT:
+  case SCE_LISP_MULTI_COMMENT:
+    return CodeToken::COMMENT;
+  case SCE_LISP_NUMBER:
+    return CodeToken::NUMBER;
+  case SCE_LISP_KEYWORD:
+  case SCE_LISP_KEYWORD_KW:
+    return CodeToken::KEYWORD;
+  case SCE_LISP_STRING:
+    return CodeToken::STRING;
+  case SCE_LISP_STRINGEOL:
+    return CodeToken::ERROR;
+  case SCE_LISP_OPERATOR:
+    return CodeToken::OPERATOR;
+  case SCE_LISP_SYMBOL:
+  case SCE_LISP_SPECIAL:
+    return CodeToken::VARIABLE;
+  default:
+    return CodeToken::TEXT;
   }
 }
 
@@ -132,7 +180,10 @@ std::vector<CodeToken> lexicalTokens(std::string_view text, const LanguageRecord
     const auto *tags = lexer->TagsOfStyle(static_cast<int>(index));
     const auto *name = lexer->NameOfStyle(static_cast<int>(index));
 
-    roles[index] = syntax::semanticToken(tags ? tags : "", name ? name : "");
+    const bool legacyLisp = language.lexer == "lisp" && (!tags || !*tags) && (!name || !*name);
+
+    roles[index] = legacyLisp ? legacyLispToken(static_cast<int>(index))
+                              : syntax::semanticToken(tags ? tags : "", name ? name : "");
   }
 
   const auto &styles = bridge.styles();
@@ -370,7 +421,7 @@ void highlightCode(Document &document, const SyntaxOptions &options) {
       continue;
     }
 
-    const auto region = collectRegion(document, index, options);
+    auto region = collectRegion(document, index, options);
 
     index = region.end;
 
@@ -381,6 +432,8 @@ void highlightCode(Document &document, const SyntaxOptions &options) {
     if ((remainingRuns == 0 || remainingBytes == 0) && options.mode == SyntaxMode::AUTO) {
       continue;
     }
+
+    normalizeCodeSpaces(region.text);
 
     const auto selection = selectLanguage(region, heading, options);
 

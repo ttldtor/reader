@@ -109,7 +109,7 @@ Reader использует метки языка и поддерживаемы�
 Для примера запустите `samples/format-syntax.epub`.
 
 ```powershell
-.\build\windows-release\reader.exe --syntax auto .\samples\format-syntax.epub
+.\build\windows-release\reader.exe .\samples\format-syntax.epub
 .\build\windows-release\reader.exe --code-language csharp .\samples\format-syntax.epub
 .\build\windows-release\reader.exe --list-code-languages
 ```

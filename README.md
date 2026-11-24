@@ -109,7 +109,7 @@ promise accurate recognition of every fragment. Try the authored
 `samples/format-syntax.epub` fixture:
 
 ```powershell
-.\build\windows-release\reader.exe --syntax auto .\samples\format-syntax.epub
+.\build\windows-release\reader.exe .\samples\format-syntax.epub
 .\build\windows-release\reader.exe --code-language csharp .\samples\format-syntax.epub
 .\build\windows-release\reader.exe --list-code-languages
 ```

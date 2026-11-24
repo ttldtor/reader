@@ -93,6 +93,8 @@ Internal links refer to canonical keys in `Document::anchors`, whose values iden
 
 Named FB2 note bodies are appended after the entire main body. EPUB can append locally linked HTML note documents outside the linear spine. This makes notes reachable without placing them before the main text. A target inside a paragraph jumps to that source block; Reader does not promise character-exact scrolling within a block. Invalid contents targets are omitted from the navigation list.
 
+Lisp, Scheme and the Lisp-family fallback project the native legacy lexer's numeric styles into the same token roles as named-style lexers. Ebook U+00A0 and U+202F separators are treated as whitespace in a private, equal-byte-length detector/lexer view; the authored UTF-8 text and layout spacing remain unchanged.
+
 ## Default resource limits
 
 The `Limits` API contains explicit limits; these are application limits rather than ebook-format maxima.

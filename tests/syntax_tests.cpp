@@ -76,6 +76,52 @@ bool hasToken(const Document &document, CodeToken token, std::string_view needle
   return false;
 }
 
+void lispPresentation() {
+  for (const auto language : {"scheme", "lisp", "lisp-like"}) {
+    const std::string source = std::string(language) == "lisp"
+                                 ? "(defun answer (x)\n  (if (< x 42) \"yes\" x)) ; note\n"
+                                 : "(define (answer x)\n  (if (< x 42) \"yes\" x)) ; note\n";
+    auto document = code(source, language);
+
+    highlightCode(document);
+    check(text(document) == source, "Lisp highlighting changed source bytes");
+    check(hasToken(document, CodeToken::KEYWORD), "Lisp legacy keyword style was not projected");
+    check(hasToken(document, CodeToken::NUMBER, "42"), "Lisp number style missing");
+    check(hasToken(document, CodeToken::STRING, "yes"), "Lisp string style missing");
+    check(hasToken(document, CodeToken::COMMENT, "note"), "Lisp comment style missing");
+    check(hasToken(document, CodeToken::OPERATOR, "("), "Lisp delimiter style missing");
+  }
+}
+
+void ebookCodeSpaces() {
+  const std::string ascii = "(define (sqrt x)\n  (if (< x 0.001) \"small\" x)) ; note\n";
+
+  for (const std::string_view separator : {"\xc2\xa0", "\xe2\x80\xaf"}) {
+    std::string source;
+
+    for (const auto ch : ascii) {
+      if (ch == ' ') {
+        source += separator;
+      } else {
+        source += ch;
+      }
+    }
+
+    auto document = code(source, {}, true);
+    auto &paragraph = std::get<Paragraph>(document.blocks.front());
+    const auto split = source.find(separator) + 1;
+
+    paragraph.spans = {span(source.substr(0, split)), span(source.substr(split))};
+    highlightCode(document);
+    check(text(document) == source, "Ebook code spaces changed source bytes");
+    check(first(document).syntaxLanguage == "scheme", "Ebook spaces defeated candidate detection");
+    check(hasToken(document, CodeToken::KEYWORD, "define"), "Ebook spaced keyword missing");
+    check(hasToken(document, CodeToken::NUMBER, "0.001"), "Ebook spaced number missing");
+    check(hasToken(document, CodeToken::STRING, "small"), "Ebook spaced string missing");
+    check(hasToken(document, CodeToken::COMMENT, "note"), "Ebook spaced comment missing");
+  }
+}
+
 void concurrentInitialization() {
   constexpr int WORKERS = 4;
   std::barrier start(WORKERS);
@@ -584,6 +630,8 @@ int main() {
     concurrentInitialization();
     adapterBoundaries();
     catalogue();
+    lispPresentation();
+    ebookCodeSpaces();
     authorTokens();
     commonLanguages();
     precedenceAndFamilies();

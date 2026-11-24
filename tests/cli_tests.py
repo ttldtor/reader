@@ -57,6 +57,14 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
         result = run("--inspect", "--syntax", mode, samples / "format-code.epub")
         check(result.returncode == 0, f"syntax mode {mode}: {result.stderr!r}")
         check(b"Code regions:" in result.stdout, "syntax inspect statistics")
+    syntax_book = samples / "format-syntax.epub"
+    implicit = run("--inspect", syntax_book)
+    explicit = run("--inspect", "--syntax", "auto", syntax_book)
+    disabled = run("--inspect", "--syntax", "off", syntax_book)
+    check(implicit.returncode == explicit.returncode == disabled.returncode == 0,
+          "default syntax inspection failed")
+    check(implicit.stdout == explicit.stdout, "syntax without an option must default to auto")
+    check(implicit.stdout != disabled.stdout, "default syntax did not annotate code")
     for suffix in (".mobi", ".azw", ".azw3"):
         family_book = root / ("local-family" + suffix)
         shutil.copyfile(samples / "format-original.mobi", family_book)
