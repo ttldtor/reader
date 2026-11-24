@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <limits>
 #include <map>
 #include <mobi/book.hpp>
@@ -8,6 +9,32 @@
 namespace mobi::detail {
 using Bytes = std::vector<std::uint8_t>;
 inline constexpr std::uint32_t NO_RECORD = std::numeric_limits<std::uint32_t>::max();
+
+inline bool rawTextElement(std::string_view name) {
+  constexpr std::array<std::string_view, 9> NAMES{"script", "style",   "textarea", "title",    "xmp",
+                                                  "iframe", "noembed", "noframes", "plaintext"};
+
+  for (const auto candidate : NAMES) {
+    if (candidate.size() != name.size()) {
+      continue;
+    }
+
+    bool matches = true;
+
+    for (std::size_t index = 0; index < name.size(); ++index) {
+      const auto byte = name[index];
+      const auto folded = byte >= 'A' && byte <= 'Z' ? byte + ('a' - 'A') : byte;
+
+      matches = matches && folded == candidate[index];
+    }
+
+    if (matches) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 inline std::size_t checkedAdd(std::size_t left, std::size_t right) {
   if (right > std::numeric_limits<std::size_t>::max() - left) {
@@ -145,13 +172,11 @@ inline std::string sectionId(std::size_t index) {
   return "sections/" + std::to_string(checkedAdd(index, 1)) + ".xhtml";
 }
 
-// Implemented by the container/text unit. Charges are shared across reconstruction.
 std::string decodeText(std::span<const std::uint8_t> bytes, std::uint32_t encoding, Budget &budget);
 void loadText(Context &context);
 Draft readLegacy(Context &context);
 Book finalize(Context &context, Draft draft, Book book);
 
-// Implemented by the index/KF8 unit; no application or HTML-renderer dependency.
 IndexData readIndex(Context &context, std::size_t recordIndex);
 Draft readKf8(Context &context);
 } // namespace mobi::detail

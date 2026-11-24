@@ -33,7 +33,7 @@ struct Limits {
   std::size_t maxInputBytes{64 * 1024 * 1024};     ///< Largest accepted memory-buffer input.
   std::size_t maxExpandedBytes{128 * 1024 * 1024}; ///< Aggregate charged expanded/parser-result bytes.
   std::size_t maxResourceBytes{16 * 1024 * 1024};  ///< Largest retained encoded resource.
-  std::size_t maxMetadataBytes{16 * 1024 * 1024};  ///< Aggregate metadata/index string charge.
+  std::size_t maxMetadataBytes{16 * 1024 * 1024};  ///< Aggregate metadata/index storage charge.
   std::size_t maxRecords{65535};               ///< Maximum PalmDB record count, limited by its 16-bit field.
   std::size_t maxResources{100000};            ///< Maximum retained resource descriptors.
   std::size_t maxSections{100000};             ///< Maximum reconstructed content sections.
