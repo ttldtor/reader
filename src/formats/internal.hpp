@@ -31,6 +31,8 @@ public:
   void flush();
   void image(std::string resource, std::string alternative);
   void paragraph(unsigned heading, std::optional<Alignment> alignment, bool preformatted = false);
+  void codeRegion(std::size_t group, bool candidate, std::string_view language);
+  std::size_t nextCodeGroup();
   void anchor(std::string target);
   void contents(std::string title, std::string target, unsigned depth);
   std::string generatedTarget();
@@ -40,6 +42,7 @@ private:
   const Limits &limits;
   Paragraph current;
   bool pendingSpace{};
+  std::size_t codeGroups{};
 };
 
 void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &image, Span style = {},

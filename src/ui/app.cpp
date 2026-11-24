@@ -55,6 +55,41 @@ CellRect rect(CellPoint origin, CellSize size) {
   return *value;
 }
 CellStyle paperStyle() { return {.foreground = RgbColor{216, 222, 233}, .background = RgbColor{46, 52, 64}}; }
+std::optional<RgbColor> syntaxForeground(CodeToken token) {
+  switch (token) {
+  case CodeToken::NONE:
+    return {};
+  case CodeToken::KEYWORD:
+  case CodeToken::PREPROCESSOR:
+    return RgbColor{180, 142, 173};
+  case CodeToken::TYPE:
+  case CodeToken::TAG:
+    return RgbColor{129, 161, 193};
+  case CodeToken::FUNCTION:
+  case CodeToken::ATTRIBUTE:
+    return RgbColor{136, 192, 208};
+  case CodeToken::STRING:
+    return RgbColor{163, 190, 140};
+  case CodeToken::NUMBER:
+    return RgbColor{208, 135, 112};
+  case CodeToken::COMMENT:
+    return RgbColor{146, 156, 175};
+  case CodeToken::VARIABLE:
+    return RgbColor{235, 203, 139};
+  case CodeToken::PROMPT:
+    return RgbColor{143, 188, 187};
+  case CodeToken::ERROR:
+    return RgbColor{191, 97, 106};
+  case CodeToken::TEXT:
+  case CodeToken::OPERATOR:
+  case CodeToken::PUNCTUATION:
+  case CodeToken::OUTPUT:
+    return RgbColor{216, 222, 233};
+  }
+
+  return {};
+}
+
 std::string_view alignmentName(Alignment value) {
   switch (value) {
   case Alignment::LEFT:
@@ -90,6 +125,7 @@ public:
       next->format = nextComic->kind() == ComicKind::CBZ ? BookFormat::CBZ : BookFormat::IMAGE_FOLDER;
     } else {
       next = std::make_shared<Document>(loadBook(path));
+      highlightCode(*next, options_.syntax);
     }
     std::optional<ReadingPosition> restored;
     std::string warning;
@@ -785,7 +821,9 @@ private:
       if (const auto *text = std::get_if<TextRow>(&rows[index])) {
         auto rowStyle = background_;
 
-        if (text->preformatted) {
+        const auto &paragraph = std::get<Paragraph>(model_->document->blocks[text->block]);
+
+        if (text->preformatted || !paragraph.syntaxLanguage.empty()) {
           rowStyle.background = RgbColor{59, 66, 82};
           fills_.push_back({rect({left, y + contentTop_}, {model_->layout.options.columns, 1}), rowStyle});
         }
@@ -799,6 +837,11 @@ private:
             style.foreground = RgbColor{235, 203, 139};
             style.background = RgbColor{59, 66, 82};
           }
+          if (const auto color = syntaxForeground(span.token)) {
+            style.foreground = *color;
+            style.background = RgbColor{59, 66, 82};
+          }
+
           style.bold |= span.bold;
           style.italic |= span.italic;
           style.underline |= span.underline || !span.link.empty();

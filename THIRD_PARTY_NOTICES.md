@@ -14,6 +14,21 @@ Reader uses the following pinned components. The dependency archive URLs and SHA
 
 Portals supplies native UI/application facilities. pugixml reads XML, Lexbor parses HTML, miniz reads ZIP archives, and stb_image decodes raster images. Their names here identify actual dependencies and license holders.
 
+## Native syntax highlighting
+
+Lexilla at [`4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8`](https://github.com/ScintillaOrg/lexilla/tree/4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8)
+supplies headless native lexers. The paired Scintilla interface headers are pinned
+at [`c4f161912f4afff81b0697f52f78ad7f0620ac25`](https://github.com/mirror/scintilla/tree/c4f161912f4afff81b0697f52f78ad7f0620ac25).
+Keyword/profile data derives from SciTE
+[`d166c05a44a7177c2771805267345d37adc1211f`](https://github.com/mirror/scite/tree/d166c05a44a7177c2771805267345d37adc1211f).
+The selected components use the permissive Scintilla license. Preserve the full
+`licenses/lexilla-LICENSE.txt`, `licenses/scintilla-LICENSE.txt` and
+`licenses/scite-LICENSE.txt` notices and [syntax attribution](src/syntax/NOTICE.md).
+No Scintilla editor UI or SciTE executable is built or linked. The build applies
+[one compatibility patch](patches/lexilla-dmis-in-place.patch) to a generated DMIS
+source copy: redundant overlapping `strncpy` after in-place uppercase is removed.
+The pinned downloaded source remains unchanged.
+
 ## Native MOBI implementation
 
 The native MOBI core adapts format handling from

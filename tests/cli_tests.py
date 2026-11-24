@@ -24,14 +24,22 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     check(help_result.returncode == 0, "help exit")
     help_text = help_result.stdout.decode("utf-8")
     for text in ("Usage:", "--inspect", "--cell-size", "--columns", "--alignment",
-                 "--no-images", "--state-dir", "--no-state", "--cache-mib", "--page-mib", "Exit codes:"):
+                 "--no-images", "--state-dir", "--no-state", "--cache-mib", "--page-mib",
+                 "--syntax", "--code-language", "--list-code-languages", "Exit codes:"):
         check(text in help_text, f"help missing {text}")
     check(not state.exists(), "help created state")
+    catalog = run("--state-dir", state, "--list-code-languages")
+    check(catalog.returncode == 0, "language catalogue requires no book")
+    names = catalog.stdout.decode("utf-8").splitlines()
+    check(len(names) >= 100 and len(names) == len(set(names)), "language catalogue must be broad and unique")
+    check(not state.exists(), "catalogue created state")
     for args in ((), ("--unknown",), ("--columns", "9", "book.fb2"),
                  ("--columns", "201", "book.fb2"), ("--columns", "abc", "book.fb2"),
                  ("--cell-size", "0x2", "book.fb2"), ("--cell-size", "1x257", "book.fb2"),
                  ("--cell-size", "1X2", "book.fb2"), ("--alignment", "middle", "book.fb2"),
-                 ("--state-dir",), ("--cache-mib", "15", "book.cbz"),
+                 ("--state-dir",), ("--syntax", "wrong", "book.fb2"),
+                 ("--code-language", "definitely-not-a-language", "book.fb2"),
+                 ("--cache-mib", "15", "book.cbz"),
                  ("--cache-mib", "1025", "book.cbz"), ("--page-mib", "0", "book.cbz"),
                  ("--page-mib", "129", "book.cbz"), ("a.fb2", "b.fb2")):
         result = run(*args)
@@ -45,6 +53,10 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
         for label in ("Format:", "Blocks:", "Resources:", "Contents:", "Links:"):
             check(label in output, f"inspect {name}: missing {label}")
         check(not state.exists(), "inspect created state")
+    for mode in ("auto", "author", "off"):
+        result = run("--inspect", "--syntax", mode, samples / "format-code.epub")
+        check(result.returncode == 0, f"syntax mode {mode}: {result.stderr!r}")
+        check(b"Code regions:" in result.stdout, "syntax inspect statistics")
     for suffix in (".mobi", ".azw", ".azw3"):
         family_book = root / ("local-family" + suffix)
         shutil.copyfile(samples / "format-original.mobi", family_book)

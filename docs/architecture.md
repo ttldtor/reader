@@ -7,6 +7,7 @@ Reader separates book extraction, layout, image preparation and terminal present
 | Stage | Input | Owning result |
 | --- | --- | --- |
 | Format loading | A local path and `Limits` | `Document`: UTF-8 spans, paragraphs, image references, encoded resources, contents and anchors. |
+| Code highlighting | Author token/language hints and bounded region text | Effective lexical roles and language provenance; text, links and block indices stay unchanged. |
 | Layout | Immutable `Document`, width, alignment and pixel cell geometry | `Layout`: text/image rows and mappings from source blocks to rows. |
 | Image preparation | A document-local encoded resource | Validated dimensions, decoded RGB pixels and scaled crops for the visible viewport. |
 | Presentation | Portals cell frame and matching immutable `RasterFrame` | One bounded terminal transaction containing clearing, text, SIXEL and terminal-state restoration. |
@@ -33,6 +34,28 @@ and resolves authored navigation to document blocks. Allocation failure remains
 This boundary permits later source extraction without moving the application's
 layout, image cache or UI. The source API is experimental and has no stable ABI.
 See the [core guide](../libs/mobi/README.md) for standalone build and installation.
+
+## Code regions and lexical roles
+
+HTML loading retains source language hints and supported token-class roles on
+owning paragraphs/spans. Explicit preformatted/program-listing containers get
+region identities. Legacy multi-line TT-first paragraphs are candidates rather
+than unconditional code blocks. Contiguous paragraphs can share one source region
+when HTML line breaks caused separate document blocks.
+
+`highlightCode` resets effective annotations, selects bounded author/override/
+heading/content evidence, and invokes a headless static Lexilla lexer. Synthetic
+line separators may provide lexer context across source blocks; they are never
+inserted into the book. Byte styles are projected back onto the original owning
+spans. Authored token roles take precedence. Layout keeps roles through grapheme
+segmentation and applies the first code point's style to a complete grapheme.
+The presentation theme maps roles to colors and preserves link selection styling.
+
+The keyword/language catalogue is generated from pinned permissively licensed
+Lexilla/SciTE data and checked in. Runtime and normal native builds need no Python,
+external highlighting process, editor, JavaScript engine or working-directory
+configuration files. Catalogue entries describe supported modes, while inference
+confidence is assessed separately. See [code presentation](formats.md#code-presentation).
 
 ## Text and geometry
 

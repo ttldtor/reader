@@ -5,7 +5,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 option(READER_BUILD_TESTS "Build Reader focused tests" ON)
 option(READER_BUILD_DOCS "Build API documentation with Doxygen" OFF)
+set(READER_CLI_TEST_TIMEOUT 30 CACHE STRING "CLI process-test timeout in seconds")
+if(NOT READER_CLI_TEST_TIMEOUT MATCHES "^[1-9][0-9]*$")
+  message(FATAL_ERROR "READER_CLI_TEST_TIMEOUT must be a positive number of seconds")
+endif()
 include(cmake/Dependencies.cmake)
+include(cmake/Lexilla.cmake)
 
 function(reader_options target)
   target_compile_features(${target} PUBLIC cxx_std_23)
@@ -20,6 +25,20 @@ endfunction()
 if(READER_BUILD_TESTS)
   enable_testing()
 endif()
+
+add_library(reader_syntax STATIC
+  src/syntax/lexer_document.cpp src/syntax/registry.cpp src/syntax/highlight.cpp)
+reader_options(reader_syntax)
+find_package(Threads REQUIRED)
+target_link_libraries(reader_syntax PRIVATE reader_lexilla Threads::Threads)
+if(READER_BUILD_TESTS)
+  add_executable(reader_syntax_tests tests/syntax_tests.cpp)
+  reader_options(reader_syntax_tests)
+  target_link_libraries(reader_syntax_tests PRIVATE reader_syntax reader_lexilla)
+  add_test(NAME reader.syntax COMMAND reader_syntax_tests)
+  set_tests_properties(reader.syntax PROPERTIES TIMEOUT 30)
+endif()
+
 
 if(EXISTS "${PROJECT_SOURCE_DIR}/src/render/layout.cpp")
   add_library(reader_layout STATIC src/render/layout.cpp)
@@ -48,7 +67,7 @@ add_library(reader_formats STATIC
   src/formats/common.cpp src/formats/fb2.cpp src/formats/archive.cpp
   src/formats/load.cpp src/formats/mobi.cpp)
 reader_options(reader_formats)
-target_link_libraries(reader_formats PRIVATE pugixml::pugixml lexbor_static miniz mobi::core)
+target_link_libraries(reader_formats PRIVATE pugixml::pugixml lexbor_static miniz mobi::core reader_syntax)
 
 add_library(reader_terminal STATIC src/ui/terminal.cpp)
 if(UNIX)
@@ -94,7 +113,7 @@ if(READER_BUILD_TESTS)
 endif()
 add_library(reader_app STATIC src/ui/app.cpp)
 reader_options(reader_app)
-target_link_libraries(reader_app PUBLIC reader_formats reader_images reader_positions reader_terminal reader_pages portals::core)
+target_link_libraries(reader_app PUBLIC reader_formats reader_images reader_positions reader_terminal reader_pages reader_syntax portals::core)
 add_executable(reader src/main.cpp)
 reader_options(reader)
 target_link_libraries(reader PRIVATE reader_app)
@@ -114,7 +133,7 @@ if(READER_BUILD_TESTS)
   if(Python3_Interpreter_FOUND)
     add_test(NAME reader.cli COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/cli_tests.py"
       "$<TARGET_FILE:reader>" "${PROJECT_SOURCE_DIR}/samples")
-    set_tests_properties(reader.cli PROPERTIES TIMEOUT 30)
+    set_tests_properties(reader.cli PROPERTIES TIMEOUT ${READER_CLI_TEST_TIMEOUT})
   endif()
 endif()
 if(READER_BUILD_DOCS)
@@ -126,5 +145,14 @@ if(READER_BUILD_DOCS)
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${PROJECT_SOURCE_DIR}/libs/mobi/licenses/foliate-js-LICENSE.txt"
       "${PROJECT_BINARY_DIR}/docs/html/licenses/foliate-js-LICENSE.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${PROJECT_SOURCE_DIR}/licenses/lexilla-LICENSE.txt"
+      "${PROJECT_SOURCE_DIR}/licenses/scintilla-LICENSE.txt"
+      "${PROJECT_SOURCE_DIR}/licenses/scite-LICENSE.txt"
+      "${PROJECT_BINARY_DIR}/docs/html/licenses"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${PROJECT_BINARY_DIR}/docs/html/patches"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${PROJECT_SOURCE_DIR}/patches/lexilla-dmis-in-place.patch"
+      "${PROJECT_BINARY_DIR}/docs/html/patches"
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
 endif()

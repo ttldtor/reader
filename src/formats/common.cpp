@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "reader/syntax.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -10,6 +11,7 @@
 namespace reader::formats {
 namespace {
 constexpr unsigned MAX_NESTING = 256;
+constexpr std::size_t MAX_CODE_LANGUAGE_BYTES = 128;
 
 bool whitespace(char value) {
   return value == ' ' || value == '\t' || value == '\r' || value == '\n' || value == '\f';
@@ -68,16 +70,203 @@ Span applyStyle(Span style, std::string_view name) {
   return style;
 }
 
-std::string htmlAttribute(lxb_dom_node_t *node, std::string_view name) {
+std::string_view htmlAttributeView(lxb_dom_node_t *node, std::string_view name) {
   std::size_t size{};
   const auto *value = lxb_dom_element_get_attribute(
     lxb_dom_interface_element(node), reinterpret_cast<const lxb_char_t *>(name.data()), name.size(), &size);
 
-  return value ? std::string(reinterpret_cast<const char *>(value), size) : std::string{};
+  return value ? std::string_view(reinterpret_cast<const char *>(value), size) : std::string_view{};
+}
+
+std::string htmlAttribute(lxb_dom_node_t *node, std::string_view name) {
+  return std::string(htmlAttributeView(node, name));
+}
+
+struct CodeRegion {
+  std::size_t group{};
+  bool candidate{};
+  std::string language;
+};
+
+std::string htmlName(lxb_dom_node_t *node) {
+  if (node->type != LXB_DOM_NODE_TYPE_ELEMENT) {
+    return {};
+  }
+
+  std::size_t size{};
+  const auto *value = lxb_dom_element_local_name(lxb_dom_interface_element(node), &size);
+
+  return {reinterpret_cast<const char *>(value), size};
+}
+
+bool hasClass(std::string_view classes, std::string_view wanted) {
+  while (!classes.empty()) {
+    const auto begin = classes.find_first_not_of(" \t\r\n\f");
+
+    if (begin == std::string_view::npos) {
+      return false;
+    }
+
+    classes.remove_prefix(begin);
+
+    const auto end = classes.find_first_of(" \t\r\n\f");
+
+    if (classes.substr(0, end) == wanted) {
+      return true;
+    }
+
+    if (end == std::string_view::npos) {
+      return false;
+    }
+
+    classes.remove_prefix(end);
+  }
+
+  return false;
+}
+
+std::string codeLanguage(lxb_dom_node_t *node, std::string_view name, bool inheritedLanguage) {
+  for (const auto *attribute : {"data-code-language", "data-language", "data-lang"}) {
+    const auto value = htmlAttributeView(node, attribute);
+
+    if (!value.empty() && value.size() <= MAX_CODE_LANGUAGE_BYTES) {
+      return std::string(value);
+    }
+  }
+
+  const auto classes = htmlAttributeView(node, "class");
+  // Pygments uses short classes such as go (output) and c (comment). They
+  // must not override an enclosing PRE's explicit programming language.
+  const bool allowBareLanguage =
+    name == "pre" || hasClass(classes, "sourceCode") ||
+    (name == "code" && !inheritedLanguage && authoredCodeToken(classes) == CodeToken::NONE);
+  std::string_view remaining = classes;
+
+  while (!remaining.empty()) {
+    const auto begin = remaining.find_first_not_of(" \t\r\n\f");
+
+    if (begin == std::string_view::npos) {
+      break;
+    }
+
+    remaining.remove_prefix(begin);
+
+    const auto end = remaining.find_first_of(" \t\r\n\f");
+    const auto item = remaining.substr(0, end);
+
+    for (const auto prefix : {std::string_view("language-"), std::string_view("lang-")}) {
+      if (item.starts_with(prefix) && item.size() > prefix.size() &&
+          item.size() - prefix.size() <= MAX_CODE_LANGUAGE_BYTES) {
+        return std::string(item.substr(prefix.size()));
+      }
+    }
+
+    if (item.size() <= MAX_CODE_LANGUAGE_BYTES && allowBareLanguage && !canonicalCodeLanguage(item).empty()) {
+      return std::string(item);
+    }
+
+    if (end == std::string_view::npos) {
+      break;
+    }
+
+    remaining.remove_prefix(end);
+  }
+
+  return {};
+}
+
+bool onlyCodeChildren(lxb_dom_node_t *node) {
+  bool found{};
+
+  for (auto *child = node->first_child; child; child = child->next) {
+    if (child->type == LXB_DOM_NODE_TYPE_TEXT) {
+      const auto &data = lxb_dom_interface_text(child)->char_data.data;
+      const std::string_view text(reinterpret_cast<const char *>(data.data), data.length);
+
+      if (std::ranges::all_of(text, whitespace)) {
+        continue;
+      }
+
+      return false;
+    }
+
+    const auto name = htmlName(child);
+
+    if ((name == "a" || name == "span") && !child->first_child) {
+      continue;
+    }
+
+    if ((name != "code" && name != "tt") || found) {
+      return false;
+    }
+
+    found = true;
+  }
+
+  return found;
+}
+
+bool multilineTeletype(lxb_dom_node_t *node) {
+  // TT is a font hint, not a block marker. Only offer a multi-line region that
+  // starts with TT/CODE to the detector; prose with an inline TT stays prose.
+  bool startsWithCode{};
+
+  for (auto *child = node->first_child; child; child = child->next) {
+    if (child->type == LXB_DOM_NODE_TYPE_TEXT) {
+      const auto &data = lxb_dom_interface_text(child)->char_data.data;
+      const std::string_view text(reinterpret_cast<const char *>(data.data), data.length);
+
+      if (std::ranges::all_of(text, whitespace)) {
+        continue;
+      }
+
+      return false;
+    }
+
+    const auto name = htmlName(child);
+
+    if ((name == "a" || name == "span") && !child->first_child) {
+      continue;
+    }
+
+    startsWithCode = name == "tt" || name == "code";
+    break;
+  }
+
+  if (!startsWithCode) {
+    return false;
+  }
+
+  unsigned breaks{};
+  auto *current = node->first_child;
+
+  while (current) {
+    if (htmlName(current) == "br" && ++breaks >= 2) {
+      return true;
+    }
+
+    if (current->first_child) {
+      current = current->first_child;
+      continue;
+    }
+
+    while (current != node && !current->next) {
+      current = current->parent;
+    }
+
+    if (current == node) {
+      break;
+    }
+
+    current = current->next;
+  }
+
+  return false;
 }
 
 void appendHtmlNode(lxb_dom_node_t *node, BlockWriter &writer, const ResolveImage &image, Span style,
-                    unsigned depth, std::string_view base, bool preformatted = false) {
+                    unsigned depth, std::string_view base, bool preformatted = false,
+                    CodeRegion region = {}) {
   requireSize(depth, MAX_NESTING, "HTML nesting");
 
   if (node->type == LXB_DOM_NODE_TYPE_TEXT) {
@@ -86,21 +275,38 @@ void appendHtmlNode(lxb_dom_node_t *node, BlockWriter &writer, const ResolveImag
     if (preformatted && data.length != 0)
       writer.paragraph(0, {}, true);
 
+    writer.codeRegion(region.group, region.candidate, region.language);
     writer.text({reinterpret_cast<const char *>(data.data), data.length}, style);
 
     return;
   }
 
-  std::string name;
-
-  if (node->type == LXB_DOM_NODE_TYPE_ELEMENT) {
-    std::size_t size{};
-    const auto *value = lxb_dom_element_local_name(lxb_dom_interface_element(node), &size);
-    name.assign(reinterpret_cast<const char *>(value), size);
-  }
+  const auto name = htmlName(node);
 
   if (name == "script" || name == "style" || name == "head" || name == "noscript") {
     return;
+  }
+
+  if (node->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+    auto language = codeLanguage(node, name, !region.language.empty());
+
+    if (!language.empty()) {
+      region.language = std::move(language);
+    }
+
+    const auto classes = htmlAttributeView(node, "class");
+    const bool blockContainer = name == "div" || name == "p" || name == "section" || name == "blockquote" ||
+                                name == "td" || name == "li";
+    const bool explicitBlock =
+      name == "pre" ||
+      (blockContainer && (hasClass(classes, "programlisting") || hasClass(classes, "sourceCode") ||
+                          htmlAttribute(node, "data-type") == "programlisting"));
+    const bool candidate = name == "p" && (multilineTeletype(node) || onlyCodeChildren(node));
+
+    if (region.group == 0 && (explicitBlock || candidate)) {
+      region.group = writer.nextCodeGroup();
+      region.candidate = !explicitBlock;
+    }
   }
 
   if (name == "img" || name == "image")
@@ -111,6 +317,7 @@ void appendHtmlNode(lxb_dom_node_t *node, BlockWriter &writer, const ResolveImag
   if (startsBlock) {
     writer.flush();
     writer.paragraph(headingLevel(name), alignment(htmlAttribute(node, "align")), name == "pre");
+    writer.codeRegion(region.group, region.candidate, region.language);
   }
 
   preformatted = preformatted || name == "pre";
@@ -162,15 +369,24 @@ void appendHtmlNode(lxb_dom_node_t *node, BlockWriter &writer, const ResolveImag
   } else if (name == "br") {
     if (preformatted) {
       writer.paragraph(0, {}, true);
+      writer.codeRegion(region.group, region.candidate, region.language);
       writer.text("\n", style);
     } else {
       writer.flush();
     }
   } else {
-    const auto nextStyle = applyStyle(std::move(style), name);
+    auto nextStyle = applyStyle(std::move(style), name);
+    const auto token = node->type == LXB_DOM_NODE_TYPE_ELEMENT
+                         ? authoredCodeToken(htmlAttributeView(node, "class"))
+                         : CodeToken::NONE;
+
+    if (token != CodeToken::NONE && (nextStyle.code || region.group != 0)) {
+      nextStyle.authoredToken = token;
+      nextStyle.token = token;
+    }
 
     for (auto *child = node->first_child; child; child = child->next) {
-      appendHtmlNode(child, writer, image, nextStyle, depth + 1, base, preformatted);
+      appendHtmlNode(child, writer, image, nextStyle, depth + 1, base, preformatted, region);
     }
   }
 
@@ -476,8 +692,17 @@ void BlockWriter::text(std::string_view text, const Span &style) {
 
     if (current.spans.empty() || current.spans.back().bold != style.bold ||
         current.spans.back().italic != style.italic || current.spans.back().underline != style.underline ||
-        current.spans.back().link != style.link || current.spans.back().code != style.code) {
-      current.spans.push_back({{}, style.bold, style.italic, style.underline, style.link, style.code});
+        current.spans.back().link != style.link || current.spans.back().code != style.code ||
+        current.spans.back().authoredToken != style.authoredToken ||
+        current.spans.back().token != style.token) {
+      current.spans.push_back({{},
+                               style.bold,
+                               style.italic,
+                               style.underline,
+                               style.link,
+                               style.code,
+                               style.authoredToken,
+                               style.token});
     }
 
     auto &destination = current.spans.back().text;
@@ -493,6 +718,12 @@ void BlockWriter::flush() {
   if (!current.spans.empty() || current.preformatted) {
     if (document.blocks.size() >= limits.maxBlocks)
       throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Document blocks exceed the configured limit");
+    if (current.codeGroup == 0 && !current.spans.empty() &&
+        std::ranges::all_of(current.spans, [](const auto &span) { return span.code; })) {
+      current.codeGroup = nextCodeGroup();
+      current.codeCandidate = true;
+    }
+
     document.blocks.emplace_back(std::move(current));
   }
 
@@ -511,6 +742,27 @@ void BlockWriter::paragraph(unsigned heading, std::optional<Alignment> alignment
   current.heading = heading;
   current.alignment = alignment;
   current.preformatted = preformatted;
+}
+
+void BlockWriter::codeRegion(std::size_t group, bool candidate, std::string_view language) {
+  if (group == 0) {
+    return;
+  }
+
+  current.codeGroup = group;
+  current.codeCandidate = candidate;
+
+  if (!language.empty()) {
+    current.codeLanguage = language;
+  }
+}
+
+std::size_t BlockWriter::nextCodeGroup() {
+  if (codeGroups >= limits.maxBlocks) {
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Code regions exceed the configured limit");
+  }
+
+  return ++codeGroups;
 }
 
 void BlockWriter::anchor(std::string target) {

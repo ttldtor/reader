@@ -32,6 +32,12 @@ cmake --build --preset linux-release -j 4
 ctest --preset linux-release
 ```
 
+The CLI process suite starts many fresh Reader processes. Its CTest timeout is
+30 seconds by default. Instrumented builds can set
+`-DREADER_CLI_TEST_TIMEOUT=120` when sanitizer startup makes the aggregate suite
+slower; individual subprocess checks retain their own timeout. This changes test
+scheduling only, not parsing or highlighting resource limits.
+
 ## Standalone MOBI library
 
 The [MOBI core guide](../libs/mobi/README.md) documents a separate build and install.
@@ -91,6 +97,8 @@ Keep local test evidence and machine-specific helper scripts outside user-facing
 | --- | --- |
 | `reader --help` | End-user CLI, input formats, preferences, limits, exit statuses and local state side effects. |
 | `reader --inspect BOOK` | Parse a local book and report document/navigation counts without opening a terminal session or writing reading state. |
+| `reader --list-code-languages` | List built-in language/format/family identifiers without book I/O or state. |
+| `python tools/generate_syntax_catalog.py --help` | Rebuild the embedded syntax catalogue from explicitly supplied pinned Lexilla and SciTE source directories. Deterministic output; no downloads/subprocesses. Exit0 success/help,1 input or I/O error,2 argument error. |
 | `python3 tests/posix_smoke.py --help` | Linux-only PTY checks. Run with `--exe build/linux-release/reader --evidence-dir NEW_DIRECTORY`; records private fixtures, VT captures and JSON, returns 0 for pass/help, 1 for a runtime/assertion failure and 2 for argument errors. The evidence directory must not exist. Only owned child process groups are closed; no GUI is opened. |
 | `python tests/comic_smoke.py --help` | Windows ConPTY / Linux PTY comic interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional Windows `--conpty-dll FILE` selects an existing modern runtime. Creates private state/VT/text/JSON evidence and only owned hidden child processes; no GUI. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Checks navigation, zoom, pan, page list, tiny resize, EPUB switching, folder reading and bookmark restoration; does not judge physical pixels. |
 | `python tests/native_smoke.py --help` | Windows-only headless ConPTY regression harness. Creates only its own child processes and test artifacts; no desktop window is opened. Python is a test dependency, not a Reader runtime dependency. |

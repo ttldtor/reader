@@ -3,6 +3,8 @@
 
 #include <charconv>
 #include <iostream>
+#include <map>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -55,6 +57,10 @@ void printHelp() {
                "Options:\n"
                "  --help             Show this help without opening files or a terminal session.\n"
                "  --inspect          Print document and navigation counts without opening the UI.\n"
+               "  --syntax MODE      auto, author or off (default: auto).\n"
+               "  --code-language ID Fallback language/family when author metadata is absent.\n"
+               "                     Default: infer from headings and code.\n"
+               "  --list-code-languages  List supported identifiers without opening a book.\n"
                "  --cell-size WxH    Override terminal graphic cell size in pixels (1..256 each).\n"
                "                     Default: detect from terminal.\n"
                "  --columns N        Maximum reading width, 10..200 (default: saved value or 90).\n"
@@ -104,14 +110,35 @@ reader::Alignment parseAlignment(std::string_view text) {
   throw std::invalid_argument("Invalid alignment");
 }
 
+reader::SyntaxMode parseSyntax(std::string_view value) {
+  if (value == "auto")
+    return reader::SyntaxMode::AUTO;
+  if (value == "author")
+    return reader::SyntaxMode::AUTHOR;
+  if (value == "off")
+    return reader::SyntaxMode::OFF;
+
+  throw std::invalid_argument("Syntax mode must be auto, author or off");
+}
+
 void inspect(const reader::Document &document) {
-  std::size_t paragraphs{}, images{}, links{};
+  std::size_t paragraphs{}, images{}, links{}, tokens{};
+  std::set<std::size_t> codeGroups;
+  std::map<std::string, std::size_t> languages;
   for (const auto &block : document.blocks) {
     if (const auto *paragraph = std::get_if<reader::Paragraph>(&block)) {
       ++paragraphs;
+
+      if (paragraph->codeGroup != 0 && !paragraph->syntaxLanguage.empty() &&
+          codeGroups.insert(paragraph->codeGroup).second) {
+        ++languages[paragraph->syntaxLanguage];
+      }
+
       for (const auto &span : paragraph->spans) {
         if (!span.link.empty())
           ++links;
+        if (span.token != reader::CodeToken::NONE)
+          ++tokens;
       }
     } else {
       ++images;
@@ -124,13 +151,27 @@ void inspect(const reader::Document &document) {
             << "Resources: " << document.resources.size() << '\n'
             << "Contents: " << document.contents.size() << '\n'
             << "Links: " << links << '\n'
-            << "Anchors: " << document.anchors.size() << '\n';
+            << "Anchors: " << document.anchors.size() << '\n'
+            << "Code regions: " << codeGroups.size() << '\n'
+            << "Code token runs: " << tokens << '\n';
+
+  for (const auto &[language, count] : languages) {
+    std::cout << "Code language: " << language << " (" << count << ")\n";
+  }
 }
 
 int run(int argc, NativeChar **argv) {
   for (int index = 1; index < argc; ++index) {
     if (utf8(argv[index]) == "--")
       break;
+    if (utf8(argv[index]) == "--list-code-languages") {
+      for (const auto &language : reader::codeLanguages()) {
+        std::cout << language.name << '\n';
+      }
+
+      return 0;
+    }
+
     if (utf8(argv[index]) == "--help") {
       printHelp();
       return 0;
@@ -153,13 +194,24 @@ int run(int argc, NativeChar **argv) {
     } else if (!endOptions && arg == "--no-state") {
       options.state = false;
     } else if (!endOptions && (arg == "--cell-size" || arg == "--columns" || arg == "--alignment" ||
-                               arg == "--state-dir" || arg == "--cache-mib" || arg == "--page-mib")) {
+                               arg == "--state-dir" || arg == "--cache-mib" || arg == "--page-mib" ||
+                               arg == "--syntax" || arg == "--code-language")) {
       if (++index >= argc)
         throw std::invalid_argument("Option requires a value: " + arg);
       NativeString value = argv[index];
       if (value.empty())
         throw std::invalid_argument("Option value must not be empty: " + arg);
-      if (arg == "--state-dir")
+      if (arg == "--syntax")
+        options.syntax.mode = parseSyntax(utf8(value));
+      else if (arg == "--code-language") {
+        const auto name = reader::canonicalCodeLanguage(utf8(value));
+
+        if (name.empty()) {
+          throw std::invalid_argument("Unknown code language; use --list-code-languages");
+        }
+
+        options.syntax.language = name;
+      } else if (arg == "--state-dir")
         options.stateDirectory = std::filesystem::path(value);
       else if (arg == "--cell-size")
         options.cell = parseCell(utf8(value));
@@ -192,7 +244,10 @@ int run(int argc, NativeChar **argv) {
         std::cout << "Format: " << (source->kind() == reader::ComicKind::CBZ ? "CBZ" : "Image folder") << '\n'
                   << "Pages: " << source->pages().size() << '\n';
       } else {
-        inspect(reader::loadBook(options.book));
+        auto document = reader::loadBook(options.book);
+
+        reader::highlightCode(document, options.syntax);
+        inspect(document);
       }
       return 0;
     } catch (const reader::ReaderError &error) {

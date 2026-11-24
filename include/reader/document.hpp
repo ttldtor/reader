@@ -33,6 +33,28 @@ public:
   ReaderError(ErrorCode code, std::string message) : std::runtime_error(std::move(message)), code(code) {}
   ErrorCode code; ///< Category independent of the message text.
 };
+/** @brief Theme-independent lexical roles; NONE means no syntax annotation. */
+enum class CodeToken {
+  NONE,
+  TEXT,
+  KEYWORD,
+  TYPE,
+  FUNCTION,
+  VARIABLE,
+  STRING,
+  NUMBER,
+  COMMENT,
+  OPERATOR,
+  PUNCTUATION,
+  PREPROCESSOR,
+  TAG,
+  ATTRIBUTE,
+  PROMPT,
+  OUTPUT,
+  ERROR
+};
+/** @brief Evidence used to select a code language. */
+enum class CodeLanguageSource { NONE, AUTHOR, OVERRIDE, HEADING, CONTENT, FAMILY };
 /** @brief One owning UTF-8 inline text run. */
 struct Span {
   std::string text; ///< Logical UTF-8; terminal controls are sanitized before display.
@@ -41,6 +63,8 @@ struct Span {
   bool underline{}; ///< Explicit underline, e.g. a hyperlink.
   std::string link; ///< Canonical internal target key; empty for ordinary text/external links.
   bool code{};      ///< Inline code/legacy teletype contrast; whitespace preservation is separate.
+  CodeToken authoredToken{CodeToken::NONE}; ///< Token role explicitly marked by the source book.
+  CodeToken token{CodeToken::NONE};         ///< Effective presentation role after optional highlighting.
 };
 /** @brief A paragraph or heading before terminal reflow. */
 struct Paragraph {
@@ -48,6 +72,11 @@ struct Paragraph {
   std::optional<Alignment> alignment; ///< Document alignment; null uses reader preference.
   unsigned heading{};                 ///< Zero for body text, positive for heading level.
   bool preformatted{};                ///< Preserve authored line breaks and indentation during layout.
+  std::size_t codeGroup{};            ///< Nonzero identity shared by a contiguous source code region.
+  bool codeCandidate{};               ///< Region requires content evidence before treating it as code.
+  std::string codeLanguage;           ///< Author-supplied language hint, empty if absent.
+  std::string syntaxLanguage;         ///< Selected language/family; empty when highlighting is inactive.
+  CodeLanguageSource languageSource{CodeLanguageSource::NONE}; ///< Selection provenance.
 };
 /** @brief A block illustration referencing a resource in Document::resources. */
 struct ImageBlock {

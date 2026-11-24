@@ -40,3 +40,15 @@ FetchContent_Declare(stb
   SOURCE_SUBDIR reader-no-cmake-subdirectory)
 
 FetchContent_MakeAvailable(portals pugixml lexbor miniz stb)
+
+FetchContent_Declare(lexilla
+  URL https://codeload.github.com/ScintillaOrg/lexilla/tar.gz/4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8
+  URL_HASH SHA256=00f322c3240b709e8c123866acc9d9c421fb56744f8eba821b290116cd686a4c
+  SOURCE_SUBDIR reader-no-cmake-subdirectory)
+
+FetchContent_Declare(scintilla
+  URL https://codeload.github.com/mirror/scintilla/tar.gz/c4f161912f4afff81b0697f52f78ad7f0620ac25
+  URL_HASH SHA256=a2c29f976062f3431efeed8c5b9ee49a0ee5a0fca328a9da272f3ec48e539b84
+  SOURCE_SUBDIR reader-no-cmake-subdirectory)
+
+FetchContent_MakeAvailable(lexilla scintilla)

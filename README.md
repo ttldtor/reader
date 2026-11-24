@@ -63,6 +63,9 @@ Use `--no-images` for text-only reading. Format inspection does not enter the in
 | --- | --- |
 | `BOOK` | Local book, CBZ or image-folder path. Quote paths containing spaces. |
 | `--inspect BOOK` | Load and report the book without starting the interactive UI. |
+| `--syntax auto\|author\|off` | Author-first highlighting with heuristic fallback, source tokens only, or no syntax colors; default `auto`. |
+| `--code-language ID` | Fallback language/family for code regions without an author hint. |
+| `--list-code-languages` | List supported identifiers without opening a book or creating state. |
 | `--cell-size WxH` | Explicit terminal cell width and height, each 1–256 pixels. |
 | `--columns N` | Requested reading width, 10–200 terminal columns; default 90. |
 | `--alignment left\|center\|right\|justify` | Default paragraph alignment; default `left`. |
@@ -96,6 +99,26 @@ To open another book, press `Ctrl+O` to focus the path field, paste or type a pa
 | `F10` | Quit. |
 
 On Windows, state is stored under `%LOCALAPPDATA%\Reader\positions`. A saved position belongs to the canonical book path and is restored only when file size and modification time still match. State includes a source-block position and reading preferences. `--no-state` avoids these reads and writes.
+
+## Code highlighting
+
+Reader uses author language/token markup first, then heading and content
+heuristics within code regions. Ambiguous input can use a family or remain plain.
+The catalogue includes languages, formats and lexer modes; its size does not
+promise accurate recognition of every fragment. Try the authored
+`samples/format-syntax.epub` fixture:
+
+```powershell
+.\build\windows-release\reader.exe --syntax auto .\samples\format-syntax.epub
+.\build\windows-release\reader.exe --code-language csharp .\samples\format-syntax.epub
+.\build\windows-release\reader.exe --list-code-languages
+```
+
+Author language metadata takes precedence over `--code-language`. Syntax options apply to this run and are not stored with the reading position. Mode `author`
+uses supported source token classes; `off` disables syntax token colors. Text,
+indentation and navigation remain unchanged. An unusable optional MOBI `filepos`
+link preserves its visible text instead of preventing the book from opening.
+See [format details and inference bounds](docs/formats.md#code-presentation).
 
 ## Comics
 

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Syntax fixture</title></head><body>
+<h1 id="start">Python examples</h1>
+<p>Ordinary prose with <tt>inline_name</tt> and a <a href="#note">note</a>.</p>
+<pre data-code-language="cpp"><code class="k">return</code> <code class="mi">42</code>; // source token roles
+const char* text = "world";</pre>
+<h2>C# example</h2><pre>using System;
+class Sample { static void Main() { Console.WriteLine("hello"); } }</pre>
+<h2>Unlabelled controller</h2>
+<p><tt>(controller<br/>&#160;(assign n (const 2))<br/>&#160;; compute F</tt><em>ib</em>(n)<br/>&#160;(save n)<br/>&#160;(goto (label done)))</p>
+<p>Mixed prose mentions <tt>function</tt><br/>but the next line remains prose.<br/>It has no code block marker.</p>
+<pre class="language-unknown-language">Words without an implemented language.</pre>
+<p>Before inline sourceCode <code class="sourceCode python">print(1)</code> after.</p>
+<p>Before inline programlisting <span class="programlisting language-python">print(2)</span> after.</p>
+<div data-language="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"><p>Prose under a large inherited language hint.</p></div>
+<pre data-code-language="yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy">Plain text under an oversized language hint.</pre>
+<pre data-code-language="console"><code class="c"># console comment</code>
+<code class="go">console output</code></pre>
+<p id="note">Note text remains a navigation target.</p>
+</body></html>

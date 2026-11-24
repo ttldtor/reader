@@ -1,5 +1,6 @@
 #pragma once
 #include "position.hpp"
+#include "syntax.hpp"
 #include <optional>
 namespace reader {
 /** @brief Native session preferences; command-line values override restored preferences. */
@@ -8,6 +9,7 @@ struct ReaderOptions {
   std::optional<PixelSize> cell;        ///< Explicit graphic cell override.
   std::optional<int> columns;           ///< Preferred maximum line width, 10..200.
   std::optional<Alignment> alignment;   ///< Paragraph alignment preference.
+  SyntaxOptions syntax;                 ///< Author-first code highlighting and heuristic fallback.
   bool images{true};                    ///< False explicitly disables image output.
   std::size_t pageCacheMiB{128};        ///< Resident comic RGB budget in MiB, including pinned images.
   std::size_t pageMiB{32};              ///< Maximum encoded bytes for one comic page in MiB.

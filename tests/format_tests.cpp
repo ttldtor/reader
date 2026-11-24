@@ -1,4 +1,5 @@
 #include "reader/document.hpp"
+#include "reader/syntax.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -350,6 +351,105 @@ void nativeMobi(const std::filesystem::path &samples) {
   check(jpeg, "KF8 encoded JPEG must pass through owning Reader resources");
 }
 
+void codeMetadata(const std::filesystem::path &samples) {
+  auto document = reader::loadBook(samples / "format-syntax.epub");
+  const auto originalText = textOf(document);
+  const auto originalAnchors = document.anchors;
+  const auto originalBlocks = document.blocks.size();
+  bool language{}, authoredKeyword{}, candidate{}, mixedProse{}, unknown{};
+  std::size_t candidateGroup{};
+  unsigned candidateParagraphs{};
+
+  for (const auto &block : document.blocks) {
+    const auto *paragraph = std::get_if<reader::Paragraph>(&block);
+
+    if (!paragraph) {
+      continue;
+    }
+
+    if (paragraph->codeLanguage == "cpp") {
+      language = paragraph->codeGroup != 0 && !paragraph->codeCandidate && paragraph->preformatted;
+
+      for (const auto &span : paragraph->spans) {
+        if (span.text == "return") {
+          authoredKeyword = span.authoredToken == reader::CodeToken::KEYWORD;
+        }
+      }
+    }
+
+    if (paragraph->codeCandidate) {
+      candidate = true;
+
+      if (candidateGroup == 0) {
+        candidateGroup = paragraph->codeGroup;
+      }
+
+      check(paragraph->codeGroup == candidateGroup, "Controller lines must share a code region");
+      ++candidateParagraphs;
+    }
+
+    for (const auto &span : paragraph->spans) {
+      if (span.text.find("Mixed prose") != std::string::npos) {
+        mixedProse = paragraph->codeGroup == 0;
+      }
+    }
+
+    for (const auto &span : paragraph->spans) {
+      if (span.text.find("Before inline") != std::string::npos) {
+        check(paragraph->codeGroup == 0,
+              "Inline sourceCode/programlisting classes must not capture surrounding prose");
+      }
+    }
+
+    for (const auto &span : paragraph->spans) {
+      if (span.text.find("large inherited language") != std::string::npos ||
+          span.text.find("oversized language") != std::string::npos) {
+        check(paragraph->codeLanguage.empty(), "Oversized optional language hints must be ignored");
+      }
+    }
+
+    for (const auto &span : paragraph->spans) {
+      if (span.text.find("console comment") != std::string::npos) {
+        check(span.authoredToken == reader::CodeToken::COMMENT,
+              "Pygments c must retain its authored comment role");
+      }
+
+      if (span.text.find("console output") != std::string::npos) {
+        check(paragraph->codeLanguage == "console" && span.authoredToken == reader::CodeToken::OUTPUT,
+              "Author token classes go/c must not override an explicit enclosing language");
+      }
+    }
+
+    unknown = unknown || paragraph->codeLanguage == "unknown-language";
+  }
+
+  check(language && authoredKeyword && candidate && candidateParagraphs >= 4 && mixedProse && unknown,
+        "HTML author metadata and conservative TT-region boundaries must survive loading");
+  reader::highlightCode(document);
+  check(textOf(document) == originalText && document.anchors == originalAnchors &&
+          document.blocks.size() == originalBlocks,
+        "Highlighting must preserve original text and navigation block indices");
+
+  bool wholeController{};
+
+  for (const auto &block : document.blocks) {
+    if (const auto *paragraph = std::get_if<reader::Paragraph>(&block)) {
+      if (paragraph->codeGroup == candidateGroup) {
+        check(!paragraph->syntaxLanguage.empty(), "Controller region must be accepted as code");
+
+        for (const auto &span : paragraph->spans) {
+          if (span.text.find("save") != std::string::npos) {
+            wholeController = span.token != reader::CodeToken::NONE;
+          }
+        }
+      }
+    }
+  }
+
+  check(wholeController, "Controller code after the source TT end must receive lexical presentation");
+  checkLink(document, "note", "Note text remains a navigation target.");
+}
+
 void expectError(const std::filesystem::path &path, reader::ErrorCode code, reader::Limits limits = {}) {
   try {
     (void)reader::loadBook(path, limits);
@@ -369,8 +469,8 @@ int main(int argc, char **argv) {
 
     unsigned formattingFailures{};
 
-    for (const auto checkFormatting :
-         {anchorStyles, codeFormatting, legacyTeletype, preformattedImage, preformattedTerminalImage}) {
+    for (const auto checkFormatting : {anchorStyles, codeFormatting, legacyTeletype, preformattedImage,
+                                       preformattedTerminalImage, codeMetadata}) {
       try {
         checkFormatting(samples);
       } catch (const std::exception &error) {

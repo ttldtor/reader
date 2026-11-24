@@ -30,10 +30,12 @@ void appendSpan(std::vector<Span> &out, const Span &style, std::string_view text
 
   if (!out.empty() && out.back().bold == style.bold && out.back().italic == style.italic &&
       out.back().underline == style.underline && out.back().link == style.link &&
-      out.back().code == style.code) {
+      out.back().code == style.code && out.back().authoredToken == style.authoredToken &&
+      out.back().token == style.token) {
     out.back().text.append(text);
   } else {
-    out.push_back({std::string(text), style.bold, style.italic, style.underline, style.link, style.code});
+    out.push_back({std::string(text), style.bold, style.italic, style.underline, style.link, style.code,
+                   style.authoredToken, style.token});
   }
 }
 

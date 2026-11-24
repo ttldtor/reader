@@ -15,7 +15,7 @@ CBZ archives and image folders use a separate fixed-page path. They index PNG, J
 
 The text-book layout is monospaced rather than fixed-page. Font files, arbitrary CSS, floating illustrations, scripted content and publisher typography are not reproduced. Semantic bold/italic and supported paragraph alignment survive extraction. A real hyperlink (`a` with `href`) remains underlined; an anchor with only `id`, or an empty `href`, does not gain underline. Authored underline is preserved. Document alignment attributes override the reader's default where available.
 
-HTML `pre` content preserves line feeds, blank lines, indentation and tabs; tabs advance to four-column logical stops. Wrapping follows grapheme boundaries. Code blocks receive a background; inline `code` and legacy `tt` text use the same Nord foreground/background contrast. `tt` retains ordinary whitespace rules unless it is inside `pre`; it does not identify a preformatted code block. This preserves an authored monospace distinction in a terminal where all prose is already monospaced. The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#phrasing-content-3) group `code` and `tt` under the same monospace font. Reader does not implement full syntax-highlighting CSS.
+HTML `pre` content preserves line feeds, blank lines, indentation and tabs; tabs advance to four-column logical stops. Wrapping follows grapheme boundaries. Code blocks receive a background; inline `code` and legacy `tt` text use the same Nord foreground/background contrast. `tt` retains ordinary whitespace rules unless it is inside `pre`; it does not identify a preformatted code block. This preserves an authored monospace distinction in a terminal where all prose is already monospaced. The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#phrasing-content-3) group `code` and `tt` under the same monospace font. Reader recognizes supported semantic token classes and code-language hints; it does not implement arbitrary syntax-highlighting CSS.
 
 ## Native MOBI core
 
@@ -37,6 +37,47 @@ A flat version-8 container is accepted only when both SKEL and FRAG fields expli
 mark their indices absent, its content is recognizable HTML and it does not
 declare multiple flows. Explicit multi-flow content requires structural KF8
 reconstruction; an invalid declaration does not fall back to flat HTML.
+
+## Code presentation
+
+`--syntax auto` first uses author language hints (`data-code-language`,
+`data-language`, `data-lang`, `language-*`/`lang-*` classes) and supported author
+token classes such as Pygments and highlight.js roles. Where a region has no
+author language, `--code-language ID` supplies a fallback; otherwise bounded
+heading/content evidence selects a language or a conservative family. Unknown
+and ambiguous input can remain plain. Catalogue size includes lexer modes,
+formats and fallback families; it is not a guarantee of accurate identification
+of every short fragment. List the exact built-in identifiers with
+`reader --list-code-languages`.
+
+`pre` and supported program-listing containers identify explicit regions.
+A paragraph beginning with `tt`/`code` and containing multiple `br` elements is
+only a candidate: content evidence must confirm it before lexical inference.
+An inline `tt` in prose does not turn its enclosing paragraph into code. This
+permits legacy multi-line listings with incomplete font boundaries to be
+recognized while keeping nearby prose separate. It cannot recover every
+publisher's missing block boundary.
+
+`--syntax author` uses supported source-token annotations without language
+inference. `--syntax off` disables syntax token colors; existing emphasis,
+inline code contrast and preformatted whitespace still apply. Highlighting
+preserves source characters, links, anchors and block indices. The theme supplies
+colors for lexical roles rather than reproducing arbitrary author CSS colors.
+The native lexer has no terminal or editor window dependency.
+
+Language identifiers longer than 128 bytes are ignored before copying. Optional
+language metadata is stored only on code regions. Inference examines at most
+16 KiB per region by default; lexical processing is limited to 128 KiB per region. Larger regions retain supported author token
+annotations. An aggregate limit of 250,000 output token runs bounds highlighting fragmentation;
+regions that cannot fit retain author presentation. Staged run structures, text
+and copied link bytes also have a 32 MiB aggregate charge; this excludes the
+original book, allocator overhead and total process RSS. These are configurable
+`SyntaxOptions` API bounds, not file-format limits. Code language and effective token annotations own their data.
+
+Malformed optional MOBI6 `filepos` links preserve their visible text. An unusable
+position is removed; a single authored `href` can supply a fallback. Ambiguous
+legacy duplicates are inactive. Resource indices, structural navigation,
+container bounds and decoding budgets remain strict.
 
 ## Images
 

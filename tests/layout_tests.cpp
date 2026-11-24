@@ -86,6 +86,11 @@ void preformattedLayout() {
   paragraph.spans = {{"  x\n\ty\n\n  世界e", false, false, false, "target", true},
                      {"\xCC\x81!", true, false, false, "other", true}};
 
+  paragraph.spans[0].authoredToken = CodeToken::TYPE;
+  paragraph.spans[0].token = CodeToken::KEYWORD;
+  paragraph.spans[1].authoredToken = CodeToken::STRING;
+  paragraph.spans[1].token = CodeToken::STRING;
+
   const auto prepared = layout(paragraph, 6, Alignment::CENTER);
   const std::vector<std::string> expected{"  x", "    y", "", "  世界", "e\xCC\x81!"};
 
@@ -104,6 +109,8 @@ void preformattedLayout() {
   const auto &last = std::get<TextRow>(prepared.rows.back());
 
   check(last.spans.size() == 2 && last.spans[0].link == "target" && last.spans[1].link == "other");
+  check(last.spans[0].token == CodeToken::KEYWORD && last.spans[0].authoredToken == CodeToken::TYPE &&
+        last.spans[1].token == CodeToken::STRING && last.spans[1].authoredToken == CodeToken::STRING);
 
   Paragraph boundaries;
   boundaries.preformatted = true;
