@@ -28,6 +28,7 @@ import threading
 import time
 import unicodedata
 import zlib
+import zipfile
 
 
 class Coord(c.Structure):
@@ -638,6 +639,99 @@ def run_smoke(exe, evidence, conpty_dll=None):
                 "Native console modes/code pages were not restored")
         results["native_query"] = {"queries_replied": session.query_count, "modes": modes,
                                    "cell_response": "CSI 6;20;10t (synthetic graphic units)"}
+        # A second private book proves Enter opens the new path rather than
+        # merely committing the editor draft or reloading the current document.
+        second = evidence / "Вторая книга with spaces.fb2"
+        second.write_text('<?xml version="1.0" encoding="UTF-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><body><section><p>OPEN BY ENTER TARGET</p></section></body></FictionBook>', encoding="utf-8")
+        session = ConPty([exe, "--cell-size", "10x20", "--no-state", book], 80, 24, conpty_dll=conpty_dll)
+        session.wait(lambda text: "BEGIN READING TEXT" in text, "path Enter initial document")
+        session.send(b"\x0f\x01" + ('"' + str(second) + '"').encode("utf-8") + b"\r")
+        entered = session.wait(lambda text: "OPEN BY ENTER TARGET" in text and
+                                "BEGIN READING TEXT" not in text, "quoted Unicode path opened by Enter")
+        record("path-enter", entered)
+        session.send(b"\x0f\x01" + str(book).encode("utf-8") + b"\t")
+        # Commands is a rendered input barrier: blur must finish before the
+        # preserved document is asserted, rather than reading an old idle screen.
+        session.send(b"\x1bOQ")
+        session.wait(lambda text: "Previous link" in text and "Reading" not in text, "command barrier after path blur")
+        session.send(b"\x1b[H\r")
+        blurred = session.wait(lambda text: "OPEN BY ENTER TARGET" in text and "Reading" in text,
+                                "same document after blur and command barrier")
+        require("BEGIN READING TEXT" not in blurred, "Leaving the path editor opened a book without Enter")
+        record("path-blur-keeps-book", blurred)
+        missing = evidence / "missing-book.fb2"
+        session.send(b"\x0f\x01" + str(missing).encode("utf-8") + b"\r")
+        failed_open = session.wait(lambda text: "Cannot open the local book" in text,
+                                   "invalid Enter path diagnostic")
+        require(session.alive() and "OPEN BY ENTER TARGET" in failed_open,
+                "Invalid Enter path replaced the current readable document")
+        record("invalid-path-keeps-book", failed_open)
+        # Deliberately put Enter and F2 into the same input batch. A deferred
+        # open must not steal focus back after the later Commands intent.
+        session.send(b"\x0f\x01" + str(second).encode("utf-8") + b"\r\x1bOQ")
+        rapid = session.wait(lambda text: "Previous link" in text and "Reading" not in text,
+                             "rapid Enter followed by F2")
+        record("rapid-enter-commands", rapid)
+        session.send(b"\x1b[H\r")
+        portrait = session.wait(lambda text: "OPEN BY ENTER TARGET" in text and "Reading" in text and
+                                 "Cannot open" not in text, "valid Enter document after rapid commands")
+        reading_border = next(line for line in portrait.splitlines() if "Reading" in line)
+        require(reading_border.index("Reading") <= 2, "Portrait reading retained a fixed command sidebar")
+        record("portrait-reading-width", portrait)
+        session.send(b"\x1bOQ")
+        compact = session.wait(lambda text: "Previous link" in text and "OPEN BY ENTER TARGET" not in text,
+                               "F2 compact command view")
+        record("compact-commands", compact)
+        session.resize(40, 10)
+        session.settle()
+        session.send(b"\x1b[F")
+        menu_end = session.wait(lambda text: "Quit" in text and "F10" in text, "last command revealed in a short viewport")
+        record("commands-scroll-end", menu_end)
+        session.send(b"\x1b[H")
+        menu_home = session.wait(lambda text: "Read book" in text, "first command revealed")
+        record("commands-scroll-home", menu_home)
+        session.send(b"\r")
+        returned = session.wait(lambda text: "Reading" in text and "OPEN BY ENTER TARGET" in text,
+                                "command activation returns to reading")
+        record("commands-read", returned)
+        session.resize(110, 34)
+        wide = session.wait(lambda text: "Contents" in text and "Previous link" in text and
+                             "OPEN BY ENTER TARGET" in text, "wide sidebar commands")
+        require(wide.count("F4") == 1 and wide.count("F10") == 1, "Shortcuts duplicated across Reader panels")
+        record("commands-single-catalog", wide)
+        session.send(b"\x1bOQ")
+        hidden = session.wait(lambda text: "Contents" not in text and "OPEN BY ENTER TARGET" in text,
+                               "desktop sidebar hidden")
+        record("desktop-hide-commands", hidden)
+        session.send(b"\x1b[21~")
+        require(session.exit() == 0, "Reading-polish session exit failed")
+        session.close()
+        (evidence / "reading-polish.vt").write_bytes(session.raw)
+        require(not session.forced, "Reading-polish session needed forced cleanup")
+        code_book = evidence / "code.epub"
+        with zipfile.ZipFile(code_book, "w") as archive:
+            archive.writestr("mimetype", "application/epub+zip")
+            archive.writestr("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')
+            archive.writestr("book.opf", '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest><item id="c" href="code.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>')
+            archive.writestr("code.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>PROSE BEFORE</p><pre><code>int main() {\n    return 42;\n}\n\n// CODE END</code></pre><p>PROSE AFTER</p></body></html>')
+        session = ConPty([exe, "--cell-size", "10x20", "--no-state", code_book], 100, 26, conpty_dll=conpty_dll)
+        code_screen = session.wait(lambda text: "PROSE AFTER" in text and "// CODE END" in text, "preformatted EPUB rendering")
+        lines = code_screen.splitlines()
+        begin = next(i for i, line in enumerate(lines) if "int main()" in line)
+        returned = next(i for i, line in enumerate(lines) if "return 42;" in line)
+        end = next(i for i, line in enumerate(lines) if "// CODE END" in line)
+        require(returned == begin + 1 and end == begin + 4, "Code newlines or blank lines collapsed in the Reader view")
+        require(lines[returned].index("return 42;") - lines[begin].index("int main()") == 4,
+                "Code indentation was lost in the Reader view")
+        record("code-indentation-and-blank-line", code_screen)
+        session.settle()
+        require(b"38;2;235;203;139" in session.raw and b"48;2;59;66;82" in session.raw,
+                "Code emphasis was not emitted to the native terminal")
+        record("code-presentation", session.text())
+        session.send(b"\x1b[21~")
+        require(session.exit() == 0, "Code EPUB session exit failed")
+        session.close()
+        (evidence / "code.vt").write_bytes(session.raw)
         results["limitations"] = ["Transport/text observation only; no physical pixel rendering verdict.",
                                   "Synthetic CSI16t reply verifies query handling, not physical WT dimensions."]
         results["conpty_dll"] = str(conpty_dll) if conpty_dll else "inbox Windows ConPTY"

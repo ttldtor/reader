@@ -62,7 +62,8 @@ unsigned headingLevel(std::string_view name) {
 Span applyStyle(Span style, std::string_view name) {
   style.bold = style.bold || name == "strong" || name == "b";
   style.italic = style.italic || name == "emphasis" || name == "em" || name == "i";
-  style.underline = style.underline || name == "a" || name == "u";
+  style.underline = style.underline || name == "u";
+  style.code = style.code || name == "code";
 
   return style;
 }
@@ -76,11 +77,15 @@ std::string htmlAttribute(lxb_dom_node_t *node, std::string_view name) {
 }
 
 void appendHtmlNode(lxb_dom_node_t *node, BlockWriter &writer, const ResolveImage &image, Span style,
-                    unsigned depth, std::string_view base) {
+                    unsigned depth, std::string_view base, bool preformatted = false) {
   requireSize(depth, MAX_NESTING, "HTML nesting");
 
   if (node->type == LXB_DOM_NODE_TYPE_TEXT) {
     const auto &data = lxb_dom_interface_text(node)->char_data.data;
+
+    if (preformatted && data.length != 0)
+      writer.paragraph(0, {}, true);
+
     writer.text({reinterpret_cast<const char *>(data.data), data.length}, style);
 
     return;
@@ -101,10 +106,14 @@ void appendHtmlNode(lxb_dom_node_t *node, BlockWriter &writer, const ResolveImag
   if (name == "img" || name == "image")
     writer.flush();
 
-  if (blockTag(name)) {
+  const bool startsBlock = !preformatted && (blockTag(name) || name == "pre");
+
+  if (startsBlock) {
     writer.flush();
-    writer.paragraph(headingLevel(name), alignment(htmlAttribute(node, "align")));
+    writer.paragraph(headingLevel(name), alignment(htmlAttribute(node, "align")), name == "pre");
   }
+
+  preformatted = preformatted || name == "pre";
 
   if (node->type == LXB_DOM_NODE_TYPE_ELEMENT) {
     auto id = htmlAttribute(node, "id");
@@ -133,8 +142,12 @@ void appendHtmlNode(lxb_dom_node_t *node, BlockWriter &writer, const ResolveImag
       }
     }
 
-    if (name == "a")
-      style.link = internalTarget(base, htmlAttribute(node, "href"));
+    if (name == "a") {
+      const auto href = htmlAttribute(node, "href");
+
+      style.underline = style.underline || !href.empty();
+      style.link = internalTarget(base, href);
+    }
   }
 
   if (name == "img" || name == "image") {
@@ -147,16 +160,21 @@ void appendHtmlNode(lxb_dom_node_t *node, BlockWriter &writer, const ResolveImag
 
     writer.image(image(uri), htmlAttribute(node, "alt"));
   } else if (name == "br") {
-    writer.flush();
+    if (preformatted) {
+      writer.paragraph(0, {}, true);
+      writer.text("\n", style);
+    } else {
+      writer.flush();
+    }
   } else {
     const auto nextStyle = applyStyle(std::move(style), name);
 
     for (auto *child = node->first_child; child; child = child->next) {
-      appendHtmlNode(child, writer, image, nextStyle, depth + 1, base);
+      appendHtmlNode(child, writer, image, nextStyle, depth + 1, base, preformatted);
     }
   }
 
-  if (blockTag(name))
+  if (startsBlock)
     writer.flush();
 }
 } // namespace
@@ -451,15 +469,15 @@ BlockWriter::BlockWriter(Document &document, const Limits &limits) : document(do
 
 void BlockWriter::text(std::string_view text, const Span &style) {
   for (const auto ch : text) {
-    if (whitespace(ch)) {
+    if (!current.preformatted && whitespace(ch)) {
       pendingSpace = !current.spans.empty();
       continue;
     }
 
     if (current.spans.empty() || current.spans.back().bold != style.bold ||
         current.spans.back().italic != style.italic || current.spans.back().underline != style.underline ||
-        current.spans.back().link != style.link) {
-      current.spans.push_back({{}, style.bold, style.italic, style.underline, style.link});
+        current.spans.back().link != style.link || current.spans.back().code != style.code) {
+      current.spans.push_back({{}, style.bold, style.italic, style.underline, style.link, style.code});
     }
 
     auto &destination = current.spans.back().text;
@@ -472,7 +490,7 @@ void BlockWriter::text(std::string_view text, const Span &style) {
 }
 
 void BlockWriter::flush() {
-  if (!current.spans.empty()) {
+  if (!current.spans.empty() || current.preformatted) {
     if (document.blocks.size() >= limits.maxBlocks)
       throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Document blocks exceed the configured limit");
     document.blocks.emplace_back(std::move(current));
@@ -489,9 +507,10 @@ void BlockWriter::image(std::string resource, std::string alternative) {
   document.blocks.emplace_back(ImageBlock{std::move(resource), std::move(alternative)});
 }
 
-void BlockWriter::paragraph(unsigned heading, std::optional<Alignment> alignment) {
+void BlockWriter::paragraph(unsigned heading, std::optional<Alignment> alignment, bool preformatted) {
   current.heading = heading;
   current.alignment = alignment;
+  current.preformatted = preformatted;
 }
 
 void BlockWriter::anchor(std::string target) {
@@ -557,8 +576,10 @@ void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &ima
 
   if (name == "a") {
     for (auto attribute : node.attributes()) {
-      if (localName(attribute.name()) == "href")
+      if (localName(attribute.name()) == "href") {
+        style.underline = style.underline || attribute.value()[0] != '\0';
         style.link = internalTarget({}, attribute.value());
+      }
     }
   }
 

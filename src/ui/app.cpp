@@ -24,6 +24,24 @@ std::string pathText(const std::filesystem::path &path) {
   return {reinterpret_cast<const char *>(bytes.data()), bytes.size()};
 }
 std::filesystem::path textPath(std::string_view text) {
+  constexpr std::string_view WHITESPACE = " \t\r\n";
+  const auto first = text.find_first_not_of(WHITESPACE);
+
+  if (first == std::string_view::npos) {
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Enter a book path.");
+  }
+
+  text = text.substr(first, text.find_last_not_of(WHITESPACE) - first + 1);
+
+  if (text.size() >= 2 &&
+      ((text.front() == '"' && text.back() == '"') || (text.front() == '\'' && text.back() == '\''))) {
+    text = text.substr(1, text.size() - 2);
+  }
+
+  if (text.empty()) {
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Enter a book path.");
+  }
+
   return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(text.data()), text.size()));
 }
 CellRect rect(CellPoint origin, CellSize size) {
@@ -238,6 +256,7 @@ public:
   }
   void prepare(const NodeGeometry &geometry, PixelSize cell, WidthPolicy policy) {
     runs_.clear();
+    fills_.clear();
     links_.clear();
     raster_ = std::make_shared<RasterFrame>();
     background_ = computedStyle() ? computedStyle()->normal : paperStyle();
@@ -271,9 +290,8 @@ public:
       prepareBook(left, height, cell);
     const auto footer =
       model_->notice.empty()
-        ? std::format("Book {} | row {}/{} | {} | {}", model_->bookGeneration, model_->offset + 1,
-                      model_->layout.rows.size(), alignmentName(model_->preference.alignment),
-                      model_->contents ? "contents" : "F6 links / Alt+Left back")
+        ? std::format("row {}/{} | {} | {}", model_->offset + 1, model_->layout.rows.size(),
+                      alignmentName(model_->preference.alignment), model_->contents ? "contents" : "reading")
         : model_->notice;
     // A reserved visible cell changes once per prepared frame, including image-only scrolls.
     // FrameWriter skips empty cell diffs, so raster delivery must not depend on status text.
@@ -285,6 +303,14 @@ public:
     const RenderCommand fill = FillCommand{bounds_, bounds_, background_};
     if (auto result = context.submit(std::span(&fill, 1)); !result)
       return result;
+    for (const auto &[area, style] : fills_) {
+      const RenderCommand stripe = FillCommand{area, bounds_, style};
+
+      if (auto result = context.submit(std::span(&stripe, 1)); !result) {
+        return result;
+      }
+    }
+
     for (const auto &run : runs_) {
       const RenderCommand text = TextCommand{run.origin, run.text, bounds_, run.style};
       if (auto result = context.submit(std::span(&text, 1)); !result)
@@ -435,9 +461,22 @@ private:
     for (int y = 0; y < height && model_->offset + static_cast<std::size_t>(y) < rows.size(); ++y) {
       const auto index = model_->offset + static_cast<std::size_t>(y);
       if (const auto *text = std::get_if<TextRow>(&rows[index])) {
+        auto rowStyle = background_;
+
+        if (text->preformatted) {
+          rowStyle.background = RgbColor{59, 66, 82};
+          fills_.push_back({rect({left, y + contentTop_}, {model_->layout.options.columns, 1}), rowStyle});
+        }
+
         int x = left + text->leading;
+
         for (const auto &span : text->spans) {
-          auto style = background_;
+          auto style = rowStyle;
+
+          if (span.code) {
+            style.foreground = RgbColor{235, 203, 139};
+            style.background = RgbColor{59, 66, 82};
+          }
           style.bold |= span.bold;
           style.italic |= span.italic;
           style.underline |= span.underline || !span.link.empty();
@@ -525,7 +564,9 @@ private:
         retained_ += payload->size();
       }
     }
-    raster_->images.push_back({clipped, std::move(payload)});
+    const auto opaque = rect(clipped.origin(), {cropWidth / cell.width, cropHeight / cell.height});
+
+    raster_->images.push_back({clipped, std::move(payload), opaque});
   }
   std::shared_ptr<ReadingModel> model_;
   CellRect bounds_;
@@ -533,6 +574,7 @@ private:
   WidthPolicy policy_;
   CellStyle background_{paperStyle()};
   std::vector<PaintRun> runs_;
+  std::vector<std::pair<CellRect, CellStyle>> fills_;
   std::vector<LinkHit> links_;
   std::shared_ptr<RasterFrame> raster_;
   std::unordered_map<std::string, std::shared_ptr<const std::string>> tiles_;
@@ -542,15 +584,151 @@ private:
   int contentTop_{1};
 };
 
+// One command catalog serves a desktop sidebar and a full-width compact view.
+class ReaderChrome {
+public:
+  ui::Ref<Border> readingFrame;
+  ui::Ref<ScrollArea> commandScroll;
+  ui::Ref<Menu> menu;
+  ui::Ref<ReaderPane> pane;
+  bool sidebar{true};
+  bool compactCommands{};
+
+  void layout(Application &app, CellSize size) {
+    viewport_ = size;
+    wide_ = size.width >= SIDEBAR_MIN_COLUMNS && size.height >= SIDEBAR_MIN_ROWS;
+
+    const bool showCommands = wide_ ? sidebar : compactCommands;
+    const bool showReading = wide_ || !compactCommands;
+    bool menuHadFocus = false;
+
+    if (const auto focused = app.router().focused(); focused) {
+      menuHadFocus = app.tree().contains(commandScroll.node(), *focused).value_or(false);
+    }
+
+    check(app.tree().setVisible(commandScroll.node(), showCommands));
+    check(app.tree().setVisible(readingFrame.node(), showReading));
+
+    SizePolicy policy = DEFAULT_VIEWPORT_POLICY;
+
+    if (wide_) {
+      policy.width = {.preferred = SIDEBAR_COLUMNS, .maximum = SIDEBAR_COLUMNS, .mode = SizeMode::FIXED};
+    }
+
+    check(setSizePolicy(app.tree(), commandScroll.node(), policy));
+
+    if (!showCommands && menuHadFocus) {
+      if (!pane.focus()) {
+        throw ReaderError(ErrorCode::IO_ERROR, "Could not return focus to reading.");
+      }
+    }
+
+    commandsVisible_ = showCommands;
+  }
+
+  void read(Application &app) {
+    compactCommands = false;
+    layout(app, viewport_);
+  }
+
+  void toggle(Application &app) {
+    if (wide_) {
+      sidebar = !sidebar;
+    } else {
+      compactCommands = !compactCommands;
+    }
+
+    layout(app, viewport_);
+
+    const auto result = commandsVisible_ ? menu.focus() : pane.focus();
+
+    if (!result) {
+      throw ReaderError(ErrorCode::IO_ERROR, "Could not focus Reader commands.");
+    }
+  }
+
+  std::expected<void, TreeError> revealSelection(Application &app, const LayoutSnapshot &snapshot) {
+    if (!commandsVisible_) {
+      lastSelected_.reset();
+      return {};
+    }
+
+    const auto area = snapshot.geometry(commandScroll.node());
+
+    if (!area) {
+      return std::unexpected(area.error());
+    }
+
+    if (!area->scrollArea || !area->visible) {
+      return {};
+    }
+
+    const auto height = static_cast<std::uint64_t>(area->scrollArea->placement.viewport.height);
+    std::optional<std::size_t> selected;
+
+    if (auto result =
+          app.tree().read(menu.node(), [&](const Menu &value) { selected = value.selectedIndex(); });
+        !result) {
+      return result;
+    }
+
+    if (!selected || height == 0 || (selected == lastSelected_ && height == lastHeight_)) {
+      return {};
+    }
+
+    lastSelected_ = selected;
+    lastHeight_ = height;
+
+    const auto old = area->scrollArea->verticalOffset.raster;
+    auto next = old;
+
+    if (*selected < old) {
+      next = *selected;
+    } else if (*selected - old >= height) {
+      next = *selected - height + 1;
+    }
+
+    if (next != old) {
+      const auto moved = commandScroll.setOffset(ScrollAxis::VERTICAL, {next, 0});
+
+      if (!moved) {
+        return std::unexpected(TreeError::CALLBACK_FAILED);
+      }
+    }
+
+    return {};
+  }
+
+private:
+  static constexpr int SIDEBAR_MIN_COLUMNS = 100;
+  static constexpr int SIDEBAR_MIN_ROWS = 18;
+  static constexpr int SIDEBAR_COLUMNS = 32;
+
+  static void check(std::expected<void, TreeError> result) {
+    if (!result) {
+      throw ReaderError(ErrorCode::IO_ERROR, "Could not arrange Reader controls.");
+    }
+  }
+
+  CellSize viewport_;
+  bool wide_{};
+  bool commandsVisible_{};
+  std::optional<std::size_t> lastSelected_;
+  std::uint64_t lastHeight_{};
+};
+
 // This public scene decorator prepares raster tiles from the same final geometry as Portals text.
 class ReaderScene final : public ApplicationScene {
 public:
   ReaderScene(ManagedScene &managed, ui::Ref<ReaderPane> pane, std::shared_ptr<ReadingModel> model,
-              MixedTerminal &terminal)
-      : managed_(managed), pane_(std::move(pane)), model_(std::move(model)), terminal_(terminal) {}
+              MixedTerminal &terminal, std::shared_ptr<ReaderChrome> chrome)
+      : managed_(managed), pane_(std::move(pane)), model_(std::move(model)), terminal_(terminal),
+        chrome_(std::move(chrome)) {}
   std::expected<void, TreeError> prepare(Application &app, CellSize size) override {
     ++model_->presentation;
     model_->terminalSize = size;
+    chrome_->layout(app, size);
+
     return managed_.prepare(app, size);
   }
   std::expected<bool, TreeError> input(Application &app, const InputEvent &event) override {
@@ -563,6 +741,10 @@ public:
   std::expected<void, TreeError> prepareViews(Application &app, const LayoutSnapshot &snapshot) override {
     if (auto result = managed_.prepareViews(app, snapshot); !result)
       return result;
+    if (auto result = chrome_->revealSelection(app, snapshot); !result) {
+      return result;
+    }
+
     const auto geometry = snapshot.geometry(pane_.node());
     if (!geometry)
       return std::unexpected(geometry.error());
@@ -576,6 +758,7 @@ public:
   }
   std::expected<void, TreeError> afterDispatch(Application &app) override {
     model_->save();
+
     return managed_.afterDispatch(app);
   }
   bool hasPendingLayout() const noexcept override { return managed_.hasPendingLayout(); }
@@ -589,39 +772,61 @@ private:
   ui::Ref<ReaderPane> pane_;
   std::shared_ptr<ReadingModel> model_;
   MixedTerminal &terminal_;
+  std::shared_ptr<ReaderChrome> chrome_;
 };
 } // namespace
 
 int runReader(const ReaderOptions &options) {
   auto model = std::make_shared<ReadingModel>(options);
   auto terminal = openReaderTerminal({.cell = options.cell});
-  ui::Ref<ReaderPane> pane;
+  auto chrome = std::make_shared<ReaderChrome>();
+  ui::Ref<ReaderPane> pane = chrome->pane;
   ui::Ref<LineEdit> path;
   Application *application{};
   ui::ActionSet actions;
+
   auto refresh = [&] {
     if (application) {
-      if (auto result = application->tree().invalidate(pane.node(), Invalidation::PAINT); !result)
+      if (auto result = application->tree().invalidate(pane.node(), Invalidation::PAINT); !result) {
         throw ReaderError(ErrorCode::IO_ERROR, "Could not invalidate Reader view.");
+      }
     }
   };
+
   auto focusPane = [&] {
-    if (auto result = pane.focus(); !result)
+    chrome->read(*application);
+
+    if (auto result = pane.focus(); !result) {
       throw ReaderError(ErrorCode::IO_ERROR, "Could not focus reading pane.");
+    }
   };
+
+  auto openPath = [&](std::string_view submitted) {
+    try {
+      model->open(textPath(submitted));
+      focusPane();
+    } catch (const ReaderError &error) {
+      model->notice = error.what();
+    }
+
+    refresh();
+  };
+
   auto open = actions.action("open", ui::Action{{.caption = "Open book", .shortcut = "Ctrl+O"}, [&] {
-                                                  try {
-                                                    const auto value = path.text().get();
-                                                    if (!value)
-                                                      throw ReaderError(ErrorCode::IO_ERROR,
-                                                                        "Could not read book path.");
-                                                    model->open(textPath(*value));
-                                                    focusPane();
-                                                  } catch (const ReaderError &error) {
-                                                    model->notice = error.what();
+                                                  chrome->read(*application);
+
+                                                  if (!path.focus()) {
+                                                    throw ReaderError(ErrorCode::IO_ERROR,
+                                                                      "Could not focus book path.");
                                                   }
-                                                  refresh();
                                                 }});
+  auto toggleCommands = [&] {
+    chrome->toggle(*application);
+    refresh();
+  };
+  auto commands =
+    actions.action("commands", ui::Action{{.caption = "Commands", .shortcut = "F2"}, toggleCommands});
+  auto read = actions.action("read", ui::Action{{.caption = "Read book", .shortcut = "F2"}, toggleCommands});
   auto contents = actions.action("contents", ui::Action{{.caption = "Contents", .shortcut = "F4"}, [&] {
                                                           model->contents = !model->contents;
                                                           focusPane();
@@ -629,10 +834,31 @@ int runReader(const ReaderOptions &options) {
                                                         }});
   auto align = actions.action("alignment", ui::Action{{.caption = "Alignment", .shortcut = "F5"}, [&] {
                                                         model->cycleAlignment();
+                                                        focusPane();
                                                         refresh();
                                                       }});
-  auto images = actions.action("images", ui::Action{{.caption = "Show/hide images"}, [&] {
+  auto images = actions.action("images", ui::Action{{.caption = "Images on/off", .shortcut = "F7"}, [&] {
                                                       model->toggleImages();
+                                                      focusPane();
+                                                      refresh();
+                                                    }});
+  auto link = [&](bool reverse) {
+    if (auto result =
+          application->tree().edit(pane.node(), [&](ReaderPane &view) { view.cycleLink(reverse); });
+        !result) {
+      throw ReaderError(ErrorCode::IO_ERROR, "Could not select link.");
+    }
+
+    focusPane();
+    refresh();
+  };
+  auto nextLink =
+    actions.action("next-link", ui::Action{{.caption = "Next link", .shortcut = "F6"}, [&] { link(false); }});
+  auto previousLink = actions.action(
+    "previous-link", ui::Action{{.caption = "Previous link", .shortcut = "Shift+F6"}, [&] { link(true); }});
+  auto follow = actions.action("follow", ui::Action{{.caption = "Follow link", .shortcut = "Enter"}, [&] {
+                                                      model->activate();
+                                                      focusPane();
                                                       refresh();
                                                     }});
   auto back = actions.action("back", ui::Action{{.caption = "Back", .shortcut = "Alt+Left"}, [&] {
@@ -640,86 +866,123 @@ int runReader(const ReaderOptions &options) {
                                                   focusPane();
                                                   refresh();
                                                 }});
+  auto move = [&](long long rows) {
+    model->move(rows);
+    focusPane();
+    refresh();
+  };
+  auto up =
+    actions.action("up", ui::Action{{.caption = "Scroll up", .shortcut = "Up / wheel"}, [&] { move(-1); }});
+  auto down = actions.action(
+    "down", ui::Action{{.caption = "Scroll down", .shortcut = "Down / wheel"}, [&] { move(1); }});
+  auto previousPage = actions.action(
+    "previous-page", ui::Action{{.caption = "Previous page", .shortcut = "PgUp"}, [&] {
+                                  move(-static_cast<long long>(std::max<std::size_t>(
+                                    1, model->pageRows > PAGE_OVERLAP ? model->pageRows - PAGE_OVERLAP : 1)));
+                                }});
+  auto nextPage = actions.action(
+    "next-page", ui::Action{{.caption = "Next page", .shortcut = "PgDn"}, [&] {
+                              move(static_cast<long long>(std::max<std::size_t>(
+                                1, model->pageRows > PAGE_OVERLAP ? model->pageRows - PAGE_OVERLAP : 1)));
+                            }});
+  auto beginning = actions.action("beginning", ui::Action{{.caption = "Beginning", .shortcut = "Home"}, [&] {
+                                                            model->edge(false);
+                                                            focusPane();
+                                                            refresh();
+                                                          }});
+  auto ending = actions.action("ending", ui::Action{{.caption = "End", .shortcut = "End"}, [&] {
+                                                      model->edge(true);
+                                                      focusPane();
+                                                      refresh();
+                                                    }});
   auto quit = actions.action(
     "quit", ui::Action{{.caption = "Quit", .shortcut = "F10"}, [&] { application->requestStop(); }});
+
   auto scene = ui::scene([&](ManagedScene &, Application &app) {
     application = &app;
+
+    // clang-format off
     return ui::vbox(
-             ui::hbox(ui::label("Book ").fitWidth(), ui::lineEdit(path, pathText(options.book)).flexX(1),
-                      ui::button(open).fitWidth()),
-             ui::hbox(ui::menu({open, contents, align, images, back, quit})
-                        .width(24)
-                        .minWidth(0)
-                        .framed("rounded", "Commands"),
-                      ui::custom<ReaderPane>(pane, model)
-                        .onEvent([&](ReaderPane &view,
-                                     const RoutedEvent &event) -> std::expected<EventReply, TreeError> {
-                          if (!view.event(event))
-                            return EventReply::IGNORED;
-                          refresh();
-                          return EventReply::HANDLED;
-                        })
-                        .flexX(1)
-                        .flexY(1)
-                        .framed("rounded", "Reading"))
-               .flexX(1)
-               .flexY(1),
-             ui::label("Tab focus | PgUp/PgDn scroll | F4 contents | F6 links | Enter follow | F10 quit")
-               .height(1))
-      .flexX(1)
-      .flexY(1);
+      ui::hbox(ui::label("Path ").fitWidth(), ui::lineEdit(path, pathText(options.book)).flexX(1),
+               ui::button(commands).fitWidth()),
+      ui::hbox(
+        ui::scrollArea(chrome->commandScroll,
+          ui::menu(chrome->menu, {read, open, contents, align, images, nextLink, previousLink,
+                                follow, back, up, down, previousPage, nextPage, beginning, ending, quit}).flexX(1),
+          {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
+          .flexX(1).flexY(1).framed("rounded", "Commands / Tab focus"),
+        ui::custom<ReaderPane>(pane, model)
+          .onEvent([&](ReaderPane &view, const RoutedEvent &event) -> std::expected<EventReply, TreeError> {
+            if (!view.event(event)) {
+              return EventReply::IGNORED;
+            }
+
+            refresh();
+            return EventReply::HANDLED;
+          }).flexX(1).flexY(1).framed(chrome->readingFrame, "rounded", "Reading"))
+        .flexX(1).flexY(1)).flexX(1).flexY(1);
+    // clang-format on
   });
+
   scene | ui::theme(nordTheme()) | ui::onKey(key::F10, quit) | ui::onKey("Ctrl+Q", quit) |
-    ui::onKey("Ctrl+C", quit) | ui::onKey(key::F4, contents) | ui::onKey(key::F5, align) |
-    ui::onKey("Alt+Left", back) |
-    ui::onKey(key::F6,
-              [&] {
-                if (auto result =
-                      application->tree().edit(pane.node(), [](ReaderPane &view) { view.cycleLink(false); });
-                    !result)
-                  throw ReaderError(ErrorCode::IO_ERROR, "Could not select link.");
-                focusPane();
-                refresh();
-              }) |
-    ui::onKey("Shift+F6",
-              [&] {
-                if (auto result =
-                      application->tree().edit(pane.node(), [](ReaderPane &view) { view.cycleLink(true); });
-                    !result)
-                  throw ReaderError(ErrorCode::IO_ERROR, "Could not select link.");
-                focusPane();
-                refresh();
-              }) |
-    ui::onKey("Ctrl+O", [&] {
-      if (auto result = path.focus(); !result)
-        throw ReaderError(ErrorCode::IO_ERROR, "Could not focus path.");
+    ui::onKey("Ctrl+C", quit) | ui::onKey(key::F2, commands) | ui::onKey(key::F4, contents) |
+    ui::onKey(key::F5, align) | ui::onKey(key::F7, images) | ui::onKey("Alt+Left", back) |
+    ui::onKey(key::F6, nextLink) | ui::onKey("Shift+F6", previousLink) | ui::onKey("Ctrl+O", open) |
+    ui::onEditingFinished(path, [&](const EditingFinishedEvent &event) {
+      if (event.reason == EditingFinishedReason::ENTER &&
+          (event.outcome == EditingFinishedOutcome::APPLIED ||
+           event.outcome == EditingFinishedOutcome::UNCHANGED)) {
+        if (event.result && event.result->commit && event.result->commit->snapshot) {
+          // The receipt owns exactly the Enter submission. Reading or rewriting
+          // the live draft here is rejected by the editor's mutation boundary.
+          openPath(event.result->commit->snapshot->value);
+        } else {
+          model->notice = "Could not capture submitted book path.";
+        }
+
+        refresh();
+      }
     });
-  if (auto result = scene.prepareChecked(); !result)
+
+  if (auto result = scene.prepareChecked(); !result) {
     throw ReaderError(ErrorCode::IO_ERROR, "Could not prepare Portals scene.");
+  }
+
   auto managed = scene.managed();
-  if (!managed || !application)
+  const auto size = terminal->size();
+
+  if (!managed || !application || !size) {
     throw ReaderError(ErrorCode::IO_ERROR, "Portals scene did not publish its application.");
+  }
+
+  chrome->layout(*application, *size);
   focusPane();
-  ReaderScene prepared(managed->get(), pane, model, *terminal);
+
+  ReaderScene prepared(managed->get(), pane, model, *terminal, chrome);
   const auto result = application->run(prepared, *terminal);
-  if (!result)
+
+  if (!result) {
     throw ReaderError(
       ErrorCode::IO_ERROR,
       std::format("Reader session failed (phase {}, {}).", static_cast<int>(result.error().phase),
                   std::visit(
                     [](const auto &cause) -> std::string {
                       using Cause = std::decay_t<decltype(cause)>;
-                      if constexpr (std::same_as<Cause, TerminalError>)
+
+                      if constexpr (std::same_as<Cause, TerminalError>) {
                         return std::format("terminal error {}, native {}", static_cast<int>(cause.kind),
                                            cause.native_code);
-                      else if constexpr (std::is_enum_v<Cause>)
+                      } else if constexpr (std::is_enum_v<Cause>) {
                         return std::format("component error {}", static_cast<int>(cause));
-                      else if constexpr (requires { cause.kind; })
+                      } else if constexpr (requires { cause.kind; }) {
                         return std::format("component error {}", static_cast<int>(cause.kind));
-                      else
+                      } else {
                         return "component failure";
+                      }
                     },
                     result.error().cause)));
+  }
+
   return 0;
 }
 } // namespace reader

@@ -91,6 +91,132 @@ void checkPicture(const reader::Document &document) {
   check(found, "Expected a real illustration in the document block stream");
 }
 
+void anchorStyles(const std::filesystem::path &samples) {
+  const auto document = reader::loadBook(samples / "format-code.epub");
+  bool internal{}, external{}, authored{};
+
+  for (const auto &block : document.blocks) {
+    if (const auto *paragraph = std::get_if<reader::Paragraph>(&block)) {
+      for (const auto &span : paragraph->spans) {
+        if (span.text.find("Anchor paragraph") != std::string::npos ||
+            span.text.find("Named anchor") != std::string::npos ||
+            span.text.find("empty href") != std::string::npos) {
+          check(!span.underline, "Anchor-only and empty-href text must not acquire underline");
+        }
+
+        if (span.text.find("Internal link") != std::string::npos) {
+          check(span.underline && !span.link.empty(), "Internal hyperlinks retain underline and navigation");
+          internal = true;
+        }
+
+        if (span.text.find("External link") != std::string::npos) {
+          check(span.underline && span.link.empty(),
+                "External hyperlinks retain underline without navigation");
+          external = true;
+        }
+
+        if (span.text.find("Authored underline") != std::string::npos) {
+          check(span.underline, "Authored underline must survive");
+          authored = true;
+        }
+      }
+    }
+  }
+
+  check(internal && external && authored, "All hyperlink and authored style cases must be present");
+  checkLink(document, "Internal link", "Anchor paragraph.");
+}
+
+void codeFormatting(const std::filesystem::path &samples) {
+  const auto document = reader::loadBook(samples / "format-code.epub");
+  bool inlineCode{}, blockCode{}, emptyCode{};
+
+  for (std::size_t index = 0; index < document.blocks.size(); ++index) {
+    const auto *paragraph = std::get_if<reader::Paragraph>(&document.blocks[index]);
+
+    if (!paragraph)
+      continue;
+
+    const auto text = blockText(document, index);
+
+    if (text.find("alpha();") != std::string::npos) {
+      check(paragraph->preformatted, "PRE must own a dedicated preformatted paragraph");
+      check(text == "  alpha();\n\tbeta();\n\n  bold();\n  <end> 世界é",
+            "PRE must preserve raw newlines, blank lines, indentation, tabs, BR and decoded entities");
+      check(index > 0 && blockText(document, index - 1) == "Before inline_code() after.",
+            "PRE must start after the preceding prose paragraph");
+      check(index + 1 < document.blocks.size() && blockText(document, index + 1) == "After code.",
+            "PRE must end before the following prose paragraph");
+
+      for (const auto &span : paragraph->spans)
+        check(span.code, "Nested CODE style must survive inside PRE");
+
+      blockCode = true;
+    }
+
+    if (paragraph->preformatted && text.empty())
+      emptyCode = true;
+
+    for (const auto &span : paragraph->spans) {
+      if (span.text.find("inline_code()") != std::string::npos) {
+        check(span.code && !paragraph->preformatted,
+              "Inline CODE must not change prose whitespace semantics");
+        inlineCode = true;
+      }
+    }
+  }
+
+  check(inlineCode && blockCode && emptyCode, "Inline, block and empty code cases must be retained");
+}
+
+void preformattedImage(const std::filesystem::path &samples) {
+  const auto document = reader::loadBook(samples / "format-code.epub");
+  bool found{};
+
+  for (std::size_t index = 1; index + 2 < document.blocks.size(); ++index) {
+    if (!std::holds_alternative<reader::ImageBlock>(document.blocks[index]) ||
+        blockText(document, index - 1) != "before")
+      continue;
+
+    const auto &prefix = std::get<reader::Paragraph>(document.blocks[index - 1]);
+    const auto &suffix = std::get<reader::Paragraph>(document.blocks[index + 1]);
+    const auto &outside = std::get<reader::Paragraph>(document.blocks[index + 2]);
+
+    check(prefix.preformatted && blockText(document, index - 1) == "before",
+          "Code before an embedded image must remain preformatted");
+    check(suffix.preformatted && blockText(document, index + 1) == "\n  after\n\tend",
+          "Code after an embedded image must retain PRE context, newlines and indentation");
+    check(!outside.preformatted && blockText(document, index + 2) == "Outside image code.",
+          "PRE context must end before following prose");
+
+    for (const auto &span : suffix.spans)
+      check(span.code, "Code style must survive an embedded image");
+
+    found = true;
+  }
+
+  check(found, "Expected embedded PRE image is missing");
+}
+
+void preformattedTerminalImage(const std::filesystem::path &samples) {
+  const auto document = reader::loadBook(samples / "format-code.epub");
+  bool found{};
+
+  for (std::size_t index = 1; index + 1 < document.blocks.size(); ++index) {
+    if (!std::holds_alternative<reader::ImageBlock>(document.blocks[index]) ||
+        blockText(document, index - 1) != "terminal")
+      continue;
+
+    const auto &outside = std::get<reader::Paragraph>(document.blocks[index + 1]);
+
+    check(!outside.preformatted && blockText(document, index + 1) == "Outside terminal image.",
+          "A terminal PRE image must not insert an unauthored empty code paragraph");
+    found = true;
+  }
+
+  check(found, "Expected terminal PRE image is missing");
+}
+
 void expectError(const std::filesystem::path &path, reader::ErrorCode code, reader::Limits limits = {}) {
   try {
     (void)reader::loadBook(path, limits);
@@ -107,6 +233,20 @@ int main(int argc, char **argv) {
   try {
     const auto samples =
       argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::path(READER_SOURCE_DIR) / "samples";
+
+    unsigned formattingFailures{};
+
+    for (const auto checkFormatting :
+         {anchorStyles, codeFormatting, preformattedImage, preformattedTerminalImage}) {
+      try {
+        checkFormatting(samples);
+      } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        ++formattingFailures;
+      }
+    }
+
+    check(formattingFailures == 0, "Formatting regressions must pass independently");
 
     unsigned navigationFailures{};
 

@@ -11,7 +11,9 @@ Reader opens local books by supported extension. It performs no network fetches,
 | `.epub` | Package/container metadata and linear spine order; HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | General CSS, scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
 | `.mobi`, `.azw`, `.azw3` | libmobi reconstructs unencrypted MOBI6 and KF8 HTML/resources and converts CP1252 text. Lexbor handles reconstructed HTML/entities. | Reconstructed internal href/filepos targets; NCX/guide data when supplied by libmobi, otherwise headings. | DRM is reported as unsupported. This is not a claim to support every dictionary, multimedia or vendor-specific MOBI variant. |
 
-The layout is monospaced rather than fixed-page. Font files, arbitrary CSS, floating illustrations, scripted content and publisher typography are not reproduced. Semantic bold/italic/underline and supported paragraph alignment survive extraction. Document alignment attributes override the reader's default where available.
+The layout is monospaced rather than fixed-page. Font files, arbitrary CSS, floating illustrations, scripted content and publisher typography are not reproduced. Semantic bold/italic and supported paragraph alignment survive extraction. A real hyperlink (`a` with `href`) remains underlined; an anchor with only `id`, or an empty `href`, does not gain underline. Authored underline is preserved. Document alignment attributes override the reader's default where available.
+
+HTML `pre` content preserves line feeds, blank lines, indentation and tabs; tabs advance to four-column logical stops. Wrapping follows grapheme boundaries. Code blocks receive a background and inline code uses Nord highlighting colors; Reader does not implement full syntax-highlighting CSS.
 
 ## Images
 
@@ -49,3 +51,4 @@ These limits do not cap total process memory: parser structures, decoded pixels,
 The format tests use original small books with genuine embedded PNG data. They check namespaced FB2, deflated FB2.ZIP, multiple EPUB spine documents, explicit nav/NCX and heading fallback, notes outside the linear spine, standalone MOBI/KF8, CP1252, PalmDOC compression, filepos links and Unicode local filenames. They assert that navigation targets resolve to the intended source blocks, and cover malformed inputs, DRM, traversal, remote image references and resource limits.
 
 Those focused checks do not establish fidelity for every book or terminal. Terminal rendering, focus, interactive scrolling and restoration require their own verification described in the [developer guide](developers.md).
+

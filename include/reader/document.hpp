@@ -40,12 +40,14 @@ struct Span {
   bool italic{};    ///< Italic presentation.
   bool underline{}; ///< Explicit underline, e.g. a hyperlink.
   std::string link; ///< Canonical internal target key; empty for ordinary text/external links.
+  bool code{};      ///< Inline code presentation, independent of emphasis and navigation.
 };
 /** @brief A paragraph or heading before terminal reflow. */
 struct Paragraph {
   std::vector<Span> spans;            ///< Owning rich-text runs.
   std::optional<Alignment> alignment; ///< Document alignment; null uses reader preference.
   unsigned heading{};                 ///< Zero for body text, positive for heading level.
+  bool preformatted{};                ///< Preserve authored line breaks and indentation during layout.
 };
 /** @brief A block illustration referencing a resource in Document::resources. */
 struct ImageBlock {

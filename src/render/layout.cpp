@@ -17,6 +17,8 @@ struct Cluster {
   std::vector<Span> spans;
   int cells;
   bool space;
+  bool newline;
+  bool tab;
 };
 
 [[noreturn]] void fail(ErrorCode code, const char *message) { throw ReaderError(code, message); }
@@ -27,10 +29,11 @@ void appendSpan(std::vector<Span> &out, const Span &style, std::string_view text
   }
 
   if (!out.empty() && out.back().bold == style.bold && out.back().italic == style.italic &&
-      out.back().underline == style.underline && out.back().link == style.link) {
+      out.back().underline == style.underline && out.back().link == style.link &&
+      out.back().code == style.code) {
     out.back().text.append(text);
   } else {
-    out.push_back({std::string(text), style.bold, style.italic, style.underline, style.link});
+    out.push_back({std::string(text), style.bold, style.italic, style.underline, style.link, style.code});
   }
 }
 
@@ -42,12 +45,33 @@ void addRow(Layout &layout, Row row) {
   layout.rows.push_back(std::move(row));
 }
 
+// Preserve only layout separators; all other terminal controls still pass through sanitization.
+std::string sanitizePreformattedText(std::string_view text) {
+  std::string result;
+  std::size_t begin{};
+
+  while (begin < text.size()) {
+    const auto separator = text.find_first_of("\n\t", begin);
+    const auto end = separator == std::string_view::npos ? text.size() : separator;
+
+    result += sanitizeText(text.substr(begin, end - begin));
+
+    if (separator == std::string_view::npos)
+      break;
+
+    result += text[separator];
+    begin = separator + 1;
+  }
+
+  return result;
+}
+
 std::vector<Cluster> clusters(const Paragraph &paragraph, portals::WidthPolicy policy) {
   std::string text;
   std::vector<Piece> pieces;
 
   for (const auto &span : paragraph.spans) {
-    auto clean = sanitizeText(span.text);
+    auto clean = paragraph.preformatted ? sanitizePreformattedText(span.text) : sanitizeText(span.text);
     auto begin = text.size();
     text += clean;
     pieces.push_back({begin, text.size(), span});
@@ -66,7 +90,7 @@ std::vector<Cluster> clusters(const Paragraph &paragraph, portals::WidthPolicy p
 
   for (const auto &grapheme : measured->graphemes()) {
     auto bytes = measured->bytes().substr(grapheme.byte_begin, grapheme.byte_end - grapheme.byte_begin);
-    Cluster cluster{{}, grapheme.cells, bytes == " "};
+    Cluster cluster{{}, grapheme.cells, bytes == " ", bytes == "\n", bytes == "\t"};
 
     while (pieceIndex < pieces.size() && pieces[pieceIndex].end <= grapheme.byte_begin) {
       ++pieceIndex;
@@ -82,6 +106,54 @@ std::vector<Cluster> clusters(const Paragraph &paragraph, portals::WidthPolicy p
   }
 
   return result;
+}
+
+void layoutPreformatted(Layout &layout, const Paragraph &paragraph, std::size_t block) {
+  constexpr int TAB_COLUMNS = 4;
+  const auto items = clusters(paragraph, layout.options.widthPolicy);
+  TextRow row{block, {}, 0, true};
+  int width{};
+  int tabColumn{};
+  const auto emitRow = [&] {
+    addRow(layout, std::move(row));
+    row = {block, {}, 0, true};
+    width = 0;
+  };
+  const auto append = [&](const Span &style, std::string_view text, int cells) {
+    if (cells > layout.options.columns)
+      fail(ErrorCode::INVALID_DOCUMENT, "Grapheme wider than layout");
+
+    if (cells > layout.options.columns - width)
+      emitRow();
+
+    appendSpan(row.spans, style, text);
+    width += cells;
+    // Tab stops belong to the authored logical line, independent of soft wrapping.
+    tabColumn = (tabColumn + cells) % TAB_COLUMNS;
+  };
+
+  for (const auto &item : items) {
+    if (item.newline) {
+      emitRow();
+      tabColumn = 0;
+
+      continue;
+    }
+
+    if (item.tab) {
+      const auto spaces = TAB_COLUMNS - tabColumn;
+
+      for (int index = 0; index < spaces; ++index)
+        append(item.spans.front(), " ", 1);
+
+      continue;
+    }
+
+    for (const auto &span : item.spans)
+      append(span, span.text, item.cells);
+  }
+
+  emitRow();
 }
 
 void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t block) {
@@ -243,7 +315,10 @@ Layout buildLayout(const Document &document, const LayoutOptions &options,
     layout.starts.push_back(layout.rows.size());
 
     if (const auto *paragraph = std::get_if<Paragraph>(&document.blocks[block])) {
-      layoutParagraph(layout, *paragraph, block);
+      if (paragraph->preformatted)
+        layoutPreformatted(layout, *paragraph, block);
+      else
+        layoutParagraph(layout, *paragraph, block);
     } else {
       layoutImage(layout, std::get<ImageBlock>(document.blocks[block]), block, imageSize);
     }

@@ -30,7 +30,9 @@ CTest is the entry point for focused native tests. Keep checks appropriate to th
 | Terminal adapter | Owning frame lifetime, clipping, clearing old raster cells, partial output accounting, replacement, drain and close. |
 | CLI and state | Help without a book, argument errors, inspect without interactive UI, state identity/invalidation and explicit preference overrides. |
 
-A headless terminal test can establish protocol bytes and ownership behavior. It does not establish how a physical Windows Terminal session renders those bytes. In the intended terminal, check mixed text/pictures, scrolling to and through pictures, resize, focus traversal, Commands controls, contents/note jumps, back navigation, exit and restored terminal modes. Changing font geometry requires another session query or explicit cell-size override.
+A headless terminal test can establish protocol bytes and ownership behavior. Synthetic scroll fixtures that reduce 24 covered cells to 6 measure cleared terminal cells, not frame rate or physical display performance. It does not establish how a physical Windows Terminal session renders those bytes. In the intended terminal, check mixed text/pictures, scrolling to and through pictures, resize, focus traversal, the responsive Commands catalog, path-field opening, contents/note jumps, back navigation, exit and restored terminal modes. Changing font geometry requires another session query or explicit cell-size override.
+
+The implementation targets native Windows Terminal; compact layouts are tested in Windows terminal-cell geometries. This does not establish support for Termux or another terminal platform. Synchronized output uses the [Windows Terminal synchronized-output sequence](https://learn.microsoft.com/en-us/windows/console/console-virtual-terminal-sequences#synchronized-output).
 
 ## API documentation
 
@@ -60,3 +62,4 @@ Keep local test evidence and machine-specific helper scripts outside user-facing
 | `python tests/native_smoke.py --help` | Windows-only headless ConPTY regression harness. Creates only its own child processes and test artifacts; no desktop window is opened. Python is a test dependency, not a Reader runtime dependency. |
 
 The CTest-owned `tests/cli_tests.py` helper receives the built executable and sample directory from CMake. It returns nonzero for process-contract failures. Tests never use a user's actual reading-state directory.
+

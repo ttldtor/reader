@@ -59,18 +59,22 @@ Saved preferences are restored unless an explicit command-line option overrides 
 
 ## Read and navigate
 
-The permanent **Commands** sidebar and the **Path / Open** line keep opening and navigation available without covering illustrations with popup windows. `Tab` moves focus between controls.
+The top row contains the current book path and a **Commands** button. `F2` or the button toggles the command catalog. At 100 or more columns and 18 or more rows, the catalog appears in a 32-column sidebar when enabled. In a smaller window it is hidden initially; toggling it replaces the reading pane with a full-width catalog. The catalog scrolls through all commands with arrow keys, the mouse wheel or page keys. The footer shows reading progress. `Tab` moves focus between controls.
+
+To open another book, press `Ctrl+O` to focus the path field, paste or type a path (quoted paths with Unicode characters are accepted), then press `Enter`. Leaving the field does not open it. If loading fails, the current book stays open.
 
 | Key or input | Action |
 | --- | --- |
-| Arrow keys, mouse wheel | Scroll the document pane. |
-| `PageUp`, `PageDown` | Scroll by a page. |
-| `Home`, `End` | Go to the beginning or end. |
+| Arrow keys, mouse wheel | Scroll the focused document or command catalog. |
+| `PageUp`, `PageDown` | Scroll the focused document or command catalog by a page. |
+| `Home`, `End` | Go to the beginning or end of the document. |
+| `F2` | Toggle the command catalog. |
 | `F4` | Show the book's contents. |
 | `F5` | Change paragraph alignment. |
 | `F6`, `Shift+F6` | Select the next or previous internal link. |
 | `Enter` | Follow the selected link or activate the focused control. |
 | `Alt+Left` | Return from a contents or note jump. |
+| `F7` | Toggle illustrations. |
 | `F10` | Quit. |
 
 On Windows, state is stored under `%LOCALAPPDATA%\Reader\positions`. A saved position belongs to the canonical book path and is restored only when file size and modification time still match. State includes a source-block position and reading preferences. `--no-state` avoids these reads and writes.

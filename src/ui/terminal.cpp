@@ -24,6 +24,9 @@ namespace {
 using portals::TerminalError;
 using portals::TerminalErrorKind;
 using portals::TerminalStatus;
+constexpr std::string_view BEGIN_UPDATE = "\x1b[?2026h";
+constexpr std::string_view END_UPDATE = "\x1b[?2026l";
+constexpr std::string_view CLOSE_RESET = "\x18\x1b[?2026l";
 constexpr std::string_view BASELINE = "\x18\x1b[0m\x1b[?6l\x1b[r\x1b[4l\x1b[?7l";
 constexpr std::string_view FINISH = "\x1b[0m\x1b[1;1H\x1b[?7h";
 constexpr auto CLOSE_DRAIN = std::chrono::milliseconds{250};
@@ -120,7 +123,9 @@ bool validFrame(const RasterFrame *frame, const MixedLimits &limits) {
   for (std::size_t i = 0; i < frame->images.size(); ++i) {
     const auto &image = frame->images[i];
 
-    if (image.cells.empty() || !bounds->contains(image.cells) || !validPayload(image.payload)) {
+    if (image.cells.empty() || !bounds->contains(image.cells) ||
+        (!image.opaqueCells.empty() && !image.cells.contains(image.opaqueCells)) ||
+        !validPayload(image.payload)) {
       return false;
     }
 
@@ -134,29 +139,68 @@ bool validFrame(const RasterFrame *frame, const MixedLimits &limits) {
   return true;
 }
 
+void clearRun(Batch &batch, int x, int row, int width) {
+  if (width == 0) {
+    return;
+  }
+
+  cursor(batch, {x, row});
+  batch.append("\x1b[");
+  batch.number(static_cast<std::uint32_t>(width));
+  batch.append("X");
+}
+
+void clearExposed(Batch &batch, const RasterFrame &old, const RasterFrame *next, portals::CellRect bounds) {
+  std::vector<std::pair<int, int>> covered;
+
+  if (next) {
+    covered.reserve(next->images.size());
+  }
+
+  for (const auto &image : old.images) {
+    const auto rect = image.cells.intersection(bounds);
+
+    if (rect.empty()) {
+      continue;
+    }
+
+    for (auto row = rect.origin().y; row < rect.bottom(); ++row) {
+      covered.clear();
+
+      if (next) {
+        for (const auto &replacement : next->images) {
+          const auto opaque = replacement.opaqueCells.intersection(rect);
+
+          if (!opaque.empty() && row >= opaque.origin().y && row < opaque.bottom()) {
+            covered.emplace_back(opaque.origin().x, opaque.right());
+          }
+        }
+      }
+
+      std::sort(covered.begin(), covered.end());
+
+      auto exposed = rect.origin().x;
+
+      // Only proven opaque pixels can preserve old cells until the new DCS.
+      // Transparent SIXEL edge cells must still be erased before revealed text.
+      for (const auto &[begin, end] : covered) {
+        clearRun(batch, exposed, row, begin - exposed);
+        exposed = end;
+      }
+
+      clearRun(batch, exposed, row, rect.right() - exposed);
+    }
+  }
+}
+
 std::size_t encode(Batch &batch, const RasterFrame *old, const RasterFrame *next, portals::CellSize viewport,
                    std::string_view cells) {
+  batch.append(BEGIN_UPDATE);
   batch.append(BASELINE);
 
   if (old) {
     background(batch, next ? next->background : old->background);
-
-    const auto bounds = *portals::CellRect::from({}, viewport);
-
-    for (const auto &image : old->images) {
-      const auto rect = image.cells.intersection(bounds);
-
-      if (rect.empty()) {
-        continue;
-      }
-
-      for (auto row = rect.origin().y; row < rect.bottom(); ++row) {
-        cursor(batch, {rect.origin().x, row});
-        batch.append("\x1b[");
-        batch.number(static_cast<std::uint32_t>(rect.size().width));
-        batch.append("X");
-      }
-    }
+    clearExposed(batch, *old, next, *portals::CellRect::from({}, viewport));
   }
 
   const auto prefix = batch.size();
@@ -174,6 +218,7 @@ std::size_t encode(Batch &batch, const RasterFrame *old, const RasterFrame *next
   }
 
   batch.append(FINISH);
+  batch.append(END_UPDATE);
 
   return prefix;
 }
@@ -397,9 +442,30 @@ std::expected<void, TerminalError> MixedTerminal::close() noexcept {
     }
   }
 
-  // The native Portals owner joins uncertain output, then sends its own CAN
-  // before screen restoration. CAN interrupts Windows Terminal's DCS parser;
-  // no second writer races the native owner's worker or replays unknown bytes.
+  if (!s.pending && !failure) {
+    try {
+      const auto accepted = s.delegate->submit(std::string(CLOSE_RESET));
+
+      if (!accepted) {
+        failure = accepted.error();
+      } else {
+        const auto result = s.delegate->flush(std::chrono::steady_clock::now() + CLOSE_DRAIN, {});
+
+        if (result.error || result.status != TerminalStatus::PROGRESS || result.pending != 0 ||
+            result.completed != CLOSE_RESET.size()) {
+          failure = result.error.value_or(TerminalError{TerminalErrorKind::OUTPUT_UNCERTAIN});
+        }
+      }
+    } catch (...) {
+      failure = TerminalError{TerminalErrorKind::OUTPUT_UNCERTAIN};
+    }
+  }
+
+  // The exclusive native owner joins uncertain output and sends CAN before
+  // restoring the screen. It has no synchronized-output reset hook, so an
+  // uncertain close relies on Windows Terminal's automatic synchronization
+  // timeout; its current renderer uses 100 ms, not a physical display deadline.
+  // Never race that owner with a second raw writer or replay unknown bytes.
   const auto closed = s.delegate->close();
 
   s.closed = true;

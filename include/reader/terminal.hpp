@@ -11,6 +11,7 @@ namespace reader {
 struct RasterPlacement {
   portals::CellRect cells;                    ///< Absolute bounding cells inside the document viewport.
   std::shared_ptr<const std::string> payload; ///< Complete owning DCS ending in ST; no UI borrows.
+  portals::CellRect opaqueCells; ///< Absolute fully opaque cells contained in cells; empty means unknown.
 };
 /** @brief Immutable raster observation matching one prepared Portals cell frame. */
 struct RasterFrame {
@@ -53,8 +54,10 @@ public:
   /** @brief Read the native terminal viewport.
    * @return Nonnegative cell extents or an original native error. */
   std::expected<portals::CellSize, portals::TerminalError> size() const override;
-  /** @brief Drain one bounded slice and close the owning terminal; idempotent.
-   * @return Original drain or restoration error, otherwise success. */
+  /** @brief Drain one bounded slice, reset synchronized output when idle and close; idempotent.
+   * An uncertain delegate stays the exclusive writer through native close. Windows Terminal's
+   * automatic synchronization timeout then provides recovery, without a physical display deadline.
+   * @return Original drain, reset or restoration error, otherwise success. */
   std::expected<void, portals::TerminalError> close() noexcept override;
   /** @brief Forward host pointer guarantees without I/O.
    * @return Native owner capabilities. */

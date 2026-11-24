@@ -24,6 +24,7 @@ struct TextRow {
   std::size_t block{};     ///< Source block index.
   std::vector<Span> spans; ///< Owning text runs; no grapheme is split.
   int leading{};           ///< Leading empty terminal cells for center/right alignment.
+  bool preformatted{};     ///< Literal code row; preserve spaces and bypass prose alignment.
 };
 /** @brief One terminal row belonging to an image, with source offset in scaled pixels. */
 struct ImageRow {

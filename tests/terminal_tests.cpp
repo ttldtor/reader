@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -107,6 +108,176 @@ std::shared_ptr<reader::RasterFrame> frame(int x = 3, int y = 4) {
     {*portals::CellRect::from({x, y}, {2, 2}),
      std::make_shared<const std::string>("\x1bP0;1q\"1;1;20;40#0;2;0;0;0!20~-\x1b\\")});
   return result;
+}
+
+struct Clear {
+  int x{}, y{}, width{};
+  bool operator==(const Clear &) const = default;
+};
+
+std::vector<Clear> clears(std::string_view bytes) {
+  std::vector<Clear> result;
+  int x{}, y{};
+
+  for (std::size_t i = 0; i + 2 < bytes.size(); ++i) {
+    if (bytes.substr(i, 2) != "\x1b[") {
+      continue;
+    }
+
+    const auto start = i + 2;
+    auto end = start;
+
+    while (end < bytes.size() && ((bytes[end] >= '0' && bytes[end] <= '9') || bytes[end] == ';')) {
+      ++end;
+    }
+
+    if (end == start || end == bytes.size()) {
+      continue;
+    }
+
+    const std::string parameters(bytes.substr(start, end - start));
+    const auto separator = parameters.find(';');
+
+    if (bytes[end] == 'H' && separator != std::string::npos) {
+      y = std::stoi(parameters.substr(0, separator)) - 1;
+      x = std::stoi(parameters.substr(separator + 1)) - 1;
+    } else if (bytes[end] == 'X' && separator == std::string::npos) {
+      result.push_back({x, y, std::stoi(parameters)});
+    }
+  }
+
+  return result;
+}
+
+std::shared_ptr<reader::RasterFrame> tiles(std::initializer_list<portals::CellRect> rectangles) {
+  auto result = std::make_shared<reader::RasterFrame>();
+
+  result->viewport = {80, 25};
+
+  for (const auto rect : rectangles) {
+    result->images.push_back({rect, frame()->images.front().payload, rect});
+  }
+
+  return result;
+}
+
+portals::CellRect rect(int x, int y, int width, int height) {
+  return *portals::CellRect::from({x, y}, {width, height});
+}
+
+void exposedRasterClears() {
+  const auto oldRect = rect(2, 3, 6, 4);
+  bool allPassed = true;
+  const auto run = [&](const char *name, std::shared_ptr<reader::RasterFrame> old,
+                       std::shared_ptr<reader::RasterFrame> next, std::vector<Clear> expected) {
+    Fixture f;
+
+    f.terminal.setRasterFrame(old);
+    check(f.terminal.submit("OLD").has_value() && f.flush().pending == 0, "clear scenario setup failed");
+    f.terminal.setRasterFrame(next);
+    check(f.terminal.submit("CELLS").has_value(), "clear scenario submit failed");
+
+    const auto actual = clears(f.fake->batch);
+    std::size_t clearCells{};
+
+    for (const auto &clear : actual) {
+      clearCells += clear.width;
+    }
+
+    std::cout << "clear " << name << ": " << clearCells << " cells, " << actual.size() << " runs\n";
+    allPassed &= actual == expected;
+
+    const auto body = f.fake->batch.find("CELLS");
+
+    for (const auto &clear : actual) {
+      const auto command = "\x1b[" + std::to_string(clear.y + 1) + ";" + std::to_string(clear.x + 1) +
+                           "H\x1b[" + std::to_string(clear.width) + "X";
+
+      check(f.fake->batch.find(command) < body, "clear overwrote newly revealed logical cells");
+    }
+
+    check(f.fake->batch.find("\x1bP") == std::string::npos || f.fake->batch.find("\x1bP") > body,
+          "new DCS preceded logical cells");
+    check(f.flush().pending == 0, "clear scenario did not commit");
+  };
+
+  run("unchanged", tiles({oldRect}), tiles({oldRect}), {});
+  run("scroll-one-row", tiles({oldRect}), tiles({rect(2, 4, 6, 4)}), {{2, 3, 6}});
+  run("moved-tile", tiles({oldRect}), tiles({rect(4, 4, 6, 4)}),
+      {{2, 3, 6}, {2, 4, 2}, {2, 5, 2}, {2, 6, 2}});
+  run("two-opaque-tiles", tiles({rect(2, 3, 8, 2)}), tiles({rect(7, 3, 3, 2), rect(2, 3, 3, 2)}),
+      {{5, 3, 2}, {5, 4, 2}});
+
+  auto partial = tiles({oldRect});
+
+  partial->images.front().opaqueCells = rect(2, 3, 5, 3);
+  run("partial-edge", tiles({oldRect}), partial, {{7, 3, 1}, {7, 4, 1}, {7, 5, 1}, {2, 6, 6}});
+
+  auto unknown = tiles({oldRect});
+
+  unknown->images.front().opaqueCells = {};
+  run("unknown-opacity", tiles({oldRect}), unknown, {{2, 3, 6}, {2, 4, 6}, {2, 5, 6}, {2, 6, 6}});
+  run("right-image-removed", tiles({oldRect, rect(12, 3, 3, 2)}), tiles({oldRect}), {{12, 3, 3}, {12, 4, 3}});
+  check(allPassed, "old raster clearing included fully opaque replacement cells");
+
+  Fixture resized;
+
+  resized.terminal.setRasterFrame(tiles({rect(2, 3, 8, 2)}));
+  check(resized.terminal.submit("OLD").has_value() && resized.flush().pending == 0,
+        "clamped coverage setup failed");
+  resized.fake->viewport = {7, 4};
+
+  auto clipped = tiles({rect(4, 3, 3, 1)});
+
+  clipped->viewport = resized.fake->viewport;
+  resized.terminal.setRasterFrame(clipped);
+  check(resized.terminal.submit("NEW").has_value(), "clamped coverage submit failed");
+  check(clears(resized.fake->batch) == std::vector<Clear>{{2, 3, 2}},
+        "old clear was not clamped or included opaque cells after resize");
+  check(resized.flush().pending == 0, "clamped coverage did not commit");
+}
+
+void synchronizedBatch() {
+  Fixture f;
+
+  f.terminal.setRasterFrame(frame());
+  check(f.terminal.submit("CELL").has_value(), "synchronized submit failed");
+  check(f.fake->batch.starts_with("\x1b[?2026h"), "batch did not begin synchronized output");
+  check(f.fake->batch.ends_with("\x1b[?2026l"), "batch did not end synchronized output");
+
+  const auto total = f.fake->batch.size();
+  const auto prefix = f.fake->batch.find("CELL");
+
+  f.fake->results = {{TerminalStatus::DEADLINE, prefix, total - prefix, {}},
+                     {TerminalStatus::DEADLINE, total - prefix - 1, 1, {}},
+                     {TerminalStatus::PROGRESS, 1, 0, {}}};
+  check(f.flush().completed == 0, "synchronized prefix credited as logical cells");
+
+  const auto partial = f.flush();
+
+  check(partial.completed == 3 && partial.pending == 1 && f.fake->wire.back() == '6',
+        "logical frame committed before final synchronized reset byte");
+  check(f.flush().completed == 1 && f.fake->wire.ends_with("\x1b[?2026l"),
+        "final synchronized reset did not release logical credit");
+
+  Fixture exact({total, 1});
+
+  exact.terminal.setRasterFrame(frame());
+  check(exact.terminal.submit("CELL").has_value(), "exact aggregate byte cap rejected wrapper");
+  check(exact.flush().pending == 0, "exact cap did not flush");
+
+  Fixture shortLimit({total - 1, 1});
+
+  shortLimit.terminal.setRasterFrame(frame());
+  check(!shortLimit.terminal.submit("CELL") && shortLimit.fake->submissions == 0,
+        "synchronized suffix escaped aggregate byte cap");
+
+  auto invalid = frame();
+
+  invalid->images.front().opaqueCells = rect(2, 3, 2, 2);
+  f.terminal.setRasterFrame(invalid);
+  check(!f.terminal.submit("BAD"), "opaque cells outside placement reached transport");
+  std::cout << "synchronized batch: " << total << " bytes, prefix " << prefix << " bytes\n";
 }
 
 void progressAndOwnership() {
@@ -284,9 +455,45 @@ void failureAndClose() {
   Fixture f;
   f.terminal.setRasterFrame(frame());
   check(f.terminal.submit("CELL").has_value(), "close setup failed");
-  check(f.terminal.close().has_value() && f.fake->offset == f.fake->batch.size() && f.fake->closes == 1,
-        "close did not finish pending batch before native cleanup");
+  const auto pendingBatch = f.fake->batch;
+
+  check(f.terminal.close().has_value() && f.fake->wire == pendingBatch + "\x18\x1b[?2026l" &&
+          f.fake->submissions == 2 && f.fake->closes == 1,
+        "close did not finish pending batch and reset synchronized output before native cleanup");
   check(!f.terminal.submit("AFTER"), "closed terminal accepted output");
+}
+
+void synchronizedClose() {
+  Fixture idle;
+
+  check(idle.terminal.close().has_value() && idle.fake->wire == "\x18\x1b[?2026l" &&
+          idle.fake->submissions == 1 && idle.fake->closes == 1,
+        "idle close omitted ordered synchronized reset");
+  check(idle.terminal.close().has_value() && idle.fake->submissions == 1 && idle.fake->closes == 1,
+        "idle close replayed reset");
+
+  Fixture blocked;
+
+  check(blocked.terminal.submit("CELL").has_value(), "blocked close setup failed");
+  blocked.fake->holdLast = true;
+
+  const auto result = blocked.terminal.close();
+
+  check(!result && result.error().kind == TerminalErrorKind::OUTPUT_UNCERTAIN &&
+          blocked.fake->submissions == 1 && blocked.fake->closes == 1,
+        "uncertain close competed with pending delegate output");
+
+  Fixture rejected;
+
+  rejected.fake->reject = true;
+  check(!rejected.terminal.close() && rejected.fake->submissions == 1 && rejected.fake->closes == 1,
+        "reset rejection hid error or skipped native close");
+
+  Fixture incomplete;
+
+  incomplete.fake->holdLast = true;
+  check(!incomplete.terminal.close() && incomplete.fake->submissions == 1 && incomplete.fake->closes == 1,
+        "incomplete reset hid uncertainty or replayed cleanup");
 }
 
 void writerCommitBoundary() {
@@ -344,11 +551,14 @@ void forwarding() {
 
 int main() {
   try {
+    exposedRasterClears();
+    synchronizedBatch();
     progressAndOwnership();
     singleByteAndZeroPendingDeadline();
     rejectionAndValidation();
     resizeBetweenPrepareAndSubmit();
     failureAndClose();
+    synchronizedClose();
     forwarding();
     writerCommitBoundary();
     preflightBackpressure();
