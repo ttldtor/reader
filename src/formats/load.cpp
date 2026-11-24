@@ -19,11 +19,10 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits) {
   else if (extension == ".zip")
     format = BookFormat::FB2_ZIP;
   else if (extension == ".mobi" || extension == ".azw" || extension == ".azw3")
-    throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT,
-                      "MOBI/AZW support is temporarily unavailable; supported formats: FB2, FB2.ZIP, EPUB");
+    format = BookFormat::MOBI;
   else
     throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT,
-                      "Supported local book extensions: .fb2, .fb2.zip, .epub");
+                      "Supported local book extensions: .fb2, .fb2.zip, .epub, .mobi, .azw, .azw3");
 
   Document document;
 
@@ -31,6 +30,8 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits) {
 
   if (format == BookFormat::FB2)
     document = formats::loadFb2(bytes, limits);
+  else if (format == BookFormat::MOBI)
+    document = formats::loadMobi(bytes, limits);
   else
     document = formats::loadArchive(std::move(bytes), format, limits);
 
@@ -58,6 +59,8 @@ std::string_view formatName(BookFormat format) noexcept {
     return "CBZ";
   case BookFormat::IMAGE_FOLDER:
     return "Image folder";
+  case BookFormat::MOBI:
+    return "MOBI";
   }
 
   return "Unknown";

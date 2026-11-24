@@ -14,7 +14,7 @@
 
 namespace reader {
 /** @brief Supported local book containers. */
-enum class BookFormat { FB2, FB2_ZIP, EPUB, CBZ, IMAGE_FOLDER };
+enum class BookFormat { FB2, FB2_ZIP, EPUB, CBZ, IMAGE_FOLDER, MOBI };
 /** @brief Paragraph alignment in terminal cells. */
 enum class Alignment { LEFT, CENTER, RIGHT, JUSTIFY };
 /** @brief Observable application failure category. */
@@ -86,7 +86,7 @@ struct Limits {
   std::size_t maxBlocks{500000};                   ///< Maximum logical blocks.
   std::size_t maxLayoutRows{1000000};              ///< Maximum retained terminal rows.
 };
-/** @param path Local FB2, FB2.ZIP or EPUB. @param limits Resource caps.
+/** @param path Local FB2, FB2.ZIP, EPUB or unencrypted MOBI/AZW/AZW3. @param limits Resource caps.
  * @return Fully owning book, or throws ReaderError/std::bad_alloc; no partial book is returned.
  */
 Document loadBook(const std::filesystem::path &path, const Limits &limits = {});

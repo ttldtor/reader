@@ -37,7 +37,8 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
         result = run(*args)
         check(result.returncode == 2, f"invalid arguments: {args}: {result.returncode}")
     for name in ("format-original.fb2", "format-original.fb2.zip", "format-original.epub",
-                 "format-кириллица.fb2"):
+                 "format-кириллица.fb2", "format-original.mobi", "format-palmdoc.mobi",
+                 "format-cp1252.mobi", "format-kf8.azw3", "format-native-kf8.azw3"):
         result = run("--inspect", "--state-dir", state, samples / name)
         check(result.returncode == 0, f"inspect {name}: {result.stderr!r}")
         output = result.stdout.decode("utf-8")
@@ -45,9 +46,14 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
             check(label in output, f"inspect {name}: missing {label}")
         check(not state.exists(), "inspect created state")
     for suffix in (".mobi", ".azw", ".azw3"):
-        result = run("--inspect", root / ("unsupported" + suffix))
-        check(result.returncode == 3, f"unsupported format exit: {suffix}")
-        check(b"temporarily unavailable" in result.stderr, f"unsupported format diagnostic: {suffix}")
+        family_book = root / ("local-family" + suffix)
+        shutil.copyfile(samples / "format-original.mobi", family_book)
+        result = run("--inspect", family_book)
+        check(result.returncode == 0, f"MOBI-family extension failed: {suffix}: {result.stderr!r}")
+    drm_result = run("--inspect", samples / "format-drm.mobi")
+    check(drm_result.returncode == 3, "Encrypted MOBI must be rejected")
+    check(b"encrypt" in drm_result.stderr.lower() or b"drm" in drm_result.stderr.lower(),
+          "Encrypted MOBI must report its unsupported protection")
     # Corrupt the bytes of a stored member while retaining its original CRC.
     archive = root / "corrupt.fb2.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as output:

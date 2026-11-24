@@ -41,11 +41,14 @@ if(MSVC)
   set_source_files_properties(src/render/image.cpp PROPERTIES COMPILE_OPTIONS "/wd4244;/wd4267;/wd4456;/wd4505")
 endif()
 
+option(MOBI_BUILD_TESTS "Build focused native MOBI parser tests" ${READER_BUILD_TESTS})
+add_subdirectory(libs/mobi)
+
 add_library(reader_formats STATIC
   src/formats/common.cpp src/formats/fb2.cpp src/formats/archive.cpp
-  src/formats/load.cpp)
+  src/formats/load.cpp src/formats/mobi.cpp)
 reader_options(reader_formats)
-target_link_libraries(reader_formats PRIVATE pugixml::pugixml lexbor_static miniz)
+target_link_libraries(reader_formats PRIVATE pugixml::pugixml lexbor_static miniz mobi::core)
 
 add_library(reader_terminal STATIC src/ui/terminal.cpp)
 if(UNIX)
@@ -119,5 +122,9 @@ if(READER_BUILD_DOCS)
   file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/docs")
   configure_file(docs/Doxyfile.in "${PROJECT_BINARY_DIR}/Doxyfile" @ONLY)
   add_custom_target(reader_docs COMMAND "${DOXYGEN_EXECUTABLE}" "${PROJECT_BINARY_DIR}/Doxyfile"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${PROJECT_BINARY_DIR}/docs/html/licenses"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${PROJECT_SOURCE_DIR}/libs/mobi/licenses/foliate-js-LICENSE.txt"
+      "${PROJECT_BINARY_DIR}/docs/html/licenses/foliate-js-LICENSE.txt"
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
 endif()

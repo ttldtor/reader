@@ -69,8 +69,12 @@ void checkContents(const reader::Document &document, std::size_t index, std::str
   check(entry.title == caption, "Original contents caption must be preserved");
   check(entry.depth == depth, "Original contents hierarchy must be preserved");
   check(found != document.anchors.end(), "Contents target must resolve");
-  check(blockText(document, found->second).find(expectedText) != std::string::npos,
-        "Contents target must resolve to its original source block");
+  const auto targetText = blockText(document, found->second);
+
+  if (targetText.find(expectedText) == std::string::npos) {
+    throw std::runtime_error("Contents '" + entry.title + "' resolves to '" + targetText + "', expected '" +
+                             std::string(expectedText) + "'");
+  }
 }
 
 void checkPicture(const reader::Document &document) {
@@ -271,6 +275,81 @@ void preformattedTerminalImage(const std::filesystem::path &samples) {
   check(found, "Expected terminal PRE image is missing");
 }
 
+void nativeMobi(const std::filesystem::path &samples) {
+  for (const auto *name : {"format-original.mobi", "format-palmdoc.mobi", "format-filepos.mobi",
+                           "format-heading-collision.mobi"}) {
+    const auto document = reader::loadBook(samples / name);
+    const auto text = textOf(document);
+
+    check(document.format == reader::BookFormat::MOBI, "MOBI family must retain format identity");
+    check(text.find("MOBI original") != std::string::npos, "MOBI heading disappeared");
+    check(text.find("bold & text") != std::string::npos, "MOBI HTML emphasis/entity text disappeared");
+    checkPicture(document);
+    checkLink(document, "MOBI note", "MOBI footnote source text.");
+  }
+
+  reader::Limits singleBlockLimits;
+
+  singleBlockLimits.maxBlocks = 1;
+
+  const auto singleBlock = reader::loadBook(samples / "format-single-block.mobi", singleBlockLimits);
+
+  check(singleBlock.blocks.size() == 1 &&
+          textOf(singleBlock).find("One authored paragraph.") != std::string::npos,
+        "MOBI metadata records must not consume the Reader logical-block limit");
+
+  const auto targetInsideLink = reader::loadBook(samples / "format-link-target.mobi");
+
+  checkLink(targetInsideLink, "BEFORE", "BEFORE TARGET AFTER");
+  checkLink(targetInsideLink, "AFTER", "BEFORE TARGET AFTER");
+
+  const auto legacy = reader::loadBook(samples / "format-cp1252.mobi");
+
+  check(textOf(legacy).find("café €") != std::string::npos, "MOBI Windows-1252 must become UTF-8");
+  checkPicture(legacy);
+
+  const auto flat = reader::loadBook(samples / "format-kf8.azw3");
+
+  checkLink(flat, "KF8 note", "KF8 footnote source text.");
+  checkPicture(flat);
+
+  const auto teletype = reader::loadBook(samples / "format-tt.mobi");
+  bool code{};
+
+  for (const auto &block : teletype.blocks) {
+    if (const auto *paragraph = std::get_if<reader::Paragraph>(&block)) {
+      for (const auto &span : paragraph->spans) {
+        code = code || span.code;
+      }
+    }
+  }
+
+  check(code, "MOBI TT/code contrast must survive the native adapter");
+
+  const auto structured = reader::loadBook(samples / "format-native-kf8.azw3");
+  const auto text = textOf(structured);
+
+  check(structured.title == "Original independent KF8 corpus", "KF8 authored title disappeared");
+  check(structured.author == "Reader Fixture Author", "KF8 authored author disappeared");
+  check(text.find("Alpha section marker.") < text.find("Note destination survives reconstruction."),
+        "KF8 fragments must remain in source reading order");
+  check(text.find("Note destination survives reconstruction.") < text.find("Omega section marker."),
+        "KF8 chapter order must remain intact");
+  check(text.find("Final independent fragment marker.") != std::string::npos,
+        "KF8 final fragment disappeared");
+  checkLink(structured, "note jump", "Note destination survives reconstruction.");
+  checkContents(structured, 0, "First authored chapter", "Alpha section marker.", 0);
+  checkContents(structured, 1, "Second authored chapter", "Omega section marker.", 0);
+
+  bool jpeg{};
+
+  for (const auto &[id, resource] : structured.resources) {
+    jpeg = jpeg || (resource.mediaType == "image/jpeg" && resource.bytes.size() > 32);
+  }
+
+  check(jpeg, "KF8 encoded JPEG must pass through owning Reader resources");
+}
+
 void expectError(const std::filesystem::path &path, reader::ErrorCode code, reader::Limits limits = {}) {
   try {
     (void)reader::loadBook(path, limits);
@@ -369,12 +448,14 @@ int main(int argc, char **argv) {
 
     checkPicture(unicodeFb2);
 
-    for (const auto *name : {"format-invalid.fb2", "format-invalid.epub"}) {
+    nativeMobi(samples);
+
+    for (const auto *name : {"format-invalid.fb2", "format-invalid.epub", "format-invalid.mobi"}) {
       expectError(samples / name, reader::ErrorCode::INVALID_DOCUMENT);
     }
 
-    for (const auto *name : {"unsupported.mobi", "unsupported.azw", "unsupported.azw3"})
-      expectError(samples / name, reader::ErrorCode::UNSUPPORTED_FORMAT);
+    expectError(samples / "unsupported.unknown", reader::ErrorCode::UNSUPPORTED_FORMAT);
+    expectError(samples / "format-drm.mobi", reader::ErrorCode::UNSUPPORTED_DRM);
 
     expectError(samples / "format-drm.epub", reader::ErrorCode::UNSUPPORTED_DRM);
     expectError(samples / "format-traversal.epub", reader::ErrorCode::INVALID_DOCUMENT);
@@ -391,6 +472,7 @@ int main(int argc, char **argv) {
     limits.maxImageBytes = 8;
     expectError(samples / "format-original.fb2", reader::ErrorCode::LIMIT_EXCEEDED, limits);
     expectError(samples / "format-original.epub", reader::ErrorCode::LIMIT_EXCEEDED, limits);
+    expectError(samples / "format-original.mobi", reader::ErrorCode::LIMIT_EXCEEDED, limits);
     limits = {};
     limits.maxBlocks = 1;
     expectError(samples / "format-original.fb2", reader::ErrorCode::LIMIT_EXCEEDED, limits);
