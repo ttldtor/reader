@@ -218,6 +218,33 @@ int main(int argc, char **argv) {
             "PalmDOC fixture differs from original plaintext");
     require(mobi::parse(read(directory / "format-kf8.azw3")).format == mobi::Format::KF8,
             "Explicit flat-v8 compatibility fixture rejected");
+    // Flat-v8 compatibility has one declared text flow. A multi-flow header
+    // must use structural KF8 reconstruction and cannot bypass FDST validation.
+    auto flatRecords = unpack(read(directory / "format-kf8.azw3"));
+    const auto flatMainLength = get(flatRecords[0], 4);
+    const auto flatHtml = mobi::parse(pack(original, flatRecords)).sections[0].html;
+    const std::string flatTail = "<p>Auxiliary flat tail</p>";
+
+    flatRecords[1].insert(flatRecords[1].end(), flatTail.begin(), flatTail.end());
+    put(flatRecords[0], 196, 1);
+
+    require(mobi::parse(pack(original, flatRecords)).sections[0].html == flatHtml,
+            "Single-flow flat-v8 padding escaped its declared text length");
+    put(flatRecords[0], 196, 2);
+    reject(pack(original, flatRecords), mobi::ErrorCode::INVALID_DATA);
+
+    Bytes flatFdst(28);
+
+    std::copy_n("FDST", 4, flatFdst.begin());
+    put(flatFdst, 4, 12);
+    put(flatFdst, 8, 2);
+    put(flatFdst, 16, flatMainLength);
+    put(flatFdst, 20, flatMainLength);
+    put(flatFdst, 24, flatMainLength + static_cast<std::uint32_t>(flatTail.size()));
+    put(flatRecords[0], 192, static_cast<std::uint32_t>(flatRecords.size()));
+    flatRecords.push_back(std::move(flatFdst));
+    reject(pack(original, flatRecords), mobi::ErrorCode::INVALID_DATA);
+
     reject(read(directory / "format-drm.mobi"), mobi::ErrorCode::UNSUPPORTED_ENCRYPTION);
     reject(read(directory / "format-invalid.mobi"), mobi::ErrorCode::INVALID_DATA);
 
@@ -316,6 +343,65 @@ int main(int argc, char **argv) {
               structuralHybrid.sections[1].html.find("Note destination survives reconstruction.") !=
                 std::string::npos,
             "Public structural hybrid lost selected sections, navigation or shared resources");
+
+    // A multi-flow KF8 declaration measures the main text, while FDST also
+    // addresses auxiliary bytes stored in the same decompressed text records.
+    selected = unpack(read(directory / "independent-kf8.azw3"));
+
+    const auto mainLength = get(selected[0], 4);
+    const auto fdstRecord = get(selected[0], 192);
+    const std::string auxiliary = "p { color: navy; }";
+
+    selected[1].resize(mainLength);
+    put(selected[0], 240, 0);
+    selected[1].insert(selected[1].end(), auxiliary.begin(), auxiliary.end());
+    put(selected[0], 196, 2);
+    selected[fdstRecord].resize(28);
+    put(selected[fdstRecord], 8, 2);
+    put(selected[fdstRecord], 20, mainLength);
+    put(selected[fdstRecord], 24, mainLength + static_cast<std::uint32_t>(auxiliary.size()));
+
+    const auto multiFlow = mobi::parse(pack(original, selected));
+
+    require(multiFlow.sections.size() == structuralHybrid.sections.size() &&
+              multiFlow.sections[0].html.find("Alpha section marker.") != std::string::npos &&
+              multiFlow.sections.back().html.find(auxiliary) == std::string::npos,
+            "Auxiliary KF8 flow was truncated or became reading-order content");
+
+    mobi::Limits flowLimits;
+
+    flowLimits.maxExpandedBytes = mainLength;
+    reject(pack(original, selected), mobi::ErrorCode::LIMIT_EXCEEDED, flowLimits);
+    selected[1].pop_back();
+    reject(pack(original, selected), mobi::ErrorCode::INVALID_DATA);
+    selected[1].push_back('}');
+    put(selected[fdstRecord], 20, mainLength - 1);
+    reject(pack(original, selected), mobi::ErrorCode::INVALID_DATA);
+    put(selected[fdstRecord], 20, mainLength + 1);
+    reject(pack(original, selected), mobi::ErrorCode::INVALID_DATA);
+    put(selected[fdstRecord], 20, mainLength);
+    put(selected[fdstRecord], 24, mainLength - 1);
+    reject(pack(original, selected), mobi::ErrorCode::INVALID_DATA);
+    put(selected[fdstRecord], 24, mainLength + static_cast<std::uint32_t>(auxiliary.size()));
+    put(selected[0], 192, 0xffffffff);
+    reject(pack(original, selected), mobi::ErrorCode::INVALID_DATA);
+
+    // KindleGen can leave packed first/last content words in the FDST slot
+    // for a single flow. They are not a 32-bit relative record index.
+    selected = unpack(read(directory / "independent-kf8.azw3"));
+    put(selected[0], 192, 0x00010000 | static_cast<std::uint32_t>(selected.size() - 1));
+
+    selected[1].resize(get(selected[0], 4));
+    selected[1].insert(selected[1].end(), auxiliary.begin(), auxiliary.end());
+    put(selected[0], 240, 0);
+
+    const auto singleFlow = mobi::parse(pack(original, selected));
+
+    require(singleFlow.sections.size() == 4 && singleFlow.navigation.size() == 2 &&
+              singleFlow.sections.back().html.find(auxiliary) == std::string::npos,
+            "Single-flow packed content range or declared text length was ignored");
+    put(selected[0], 196, 2);
+    reject(pack(original, selected), mobi::ErrorCode::INVALID_DATA);
 
     records = unpack(read(directory / "format-cp1252.mobi"));
 

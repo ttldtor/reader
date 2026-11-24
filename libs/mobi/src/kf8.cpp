@@ -52,6 +52,26 @@ std::size_t decimalOffset(std::string_view value) {
 
 std::size_t mainFlowEnd(Context &context) {
   const auto index = context.field(192);
+  const auto declaredCount = context.field(196, 0);
+
+  if (declaredCount == NO_RECORD || (declaredCount > 1 && index == NO_RECORD)) {
+    throw Error(ErrorCode::INVALID_DATA, "Missing or invalid KF8 flow declaration");
+  }
+
+  // For a single flow KindleGen may retain the legacy first/last content
+  // words here instead of an FDST pointer. A pointer-style declaration still
+  // has to resolve to a valid FDST; malformed tables are never ignored.
+  if (declaredCount == 1 && (index >> 16) == 1) {
+    const auto lastContent = index & 0xffff;
+
+    if (lastContent < std::max<std::size_t>(1, context.textRecords)) {
+      throw Error(ErrorCode::INVALID_DATA, "Invalid KF8 packed content range");
+    }
+
+    context.record(lastContent);
+
+    return context.text.size();
+  }
 
   if (index == NO_RECORD) {
     return context.text.size();
@@ -67,7 +87,8 @@ std::size_t mainFlowEnd(Context &context) {
   const auto headerLength = u32(record, 4);
   const auto count = u32(record, 8);
 
-  if (headerLength != 12 || count == 0 || count > (record.size() - 12) / 8) {
+  if (headerLength != 12 || count == 0 || count > (record.size() - 12) / 8 ||
+      (declaredCount != 0 && declaredCount != count)) {
     throw Error(ErrorCode::INVALID_DATA, "Invalid KF8 FDST table size");
   }
 

@@ -366,6 +366,13 @@ void loadText(Context &context) {
     throw Error(ErrorCode::INVALID_DATA, "MOBI text is shorter than its declared length");
   }
 
-  context.text.resize(textLength);
+  // PalmDOC length bounds the main flow. A declared multi-flow KF8 FDST can
+  // address auxiliary bytes beyond it; those bytes were budgeted before retention.
+  const auto flowCount = context.field(196, 0);
+  const auto multipleFlows = context.version >= 8 && flowCount > 1 && flowCount != NO_RECORD;
+
+  if (!multipleFlows) {
+    context.text.resize(textLength);
+  }
 }
 } // namespace mobi::detail

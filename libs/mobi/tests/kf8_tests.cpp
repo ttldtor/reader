@@ -157,6 +157,7 @@ Fixture makeFixture() {
   fixture.records.resize(12);
   fixture.records[0].resize(264, 0xff);
   put32(fixture.records[0], 192, 8);
+  put32(fixture.records[0], 196, 1);
   put32(fixture.records[0], 244, 5);
   put32(fixture.records[0], 248, 3);
   put32(fixture.records[0], 252, 1);
@@ -256,6 +257,39 @@ void checkReconstruction() {
   require(draft.navigation[2].label == "Start reading" &&
             draft.navigation[2].target == "sections/2.xhtml#kf8-f2-o0",
           "Guide position was not preserved");
+}
+
+void checkFlowLayout() {
+  auto fixture = makeFixture();
+
+  put32(fixture.records[0], 192, 0x0001000b);
+  fixture.pack();
+
+  auto context = fixture.context();
+
+  require(mobi::detail::readKf8(context).sections.size() == 2,
+          "Packed single-flow content range was used as an FDST record index");
+
+  const auto read = [](Context &value) { mobi::detail::readKf8(value); };
+
+  put32(fixture.records[0], 196, 2);
+  rejects(fixture, read);
+  fixture = makeFixture();
+  put32(fixture.records[0], 196, 2);
+  rejects(fixture, read); // A declared multi-flow FDST must contain both ranges.
+  fixture = makeFixture();
+  put32(fixture.records[0], 196, 2);
+  put32(fixture.records[0], 192, mobi::detail::NO_RECORD);
+  rejects(fixture, read);
+  fixture = makeFixture();
+  put32(fixture.records[0], 196, mobi::detail::NO_RECORD);
+  rejects(fixture, read);
+  fixture = makeFixture();
+  put32(fixture.records[0], 192, 0x00010000);
+  rejects(fixture, read);
+  fixture = makeFixture();
+  put32(fixture.records[0], 192, 0x000100ff);
+  rejects(fixture, read); // Packed last-content record must exist.
 }
 
 void checkIndexes() {
@@ -580,6 +614,7 @@ void checkIndependentCorpus(const std::filesystem::path &directory) {
 
 int main(int argc, char **argv) {
   try {
+    checkFlowLayout();
     checkReconstruction();
     checkIndexes();
     checkRawNavigationAndOpaqueText();

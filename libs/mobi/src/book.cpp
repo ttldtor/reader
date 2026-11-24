@@ -231,6 +231,12 @@ Metadata readMetadata(Context &context) {
 }
 
 bool flatHtml(const Context &context) {
+  // Flat compatibility has no structural flow validation. Explicit multi-flow
+  // declarations must take the KF8 reconstruction path, including its errors.
+  if (context.field(196, 0) > 1) {
+    return false;
+  }
+
   if (context.header.size() < 256 || context.field(248) != NO_RECORD || context.field(252) != NO_RECORD) {
     return false;
   }

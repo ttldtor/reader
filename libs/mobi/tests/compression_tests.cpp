@@ -120,6 +120,10 @@ int main() {
     reject(container({3, 'a'}, 3, 2));
     reject(container({'a'}, 2, 1));
     reject(container({'a'}, 1, 42), mobi::ErrorCode::UNSUPPORTED_FORMAT);
+    require(mobi::parse(container({'a', 'b'}, 1, 1)).sections[0].html == "a",
+            "Legacy plain record padding escaped its declared text length");
+    require(mobi::parse(container({'a', 'b'}, 1, 2)).sections[0].html == "a",
+            "Legacy PalmDOC padding escaped its declared text length");
 
     require(mobi::parse(container({'a', 'b', 0x82}, 1, 1, {}, 2)).sections[0].html == "a",
             "Trailing entry removal mismatch");
