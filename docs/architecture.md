@@ -19,7 +19,7 @@ XML, HTML, ZIP and MOBI parser buffers are confined to loading. The returned doc
 
 The layout uses Portals text segmentation and width policy to wrap graphemes into terminal cells. It sanitizes terminal controls before display and preserves span styles and links while wrapping. A source-block anchor records progress through a block; after width or alignment changes, layout restoration finds the closest corresponding row. This keeps a reading position meaningful across reflow without promising an exact character offset.
 
-Images need a second coordinate system: pixels. Reader captures the terminal's cell width and height with a `CSI 16 t` query before starting the Portals event loop, or takes an explicit `--cell-size WxH`. Geometry is fixed for the session. The result is terminal graphic geometry, not a guessed Windows console font metric. Changing the terminal font requires a new geometry query or override. The initial Windows probe retains unrelated input records, but queue reinsertion cannot preserve FIFO against keys typed concurrently with the probe; an explicit cell-size override bypasses it.
+Images need a second coordinate system: pixels. Reader captures the terminal's cell width and height with a `CSI 16 t` query before starting the Portals event loop, or takes an explicit `--cell-size WxH`. Geometry is fixed for the session. The result is terminal graphic geometry, not a guessed Windows console font metric. Changing the terminal font requires a new geometry query or override. The initial Windows probe retains unrelated input records, but queue reinsertion cannot preserve FIFO against keys typed concurrently with the probe; an explicit cell-size override bypasses it. On Linux, a temporary Portals `TerminalSession` owns the bounded geometry query and restores POSIX modes and descriptor flags before the managed native session opens. Its owning byte prefix is delivered before input retained by native startup. The parser excludes bracketed-paste contents and bytes queued before the query from geometry matching. A failed startup consumes any bytes already read; it cannot safely reinsert them into a POSIX input stream. An explicit cell size skips this preflight on both platforms.
 
 Encoded images stay in `Document::resources`. Decoding is lazy and bounded. Visible image portions are scaled/cropped, then encoded as complete SIXEL DCS payloads with an RGB332 palette. This reduces color precision; it is not lossless image reproduction. Text-only mode displays an illustration placeholder instead of SIXEL.
 
@@ -37,9 +37,11 @@ On normal close, the exclusive native owner sends CAN and ends synchronized outp
 
 ## Reading state
 
-`PositionStore` writes small per-book XML records. On Windows the default directory is `%LOCALAPPDATA%\Reader\positions`; `--state-dir` selects another directory and `--no-state` disables persistence. Identity includes canonical book path, file size and modification time. A stale or malformed record is ignored; filesystem failures remain observable errors.
+`PositionStore` writes small per-book XML records. On Windows the default directory is `%LOCALAPPDATA%\Reader\positions`; Linux uses an absolute `$XDG_STATE_HOME/Reader/positions` or otherwise `$HOME/.local/state/Reader/positions`. `--state-dir` selects another directory and `--no-state` disables persistence. Windows and Linux default state stores are separate. Identity includes canonical book path, file size and modification time. A stale or malformed record is ignored; filesystem failures remain observable errors.
 
 State contains a logical source-block position, width, default alignment and image preference. Explicit command-line preferences take precedence over restored preferences. Saves replace a temporary file atomically, avoiding a partially overwritten position record after an interrupted write.
+
+POSIX modes and file descriptor flags are restored on normal exit and handled setup failures. Abrupt process termination, including an unhandled signal or a terminal disconnect, can prevent restoration.
 
 ## Failure boundaries
 

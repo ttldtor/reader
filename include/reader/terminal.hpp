@@ -81,7 +81,7 @@ struct ReaderTerminalOptions {
   std::optional<PixelSize> cell; ///< Explicit override; otherwise query CSI16t before the Portals run.
   MixedLimits mixed;             ///< Aggregate output caps.
 };
-/** @param options Native graphic geometry/limits. @return Owning Windows terminal and shared output
+/** @param options Native graphic geometry/limits. @return Owning Windows or POSIX terminal and shared output
  * decorator. Throws ReaderError on setup/query failure; does not open a new desktop window.
  */
 std::unique_ptr<MixedTerminal> openReaderTerminal(const ReaderTerminalOptions &options = {});

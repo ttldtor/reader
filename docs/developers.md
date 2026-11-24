@@ -18,6 +18,20 @@ Presets place outputs in `build/windows-debug` and `build/windows-release`. Use 
 
 CMake FetchContent downloads pinned archives and verifies their hashes. The dependency declarations are in `cmake/Dependencies.cmake`; libmobi integration is in `cmake/Mobi.cmake`. Local source overrides can use CMake's `FETCHCONTENT_SOURCE_DIR_<NAME>` cache variables, but an override changes the source actually tested and must be recorded with verification results. Runtime book loading needs no network or Python installation.
 
+## Linux / WSL2 build
+
+Use a WSL2 Ubuntu shell in Windows Terminal with GCC 13 or newer, Ninja, CMake 3.25 or newer and Python 3. Configure and build from the project directory using `linux-debug` and `linux-release`. These presets use Linux GCC and keep their output separate from the Windows presets.
+
+```sh
+cmake --preset linux-debug
+cmake --build --preset linux-debug -j 4
+ctest --preset linux-debug
+
+cmake --preset linux-release
+cmake --build --preset linux-release -j 4
+ctest --preset linux-release
+```
+
 ## Checks
 
 CTest is the entry point for focused native tests. Keep checks appropriate to the changed contract:
@@ -32,7 +46,7 @@ CTest is the entry point for focused native tests. Keep checks appropriate to th
 
 A headless terminal test can establish protocol bytes and ownership behavior. Synthetic scroll fixtures that reduce 24 covered cells to 6 measure cleared terminal cells, not frame rate or physical display performance. It does not establish how a physical Windows Terminal session renders those bytes. In the intended terminal, check mixed text/pictures, scrolling to and through pictures, resize, focus traversal, the responsive Commands catalog, path-field opening, contents/note jumps, back navigation, exit and restored terminal modes. Changing font geometry requires another session query or explicit cell-size override.
 
-The implementation targets native Windows Terminal; compact layouts are tested in Windows terminal-cell geometries. This does not establish support for Termux or another terminal platform. Synchronized output uses the [Windows Terminal synchronized-output sequence](https://learn.microsoft.com/en-us/windows/console/console-virtual-terminal-sequences#synchronized-output).
+The implementation targets Windows Terminal, either directly on Windows or through a native Linux process in WSL2. Linux PTY checks exercise protocol and input handling; they do not establish support for Termux or another terminal host. Synchronized output uses the [Windows Terminal synchronized-output sequence](https://learn.microsoft.com/en-us/windows/console/console-virtual-terminal-sequences#synchronized-output).
 
 ## API documentation
 
@@ -59,6 +73,7 @@ Keep local test evidence and machine-specific helper scripts outside user-facing
 | --- | --- |
 | `reader --help` | End-user CLI, input formats, preferences, limits, exit statuses and local state side effects. |
 | `reader --inspect BOOK` | Parse a local book and report document/navigation counts without opening a terminal session or writing reading state. |
+| `python3 tests/posix_smoke.py --help` | Linux-only PTY checks. Run with `--exe build/linux-release/reader --evidence-dir NEW_DIRECTORY`; records private fixtures, VT captures and JSON, returns 0 for pass/help, 1 for a runtime/assertion failure and 2 for argument errors. The evidence directory must not exist. Only owned child process groups are closed; no GUI is opened. |
 | `python tests/native_smoke.py --help` | Windows-only headless ConPTY regression harness. Creates only its own child processes and test artifacts; no desktop window is opened. Python is a test dependency, not a Reader runtime dependency. |
 
 The CTest-owned `tests/cli_tests.py` helper receives the built executable and sample directory from CMake. It returns nonzero for process-contract failures. Tests never use a user's actual reading-state directory.

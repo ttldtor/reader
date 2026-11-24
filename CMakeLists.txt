@@ -48,6 +48,9 @@ reader_options(reader_formats)
 target_link_libraries(reader_formats PRIVATE pugixml::pugixml lexbor_static reader_mobi)
 
 add_library(reader_terminal STATIC src/ui/terminal.cpp)
+if(UNIX)
+  target_sources(reader_terminal PRIVATE src/ui/terminal_posix.cpp)
+endif()
 reader_options(reader_terminal)
 target_link_libraries(reader_terminal PUBLIC portals::core)
 

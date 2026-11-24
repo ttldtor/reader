@@ -2,7 +2,7 @@
 
 [Русский](README.ru.md)
 
-Reader is a native C++23 terminal e-book reader for Windows Terminal. It opens local FB2, FB2.ZIP, EPUB and unencrypted MOBI/KF8 books, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local FB2, FB2.ZIP, EPUB and unencrypted MOBI/KF8 books, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
 
 The layout is monospaced. It preserves paragraph boundaries, headings, emphasis, supported alignment, the book's table of contents and internal note links. It does not implement a browser CSS engine or DRM removal. See [format support and limits](docs/formats.md).
 
@@ -17,6 +17,20 @@ ctest --preset windows-debug
 ```
 
 For an optimized build, replace `windows-debug` with `windows-release`. The executable is `build/windows-debug/reader.exe` or `build/windows-release/reader.exe`. See the [developer guide](docs/developers.md) for checks, documentation and dependency handling.
+
+## WSL2 build and run
+
+Run these commands inside an Ubuntu WSL2 shell in Windows Terminal. The Linux toolchain needs GCC 13 or newer with C++23 library support, Ninja, Python 3 for CLI tests, and CMake 3.25 or newer. The first configure downloads pinned dependencies.
+
+```sh
+cd /mnt/c/w/Reader
+cmake --preset linux-release
+cmake --build --preset linux-release -j 4
+ctest --preset linux-release
+./build/linux-release/reader ./samples/format-original.epub
+```
+
+`linux-debug` provides a separate Debug build. The output is a native Linux executable named `reader`. Use Linux paths in both the command line and the path field: for example, `/mnt/x/books/book.epub` for a mounted Windows `X:` drive. Only drives mounted in WSL are available; use `wslpath` to translate a Windows path. The terminal must forward SIXEL and VT query replies. Reading state is separate from the Windows build, under `$XDG_STATE_HOME/Reader/positions` when that variable is absolute, otherwise `$HOME/.local/state/Reader/positions`.
 
 ## Open a book
 
@@ -86,4 +100,4 @@ On Windows, state is stored under `%LOCALAPPDATA%\Reader\positions`. A saved pos
 - [Developer guide](docs/developers.md)
 - [Third-party notices and redistribution requirements](THIRD_PARTY_NOTICES.md)
 
-The project currently targets native Windows Terminal. A successful headless test does not establish that a particular terminal renders SIXEL correctly; check text, images, scrolling, resize and terminal restoration in the terminal used for reading.
+The project targets Windows Terminal with a native Windows process or a native Linux process in WSL2. Termux and other terminal hosts have not been qualified. A successful headless test does not establish that a particular terminal renders SIXEL correctly; check text, images, scrolling, resize and terminal restoration in the terminal used for reading.

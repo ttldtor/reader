@@ -17,6 +17,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#else
+#include "terminal_posix.hpp"
 #endif
 
 namespace reader {
@@ -845,7 +847,7 @@ std::unique_ptr<MixedTerminal> openReaderTerminal(const ReaderTerminalOptions &o
 
   return std::make_unique<MixedTerminal>(std::move(*terminal), cell, options.mixed);
 #else
-  throw ReaderError(ErrorCode::IO_ERROR, "Reader native terminal is currently supported on Windows only");
+  return detail::openPosixReaderTerminal(options);
 #endif
 }
 } // namespace reader
