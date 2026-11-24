@@ -510,7 +510,7 @@ def run_smoke(exe, evidence, conpty_dll=None):
         initial = session.wait(lambda text: "BEGIN READING TEXT" in text and reading_row(text) == 1,
                                "initial Reader frame")
         session.settle()
-        require("Commands" in initial and "Reading" in initial and "Contents" in initial,
+        require("Commands" in initial and "Reading" not in initial.splitlines()[1] and "Contents" in initial,
                 "Initial Reader menu/frame missing")
         record("initial", initial)
         require(len(rasters(session)) > 0, "Initial image did not emit a complete SIXEL DCS through ConPTY")
@@ -525,7 +525,7 @@ def run_smoke(exe, evidence, conpty_dll=None):
         contents = session.wait(lambda text: "| contents" in text and "SMOKE CHAPTER TWO" in text, "F4 contents")
         record("contents", contents)
         session.send(b"\x1b[B\r")
-        jump = session.wait(lambda text: "SECOND CHAPTER TARGET" in text and "| contents" not in text, "contents Enter jump")
+        jump = session.wait(lambda text: "SECOND CHAPTER TARGET" in text and "| reading" in text, "contents Enter jump")
         record("contents-jump", jump)
         session.send(b"\x1b[H")
         session.wait(lambda text: reading_row(text) == 1 and "NOTE-LINK" in text, "Home before link")
@@ -555,7 +555,7 @@ def run_smoke(exe, evidence, conpty_dll=None):
             require(session.alive(), f"Reader exited at tiny {columns}x12 viewport")
             record(f"tiny-{columns}x12", tiny)
         session.resize(110, 34)
-        recovered = session.wait(lambda text: "Reading" in text and "BEGIN READING TEXT" in text and
+        recovered = session.wait(lambda text: "BEGIN READING TEXT" in text and
                                   "CJK WIDTH" in text and reading_row(text) == 1,
                                   "readable frame after tiny CJK viewport")
         require(session.alive(), "Reader did not survive restoring a readable viewport")
@@ -568,7 +568,7 @@ def run_smoke(exe, evidence, conpty_dll=None):
         session.wait(lambda text: reading_row(text) == 1 and "CJK WIDTH" in text,
                      "Home after tiny CJK viewport")
         session.resize(82, 27)
-        resized = session.wait(lambda text: "Reading" in text and reading_row(text) is not None and "SCROLL LINE" in text,
+        resized = session.wait(lambda text: reading_row(text) is not None and "SCROLL LINE" in text,
                                "resize repaint/reflow")
         record("resize", resized)
         session.send(b"\x1b[6~")
@@ -587,7 +587,7 @@ def run_smoke(exe, evidence, conpty_dll=None):
         require(not session.forced, "Normal exit needed forced cleanup")
         require(state.exists() and list(state.glob("*.xml")), "Position state file was not created")
         session = ConPty(command, 82, 27, conpty_dll=conpty_dll)
-        restored = session.wait(lambda text: reading_row(text) == saved_row and "Reading" in text,
+        restored = session.wait(lambda text: reading_row(text) == saved_row,
                                 "saved position on restart")
         record("restart-position", restored)
         session.send(b"\x1b[21~")
@@ -614,7 +614,7 @@ def run_smoke(exe, evidence, conpty_dll=None):
         record("tall-image-scroll", scrolled)
         count = len(rasters(session))
         session.resize(60, 24)
-        narrow = session.wait(lambda text: "Reading" in text and "No internal links" in text and
+        narrow = session.wait(lambda text: "No internal links" in text and
                                len(rasters(session)) > count, "narrow constant-notice reflow")
         record("tall-image-narrow", narrow)
         session.send(b"\x1b[21~")
@@ -653,9 +653,9 @@ def run_smoke(exe, evidence, conpty_dll=None):
         # Commands is a rendered input barrier: blur must finish before the
         # preserved document is asserted, rather than reading an old idle screen.
         session.send(b"\x1bOQ")
-        session.wait(lambda text: "Previous link" in text and "Reading" not in text, "command barrier after path blur")
+        session.wait(lambda text: "Previous link" in text and "OPEN BY ENTER TARGET" not in text, "command barrier after path blur")
         session.send(b"\x1b[H\r")
-        blurred = session.wait(lambda text: "OPEN BY ENTER TARGET" in text and "Reading" in text,
+        blurred = session.wait(lambda text: "OPEN BY ENTER TARGET" in text and reading_row(text) is not None,
                                 "same document after blur and command barrier")
         require("BEGIN READING TEXT" not in blurred, "Leaving the path editor opened a book without Enter")
         record("path-blur-keeps-book", blurred)
@@ -669,14 +669,15 @@ def run_smoke(exe, evidence, conpty_dll=None):
         # Deliberately put Enter and F2 into the same input batch. A deferred
         # open must not steal focus back after the later Commands intent.
         session.send(b"\x0f\x01" + str(second).encode("utf-8") + b"\r\x1bOQ")
-        rapid = session.wait(lambda text: "Previous link" in text and "Reading" not in text,
+        rapid = session.wait(lambda text: "Previous link" in text and "OPEN BY ENTER TARGET" not in text,
                              "rapid Enter followed by F2")
         record("rapid-enter-commands", rapid)
         session.send(b"\x1b[H\r")
-        portrait = session.wait(lambda text: "OPEN BY ENTER TARGET" in text and "Reading" in text and
+        portrait = session.wait(lambda text: "OPEN BY ENTER TARGET" in text and reading_row(text) is not None and
                                  "Cannot open" not in text, "valid Enter document after rapid commands")
-        reading_border = next(line for line in portrait.splitlines() if "Reading" in line)
-        require(reading_border.index("Reading") <= 2, "Portrait reading retained a fixed command sidebar")
+        reading_border = portrait.splitlines()[1]
+        require(reading_border.startswith("╭") and reading_border.rstrip().endswith("╮"),
+                "Portrait reading retained a fixed command sidebar")
         record("portrait-reading-width", portrait)
         session.send(b"\x1bOQ")
         compact = session.wait(lambda text: "Previous link" in text and "OPEN BY ENTER TARGET" not in text,
@@ -691,7 +692,7 @@ def run_smoke(exe, evidence, conpty_dll=None):
         menu_home = session.wait(lambda text: "Read book" in text, "first command revealed")
         record("commands-scroll-home", menu_home)
         session.send(b"\r")
-        returned = session.wait(lambda text: "Reading" in text and "OPEN BY ENTER TARGET" in text,
+        returned = session.wait(lambda text: reading_row(text) is not None and "OPEN BY ENTER TARGET" in text,
                                 "command activation returns to reading")
         record("commands-read", returned)
         session.resize(110, 34)

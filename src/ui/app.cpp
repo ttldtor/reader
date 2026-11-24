@@ -919,7 +919,7 @@ int runReader(const ReaderOptions &options) {
 
             refresh();
             return EventReply::HANDLED;
-          }).flexX(1).flexY(1).framed(chrome->readingFrame, "rounded", "Reading"))
+          }).flexX(1).flexY(1).framed(chrome->readingFrame, "rounded"))
         .flexX(1).flexY(1)).flexX(1).flexY(1);
     // clang-format on
   });

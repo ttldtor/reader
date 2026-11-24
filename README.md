@@ -73,7 +73,7 @@ Saved preferences are restored unless an explicit command-line option overrides 
 
 ## Read and navigate
 
-The top row contains the current book path and a **Commands** button. `F2` or the button toggles the command catalog. At 100 or more columns and 18 or more rows, the catalog appears in a 32-column sidebar when enabled. In a smaller window it is hidden initially; toggling it replaces the reading pane with a full-width catalog. The catalog scrolls through all commands with arrow keys, the mouse wheel or page keys. The footer shows reading progress. `Tab` moves focus between controls.
+The top row contains the current book path and a **Commands** button. `F2` or the button toggles the command catalog. At 100 or more columns and 18 or more rows, the catalog appears in a 32-column sidebar when enabled. In a smaller window it is hidden initially; toggling it replaces the reading pane with a full-width catalog. The catalog scrolls through all commands with arrow keys, the mouse wheel or page keys. The document frame has no fixed title; the footer shows progress and the current `reading` or `contents` mode. `Tab` moves focus between controls.
 
 To open another book, press `Ctrl+O` to focus the path field, paste or type a path (quoted paths with Unicode characters are accepted), then press `Enter`. Leaving the field does not open it. If loading fails, the current book stays open.
 
