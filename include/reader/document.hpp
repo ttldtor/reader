@@ -14,7 +14,7 @@
 
 namespace reader {
 /** @brief Supported local book containers. */
-enum class BookFormat { FB2, FB2_ZIP, EPUB };
+enum class BookFormat { FB2, FB2_ZIP, EPUB, CBZ, IMAGE_FOLDER };
 /** @brief Paragraph alignment in terminal cells. */
 enum class Alignment { LEFT, CENTER, RIGHT, JUSTIFY };
 /** @brief Observable application failure category. */

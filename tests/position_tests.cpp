@@ -80,6 +80,25 @@ int main() {
     }
     check(!state.empty(), "state file missing");
     auto good = read(state);
+    auto folder = root / "comic-folder";
+    fs::create_directories(folder);
+    ReadingPosition comicPosition{{2, 0.25}, Alignment::LEFT, 90, true};
+    comicPosition.pageId = "chapter/003.png";
+    comicPosition.pageView = {PageFit::WIDTH, 150, 11, 88};
+    comicPosition.comicFingerprint = 123456;
+    store.save(folder, comicPosition);
+    auto comicLoaded = store.load(folder);
+    check(comicLoaded && comicLoaded->pageId == comicPosition.pageId &&
+            comicLoaded->pageView.fit == PageFit::WIDTH && comicLoaded->pageView.zoomPercent == 150 &&
+            comicLoaded->pageView.offsetX == 11 && comicLoaded->pageView.offsetY == 88 &&
+            comicLoaded->comicFingerprint == 123456,
+          "Comic folder page/zoom state must roundtrip");
+    auto legacy = good;
+    replace(legacy, "version=\"2\"", "version=\"1\"");
+    write(state, legacy);
+    check(store.load(book).has_value(), "Version-one text positions remain readable");
+    write(state, good);
+
     bool allocationRejected = false;
     {
       DenyPugiAllocations denied;
@@ -98,7 +117,7 @@ int main() {
                                         {"block=\"42\"", "block=\"1000001\""},
                                         {"columns=\"72\"", "columns=\"9\""},
                                         {"alignment=\"3\"", "alignment=\"9\""},
-                                        {"version=\"1\"", "version=\"2\""},
+                                        {"version=\"2\"", "version=\"99\""},
                                         {"images=\"0\"", "images=\"2\""}}) {
       auto bad = good;
       replace(bad, before, after);

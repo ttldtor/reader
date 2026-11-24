@@ -1,5 +1,6 @@
 #pragma once
 #include "layout.hpp"
+#include "page_view.hpp"
 #include <filesystem>
 #include <optional>
 
@@ -10,6 +11,9 @@ struct ReadingPosition {
   Alignment alignment{Alignment::LEFT}; ///< Reader paragraph preference.
   int columns{90};                      ///< Preferred maximum reading width.
   bool images{true};                    ///< Whether to show raster illustrations.
+  std::string pageId;                   ///< Stable relative comic page name; empty for text documents.
+  PageViewSettings pageView;            ///< Comic fit, zoom and pixel pan intent.
+  std::uint64_t comicFingerprint{};     ///< Index identity used to reject a changed comic manifest.
 };
 /** @brief Owning small per-book local position store; no network or implicit terminal I/O. */
 class PositionStore {

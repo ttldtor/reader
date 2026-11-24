@@ -54,6 +54,10 @@ std::string_view formatName(BookFormat format) noexcept {
     return "FB2.ZIP";
   case BookFormat::EPUB:
     return "EPUB";
+  case BookFormat::CBZ:
+    return "CBZ";
+  case BookFormat::IMAGE_FOLDER:
+    return "Image folder";
   }
 
   return "Unknown";

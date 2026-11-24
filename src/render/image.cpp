@@ -121,24 +121,28 @@ std::shared_ptr<const RgbImage> ImageStore::decode(std::string_view key) {
 }
 
 RgbImage scaleCrop(const RgbImage &source, PixelSize target, int firstY, int height) {
-  if (source.pixels.size() != pixelCount(source.size) * 3 || firstY < 0 || height <= 0 ||
-      firstY > target.height || height > target.height - firstY ||
-      pixelCount({target.width, height}) > MAX_CROP_PIXELS) {
+  return scaleCrop(source, target, 0, firstY, {target.width, height});
+}
+
+RgbImage scaleCrop(const RgbImage &source, PixelSize target, int firstX, int firstY, PixelSize crop) {
+  if (source.pixels.size() != pixelCount(source.size) * 3 || firstX < 0 || firstY < 0 || target.width <= 0 ||
+      target.height <= 0 || firstX > target.width || firstY > target.height ||
+      crop.width > target.width - firstX || crop.height > target.height - firstY ||
+      pixelCount(crop) > MAX_CROP_PIXELS) {
     throw ReaderError(ErrorCode::INVALID_IMAGE, "Invalid scaled image crop");
   }
 
-  RgbImage result{{target.width, height},
-                  std::vector<std::uint8_t>(static_cast<std::size_t>(target.width) * height * 3)};
+  RgbImage result{crop, std::vector<std::uint8_t>(pixelCount(crop) * 3)};
 
-  for (int y = 0; y < height; ++y) {
+  for (int y = 0; y < crop.height; ++y) {
     const auto sy = std::clamp((firstY + y + 0.5) * source.size.height / target.height - 0.5, 0.0,
                                static_cast<double>(source.size.height - 1));
     const auto y0 = static_cast<int>(sy);
     const auto y1 = std::min(y0 + 1, source.size.height - 1);
     const auto fy = sy - y0;
 
-    for (int x = 0; x < target.width; ++x) {
-      const auto sx = std::clamp((x + 0.5) * source.size.width / target.width - 0.5, 0.0,
+    for (int x = 0; x < crop.width; ++x) {
+      const auto sx = std::clamp((firstX + x + 0.5) * source.size.width / target.width - 0.5, 0.0,
                                  static_cast<double>(source.size.width - 1));
       const auto x0 = static_cast<int>(sx);
       const auto x1 = std::min(x0 + 1, source.size.width - 1);
@@ -150,7 +154,7 @@ RgbImage scaleCrop(const RgbImage &source, PixelSize target, int firstY, int hei
         };
         const auto above = at(x0, y0) * (1 - fx) + at(x1, y0) * fx;
         const auto below = at(x0, y1) * (1 - fx) + at(x1, y1) * fx;
-        result.pixels[(static_cast<std::size_t>(y) * target.width + x) * 3 + channel] =
+        result.pixels[(static_cast<std::size_t>(y) * crop.width + x) * 3 + channel] =
           static_cast<std::uint8_t>(std::lround(above * (1 - fy) + below * fy));
       }
     }

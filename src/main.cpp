@@ -1,4 +1,5 @@
 #include "reader/app.hpp"
+#include "reader/comic.hpp"
 
 #include <charconv>
 #include <iostream>
@@ -58,11 +59,13 @@ void printHelp() {
                "                     Default: detect from terminal.\n"
                "  --columns N        Maximum reading width, 10..200 (default: saved value or 90).\n"
                "  --alignment NAME   left, center, right or justify (default: saved value or left).\n"
+               "  --cache-mib N      Comic RGB resident budget, 16..1024 MiB (default: 128).\n"
+               "  --page-mib N       Encoded comic page limit, 1..128 MiB (default: 32).\n"
                "  --no-images        Hide illustrations (default: saved preference or enabled).\n"
                "  --state-dir DIR    Store per-book positions in DIR (default: per-user state directory).\n"
                "  --no-state         Disable reading and writing saved positions.\n"
                "  --                 End options; allows a BOOK name beginning with '-'.\n\n"
-               "BOOK is a local FB2, FB2.ZIP or EPUB file; DRM is unsupported.\n"
+               "BOOK is a local FB2, FB2.ZIP, EPUB, CBZ file or an image directory; DRM is unsupported.\n"
                "Inspection reads BOOK but does not use state or start the UI. Interactive reading\n"
                "may create the state directory and update a position when state is enabled.\n"
                "Exit codes: 0 success, 2 invalid arguments, 3 book/document error,\n"
@@ -148,8 +151,8 @@ int run(int argc, NativeChar **argv) {
       options.images = false;
     } else if (!endOptions && arg == "--no-state") {
       options.state = false;
-    } else if (!endOptions &&
-               (arg == "--cell-size" || arg == "--columns" || arg == "--alignment" || arg == "--state-dir")) {
+    } else if (!endOptions && (arg == "--cell-size" || arg == "--columns" || arg == "--alignment" ||
+                               arg == "--state-dir" || arg == "--cache-mib" || arg == "--page-mib")) {
       if (++index >= argc)
         throw std::invalid_argument("Option requires a value: " + arg);
       NativeString value = argv[index];
@@ -161,6 +164,10 @@ int run(int argc, NativeChar **argv) {
         options.cell = parseCell(utf8(value));
       else if (arg == "--columns")
         options.columns = parseInteger(utf8(value), MIN_COLUMNS, MAX_COLUMNS);
+      else if (arg == "--cache-mib")
+        options.pageCacheMiB = static_cast<std::size_t>(parseInteger(utf8(value), 16, 1024));
+      else if (arg == "--page-mib")
+        options.pageMiB = static_cast<std::size_t>(parseInteger(utf8(value), 1, 128));
       else
         options.alignment = parseAlignment(utf8(value));
     } else if (!endOptions && !arg.empty() && arg.front() == '-') {
@@ -177,7 +184,15 @@ int run(int argc, NativeChar **argv) {
 
   if (inspectOnly) {
     try {
-      inspect(reader::loadBook(options.book));
+      if (reader::isComicPath(options.book)) {
+        reader::ComicLimits limits;
+        limits.maxPageBytes = options.pageMiB * 1024 * 1024;
+        auto source = reader::openComic(options.book, limits);
+        std::cout << "Format: " << (source->kind() == reader::ComicKind::CBZ ? "CBZ" : "Image folder") << '\n'
+                  << "Pages: " << source->pages().size() << '\n';
+      } else {
+        inspect(reader::loadBook(options.book));
+      }
       return 0;
     } catch (const reader::ReaderError &error) {
       std::cerr << "Reader: " << error.what() << '\n';

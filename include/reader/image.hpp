@@ -33,6 +33,12 @@ private:
  * @return Owning bilinearly resampled crop; throws ReaderError for invalid geometry/limits.
  */
 RgbImage scaleCrop(const RgbImage &source, PixelSize target, int firstY, int height);
+/** @param source RGB source borrowed for this call. @param target Full scaled page dimensions.
+ * @param firstX First requested scaled column. @param firstY First requested scaled row.
+ * @param crop Positive visible crop dimensions; only this rectangle is allocated.
+ * @return Owning bilinearly resampled RGB crop; throws ReaderError for invalid geometry/limits.
+ */
+RgbImage scaleCrop(const RgbImage &source, PixelSize target, int firstX, int firstY, PixelSize crop);
 /** @param image Validated opaque RGB image. @param maxBytes Complete DCS output cap.
  * @return Self-contained SIXEL with RGB332 palette and transparent untouched background.
  * Throws ReaderError before returning oversized output; input is unchanged.

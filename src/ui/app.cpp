@@ -4,11 +4,15 @@
 #include <format>
 #include <functional>
 #include <limits>
+#include <portals/background.hpp>
 #include <portals/layout_snapshot.hpp>
 #include <portals/ui.hpp>
 #include <portals/ui_style.hpp>
 #include <reader/app.hpp>
+#include <reader/comic.hpp>
 #include <reader/image.hpp>
+#include <reader/page_model.hpp>
+#include <reader/page_view.hpp>
 #include <reader/terminal.hpp>
 #include <type_traits>
 
@@ -74,7 +78,19 @@ public:
     open(options.book);
   }
   void open(const std::filesystem::path &path) {
-    auto next = std::make_shared<Document>(loadBook(path));
+    std::shared_ptr<const ComicSource> nextComic;
+    std::shared_ptr<Document> next;
+    if (isComicPath(path)) {
+      ComicLimits comicLimits;
+      comicLimits.maxPageBytes = options_.pageMiB * 1024 * 1024;
+      nextComic = openComic(path, comicLimits);
+      next = std::make_shared<Document>();
+      next->source = nextComic->sourcePath();
+      next->title = nextComic->title();
+      next->format = nextComic->kind() == ComicKind::CBZ ? BookFormat::CBZ : BookFormat::IMAGE_FOLDER;
+    } else {
+      next = std::make_shared<Document>(loadBook(path));
+    }
     std::optional<ReadingPosition> restored;
     std::string warning;
     if (options_.state) {
@@ -84,9 +100,29 @@ public:
         warning = error.what();
       }
     }
+    if (nextComic && restored && restored->comicFingerprint != nextComic->fingerprint())
+      restored.reset();
+    auto nextPage = std::size_t{};
+    if (nextComic && restored) {
+      const auto entries = nextComic->pages();
+      const auto found = std::ranges::find(entries, restored->pageId, &ComicPageInfo::id);
+      nextPage = found != entries.end() ? static_cast<std::size_t>(found - entries.begin())
+                                        : std::min(restored->anchor.block, entries.size() - 1);
+    }
+    std::unique_ptr<PageModel> nextPages;
+    if (nextComic && application_) {
+      nextPages =
+        std::make_unique<PageModel>(application_->tree(), context_, *executor_, nextComic, pageOptions());
+      nextPages->request(nextPage);
+    }
     // Prepare the replacement before dropping the currently readable book.
     auto nextImages = std::make_unique<ImageStore>(next);
     save();
+    pages = std::move(nextPages);
+    comic = std::move(nextComic);
+    comicPage = nextPage;
+    comicScaled = {};
+    comicViewport = {};
     document = std::move(next);
     images = std::move(nextImages);
     preference = restored.value_or(ReadingPosition{});
@@ -96,6 +132,8 @@ public:
       preference.alignment = *options_.alignment;
     if (!options_.images)
       preference.images = false;
+    comicView = preference.pageView;
+    pendingComicFraction = comic ? std::optional(preference.anchor.fraction) : std::nullopt;
     pendingAnchor = preference.anchor;
     layout = {};
     offset = 0;
@@ -106,6 +144,74 @@ public:
     notice = std::move(warning);
     ++bookGeneration;
     dirty = true;
+    unsaved = true;
+  }
+  void bindComic(Application &app, Node<Widget> context, BackgroundExecutor &executor) {
+    application_ = &app;
+    context_ = context;
+    executor_ = &executor;
+    if (comic) {
+      pages = std::make_unique<PageModel>(app.tree(), context, executor, comic, pageOptions());
+      pages->request(comicPage);
+    }
+  }
+  void retireComic() noexcept { pages.reset(); }
+  std::size_t contentsCount() const { return comic ? comic->pages().size() : document->contents.size(); }
+  bool serviceComic() { return pages && pages->service(); }
+  void comicPageBy(long long delta) {
+    if (!comic)
+      return;
+    const auto next = static_cast<std::size_t>(std::clamp<long long>(
+      static_cast<long long>(comicPage) + delta, 0, static_cast<long long>(comic->pages().size() - 1)));
+    if (next == comicPage)
+      return;
+    if (pages)
+      pages->request(next);
+    comicPage = next;
+    comicView.offsetX = comicView.offsetY = 0;
+    comicScaled = {};
+    pendingComicFraction.reset();
+    notice.clear();
+    unsaved = true;
+  }
+  void panComic(int horizontal, int vertical) {
+    if (!comic || contents)
+      return;
+    const auto maximumX = std::max(0, comicScaled.width - comicViewport.width);
+    const auto maximumY = std::max(0, comicScaled.height - comicViewport.height);
+    comicView.offsetX = static_cast<int>(
+      std::clamp<long long>(static_cast<long long>(comicView.offsetX) + horizontal, 0, maximumX));
+    comicView.offsetY = static_cast<int>(
+      std::clamp<long long>(static_cast<long long>(comicView.offsetY) + vertical, 0, maximumY));
+    pendingComicFraction.reset();
+    unsaved = true;
+  }
+  void zoomComic(int direction) {
+    if (!comic) {
+      notice = "Zoom is available for comic pages.";
+      return;
+    }
+    const auto previous = comicView.zoomPercent;
+    comicView.zoomPercent = std::clamp(previous + direction * 25, 25, 800);
+    const auto ratio = static_cast<double>(comicView.zoomPercent) / previous;
+    comicView.offsetX =
+      std::max(0, static_cast<int>(std::lround((comicView.offsetX + comicViewport.width / 2.0) * ratio -
+                                               comicViewport.width / 2.0)));
+    comicView.offsetY =
+      std::max(0, static_cast<int>(std::lround((comicView.offsetY + comicViewport.height / 2.0) * ratio -
+                                               comicViewport.height / 2.0)));
+    pendingComicFraction.reset();
+    unsaved = true;
+  }
+  void fitComic() {
+    if (!comic) {
+      notice = "Page fitting is available for comics.";
+      return;
+    }
+    comicView.fit = comicView.fit == PageFit::PAGE ? PageFit::WIDTH : PageFit::PAGE;
+    comicView.zoomPercent = 100;
+    comicView.offsetX = comicView.offsetY = 0;
+    pendingComicFraction.reset();
     unsaved = true;
   }
   void ensureLayout(int columns, PixelSize cell, WidthPolicy policy) {
@@ -137,11 +243,22 @@ public:
   }
   void move(long long amount) {
     if (contents) {
-      if (document->contents.empty())
+      if (contentsCount() == 0)
         return;
       const auto next = std::clamp<long long>(static_cast<long long>(tocIndex) + amount, 0,
-                                              static_cast<long long>(document->contents.size()) - 1);
+                                              static_cast<long long>(contentsCount()) - 1);
       tocIndex = static_cast<std::size_t>(next);
+    } else if (comic) {
+      const auto maximum = std::max(0, comicScaled.height - comicViewport.height);
+      if (maximum > 0) {
+        const auto before = comicView.offsetY;
+        const auto delta = std::clamp<long long>(amount * std::max(1, comicCell.height), -131072, 131072);
+        panComic(0, static_cast<int>(delta));
+        if (before == comicView.offsetY && amount != 0)
+          comicPageBy(amount > 0 ? 1 : -1);
+      } else if (amount != 0) {
+        comicPageBy(amount > 0 ? 1 : -1);
+      }
     } else {
       const auto next = std::clamp<long long>(static_cast<long long>(offset) + amount, 0,
                                               static_cast<long long>(layout.rows.size()));
@@ -153,8 +270,11 @@ public:
   }
   void edge(bool end) {
     if (contents)
-      tocIndex = end && !document->contents.empty() ? document->contents.size() - 1 : 0;
-    else {
+      tocIndex = end && contentsCount() != 0 ? contentsCount() - 1 : 0;
+    else if (comic) {
+      comicPageBy(end ? static_cast<long long>(comic->pages().size())
+                      : -static_cast<long long>(comic->pages().size()));
+    } else {
       offset = end ? layout.rows.size() : 0;
       clamp();
       selectedLink.clear();
@@ -186,6 +306,14 @@ public:
       notice = "No previous reading position.";
       return;
     }
+    if (comic) {
+      const auto target = history.back();
+      history.pop_back();
+      comicPageBy(static_cast<long long>(target.block) - static_cast<long long>(comicPage));
+      pendingComicFraction = target.fraction;
+      contents = false;
+      return;
+    }
     offset = layout.restore(history.back());
     history.pop_back();
     clamp();
@@ -193,6 +321,15 @@ public:
     unsaved = true;
   }
   void activate() {
+    if (comic && contents) {
+      if (history.size() == MAX_HISTORY)
+        history.erase(history.begin());
+      const auto maximum = std::max(0, comicScaled.height - comicViewport.height);
+      history.push_back({comicPage, maximum ? static_cast<double>(comicView.offsetY) / maximum : 0});
+      comicPageBy(static_cast<long long>(tocIndex) - static_cast<long long>(comicPage));
+      contents = false;
+      return;
+    }
     if (contents && !document->contents.empty())
       jump(document->contents[tocIndex].target);
     else if (!selectedLink.empty())
@@ -210,7 +347,19 @@ public:
     if (!document || !options_.state || !unsaved)
       return;
     auto value = preference;
-    value.anchor = pendingAnchor.value_or(layout.anchor(offset));
+    if (comic) {
+      const auto maximum = std::max(0, comicScaled.height - comicViewport.height);
+      value.anchor = {comicPage, pendingComicFraction.value_or(
+                                   maximum ? static_cast<double>(comicView.offsetY) / maximum : 0)};
+      value.pageId = comic->pages()[comicPage].id;
+      value.comicFingerprint = comic->fingerprint();
+      value.pageView = comicView;
+    } else {
+      value.anchor = pendingAnchor.value_or(layout.anchor(offset));
+      value.pageId.clear();
+      value.comicFingerprint = 0;
+      value.pageView = {};
+    }
     try {
       store_->save(document->source, value);
       unsaved = false;
@@ -218,6 +367,12 @@ public:
       notice = std::string("Position not saved: ") + error.what();
     }
   }
+  std::shared_ptr<const ComicSource> comic;
+  std::unique_ptr<PageModel> pages;
+  std::size_t comicPage{};
+  PageViewSettings comicView;
+  PixelSize comicScaled{}, comicViewport{}, comicCell{1, 1};
+  std::optional<double> pendingComicFraction;
   std::shared_ptr<const Document> document;
   std::unique_ptr<ImageStore> images;
   ReadingPosition preference;
@@ -231,6 +386,15 @@ public:
   std::string selectedLink, notice;
 
 private:
+  PageModelOptions pageOptions() const {
+    PageModelOptions settings;
+    settings.maxDecodedBytes = options_.pageCacheMiB * 1024 * 1024;
+    settings.imageLimits.maxImageBytes = options_.pageMiB * 1024 * 1024;
+    return settings;
+  }
+  Application *application_{};
+  Node<Widget> context_;
+  BackgroundExecutor *executor_{};
   ReaderOptions options_;
   std::optional<PositionStore> store_;
 };
@@ -281,6 +445,31 @@ public:
     const int width = std::max(2, size.width - 2);
     const int height = std::max(0, size.height - 2);
     model_->pageRows = static_cast<std::size_t>(std::max(1, height));
+    if (model_->comic) {
+      const int comicWidth = size.width - 2;
+      if (comicWidth <= 0) {
+        addText(localOrigin, model_->presentation % 2 ? ">" : ":", background_, 1);
+        return;
+      }
+      model_->comicCell = cell;
+      model_->layout.options.columns = comicWidth;
+      if (model_->contents)
+        prepareComicContents(localOrigin.x + 1, height, comicWidth);
+      else
+        prepareComic(localOrigin.x + 1, height, comicWidth, cell);
+      addText(localOrigin, model_->presentation % 2 ? ">" : ":", background_, 1);
+      const auto mode = model_->contents ? "contents" : "comic";
+      const auto footer =
+        model_->notice.empty()
+          ? std::format("page {}/{} | {} {}% | {}", model_->comicPage + 1, model_->comic->pages().size(),
+                        model_->comicView.fit == PageFit::PAGE    ? "fit-page"
+                        : model_->comicView.fit == PageFit::WIDTH ? "fit-width"
+                                                                  : "actual",
+                        model_->comicView.zoomPercent, mode)
+          : model_->notice;
+      addText({localOrigin.x, localOrigin.y + size.height - 1}, footer, background_, size.width);
+      return;
+    }
     model_->ensureLayout(width, cell, policy);
     model_->clamp();
     const int left = localOrigin.x + std::max(0, (size.width - model_->layout.options.columns) / 2);
@@ -356,8 +545,24 @@ public:
         model_->activate();
         return true;
       case Action::MOVE_LEFT:
+        if (model_->comic && !action->modifiers.alt && !model_->contents) {
+          if (model_->comicScaled.width > model_->comicViewport.width)
+            model_->panComic(-model_->comicCell.width, 0);
+          else
+            model_->comicPageBy(-1);
+          return true;
+        }
         if (action->modifiers.alt) {
           model_->back();
+          return true;
+        }
+        return false;
+      case Action::MOVE_RIGHT:
+        if (model_->comic && !model_->contents) {
+          if (model_->comicScaled.width > model_->comicViewport.width)
+            model_->panComic(model_->comicCell.width, 0);
+          else
+            model_->comicPageBy(1);
           return true;
         }
         return false;
@@ -371,11 +576,17 @@ public:
       const auto page = static_cast<long long>(
         std::max<std::size_t>(1, model_->pageRows > PAGE_OVERLAP ? model_->pageRows - PAGE_OVERLAP : 1));
       if (key->key == InputKey::PAGE_DOWN) {
-        model_->move(page);
+        if (model_->comic && !model_->contents)
+          model_->comicPageBy(1);
+        else
+          model_->move(page);
         return true;
       }
       if (key->key == InputKey::PAGE_UP) {
-        model_->move(-page);
+        if (model_->comic && !model_->contents)
+          model_->comicPageBy(-1);
+        else
+          model_->move(-page);
         return true;
       }
       if (key->key == InputKey::LEFT && key->modifiers.alt) {
@@ -384,6 +595,11 @@ public:
       }
     }
     if (const auto *text = std::get_if<TextInputEvent>(&event)) {
+      if (model_->comic && !text->modifiers.alt && !text->modifiers.control &&
+          (text->scalar == U'+' || text->scalar == U'=' || text->scalar == U'-')) {
+        model_->zoomComic(text->scalar == U'-' ? -1 : 1);
+        return true;
+      }
       if (text->scalar == U' ' && !text->modifiers.alt && !text->modifiers.control) {
         model_->move(static_cast<long long>(std::max<std::size_t>(
           1, model_->pageRows - std::min<std::size_t>(PAGE_OVERLAP, model_->pageRows - 1))));
@@ -406,7 +622,7 @@ public:
           const auto first = model_->tocIndex / model_->pageRows * model_->pageRows;
           const auto index = first + static_cast<std::size_t>(std::max(0, local.y - contentTop_));
           if (local.y >= contentTop_ && local.y < contentTop_ + static_cast<int>(model_->pageRows) &&
-              index < model_->document->contents.size()) {
+              index < model_->contentsCount()) {
             model_->tocIndex = index;
             model_->activate();
             return true;
@@ -454,6 +670,112 @@ private:
                                         model_->layout.options.columns / 2);
       addText({left, y + contentTop_}, std::string(static_cast<std::size_t>(indent), ' ') + entry.title,
               style, model_->layout.options.columns);
+    }
+  }
+  void prepareComicContents(int left, int height, int width) {
+    const auto entries = model_->comic->pages();
+    const auto first = model_->tocIndex / model_->pageRows * model_->pageRows;
+    for (std::size_t index = first;
+         index < entries.size() && index - first < static_cast<std::size_t>(height); ++index) {
+      auto style = background_;
+      if (index == model_->tocIndex) {
+        style.bold = true;
+        style.background = RgbColor{67, 76, 94};
+      }
+      addText({left, contentTop_ + static_cast<int>(index - first)},
+              std::format("{} {}", index + 1, entries[index].id), style, width);
+    }
+  }
+  void prepareComic(int left, int height, int width, PixelSize cell) {
+    if (!model_->preference.images) {
+      addText({left, contentTop_}, "[Comic images are hidden; F7 shows them.]", background_, width);
+      return;
+    }
+    if (!model_->pages || model_->pages->state() == PageLoadState::PENDING) {
+      addText({left, contentTop_}, "Loading page...", background_, width);
+      return;
+    }
+    if (model_->pages->state() == PageLoadState::FAILED) {
+      addText({left, contentTop_}, std::string("Page unavailable: ") + std::string(model_->pages->error()),
+              background_, width);
+      return;
+    }
+    auto pixels = model_->pages->image();
+    if (!pixels || height <= 0 || cell.width <= 0 || cell.height <= 0)
+      return;
+    try {
+      const PixelSize viewport{width * cell.width, height * cell.height};
+      auto geometry = pageViewGeometry(pixels->size, viewport, model_->comicView);
+      if (model_->pendingComicFraction) {
+        model_->comicView.offsetY = static_cast<int>(
+          std::lround(*model_->pendingComicFraction * (geometry.scaled.height - geometry.visible.height)));
+        model_->pendingComicFraction.reset();
+        geometry = pageViewGeometry(pixels->size, viewport, model_->comicView);
+      } else if (model_->comicViewport.width > 0 && model_->comicViewport != viewport) {
+        const auto oldMaximum = std::max(0, model_->comicScaled.height - model_->comicViewport.height);
+        if (oldMaximum > 0) {
+          model_->comicView.offsetY =
+            static_cast<int>(std::lround(static_cast<double>(model_->comicView.offsetY) / oldMaximum *
+                                         (geometry.scaled.height - geometry.visible.height)));
+          geometry = pageViewGeometry(pixels->size, viewport, model_->comicView);
+        }
+      }
+      model_->comicViewport = viewport;
+      model_->comicScaled = geometry.scaled;
+      model_->comicView.offsetX = geometry.sourceX;
+      model_->comicView.offsetY = geometry.sourceY;
+      const auto marginX = geometry.left / cell.width;
+      const auto marginY = geometry.top / cell.height;
+      constexpr int MAX_TILE_WIDTH = 4096;
+      constexpr int TILE_ROWS = 12;
+      const auto tileWidth = std::max(cell.width, MAX_TILE_WIDTH / cell.width * cell.width);
+      const auto tileHeight = std::max(cell.height, TILE_ROWS * cell.height);
+      constexpr std::size_t CELL_FRAME_RESERVE_BYTES = 2 * 1024 * 1024;
+      constexpr std::size_t MAX_COMIC_PAYLOAD_BYTES = MixedLimits{}.maxFrameBytes - CELL_FRAME_RESERVE_BYTES;
+      std::size_t payloadBytes{};
+      for (int y = 0; y < geometry.visible.height; y += tileHeight) {
+        for (int x = 0; x < geometry.visible.width; x += tileWidth) {
+          if (raster_->images.size() == MixedLimits{}.maxImageTiles)
+            throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Comic viewport exceeds the tile count limit");
+          const PixelSize crop{std::min(tileWidth, geometry.visible.width - x),
+                               std::min(tileHeight, geometry.visible.height - y)};
+          const auto key = std::format("comic:{}:{}:{}:{}:{}:{}:{}:{}", model_->bookGeneration,
+                                       model_->comicPage, geometry.scaled.width, geometry.scaled.height,
+                                       geometry.sourceX + x, geometry.sourceY + y, crop.width, crop.height);
+          auto found = tiles_.find(key);
+          std::shared_ptr<const std::string> payload;
+          if (found != tiles_.end())
+            payload = found->second;
+          else {
+            auto image =
+              scaleCrop(*pixels, geometry.scaled, geometry.sourceX + x, geometry.sourceY + y, crop);
+            payload = std::make_shared<const std::string>(encodeSixel(image));
+            if (retained_ + payload->size() > MAX_TILE_CACHE) {
+              tiles_.clear();
+              retained_ = 0;
+            }
+            if (payload->size() <= MAX_TILE_CACHE) {
+              tiles_[key] = payload;
+              retained_ += payload->size();
+            }
+          }
+          if (payload->size() > MAX_COMIC_PAYLOAD_BYTES - payloadBytes)
+            throw ReaderError(ErrorCode::LIMIT_EXCEEDED,
+                              "Comic viewport exceeds its SIXEL byte limit; reduce its size");
+          payloadBytes += payload->size();
+          const CellPoint absolute{geometry_.surface.origin().x + left + marginX + x / cell.width,
+                                   geometry_.surface.origin().y + contentTop_ + marginY + y / cell.height};
+          const auto area = rect(absolute, {(crop.width + cell.width - 1) / cell.width,
+                                            (crop.height + cell.height - 1) / cell.height})
+                              .intersection(geometry_.clip);
+          if (!area.empty())
+            raster_->images.push_back(
+              {area, payload, rect(area.origin(), {crop.width / cell.width, crop.height / cell.height})});
+        }
+      }
+    } catch (const ReaderError &error) {
+      raster_->images.clear();
+      addText({left, contentTop_}, std::string("Page viewport: ") + error.what(), background_, width);
     }
   }
   void prepareBook(int left, int height, PixelSize cell) {
@@ -737,7 +1059,7 @@ public:
   bool usesPreparedLayout() const noexcept override { return true; }
   bool usesGeometrySnapshot() const noexcept override { return true; }
   bool requiresPointerMotion() const noexcept override { return managed_.requiresPointerMotion(); }
-  bool requiresBackgroundExecutor() const noexcept override { return managed_.requiresBackgroundExecutor(); }
+  bool requiresBackgroundExecutor() const noexcept override { return true; }
   std::expected<void, TreeError> prepareViews(Application &app, const LayoutSnapshot &snapshot) override {
     if (auto result = managed_.prepareViews(app, snapshot); !result)
       return result;
@@ -757,6 +1079,10 @@ public:
     return managed_.completedLayout(app);
   }
   std::expected<void, TreeError> afterDispatch(Application &app) override {
+    if (model_->serviceComic()) {
+      if (auto changed = app.tree().invalidate(pane_.node(), Invalidation::PAINT); !changed)
+        return changed;
+    }
     model_->save();
 
     return managed_.afterDispatch(app);
@@ -764,6 +1090,7 @@ public:
   bool hasPendingLayout() const noexcept override { return managed_.hasPendingLayout(); }
   void stop(Application &app) override {
     model_->save();
+    model_->retireComic();
     managed_.stop(app);
   }
 
@@ -777,6 +1104,10 @@ private:
 } // namespace
 
 int runReader(const ReaderOptions &options) {
+  auto poolResult = BackgroundPool::create({.workers = 1, .pending = 1});
+  if (!poolResult)
+    throw ReaderError(ErrorCode::IO_ERROR, "Could not start Reader page worker.");
+  auto pool = std::move(*poolResult);
   auto model = std::make_shared<ReadingModel>(options);
   auto terminal = openReaderTerminal({.cell = options.cell});
   auto chrome = std::make_shared<ReaderChrome>();
@@ -877,11 +1208,23 @@ int runReader(const ReaderOptions &options) {
     "down", ui::Action{{.caption = "Scroll down", .shortcut = "Down / wheel"}, [&] { move(1); }});
   auto previousPage = actions.action(
     "previous-page", ui::Action{{.caption = "Previous page", .shortcut = "PgUp"}, [&] {
+                                  if (model->comic && !model->contents) {
+                                    model->comicPageBy(-1);
+                                    focusPane();
+                                    refresh();
+                                    return;
+                                  }
                                   move(-static_cast<long long>(std::max<std::size_t>(
                                     1, model->pageRows > PAGE_OVERLAP ? model->pageRows - PAGE_OVERLAP : 1)));
                                 }});
   auto nextPage = actions.action(
     "next-page", ui::Action{{.caption = "Next page", .shortcut = "PgDn"}, [&] {
+                              if (model->comic && !model->contents) {
+                                model->comicPageBy(1);
+                                focusPane();
+                                refresh();
+                                return;
+                              }
                               move(static_cast<long long>(std::max<std::size_t>(
                                 1, model->pageRows > PAGE_OVERLAP ? model->pageRows - PAGE_OVERLAP : 1)));
                             }});
@@ -895,6 +1238,21 @@ int runReader(const ReaderOptions &options) {
                                                       focusPane();
                                                       refresh();
                                                     }});
+  auto fit = actions.action("page-fit", ui::Action{{.caption = "Fit page/width", .shortcut = "F8"}, [&] {
+                                                     model->fitComic();
+                                                     focusPane();
+                                                     refresh();
+                                                   }});
+  auto zoomIn = actions.action("zoom-in", ui::Action{{.caption = "Zoom in", .shortcut = "Ctrl+Up"}, [&] {
+                                                       model->zoomComic(1);
+                                                       focusPane();
+                                                       refresh();
+                                                     }});
+  auto zoomOut = actions.action("zoom-out", ui::Action{{.caption = "Zoom out", .shortcut = "Ctrl+Down"}, [&] {
+                                                         model->zoomComic(-1);
+                                                         focusPane();
+                                                         refresh();
+                                                       }});
   auto quit = actions.action(
     "quit", ui::Action{{.caption = "Quit", .shortcut = "F10"}, [&] { application->requestStop(); }});
 
@@ -908,7 +1266,7 @@ int runReader(const ReaderOptions &options) {
       ui::hbox(
         ui::scrollArea(chrome->commandScroll,
           ui::menu(chrome->menu, {read, open, contents, align, images, nextLink, previousLink,
-                                follow, back, up, down, previousPage, nextPage, beginning, ending, quit}).flexX(1),
+                                follow, back, up, down, previousPage, nextPage, beginning, ending, fit, zoomIn, zoomOut, quit}).flexX(1),
           {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
           .flexX(1).flexY(1).framed("rounded", "Commands / Tab focus"),
         ui::custom<ReaderPane>(pane, model)
@@ -925,7 +1283,8 @@ int runReader(const ReaderOptions &options) {
   });
 
   scene | ui::theme(nordTheme()) | ui::onKey(key::F10, quit) | ui::onKey("Ctrl+Q", quit) |
-    ui::onKey("Ctrl+C", quit) | ui::onKey(key::F2, commands) | ui::onKey(key::F4, contents) |
+    ui::onKey("Ctrl+C", quit) | ui::onKey(key::F8, fit) | ui::onKey("Ctrl+Up", zoomIn) |
+    ui::onKey("Ctrl+Down", zoomOut) | ui::onKey(key::F2, commands) | ui::onKey(key::F4, contents) |
     ui::onKey(key::F5, align) | ui::onKey(key::F7, images) | ui::onKey("Alt+Left", back) |
     ui::onKey(key::F6, nextLink) | ui::onKey("Shift+F6", previousLink) | ui::onKey("Ctrl+O", open) |
     ui::onEditingFinished(path, [&](const EditingFinishedEvent &event) {
@@ -944,6 +1303,11 @@ int runReader(const ReaderOptions &options) {
       }
     });
 
+  scene.applicationOptions([&] {
+    ApplicationOptions run;
+    run.backgroundExecutor = pool.get();
+    return run;
+  });
   if (auto result = scene.prepareChecked(); !result) {
     throw ReaderError(ErrorCode::IO_ERROR, "Could not prepare Portals scene.");
   }
@@ -955,11 +1319,20 @@ int runReader(const ReaderOptions &options) {
     throw ReaderError(ErrorCode::IO_ERROR, "Portals scene did not publish its application.");
   }
 
+  // This guard retires model endpoints before Scene destroys its Application/tree.
+  struct ComicRetirement {
+    std::shared_ptr<ReadingModel> model;
+    ~ComicRetirement() { model->retireComic(); }
+  } comicRetirement{model};
+  model->bindComic(*application, pane.node(), *pool);
   chrome->layout(*application, *size);
   focusPane();
 
   ReaderScene prepared(managed->get(), pane, model, *terminal, chrome);
   const auto result = application->run(prepared, *terminal);
+  model->retireComic();
+  pool->requestStop();
+  pool->join();
 
   if (!result) {
     throw ReaderError(

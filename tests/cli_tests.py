@@ -24,14 +24,16 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     check(help_result.returncode == 0, "help exit")
     help_text = help_result.stdout.decode("utf-8")
     for text in ("Usage:", "--inspect", "--cell-size", "--columns", "--alignment",
-                 "--no-images", "--state-dir", "--no-state", "Exit codes:"):
+                 "--no-images", "--state-dir", "--no-state", "--cache-mib", "--page-mib", "Exit codes:"):
         check(text in help_text, f"help missing {text}")
     check(not state.exists(), "help created state")
     for args in ((), ("--unknown",), ("--columns", "9", "book.fb2"),
                  ("--columns", "201", "book.fb2"), ("--columns", "abc", "book.fb2"),
                  ("--cell-size", "0x2", "book.fb2"), ("--cell-size", "1x257", "book.fb2"),
                  ("--cell-size", "1X2", "book.fb2"), ("--alignment", "middle", "book.fb2"),
-                 ("--state-dir",), ("a.fb2", "b.fb2")):
+                 ("--state-dir",), ("--cache-mib", "15", "book.cbz"),
+                 ("--cache-mib", "1025", "book.cbz"), ("--page-mib", "0", "book.cbz"),
+                 ("--page-mib", "129", "book.cbz"), ("a.fb2", "b.fb2")):
         result = run(*args)
         check(result.returncode == 2, f"invalid arguments: {args}: {result.returncode}")
     for name in ("format-original.fb2", "format-original.fb2.zip", "format-original.epub",
@@ -70,6 +72,10 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     archive.write_bytes(content)
     check(run("--inspect", archive).returncode == 3, "encrypted ZIP accepted")
 
+    for comic in (samples / "comic-demo.cbz", samples / "comic-demo"):
+        inspected = run("--inspect", "--state-dir", state, comic)
+        check(inspected.returncode == 0 and "Pages: 3" in inspected.stdout.decode("utf-8"), "Comic index-only inspection")
+        check(not state.exists(), "Comic inspect created state")
     book = root / "книга.fb2"
     shutil.copyfile(samples / "format-original.fb2", book)
     check(run("--inspect", book).returncode == 0, "Unicode book path")

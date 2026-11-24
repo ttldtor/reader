@@ -9,6 +9,8 @@ struct ReaderOptions {
   std::optional<int> columns;           ///< Preferred maximum line width, 10..200.
   std::optional<Alignment> alignment;   ///< Paragraph alignment preference.
   bool images{true};                    ///< False explicitly disables image output.
+  std::size_t pageCacheMiB{128};        ///< Resident comic RGB budget in MiB, including pinned images.
+  std::size_t pageMiB{32};              ///< Maximum encoded bytes for one comic page in MiB.
   bool state{true};                     ///< Persist per-book logical positions.
   std::filesystem::path stateDirectory; ///< Empty selects the per-user default.
 };

@@ -40,7 +40,10 @@ std::optional<Identity> identity(const std::filesystem::path &book) {
     return std::nullopt;
   if (error)
     ioError("Cannot resolve book path");
-  auto size = std::filesystem::file_size(canonical, error);
+  const auto directory = std::filesystem::is_directory(canonical, error);
+  if (error)
+    ioError("Cannot inspect book kind");
+  auto size = directory ? std::uintmax_t{} : std::filesystem::file_size(canonical, error);
   if (error == std::errc::no_such_file_or_directory)
     return std::nullopt;
   if (error)
@@ -76,8 +79,13 @@ template <typename T> bool parseNumber(const char *text, T &value) {
 bool valid(const ReadingPosition &position) {
   auto alignment = position.alignment;
   return position.anchor.block <= MAX_BLOCK && std::isfinite(position.anchor.fraction) &&
-         position.anchor.fraction >= 0 && position.anchor.fraction <= 1 && position.columns >= MIN_COLUMNS &&
-         position.columns <= MAX_COLUMNS &&
+         position.anchor.fraction >= 0 && position.anchor.fraction <= 1 && position.pageId.size() <= 4096 &&
+         position.pageView.zoomPercent >= 25 && position.pageView.zoomPercent <= 800 &&
+         position.pageView.offsetX >= 0 && position.pageView.offsetY >= 0 &&
+         position.pageView.offsetX <= 131072 && position.pageView.offsetY <= 131072 &&
+         (position.pageView.fit == PageFit::PAGE || position.pageView.fit == PageFit::WIDTH ||
+          position.pageView.fit == PageFit::ACTUAL) &&
+         position.columns >= MIN_COLUMNS && position.columns <= MAX_COLUMNS &&
          (alignment == Alignment::LEFT || alignment == Alignment::CENTER || alignment == Alignment::RIGHT ||
           alignment == Alignment::JUSTIFY);
 }
@@ -191,8 +199,8 @@ std::optional<ReadingPosition> PositionStore::load(const std::filesystem::path &
   if (!xml.load_buffer(data.data(), data.size()))
     return std::nullopt;
   auto root = xml.child("position");
-  if (!root || std::string_view(root.attribute("version").value()) != "1" ||
-      source->path != root.attribute("source").value())
+  const std::string_view version = root.attribute("version").value();
+  if (!root || (version != "1" && version != "2") || source->path != root.attribute("source").value())
     return std::nullopt;
   std::uintmax_t savedSize{};
   decltype(source->modified) modified{};
@@ -206,6 +214,17 @@ std::optional<ReadingPosition> PositionStore::load(const std::filesystem::path &
       !parseNumber(root.attribute("columns").value(), position.columns) ||
       !parseNumber(root.attribute("images").value(), images) || (images != 0 && images != 1))
     return std::nullopt;
+  if (version == "2") {
+    int fit{};
+    position.pageId = root.attribute("page").value();
+    if (!parseNumber(root.attribute("fit").value(), fit) || fit < 0 || fit > 2 ||
+        !parseNumber(root.attribute("zoom").value(), position.pageView.zoomPercent) ||
+        !parseNumber(root.attribute("pan_x").value(), position.pageView.offsetX) ||
+        !parseNumber(root.attribute("pan_y").value(), position.pageView.offsetY) ||
+        !parseNumber(root.attribute("manifest").value(), position.comicFingerprint))
+      return std::nullopt;
+    position.pageView.fit = static_cast<PageFit>(fit);
+  }
   position.alignment = static_cast<Alignment>(alignment);
   position.images = images != 0;
   if (!valid(position))
@@ -228,7 +247,7 @@ void PositionStore::save(const std::filesystem::path &book, const ReadingPositio
     if (!item || !item.set_value(value.c_str()))
       ioError("Cannot allocate position XML");
   };
-  attribute("version", "1");
+  attribute("version", "2");
   attribute("source", source->path);
   attribute("size", std::to_string(source->size));
   attribute("mtime", std::to_string(source->modified));
@@ -242,6 +261,12 @@ void PositionStore::save(const std::filesystem::path &book, const ReadingPositio
   attribute("alignment", std::to_string(static_cast<int>(position.alignment)));
   attribute("columns", std::to_string(position.columns));
   attribute("images", position.images ? "1" : "0");
+  attribute("page", position.pageId);
+  attribute("fit", std::to_string(static_cast<int>(position.pageView.fit)));
+  attribute("zoom", std::to_string(position.pageView.zoomPercent));
+  attribute("pan_x", std::to_string(position.pageView.offsetX));
+  attribute("pan_y", std::to_string(position.pageView.offsetY));
+  attribute("manifest", std::to_string(position.comicFingerprint));
   std::ostringstream output;
   output.exceptions(std::ios::badbit | std::ios::failbit);
   xml.save(output, "", pugi::format_raw, pugi::encoding_utf8);
