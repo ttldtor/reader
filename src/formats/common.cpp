@@ -63,7 +63,7 @@ Span applyStyle(Span style, std::string_view name) {
   style.bold = style.bold || name == "strong" || name == "b";
   style.italic = style.italic || name == "emphasis" || name == "em" || name == "i";
   style.underline = style.underline || name == "u";
-  style.code = style.code || name == "code";
+  style.code = style.code || name == "code" || name == "tt";
 
   return style;
 }

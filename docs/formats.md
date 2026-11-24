@@ -13,7 +13,7 @@ Reader opens local books by supported extension. It performs no network fetches,
 
 The layout is monospaced rather than fixed-page. Font files, arbitrary CSS, floating illustrations, scripted content and publisher typography are not reproduced. Semantic bold/italic and supported paragraph alignment survive extraction. A real hyperlink (`a` with `href`) remains underlined; an anchor with only `id`, or an empty `href`, does not gain underline. Authored underline is preserved. Document alignment attributes override the reader's default where available.
 
-HTML `pre` content preserves line feeds, blank lines, indentation and tabs; tabs advance to four-column logical stops. Wrapping follows grapheme boundaries. Code blocks receive a background and inline code uses Nord highlighting colors; Reader does not implement full syntax-highlighting CSS.
+HTML `pre` content preserves line feeds, blank lines, indentation and tabs; tabs advance to four-column logical stops. Wrapping follows grapheme boundaries. Code blocks receive a background; inline `code` and legacy `tt` text use the same Nord foreground/background contrast. `tt` retains ordinary whitespace rules unless it is inside `pre`; it does not identify a preformatted code block. This preserves an authored monospace distinction in a terminal where all prose is already monospaced. The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#phrasing-content-3) group `code` and `tt` under the same monospace font. Reader does not implement full syntax-highlighting CSS.
 
 ## Images
 

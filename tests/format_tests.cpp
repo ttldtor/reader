@@ -169,6 +169,60 @@ void codeFormatting(const std::filesystem::path &samples) {
   check(inlineCode && blockCode && emptyCode, "Inline, block and empty code cases must be retained");
 }
 
+void legacyTeletype(const std::filesystem::path &samples) {
+  for (const auto *name : {"format-tt.mobi", "format-tt.epub"}) {
+    const auto document = reader::loadBook(samples / name);
+    bool inlineText{}, wholeParagraph{}, preformattedText{}, followingText{};
+
+    for (std::size_t index = 0; index < document.blocks.size(); ++index) {
+      const auto *paragraph = std::get_if<reader::Paragraph>(&document.blocks[index]);
+
+      if (!paragraph)
+        continue;
+
+      const auto text = blockText(document, index);
+
+      for (const auto &span : paragraph->spans) {
+        if (span.text.find("legacy_name()") != std::string::npos) {
+          check(span.code && span.bold, "Legacy TT must retain inline code contrast and nested bold");
+          check(!paragraph->preformatted && text == "Plain legacy_name() after.",
+                "Inline TT must preserve its authored prose paragraph");
+          inlineText = true;
+        }
+
+        if (span.text.find("Plain") != std::string::npos || span.text.find("after.") != std::string::npos)
+          check(!span.code && !span.bold, "Legacy TT and nested bold must not leak into surrounding prose");
+      }
+
+      if (text.find("old call();") != std::string::npos) {
+        check(!paragraph->preformatted && text == "old call(); next();",
+              "TT alone must retain ordinary whitespace collapsing");
+
+        for (const auto &span : paragraph->spans)
+          check(span.code, "Whole-paragraph TT must use the same inline contrast");
+
+        wholeParagraph = true;
+      }
+
+      if (text.find("keep();") != std::string::npos) {
+        check(paragraph->preformatted && text == "  keep();\n\tindent();",
+              "PRE containing TT must preserve authored indentation and newlines");
+
+        for (const auto &span : paragraph->spans)
+          check(span.code, "TT must retain inline contrast inside PRE");
+
+        preformattedText = true;
+      }
+
+      if (text == "Plain following.")
+        followingText = true;
+    }
+
+    check(inlineText && wholeParagraph && preformattedText && followingText,
+          "All original MOBI and EPUB teletype cases must be present");
+  }
+}
+
 void preformattedImage(const std::filesystem::path &samples) {
   const auto document = reader::loadBook(samples / "format-code.epub");
   bool found{};
@@ -237,7 +291,7 @@ int main(int argc, char **argv) {
     unsigned formattingFailures{};
 
     for (const auto checkFormatting :
-         {anchorStyles, codeFormatting, preformattedImage, preformattedTerminalImage}) {
+         {anchorStyles, codeFormatting, legacyTeletype, preformattedImage, preformattedTerminalImage}) {
       try {
         checkFormatting(samples);
       } catch (const std::exception &error) {

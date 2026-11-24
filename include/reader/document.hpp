@@ -40,7 +40,7 @@ struct Span {
   bool italic{};    ///< Italic presentation.
   bool underline{}; ///< Explicit underline, e.g. a hyperlink.
   std::string link; ///< Canonical internal target key; empty for ordinary text/external links.
-  bool code{};      ///< Inline code presentation, independent of emphasis and navigation.
+  bool code{};      ///< Inline code/legacy teletype contrast; whitespace preservation is separate.
 };
 /** @brief A paragraph or heading before terminal reflow. */
 struct Paragraph {
