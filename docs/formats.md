@@ -10,7 +10,9 @@ Reader opens local books by supported extension. It performs no network fetches,
 | `.fb2.zip` / `.zip` | One FB2 member, read in memory through standalone miniz. | Same document semantics as FB2. | Exactly one `.fb2` member is required. Encrypted archives, unsafe/ambiguous member names and failed CRC checks are rejected. |
 | `.epub` | Package/container metadata and linear spine order; HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | General CSS, scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
 
-The layout is monospaced rather than fixed-page. Font files, arbitrary CSS, floating illustrations, scripted content and publisher typography are not reproduced. Semantic bold/italic and supported paragraph alignment survive extraction. A real hyperlink (`a` with `href`) remains underlined; an anchor with only `id`, or an empty `href`, does not gain underline. Authored underline is preserved. Document alignment attributes override the reader's default where available.
+CBZ archives and image folders use a separate fixed-page path. They index PNG, JPG/JPEG, GIF and BMP members/files, sort digit runs naturally and decode only explicitly requested pages. Nested folder traversal rejects symlinks/reparse points; archive member traversal, encrypted pages, duplicate case-folded names, corrupt data and CRC failures are rejected. No archive member is extracted to disk. Names are compared with ASCII case folding; Unicode normalization is not implemented. GIF decoding displays one static image, not animation. CBR, CB7, PDF and DjVu are not implemented.
+
+The text-book layout is monospaced rather than fixed-page. Font files, arbitrary CSS, floating illustrations, scripted content and publisher typography are not reproduced. Semantic bold/italic and supported paragraph alignment survive extraction. A real hyperlink (`a` with `href`) remains underlined; an anchor with only `id`, or an empty `href`, does not gain underline. Authored underline is preserved. Document alignment attributes override the reader's default where available.
 
 HTML `pre` content preserves line feeds, blank lines, indentation and tabs; tabs advance to four-column logical stops. Wrapping follows grapheme boundaries. Code blocks receive a background; inline `code` and legacy `tt` text use the same Nord foreground/background contrast. `tt` retains ordinary whitespace rules unless it is inside `pre`; it does not identify a preformatted code block. This preserves an authored monospace distinction in a terminal where all prose is already monospaced. The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#phrasing-content-3) group `code` and `tt` under the same monospace font. Reader does not implement full syntax-highlighting CSS.
 
@@ -46,6 +48,24 @@ The `Limits` API contains explicit limits; these are application limits rather t
 ZIP directory sizes are checked before member decompression. Image dimensions are checked before full raster decoding. FB2 decoded resources and repeated EPUB content visits consume the expanded-content budget. Anchor and contents counts are also bounded. Deep XML/HTML/navigation traversal is limited to 256 levels.
 
 These limits do not cap total process memory: parser structures, decoded pixels, image caches, layout rows and terminal output coexist. The image cache and terminal transaction also have their own bounds. A limit violation reports `LIMIT_EXCEEDED`; no partial `Document` is returned.
+
+### Comic-specific bounds
+
+| Limit | Default |
+| --- | ---: |
+| CBZ file length | 16 GiB |
+| Index entries / folder files | 100,000 |
+| Index metadata charge | 64 MiB |
+| One encoded page (`--page-mib`) | 32 MiB |
+| Decoded page pixels | 16,777,216 |
+| Source-RGB reservation and retained owners (`--cache-mib`) | 128 MiB |
+| Ready page cache | Up to 3 pages |
+| Scaled logical dimension | 131,072 pixels |
+| Zoom multiplier of the fit scale | 25–800% |
+
+The index is eager metadata; page bytes and decoding are lazy. The metadata cap charges indexed names and native paths and bounds miniz archive-operation allocations; it is not a process-RSS cap. RGB reservations are charged before decode and stay charged while any external pixel owner survives eviction. Encoded bytes, decoder scratch, crop buffers, terminal tiles, parser structures and allocator overhead are separate. A page can fail to load if its RGB footprint exceeds the configured budget or old retained owners occupy it. Retries are explicit. Cooperative cancellation checks occur between bounded reads; a blocked operating-system read cannot be forcibly interrupted.
+
+Manifest fingerprints detect ordinary file/name/size/time changes; they are not cryptographic authenticity checks. Metadata changes reject stale page reads. Restoring a comic bookmark requires the captured source identity and manifest.
 
 ## Evidence and scope
 

@@ -4,3 +4,5 @@
 /.vs/
 /.idea/
 /CMakeUserPresets.json
+__pycache__/
+*.pyc

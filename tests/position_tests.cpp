@@ -118,7 +118,13 @@ int main() {
                                         {"columns=\"72\"", "columns=\"9\""},
                                         {"alignment=\"3\"", "alignment=\"9\""},
                                         {"version=\"2\"", "version=\"99\""},
-                                        {"images=\"0\"", "images=\"2\""}}) {
+                                        {"images=\"0\"", "images=\"2\""},
+                                        {"fit=\"0\"", "fit=\"3\""},
+                                        {"zoom=\"100\"", "zoom=\"24\""},
+                                        {"zoom=\"100\"", "zoom=\"801\""},
+                                        {"pan_x=\"0\"", "pan_x=\"-1\""},
+                                        {"pan_y=\"0\"", "pan_y=\"131073\""},
+                                        {"manifest=\"0\"", "manifest=\"invalid\""}}) {
       auto bad = good;
       replace(bad, before, after);
       write(state, bad);

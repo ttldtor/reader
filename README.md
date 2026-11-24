@@ -2,7 +2,7 @@
 
 [Русский](README.ru.md)
 
-Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local FB2, FB2.ZIP and EPUB books, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local FB2, FB2.ZIP and EPUB books, CBZ comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
 
 MOBI, AZW and AZW3 support is temporarily unavailable while a compatible reader is evaluated.
 
@@ -61,11 +61,13 @@ Use `--no-images` for text-only reading. Format inspection does not enter the in
 
 | Option | Meaning |
 | --- | --- |
-| `BOOK` | Local book path. Quote paths containing spaces. |
+| `BOOK` | Local book, CBZ or image-folder path. Quote paths containing spaces. |
 | `--inspect BOOK` | Load and report the book without starting the interactive UI. |
 | `--cell-size WxH` | Explicit terminal cell width and height, each 1–256 pixels. |
 | `--columns N` | Requested reading width, 10–200 terminal columns; default 90. |
 | `--alignment left\|center\|right\|justify` | Default paragraph alignment; default `left`. |
+| `--cache-mib N` | Comic source-RGB budget, 16–1024 MiB; default 128. Includes retained pixel owners, not total process memory. |
+| `--page-mib N` | Encoded comic page limit, 1–128 MiB; default 32. |
 | `--no-images` | Disable illustration display; images are enabled by default. |
 | `--state-dir DIR` | Store reading state in the selected directory. |
 | `--no-state` | Disable reading-state loading and saving. |
@@ -94,6 +96,19 @@ To open another book, press `Ctrl+O` to focus the path field, paste or type a pa
 | `F10` | Quit. |
 
 On Windows, state is stored under `%LOCALAPPDATA%\Reader\positions`. A saved position belongs to the canonical book path and is restored only when file size and modification time still match. State includes a source-block position and reading preferences. `--no-state` avoids these reads and writes.
+
+## Comics
+
+```powershell
+.\build\windows-release\reader.exe .\samples\comic-demo.cbz
+.\build\windows-release\reader.exe .\samples\comic-demo
+```
+
+CBZ archives and image folders open as fixed raster pages, sorted naturally (`01`, `02`, `10`). Reader indexes names and sizes first, then reads and decodes the requested page on a Portals worker. It keeps up to three ready pages within the configured RGB byte budget; it does not load the whole comic or prefetch adjacent pages. Opening/indexing is synchronous, so a very large directory can delay opening.
+
+`PageUp`/`PageDown` select pages. `Up`/`Down` and the wheel pan a tall page, then change page at an edge. `Left`/`Right` pan a wide page, otherwise select pages. `F8` toggles fit-page/fit-width and resets zoom; `+`/`-` in the reading pane or `Ctrl+Up`/`Ctrl+Down` change zoom from 25% to 800%. `F4` opens the page list; `Enter` selects a page and `Alt+Left` returns. `Home`/`End` select the first/last page. Image zoom is bounded by image/viewport limits; excessive sizes report an error.
+
+Saved comic state contains a stable page name, fit, zoom and pan. Restoration also checks a page-manifest fingerprint; renamed/replaced pages invalidate stale state. Version-1 text bookmarks remain readable. `--no-images` shows a placeholder while preserving navigation. The included sample images are original small fixtures. CBR, CB7 and PDF are not supported yet.
 
 ## Further reading
 

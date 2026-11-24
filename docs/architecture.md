@@ -23,6 +23,16 @@ Images need a second coordinate system: pixels. Reader captures the terminal's c
 
 Encoded images stay in `Document::resources`. Decoding is lazy and bounded. Visible image portions are scaled/cropped, then encoded as complete SIXEL DCS payloads with an RGB332 palette. This reduces color precision; it is not lossless image reproduction. Text-only mode displays an illustration placeholder instead of SIXEL.
 
+## Lazy comic pages
+
+Reflowable `Document` remains the text path. `ComicSource` instead owns a bounded immutable page index and exposes independent, owning page reads. CBZ reads open an independent file/archive operation; folder reads reject changed metadata and unsafe links. Neither stores all encoded pages. Explicit source opening/indexing performs synchronous metadata I/O.
+
+`PageModel` adapts a comic source to public Portals `Model`, `BackgroundLatest` and background jobs. The UI requests a page outside tree frames; a borrowed host executor reads and decodes it. After scheduler dispatch, `service()` publishes current readiness and samples a model pin without domain I/O. Superseded requests cannot publish as current. Snapshots, service and paint do not read files or decode images. Source-resolution RGB is immutable within a model data revision. Fit, zoom and pan belong to `PageViewSettings`; changing them never rewrites the same model revision with different pixels.
+
+A byte-charged LRU stores up to three explicitly requested ready pages. Eviction drops a cache owner but does not uncharge pixels still pinned elsewhere. Crop scaling allocates only the visible rectangle, not an enlarged full page. SIXEL tiles use the existing bounded exclusive terminal path. The RGB cap excludes encoded input, decoder scratch, crops, tile payloads and process overhead. Adjacent-page prefetch is not implemented.
+
+The application owns a single-worker `BackgroundPool` outside the UI scene and lends it to both the Portals runner and `PageModel`. Normal stop and exception unwinding retire the model while its tree is alive. The host then stops and joins the pool; pool destruction also outlives terminal/scene cleanup. Worker captures own source/cache/request data and never borrow widgets or the UI controller. Cooperative cancellation does not promise interruption of a blocked OS read.
+
 ## One terminal output owner
 
 Portals owns application lifecycle, input decoding, focus, menus, frames, text painting and the text-cell diff. Reader supplies the document pane and an exclusive `MixedTerminal` decorator around the native terminal. The Portals SDK and its Canvas implementation are unchanged.
@@ -39,7 +49,7 @@ On normal close, the exclusive native owner sends CAN and ends synchronized outp
 
 `PositionStore` writes small per-book XML records. On Windows the default directory is `%LOCALAPPDATA%\Reader\positions`; Linux uses an absolute `$XDG_STATE_HOME/Reader/positions` or otherwise `$HOME/.local/state/Reader/positions`. `--state-dir` selects another directory and `--no-state` disables persistence. Windows and Linux default state stores are separate. Identity includes canonical book path, file size and modification time. A stale or malformed record is ignored; filesystem failures remain observable errors.
 
-State contains a logical source-block position, width, default alignment and image preference. Explicit command-line preferences take precedence over restored preferences. Saves replace a temporary file atomically, avoiding a partially overwritten position record after an interrupted write.
+Version-2 state contains a logical source-block position, width, default alignment and image preference. Comic records add a stable page ID, source manifest fingerprint, fit, zoom and pan. A changed manifest invalidates restoration; directory identity alone is insufficient. Version-1 text records remain readable. Explicit command-line preferences take precedence over restored preferences. Saves replace a temporary file atomically, avoiding a partially overwritten position record after an interrupted write.
 
 POSIX modes and file descriptor flags are restored on normal exit and handled setup failures. Abrupt process termination, including an unhandled signal or a terminal disconnect, can prevent restoration.
 
