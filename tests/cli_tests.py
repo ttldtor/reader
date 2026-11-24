@@ -4,6 +4,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import struct
+import zipfile
 
 exe = pathlib.Path(sys.argv[1]).resolve()
 samples = pathlib.Path(sys.argv[2]).resolve()
@@ -33,13 +35,41 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
         result = run(*args)
         check(result.returncode == 2, f"invalid arguments: {args}: {result.returncode}")
     for name in ("format-original.fb2", "format-original.fb2.zip", "format-original.epub",
-                 "format-original.mobi", "format-кириллица.fb2"):
+                 "format-кириллица.fb2"):
         result = run("--inspect", "--state-dir", state, samples / name)
         check(result.returncode == 0, f"inspect {name}: {result.stderr!r}")
         output = result.stdout.decode("utf-8")
         for label in ("Format:", "Blocks:", "Resources:", "Contents:", "Links:"):
             check(label in output, f"inspect {name}: missing {label}")
         check(not state.exists(), "inspect created state")
+    for suffix in (".mobi", ".azw", ".azw3"):
+        result = run("--inspect", root / ("unsupported" + suffix))
+        check(result.returncode == 3, f"unsupported format exit: {suffix}")
+        check(b"temporarily unavailable" in result.stderr, f"unsupported format diagnostic: {suffix}")
+    # Corrupt the bytes of a stored member while retaining its original CRC.
+    archive = root / "corrupt.fb2.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as output:
+        output.writestr("book.fb2", (samples / "format-original.fb2").read_bytes())
+    content = bytearray(archive.read_bytes())
+    payload = 30 + struct.unpack_from("<H", content, 26)[0] + struct.unpack_from("<H", content, 28)[0]
+    target = content.index(b"First heading", payload)
+    content[target] = ord("X")  # The FB2 stays well-formed if CRC validation is skipped.
+    archive.write_bytes(content)
+    corrupt_result = run("--inspect", archive)
+    check(corrupt_result.returncode == 3 and b"CRC" in corrupt_result.stderr,
+          "corrupt ZIP CRC was not rejected by archive validation")
+
+    # Set the encrypted bit on both the local and central headers.
+    archive = root / "encrypted.fb2.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as output:
+        output.writestr("book.fb2", (samples / "format-original.fb2").read_bytes())
+    content = bytearray(archive.read_bytes())
+    central = content.index(b"PK\x01\x02")
+    content[6] |= 1
+    content[central + 8] |= 1
+    archive.write_bytes(content)
+    check(run("--inspect", archive).returncode == 3, "encrypted ZIP accepted")
+
     book = root / "книга.fb2"
     shutil.copyfile(samples / "format-original.fb2", book)
     check(run("--inspect", book).returncode == 0, "Unicode book path")

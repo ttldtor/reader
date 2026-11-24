@@ -170,7 +170,7 @@ void codeFormatting(const std::filesystem::path &samples) {
 }
 
 void legacyTeletype(const std::filesystem::path &samples) {
-  for (const auto *name : {"format-tt.mobi", "format-tt.epub"}) {
+  for (const auto *name : {"format-tt.epub"}) {
     const auto document = reader::loadBook(samples / name);
     bool inlineText{}, wholeParagraph{}, preformattedText{}, followingText{};
 
@@ -219,7 +219,7 @@ void legacyTeletype(const std::filesystem::path &samples) {
     }
 
     check(inlineText && wholeParagraph && preformattedText && followingText,
-          "All original MOBI and EPUB teletype cases must be present");
+          "All original EPUB teletype cases must be present");
   }
 }
 
@@ -324,11 +324,9 @@ int main(int argc, char **argv) {
 
     const auto reserved = reader::loadBook(samples / "format-note-reserved.epub");
     const auto fb2Collision = reader::loadBook(samples / "format-heading-collision.fb2");
-    const auto mobiCollision = reader::loadBook(samples / "format-heading-collision.mobi");
 
     checkLink(reserved, "Reserved-name note", "Reserved-name footnote source text.");
     checkLink(fb2Collision, "note one", "Footnote source text.");
-    checkLink(mobiCollision, "MOBI note", "MOBI footnote source text.");
 
     for (const auto *name : {"format-original.fb2", "format-original.fb2.zip"}) {
       const auto document = reader::loadBook(samples / name);
@@ -367,49 +365,18 @@ int main(int argc, char **argv) {
     checkContents(headings, 0, "Spine first", "Spine first", 0);
     checkContents(headings, 1, "Spine second", "Spine second", 1);
 
-    const auto mobi = reader::loadBook(samples / "format-original.mobi");
-
-    check(textOf(mobi).find("Malformed bold & text") != std::string::npos,
-          "MOBI malformed HTML must retain decoded text");
-    checkPicture(mobi);
-    checkLink(mobi, "MOBI note", "MOBI footnote source text.");
-    checkContents(mobi, 0, "MOBI original", "MOBI original", 0);
-
-    const auto filepos = reader::loadBook(samples / "format-filepos.mobi");
-
-    checkLink(filepos, "MOBI note", "MOBI footnote source text.");
-
-    const auto palmdoc = reader::loadBook(samples / "format-palmdoc.mobi");
-
-    check(textOf(palmdoc) == textOf(mobi),
-          "PalmDOC compression must preserve the independently generated logical text");
-    checkPicture(palmdoc);
-
-    const auto cp1252 = reader::loadBook(samples / "format-cp1252.mobi");
-
-    check(textOf(cp1252).find("caf\xC3\xA9 \xE2\x82\xAC") != std::string::npos,
-          "MOBI CP1252 must convert to UTF-8");
-    checkPicture(cp1252);
-
-    const auto kf8 = reader::loadBook(samples / "format-kf8.azw3");
-
-    check(textOf(kf8).find("KF8 original") != std::string::npos, "Standalone KF8 text must load");
-    checkPicture(kf8);
-    checkLink(kf8, "KF8 note", "KF8 footnote source text.");
-    checkContents(kf8, 0, "KF8 original", "KF8 original", 0);
-
     const auto unicodeFb2 = reader::loadBook(samples / std::filesystem::path(u8"format-кириллица.fb2"));
-    const auto unicodeMobi = reader::loadBook(samples / std::filesystem::path(u8"format-кириллица.mobi"));
 
     checkPicture(unicodeFb2);
-    checkPicture(unicodeMobi);
 
-    for (const auto *name : {"format-invalid.fb2", "format-invalid.epub", "format-invalid.mobi"}) {
+    for (const auto *name : {"format-invalid.fb2", "format-invalid.epub"}) {
       expectError(samples / name, reader::ErrorCode::INVALID_DOCUMENT);
     }
 
+    for (const auto *name : {"unsupported.mobi", "unsupported.azw", "unsupported.azw3"})
+      expectError(samples / name, reader::ErrorCode::UNSUPPORTED_FORMAT);
+
     expectError(samples / "format-drm.epub", reader::ErrorCode::UNSUPPORTED_DRM);
-    expectError(samples / "format-drm.mobi", reader::ErrorCode::UNSUPPORTED_DRM);
     expectError(samples / "format-traversal.epub", reader::ErrorCode::INVALID_DOCUMENT);
     expectError(samples / "format-remote.epub", reader::ErrorCode::INVALID_DOCUMENT);
 
@@ -420,12 +387,10 @@ int main(int argc, char **argv) {
     limits = {};
     limits.maxExpandedBytes = 16;
     expectError(samples / "format-original.epub", reader::ErrorCode::LIMIT_EXCEEDED, limits);
-    expectError(samples / "format-original.mobi", reader::ErrorCode::LIMIT_EXCEEDED, limits);
     limits = {};
     limits.maxImageBytes = 8;
     expectError(samples / "format-original.fb2", reader::ErrorCode::LIMIT_EXCEEDED, limits);
     expectError(samples / "format-original.epub", reader::ErrorCode::LIMIT_EXCEEDED, limits);
-    expectError(samples / "format-original.mobi", reader::ErrorCode::LIMIT_EXCEEDED, limits);
     limits = {};
     limits.maxBlocks = 1;
     expectError(samples / "format-original.fb2", reader::ErrorCode::LIMIT_EXCEEDED, limits);

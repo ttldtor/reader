@@ -11,7 +11,7 @@ Reader separates book extraction, layout, image preparation and terminal present
 | Image preparation | A document-local encoded resource | Validated dimensions, decoded RGB pixels and scaled crops for the visible viewport. |
 | Presentation | Portals cell frame and matching immutable `RasterFrame` | One bounded terminal transaction containing clearing, text, SIXEL and terminal-state restoration. |
 
-XML, HTML, ZIP and MOBI parser buffers are confined to loading. The returned document does not borrow parser memory or hold an open book file. An `ImageStore` retains shared ownership of its document; decoded image handles remain valid when a cache entry is evicted. No loader starts a converter process or downloads document resources.
+XML, HTML and ZIP parser buffers are confined to loading. The returned document does not borrow parser memory or hold an open book file. An `ImageStore` retains shared ownership of its document; decoded image handles remain valid when a cache entry is evicted. No loader starts a converter process or downloads document resources.
 
 `Document::anchors` maps canonical internal targets to source-block indices. `Span::link` retains internal links, and `Document::contents` carries explicit navigation or a heading fallback. EPUB targets include the source member path, so identical IDs in different chapters remain distinct. The UI resolves a target to a block, then uses the layout's block mapping to scroll. Back navigation records a logical reading location rather than relying on an old physical row number.
 

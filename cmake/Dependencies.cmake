@@ -23,19 +23,20 @@ FetchContent_Declare(lexbor
   URL https://codeload.github.com/lexbor/lexbor/tar.gz/e142a9b495064cd718cf442ffe23b51ea089d9d6
   URL_HASH SHA256=de42d7184c547a466f1b6f0998b5271b2c6b9a406dece64515337a8b5a2984ee)
 
-FetchContent_Declare(libmobi
-  URL https://codeload.github.com/bfabiszewski/libmobi/tar.gz/906274205c11944b628da1c553b255acb1af7c55
-  URL_HASH SHA256=ec260e472d4db1bcbf8c479ee470bd2a2b2b822f14313604c76e667a684e1dfa
-  SOURCE_SUBDIR reader-no-cmake-subdirectory)
+# Standalone upstream miniz is MIT licensed; no libmobi wrapper is used.
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_FUZZERS OFF CACHE BOOL "" FORCE)
+set(INSTALL_PROJECT OFF CACHE BOOL "" FORCE)
+set(AMALGAMATE_SOURCES OFF CACHE BOOL "" FORCE)
+set(BUILD_HEADER_ONLY OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(miniz
+  URL https://codeload.github.com/richgel999/miniz/tar.gz/refs/tags/3.1.2
+  URL_HASH SHA256=98468f8924934b723276680f85238b6c78bf1f8b49b4459cc9b7214a20e2e9fb)
 
 FetchContent_Declare(stb
   URL https://codeload.github.com/nothings/stb/tar.gz/6b5799bae8a1fe3792691ef4b72ae26434c3e799
   URL_HASH SHA256=87e9ecd2d2e0cb8fa35bf5a93ea6ca3999595ea4f0a4738ed1aac0a34cbd4da9
   SOURCE_SUBDIR reader-no-cmake-subdirectory)
 
-FetchContent_MakeAvailable(portals pugixml lexbor libmobi stb)
-set(READER_LIBMOBI_SOURCE_DIR "${libmobi_SOURCE_DIR}")
-set(READER_LIBMOBI_BINARY_DIR "${libmobi_BINARY_DIR}")
-if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/Mobi.cmake")
-  include("${CMAKE_CURRENT_LIST_DIR}/Mobi.cmake")
-endif()
+FetchContent_MakeAvailable(portals pugixml lexbor miniz stb)

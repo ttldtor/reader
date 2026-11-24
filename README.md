@@ -2,7 +2,9 @@
 
 [Русский](README.ru.md)
 
-Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local FB2, FB2.ZIP, EPUB and unencrypted MOBI/KF8 books, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local FB2, FB2.ZIP and EPUB books, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+
+MOBI, AZW and AZW3 support is temporarily unavailable while a compatible reader is evaluated.
 
 The layout is monospaced. It preserves paragraph boundaries, headings, emphasis, supported alignment, the book's table of contents and internal note links. It does not implement a browser CSS engine or DRM removal. See [format support and limits](docs/formats.md).
 

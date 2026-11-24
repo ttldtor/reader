@@ -16,26 +16,23 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits) {
     format = BookFormat::FB2;
   else if (extension == ".epub")
     format = BookFormat::EPUB;
-  else if (extension == ".mobi" || extension == ".azw" || extension == ".azw3")
-    format = BookFormat::MOBI;
   else if (extension == ".zip")
     format = BookFormat::FB2_ZIP;
+  else if (extension == ".mobi" || extension == ".azw" || extension == ".azw3")
+    throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT,
+                      "MOBI/AZW support is temporarily unavailable; supported formats: FB2, FB2.ZIP, EPUB");
   else
     throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT,
-                      "Supported local book extensions: .fb2, .fb2.zip, .epub, .mobi, .azw, .azw3");
+                      "Supported local book extensions: .fb2, .fb2.zip, .epub");
 
   Document document;
 
-  if (format == BookFormat::MOBI) {
-    document = formats::loadMobi(path, limits);
-  } else {
-    auto bytes = formats::readFile(path, limits);
+  auto bytes = formats::readFile(path, limits);
 
-    if (format == BookFormat::FB2)
-      document = formats::loadFb2(bytes, limits);
-    else
-      document = formats::loadArchive(std::move(bytes), format, limits);
-  }
+  if (format == BookFormat::FB2)
+    document = formats::loadFb2(bytes, limits);
+  else
+    document = formats::loadArchive(std::move(bytes), format, limits);
 
   document.source = path;
   document.format = format;
@@ -57,8 +54,6 @@ std::string_view formatName(BookFormat format) noexcept {
     return "FB2.ZIP";
   case BookFormat::EPUB:
     return "EPUB";
-  case BookFormat::MOBI:
-    return "MOBI";
   }
 
   return "Unknown";

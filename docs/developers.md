@@ -16,7 +16,7 @@ ctest --preset windows-release
 
 Presets place outputs in `build/windows-debug` and `build/windows-release`. Use a separate build directory for other compilers or incompatible options. Do not reuse a build directory with a different generator or toolset.
 
-CMake FetchContent downloads pinned archives and verifies their hashes. The dependency declarations are in `cmake/Dependencies.cmake`; libmobi integration is in `cmake/Mobi.cmake`. Local source overrides can use CMake's `FETCHCONTENT_SOURCE_DIR_<NAME>` cache variables, but an override changes the source actually tested and must be recorded with verification results. Runtime book loading needs no network or Python installation.
+CMake FetchContent downloads pinned archives and verifies their hashes. The dependency declarations are in `cmake/Dependencies.cmake`; standalone upstream miniz provides ZIP support. Local source overrides can use CMake's `FETCHCONTENT_SOURCE_DIR_<NAME>` cache variables, but an override changes the source actually tested and must be recorded with verification results. Runtime book loading needs no network or Python installation.
 
 ## Linux / WSL2 build
 
@@ -61,9 +61,9 @@ Open `build/windows-debug/docs/html/index.html`. The Doxygen template is `docs/D
 
 ## Dependency changes and distribution
 
-Keep version pins and archive hashes together. A dependency upgrade must recheck integration patches, resource behavior and relevant licenses. The libmobi integration verifies the exact normalized wrapper header before enabling ZIP declarations; an unexpected upstream file causes configure to fail instead of applying an unreviewed patch.
+Keep version pins and archive hashes together. A dependency upgrade must recheck its license, archive behavior and resource limits. Reader uses standalone upstream miniz for ZIP reading; the dependency declarations and verified archive hash are in `cmake/Dependencies.cmake`.
 
-Reader currently links libmobi statically. Its LGPL obligations therefore matter when distributing an executable. Preserve the corresponding library source, local changes, build information and the material needed to relink the application with a modified compatible library, or use another compliant distribution arrangement. Full license texts and notices must accompany a distributable package. [Third-party notices](../THIRD_PARTY_NOTICES.md) identify source texts and the local miniz integration change; that inventory does not itself verify a packaged executable.
+[Third-party notices](../THIRD_PARTY_NOTICES.md) identify the source licenses and material needed for distribution; the inventory does not itself verify a packaged executable.
 
 Keep local test evidence and machine-specific helper scripts outside user-facing documentation and release packages. Do not copy unrelated dependency examples or test books into a distribution without checking their separate terms.
 

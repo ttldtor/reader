@@ -49,5 +49,4 @@ void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const R
                 std::string_view base = {});
 Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits);
 Document loadArchive(Bytes bytes, BookFormat format, const Limits &limits);
-Document loadMobi(const std::filesystem::path &path, const Limits &limits);
 } // namespace reader::formats

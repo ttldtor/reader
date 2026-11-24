@@ -62,7 +62,7 @@ void printHelp() {
                "  --state-dir DIR    Store per-book positions in DIR (default: per-user state directory).\n"
                "  --no-state         Disable reading and writing saved positions.\n"
                "  --                 End options; allows a BOOK name beginning with '-'.\n\n"
-               "BOOK is a local FB2, FB2.ZIP, EPUB or MOBI file; DRM is unsupported.\n"
+               "BOOK is a local FB2, FB2.ZIP or EPUB file; DRM is unsupported.\n"
                "Inspection reads BOOK but does not use state or start the UI. Interactive reading\n"
                "may create the state directory and update a position when state is enabled.\n"
                "Exit codes: 0 success, 2 invalid arguments, 3 book/document error,\n"
