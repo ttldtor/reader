@@ -66,6 +66,53 @@ struct Token {
   bool complete{};
 };
 
+struct LegacyLinkAttributes {
+  const Attribute *filepos{};
+  std::size_t fileposCount{}, hrefCount{};
+
+  bool ambiguous() const { return fileposCount > 1 || hrefCount > 1; }
+};
+
+LegacyLinkAttributes legacyLinkAttributes(const Token &token, Budget &budget) {
+  LegacyLinkAttributes result;
+
+  for (const auto &attribute : token.attributes) {
+    budget.addWork();
+
+    if (attribute.name == "filepos") {
+      result.filepos = &attribute;
+      ++result.fileposCount;
+    } else if (attribute.name == "href") {
+      ++result.hrefCount;
+    }
+  }
+
+  return result;
+}
+
+// Textual destinations are optional presentation metadata. Reject an unusable
+// destination without weakening the strict numeric parser used by structural data.
+std::optional<std::size_t> optionalFilepos(std::string_view value, std::string_view text,
+                                           std::uint32_t encoding) {
+  if (value.empty()) {
+    return {};
+  }
+
+  std::size_t position{};
+  const auto converted = std::from_chars(value.data(), value.data() + value.size(), position);
+
+  if (converted.ec != std::errc{} || converted.ptr != value.data() + value.size() || position > text.size()) {
+    return {};
+  }
+
+  if (encoding == 65001 && position < text.size() &&
+      (static_cast<unsigned char>(text[position]) & 0xc0) == 0x80) {
+    return {};
+  }
+
+  return position;
+}
+
 // This bounded lexer locates attribute values; it does not repair or reserialize HTML.
 // Comments, quoted '>' bytes and raw script/style text must remain opaque.
 std::vector<Token> tokens(std::string_view text, Budget &budget) {
@@ -711,13 +758,32 @@ std::string rewriteSection(Context &context, const RawSection &section, const Re
       token.name == "img" && std::ranges::any_of(token.attributes, [](const auto &attribute) {
         return attribute.name == "recindex";
       });
-    const bool legacyPosition = std::ranges::any_of(
-      token.attributes, [](const auto &attribute) { return attribute.name == "filepos"; });
+    const auto legacyLink = legacyLinkAttributes(token, context.budget);
+    std::string_view legacyTarget;
+
+    if (legacyLink.filepos && !legacyLink.ambiguous()) {
+      const auto &attribute = *legacyLink.filepos;
+      const auto value = text.substr(attribute.valueStart, attribute.valueEnd - attribute.valueStart);
+      context.budget.addWork(value.size());
+
+      if (optionalFilepos(value, text, context.encoding)) {
+        const auto source = "filepos:" + std::string(value);
+        const auto found = rewrites.find(source);
+
+        if (found != rewrites.end()) {
+          legacyTarget = found->second;
+        }
+      }
+    }
+
+    // One valid filepos wins over href. Ambiguous legacy destinations are
+    // inactive; an unusable single filepos retains one authored href fallback.
+    const bool suppressHref = legacyLink.filepos && (legacyLink.ambiguous() || !legacyTarget.empty());
 
     for (const auto &attribute : token.attributes) {
       context.budget.addWork();
 
-      if ((legacyImage && attribute.name == "src") || (legacyPosition && attribute.name == "href")) {
+      if ((legacyImage && attribute.name == "src") || (suppressHref && attribute.name == "href")) {
         edits.push_back({attribute.start, attribute.end, {}});
         continue;
       }
@@ -735,13 +801,13 @@ std::string rewriteSection(Context &context, const RawSection &section, const Re
 
         resource = number(value.substr(13, end == std::string_view::npos ? end : end - 13), 32);
       } else if (name == "filepos") {
-        const auto source = "filepos:" + std::string(value);
-        const auto found = rewrites.find(source);
-
-        if (found != rewrites.end()) {
-          replacement = found->second;
-          name = "href";
+        if (legacyTarget.empty()) {
+          edits.push_back({attribute.start, attribute.end, {}});
+          continue;
         }
+
+        replacement = legacyTarget;
+        name = "href";
       } else if (uriAttribute(name)) {
         const auto found = rewrites.find(value);
 
@@ -879,19 +945,29 @@ Draft readLegacy(Context &context) {
   };
 
   for (const auto &token : markup) {
-    for (const auto &attribute : token.attributes) {
-      if (attribute.name != "filepos") {
-        continue;
-      }
+    const auto legacyLink = legacyLinkAttributes(token, context.budget);
 
-      const auto value = text.substr(attribute.valueStart, attribute.valueEnd - attribute.valueStart);
-      const auto &id = anchorFor(number(value));
-      auto source = "filepos:" + std::string(value);
-      auto target = "1.xhtml#" + id;
-
-      context.budget.addMetadata(checkedAdd(source.size(), target.size()));
-      result.links.push_back({std::move(source), std::move(target)});
+    if (!legacyLink.filepos || legacyLink.ambiguous()) {
+      continue;
     }
+
+    const auto &attribute = *legacyLink.filepos;
+    const auto value = text.substr(attribute.valueStart, attribute.valueEnd - attribute.valueStart);
+
+    context.budget.addWork(value.size());
+
+    const auto position = optionalFilepos(value, text, context.encoding);
+
+    if (!position) {
+      continue;
+    }
+
+    const auto &id = anchorFor(*position);
+    auto source = "filepos:" + std::string(value);
+    auto target = "1.xhtml#" + id;
+
+    context.budget.addMetadata(checkedAdd(source.size(), target.size()));
+    result.links.push_back({std::move(source), std::move(target)});
   }
 
   const auto ncxRecord = context.field(244);

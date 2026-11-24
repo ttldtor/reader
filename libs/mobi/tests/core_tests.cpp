@@ -181,6 +181,31 @@ void reject(const Bytes &bytes, mobi::ErrorCode expected, mobi::Limits limits = 
 
   throw std::runtime_error("Malformed/limited book was accepted");
 }
+
+void checkOptionalFilepos(const Bytes &original) {
+  auto records = unpack(original);
+  std::string text = "<a filepos='4096'>valid link</a>"
+                     "<a filepos='XXXXXXXXXX'><strong>readable label</strong></a>";
+
+  text.resize(4096, ' ');
+  text += "<p>valid target</p>";
+  records[0][0] = 0;
+  records[0][1] = 1;
+  records[0][8] = 0;
+  records[0][9] = 1;
+  put(records[0], 4, static_cast<std::uint32_t>(text.size()));
+  records[1] = Bytes(text.begin(), text.end());
+
+  const auto book = mobi::parse(pack(original, records));
+  const auto &html = book.sections.at(0).html;
+
+  require(html.find("href=\"1.xhtml#mobi-filepos-4096\">valid link</a>") != std::string::npos &&
+            html.find("<span id=\"mobi-filepos-4096\"></span><p>valid target</p>") != std::string::npos,
+          "Public parse lost the independent valid position beside a malformed link");
+  require(html.find("<strong>readable label</strong></a>") != std::string::npos &&
+            html.find("filepos=") == std::string::npos && html.find("mobi-filepos-0") == std::string::npos,
+          "Public parse lost readable malformed-link content or guessed a zero destination");
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -190,6 +215,8 @@ int main(int argc, char **argv) {
     const auto directory = std::filesystem::path(argv[1]);
     const auto original = read(directory / "format-original.mobi");
     auto book = mobi::parse(original);
+
+    checkOptionalFilepos(original);
 
     require(book.format == mobi::Format::MOBI6 && !book.hybrid, "Wrong original book family");
     require(book.metadata.title == "Original Reader fixture", "Original title mismatch");

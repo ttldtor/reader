@@ -56,6 +56,15 @@ intermediate storage and allocator overhead can coexist. Invalid ranges and encr
 inputs fail before their corresponding data is decoded. Layout/CSS, image/font
 rendering, DRM decryption, KFX and PDF are outside this core.
 
+Optional legacy textual `filepos` links tolerate unusable destinations. Empty,
+non-decimal, overflowing, out-of-range or UTF-8-splitting values do not prevent
+reading the surrounding text. One valid position takes precedence over an authored
+`href`; one unusable position can retain a single `href` fallback. Repeated
+position/href attributes disable the ambiguous legacy destination. Unusable
+position attributes are removed and their visible label/children survive.
+Structural navigation, resources, compressed data and parser budgets remain
+strict; malformed optional links are never redirected to position zero.
+
 Qualification includes full published
 [SICP](https://github.com/twcamper/sicp-kindle/blob/ac3391c200c0796b376c80d97913e1d359a87994/sicp.mobi)
 (HUFF/CDIC in both hybrid parts),

@@ -51,6 +51,100 @@ void reject(std::string_view text, RawAnchor anchor) {
 
   throw std::runtime_error("Unsafe anchor accepted");
 }
+
+Book legacy(std::string_view text, Limits limits = {}) {
+  Context context({}, limits);
+
+  context.text = ascii(text);
+
+  auto draft = readLegacy(context);
+
+  return finalize(context, std::move(draft), {});
+}
+
+void checkOptionalFilepos() {
+  for (const auto value :
+       {"", "XXXXXXXXXX", "12tail", "-1", "+1", " 1", "4096", "999999999999999999999999999999999999999"}) {
+    const auto html =
+      "<p>Before <a filepos='" + std::string(value) + "'><b>readable</b> label</a> after.</p>";
+    const auto book = legacy(html);
+    const auto &result = book.sections.at(0).html;
+
+    require(result.find("<b>readable</b> label</a> after.") != std::string::npos,
+            "Malformed optional position lost its label, child markup or surrounding text");
+    require(result.find("filepos") == std::string::npos && result.find("href") == std::string::npos,
+            "Malformed optional position retained a destination or acquired a guessed zero target");
+  }
+
+  const std::string utf8 = "caf\xc3\xa9<a filepos='4'>middle</a>";
+
+  require(legacy(utf8).sections[0].html == "caf\xc3\xa9<a >middle</a>",
+          "An optional position inside UTF8 must become inactive without splitting the character");
+
+  const auto mixed = legacy("<p>target</p><a filepos='0'>good</a>"
+                            "<a filepos='XXXXXXXXXX'>bad</a>")
+                       .sections[0]
+                       .html;
+
+  require(mixed.starts_with("<span id=\"mobi-filepos-0\"></span><p>target</p>") &&
+            mixed.find("href=\"1.xhtml#mobi-filepos-0\">good</a>") != std::string::npos &&
+            mixed.ends_with("<a >bad</a>"),
+          "A bad optional destination must not disable an independent valid link");
+
+  const auto fallback = legacy("<p id='note'>note</p>"
+                               "<a href='#note' filepos='XXXXXXXXXX'>fallback</a>")
+                          .sections[0]
+                          .html;
+
+  require(fallback.find("href='#note' >fallback</a>") != std::string::npos &&
+            fallback.find("filepos=") == std::string::npos,
+          "A single authored href must survive an unusable optional filepos");
+  require(
+    finish("<a filepos='bad' href='old'>fallback</a>", {}, {{"old", "2.xhtml#note"}}).sections[0].html ==
+      "<a  href=\"2.xhtml#note\">fallback</a>",
+    "The retained fallback href must still receive ordinary URI normalization");
+
+  for (const auto text :
+       {"<a filepos='0' filepos='0' href='#note'>ambiguous</a>", "<a filepos='bad' filepos='0'>ambiguous</a>",
+        "<a filepos='0' href='#a' href='#b'>ambiguous</a>",
+        "<a filepos='bad' href='#a' href='#b'>ambiguous</a>"}) {
+    const auto html = legacy(text).sections[0].html;
+
+    require(html.find("filepos") == std::string::npos && html.find("href") == std::string::npos &&
+              html.find("ambiguous</a>") != std::string::npos,
+            "Duplicate legacy destinations must be inactive, not emit duplicate or guessed hrefs");
+  }
+
+  Limits metadata;
+
+  metadata.maxMetadataBytes = 1;
+
+  try {
+    (void)legacy("<a filepos='0'>valid</a><a filepos='bad'>invalid</a>", metadata);
+    throw std::runtime_error("Optional link tolerance swallowed a metadata limit failure");
+  } catch (const Error &error) {
+    require(error.code() == ErrorCode::LIMIT_EXCEEDED, "Wrong optional-link metadata limit error");
+  }
+
+  Limits work;
+
+  work.maxWorkUnits = 1;
+
+  try {
+    (void)legacy("<a filepos='bad'>invalid</a>", work);
+    throw std::runtime_error("Optional link tolerance swallowed a work limit failure");
+  } catch (const Error &error) {
+    require(error.code() == ErrorCode::LIMIT_EXCEEDED, "Wrong optional-link work limit error");
+  }
+
+  try {
+    (void)legacy("<a filepos='bad'>label</a><img recindex='bad'>");
+    throw std::runtime_error("Optional link tolerance accepted an invalid image record index");
+  } catch (const Error &error) {
+    require(error.code() == ErrorCode::INVALID_DATA, "Wrong invalid resource-index error");
+  }
+}
+
 void checkGlobalRewriteWork() {
   Limits limits;
 
@@ -125,6 +219,7 @@ int main(int argc, char **argv) {
   try {
     require(argc == 2, "Expected fixture directory argument");
 
+    checkOptionalFilepos();
     checkGlobalRewriteWork();
     checkRenamedTargetBudget();
     checkEditRetentionBudget();
