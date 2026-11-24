@@ -1,0 +1,66 @@
+#include "internal.hpp"
+
+#include <algorithm>
+#include <cctype>
+
+namespace reader {
+Document loadBook(const std::filesystem::path &path, const Limits &limits) {
+  auto extension = path.extension().string();
+
+  std::ranges::transform(extension, extension.begin(),
+                         [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+
+  BookFormat format;
+
+  if (extension == ".fb2")
+    format = BookFormat::FB2;
+  else if (extension == ".epub")
+    format = BookFormat::EPUB;
+  else if (extension == ".mobi" || extension == ".azw" || extension == ".azw3")
+    format = BookFormat::MOBI;
+  else if (extension == ".zip")
+    format = BookFormat::FB2_ZIP;
+  else
+    throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT,
+                      "Supported local book extensions: .fb2, .fb2.zip, .epub, .mobi, .azw, .azw3");
+
+  Document document;
+
+  if (format == BookFormat::MOBI) {
+    document = formats::loadMobi(path, limits);
+  } else {
+    auto bytes = formats::readFile(path, limits);
+
+    if (format == BookFormat::FB2)
+      document = formats::loadFb2(bytes, limits);
+    else
+      document = formats::loadArchive(std::move(bytes), format, limits);
+  }
+
+  document.source = path;
+  document.format = format;
+
+  if (document.title.empty()) {
+    const auto title = path.stem().u8string();
+
+    document.title.assign(reinterpret_cast<const char *>(title.data()), title.size());
+  }
+
+  return document;
+}
+
+std::string_view formatName(BookFormat format) noexcept {
+  switch (format) {
+  case BookFormat::FB2:
+    return "FB2";
+  case BookFormat::FB2_ZIP:
+    return "FB2.ZIP";
+  case BookFormat::EPUB:
+    return "EPUB";
+  case BookFormat::MOBI:
+    return "MOBI";
+  }
+
+  return "Unknown";
+}
+} // namespace reader

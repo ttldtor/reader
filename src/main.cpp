@@ -1,0 +1,210 @@
+#include "reader/app.hpp"
+
+#include <charconv>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+namespace {
+constexpr int USAGE_ERROR = 2;
+constexpr int DOCUMENT_ERROR = 3;
+constexpr int RUNTIME_ERROR = 4;
+constexpr int MIN_COLUMNS = 10;
+constexpr int MAX_COLUMNS = 200;
+constexpr int MAX_CELL_SIZE = 256;
+
+#ifdef _WIN32
+using NativeChar = wchar_t;
+using NativeString = std::wstring;
+#else
+using NativeChar = char;
+using NativeString = std::string;
+#endif
+
+std::string utf8(const NativeString &value) {
+#ifdef _WIN32
+  if (value.empty())
+    return {};
+  int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(), static_cast<int>(value.size()),
+                                 nullptr, 0, nullptr, nullptr);
+  if (!size)
+    throw std::invalid_argument("Argument contains invalid Unicode");
+  std::string result(static_cast<std::size_t>(size), '\0');
+  if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(), static_cast<int>(value.size()),
+                           result.data(), size, nullptr, nullptr)) {
+    throw std::invalid_argument("Argument contains invalid Unicode");
+  }
+  return result;
+#else
+  return value;
+#endif
+}
+
+void printHelp() {
+  std::cout << "Reader - read local ebooks in a terminal\n"
+               "Usage: reader [OPTIONS] BOOK\n"
+               "       reader --inspect BOOK\n"
+               "       reader --help\n\n"
+               "Options:\n"
+               "  --help             Show this help without opening files or a terminal session.\n"
+               "  --inspect          Print document and navigation counts without opening the UI.\n"
+               "  --cell-size WxH    Override terminal graphic cell size in pixels (1..256 each).\n"
+               "                     Default: detect from terminal.\n"
+               "  --columns N        Maximum reading width, 10..200 (default: saved value or 90).\n"
+               "  --alignment NAME   left, center, right or justify (default: saved value or left).\n"
+               "  --no-images        Hide illustrations (default: saved preference or enabled).\n"
+               "  --state-dir DIR    Store per-book positions in DIR (default: per-user state directory).\n"
+               "  --no-state         Disable reading and writing saved positions.\n"
+               "  --                 End options; allows a BOOK name beginning with '-'.\n\n"
+               "BOOK is a local FB2, FB2.ZIP, EPUB or MOBI file; DRM is unsupported.\n"
+               "Inspection reads BOOK but does not use state or start the UI. Interactive reading\n"
+               "may create the state directory and update a position when state is enabled.\n"
+               "Exit codes: 0 success, 2 invalid arguments, 3 book/document error,\n"
+               "            4 terminal, state or other runtime error. Output is UTF-8.\n";
+}
+
+int parseInteger(std::string_view text, int low, int high) {
+  int value{};
+  auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+  if (text.empty() || result.ec != std::errc{} || result.ptr != text.data() + text.size() || value < low ||
+      value > high) {
+    throw std::invalid_argument("Invalid numeric option value");
+  }
+  return value;
+}
+
+reader::PixelSize parseCell(std::string_view text) {
+  auto separator = text.find('x');
+  if (separator == std::string_view::npos || text.find('x', separator + 1) != std::string_view::npos) {
+    throw std::invalid_argument("Cell size must be WxH");
+  }
+  return {parseInteger(text.substr(0, separator), 1, MAX_CELL_SIZE),
+          parseInteger(text.substr(separator + 1), 1, MAX_CELL_SIZE)};
+}
+
+reader::Alignment parseAlignment(std::string_view text) {
+  if (text == "left")
+    return reader::Alignment::LEFT;
+  if (text == "center")
+    return reader::Alignment::CENTER;
+  if (text == "right")
+    return reader::Alignment::RIGHT;
+  if (text == "justify")
+    return reader::Alignment::JUSTIFY;
+  throw std::invalid_argument("Invalid alignment");
+}
+
+void inspect(const reader::Document &document) {
+  std::size_t paragraphs{}, images{}, links{};
+  for (const auto &block : document.blocks) {
+    if (const auto *paragraph = std::get_if<reader::Paragraph>(&block)) {
+      ++paragraphs;
+      for (const auto &span : paragraph->spans) {
+        if (!span.link.empty())
+          ++links;
+      }
+    } else {
+      ++images;
+    }
+  }
+  std::cout << "Format: " << reader::formatName(document.format) << '\n'
+            << "Blocks: " << document.blocks.size() << '\n'
+            << "Paragraphs: " << paragraphs << '\n'
+            << "Images: " << images << '\n'
+            << "Resources: " << document.resources.size() << '\n'
+            << "Contents: " << document.contents.size() << '\n'
+            << "Links: " << links << '\n'
+            << "Anchors: " << document.anchors.size() << '\n';
+}
+
+int run(int argc, NativeChar **argv) {
+  for (int index = 1; index < argc; ++index) {
+    if (utf8(argv[index]) == "--")
+      break;
+    if (utf8(argv[index]) == "--help") {
+      printHelp();
+      return 0;
+    }
+  }
+
+  reader::ReaderOptions options;
+  bool inspectOnly = false;
+  bool endOptions = false;
+  bool haveBook = false;
+  for (int index = 1; index < argc; ++index) {
+    NativeString native = argv[index];
+    auto arg = utf8(native);
+    if (!endOptions && arg == "--") {
+      endOptions = true;
+    } else if (!endOptions && arg == "--inspect") {
+      inspectOnly = true;
+    } else if (!endOptions && arg == "--no-images") {
+      options.images = false;
+    } else if (!endOptions && arg == "--no-state") {
+      options.state = false;
+    } else if (!endOptions &&
+               (arg == "--cell-size" || arg == "--columns" || arg == "--alignment" || arg == "--state-dir")) {
+      if (++index >= argc)
+        throw std::invalid_argument("Option requires a value: " + arg);
+      NativeString value = argv[index];
+      if (value.empty())
+        throw std::invalid_argument("Option value must not be empty: " + arg);
+      if (arg == "--state-dir")
+        options.stateDirectory = std::filesystem::path(value);
+      else if (arg == "--cell-size")
+        options.cell = parseCell(utf8(value));
+      else if (arg == "--columns")
+        options.columns = parseInteger(utf8(value), MIN_COLUMNS, MAX_COLUMNS);
+      else
+        options.alignment = parseAlignment(utf8(value));
+    } else if (!endOptions && !arg.empty() && arg.front() == '-') {
+      throw std::invalid_argument("Unknown option: " + arg);
+    } else {
+      if (haveBook || native.empty())
+        throw std::invalid_argument("Exactly one BOOK is required");
+      options.book = std::filesystem::path(native);
+      haveBook = true;
+    }
+  }
+  if (!haveBook)
+    throw std::invalid_argument("BOOK is required");
+
+  if (inspectOnly) {
+    try {
+      inspect(reader::loadBook(options.book));
+      return 0;
+    } catch (const reader::ReaderError &error) {
+      std::cerr << "Reader: " << error.what() << '\n';
+      return DOCUMENT_ERROR;
+    }
+  }
+  return reader::runReader(options);
+}
+
+int entry(int argc, NativeChar **argv) {
+  try {
+    return run(argc, argv);
+  } catch (const std::invalid_argument &error) {
+    std::cerr << "Reader: " << error.what() << "\nUse --help for usage.\n";
+    return USAGE_ERROR;
+  } catch (const reader::ReaderError &error) {
+    std::cerr << "Reader: " << error.what() << '\n';
+    return error.code == reader::ErrorCode::IO_ERROR ? RUNTIME_ERROR : DOCUMENT_ERROR;
+  } catch (const std::exception &error) {
+    std::cerr << "Reader: " << error.what() << '\n';
+    return RUNTIME_ERROR;
+  }
+}
+} // namespace
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t **argv) { return entry(argc, argv); }
+#else
+int main(int argc, char **argv) { return entry(argc, argv); }
+#endif

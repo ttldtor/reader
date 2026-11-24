@@ -1,0 +1,611 @@
+#include "internal.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <lexbor/dom/interfaces/text.h>
+#include <lexbor/html/html.h>
+#include <memory>
+
+namespace reader::formats {
+namespace {
+constexpr unsigned MAX_NESTING = 256;
+
+bool whitespace(char value) {
+  return value == ' ' || value == '\t' || value == '\r' || value == '\n' || value == '\f';
+}
+
+std::string canonicalPath(std::string_view path) {
+  std::string result;
+
+  for (const auto ch : path) {
+    if (ch == '%')
+      result += "%25";
+    else if (ch == '#')
+      result += "%23";
+    else if (ch == '?')
+      result += "%3F";
+    else
+      result += ch;
+  }
+
+  return result;
+}
+
+std::optional<Alignment> alignment(std::string_view value) {
+  if (value == "left")
+    return Alignment::LEFT;
+  if (value == "center")
+    return Alignment::CENTER;
+  if (value == "right")
+    return Alignment::RIGHT;
+  if (value == "justify")
+    return Alignment::JUSTIFY;
+
+  return {};
+}
+
+bool blockTag(std::string_view name) {
+  return name == "p" || name == "div" || name == "section" || name == "li" || name == "blockquote" ||
+         name == "v" || name == "subtitle" || name == "title" || name == "empty-line" || name == "tr" ||
+         name == "h1" || name == "h2" || name == "h3" || name == "h4" || name == "h5" || name == "h6";
+}
+
+unsigned headingLevel(std::string_view name) {
+  if (name.size() == 2 && name[0] == 'h' && name[1] >= '1' && name[1] <= '6') {
+    return static_cast<unsigned>(name[1] - '0');
+  }
+
+  return name == "title" || name == "subtitle" ? 1 : 0;
+}
+
+Span applyStyle(Span style, std::string_view name) {
+  style.bold = style.bold || name == "strong" || name == "b";
+  style.italic = style.italic || name == "emphasis" || name == "em" || name == "i";
+  style.underline = style.underline || name == "a" || name == "u";
+
+  return style;
+}
+
+std::string htmlAttribute(lxb_dom_node_t *node, std::string_view name) {
+  std::size_t size{};
+  const auto *value = lxb_dom_element_get_attribute(
+    lxb_dom_interface_element(node), reinterpret_cast<const lxb_char_t *>(name.data()), name.size(), &size);
+
+  return value ? std::string(reinterpret_cast<const char *>(value), size) : std::string{};
+}
+
+void appendHtmlNode(lxb_dom_node_t *node, BlockWriter &writer, const ResolveImage &image, Span style,
+                    unsigned depth, std::string_view base) {
+  requireSize(depth, MAX_NESTING, "HTML nesting");
+
+  if (node->type == LXB_DOM_NODE_TYPE_TEXT) {
+    const auto &data = lxb_dom_interface_text(node)->char_data.data;
+    writer.text({reinterpret_cast<const char *>(data.data), data.length}, style);
+
+    return;
+  }
+
+  std::string name;
+
+  if (node->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+    std::size_t size{};
+    const auto *value = lxb_dom_element_local_name(lxb_dom_interface_element(node), &size);
+    name.assign(reinterpret_cast<const char *>(value), size);
+  }
+
+  if (name == "script" || name == "style" || name == "head" || name == "noscript") {
+    return;
+  }
+
+  if (name == "img" || name == "image")
+    writer.flush();
+
+  if (blockTag(name)) {
+    writer.flush();
+    writer.paragraph(headingLevel(name), alignment(htmlAttribute(node, "align")));
+  }
+
+  if (node->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+    auto id = htmlAttribute(node, "id");
+
+    if (id.empty() && name == "a")
+      id = htmlAttribute(node, "name");
+
+    if (!id.empty())
+      writer.anchor(canonicalPath(base) + "#" + id);
+
+    if (headingLevel(name) != 0 && name != "title") {
+      const auto target = id.empty() ? writer.generatedTarget() : canonicalPath(base) + "#" + id;
+      std::size_t size{};
+      auto *caption = lxb_dom_node_text_content(node, &size);
+
+      if (caption) {
+        try {
+          writer.contents(std::string(reinterpret_cast<const char *>(caption), size), target,
+                          headingLevel(name) - 1);
+        } catch (...) {
+          lxb_dom_document_destroy_text(node->owner_document, caption);
+          throw;
+        }
+
+        lxb_dom_document_destroy_text(node->owner_document, caption);
+      }
+    }
+
+    if (name == "a")
+      style.link = internalTarget(base, htmlAttribute(node, "href"));
+  }
+
+  if (name == "img" || name == "image") {
+    auto uri = htmlAttribute(node, "src");
+
+    if (uri.empty())
+      uri = htmlAttribute(node, "href");
+    if (uri.empty())
+      uri = htmlAttribute(node, "xlink:href");
+
+    writer.image(image(uri), htmlAttribute(node, "alt"));
+  } else if (name == "br") {
+    writer.flush();
+  } else {
+    const auto nextStyle = applyStyle(std::move(style), name);
+
+    for (auto *child = node->first_child; child; child = child->next) {
+      appendHtmlNode(child, writer, image, nextStyle, depth + 1, base);
+    }
+  }
+
+  if (blockTag(name))
+    writer.flush();
+}
+} // namespace
+
+void requireSize(std::size_t size, std::size_t limit, std::string_view what) {
+  if (size > limit) {
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, std::string(what) + " exceeds the configured limit");
+  }
+}
+
+Bytes readFile(const std::filesystem::path &path, const Limits &limits) {
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+
+  if (!file)
+    throw ReaderError(ErrorCode::IO_ERROR, "Cannot open the local book");
+
+  const auto end = file.tellg();
+
+  if (end < 0)
+    throw ReaderError(ErrorCode::IO_ERROR, "Cannot determine book size");
+
+  requireSize(static_cast<std::size_t>(end), limits.maxFileBytes, "Book file");
+
+  Bytes bytes(static_cast<std::size_t>(end));
+
+  file.seekg(0);
+
+  if (!bytes.empty() &&
+      !file.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) {
+    throw ReaderError(ErrorCode::IO_ERROR, "Cannot read the complete book");
+  }
+
+  return bytes;
+}
+
+std::string localName(std::string_view name) {
+  const auto colon = name.rfind(':');
+
+  return std::string(name.substr(colon == std::string_view::npos ? 0 : colon + 1));
+}
+
+pugi::xml_node child(pugi::xml_node node, std::string_view name) {
+  for (auto candidate : node.children()) {
+    if (localName(candidate.name()) == name)
+      return candidate;
+  }
+
+  return {};
+}
+
+pugi::xml_node descendant(pugi::xml_node node, std::string_view name) {
+  auto current = node.first_child();
+
+  while (current) {
+    if (localName(current.name()) == name)
+      return current;
+    if (current.first_child()) {
+      current = current.first_child();
+      continue;
+    }
+
+    while (current != node && !current.next_sibling())
+      current = current.parent();
+    if (current == node)
+      break;
+    current = current.next_sibling();
+  }
+
+  return {};
+}
+
+std::string nodeText(pugi::xml_node node) {
+  std::string result;
+  auto current = node.first_child();
+
+  while (current) {
+    if (current.type() == pugi::node_pcdata || current.type() == pugi::node_cdata)
+      result += current.value();
+    if (current.first_child()) {
+      current = current.first_child();
+      continue;
+    }
+
+    while (current != node && !current.next_sibling())
+      current = current.parent();
+    if (current == node)
+      break;
+    current = current.next_sibling();
+  }
+
+  return result;
+}
+
+void parseXml(pugi::xml_document &xml, std::span<const std::uint8_t> bytes) {
+  const auto parsed = xml.load_buffer(bytes.data(), bytes.size());
+
+  if (!parsed) {
+    if (parsed.status == pugi::status_out_of_memory)
+      throw std::bad_alloc{};
+
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, std::string("Invalid XML: ") + parsed.description());
+  }
+}
+
+std::string resolvePath(std::string_view base, std::string_view uri) {
+  const auto fragment = uri.find_first_of("?#");
+  uri = uri.substr(0, fragment);
+
+  std::string decoded;
+
+  for (std::size_t index = 0; index < uri.size(); ++index) {
+    auto value = static_cast<unsigned char>(uri[index]);
+
+    if (value == '%') {
+      const auto hex = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9')
+          return ch - '0';
+        if (ch >= 'a' && ch <= 'f')
+          return ch - 'a' + 10;
+        if (ch >= 'A' && ch <= 'F')
+          return ch - 'A' + 10;
+        return -1;
+      };
+
+      if (index + 2 >= uri.size() || hex(uri[index + 1]) < 0 || hex(uri[index + 2]) < 0) {
+        throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid percent escape in local resource URI");
+      }
+
+      value = static_cast<unsigned char>(hex(uri[index + 1]) * 16 + hex(uri[index + 2]));
+      index += 2;
+    }
+
+    if (value < 32 || value == 127 || value == '\\' || value == ':') {
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "External or invalid local resource URI");
+    }
+
+    decoded += static_cast<char>(value);
+  }
+
+  if (decoded.empty() || decoded.front() == '/') {
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Resource URI must name a relative local file");
+  }
+
+  std::string combined(base);
+  const auto slash = combined.rfind('/');
+  combined.resize(slash == std::string::npos ? 0 : slash + 1);
+  combined += decoded;
+
+  std::vector<std::string_view> parts;
+  std::string_view remaining(combined);
+
+  while (!remaining.empty()) {
+    const auto separator = remaining.find('/');
+    const auto part = remaining.substr(0, separator);
+
+    if (part == "..") {
+      if (parts.empty())
+        throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Resource URI escapes the archive");
+      parts.pop_back();
+    } else if (!part.empty() && part != ".") {
+      parts.push_back(part);
+    }
+
+    if (separator == std::string_view::npos)
+      break;
+    remaining.remove_prefix(separator + 1);
+  }
+
+  std::string result;
+
+  for (const auto part : parts) {
+    if (!result.empty())
+      result += '/';
+    result += part;
+  }
+
+  if (result.empty())
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Empty local resource URI");
+
+  return result;
+}
+
+std::string inferMediaType(std::string_view name) {
+  const auto dot = name.rfind('.');
+  std::string extension(name.substr(dot == std::string_view::npos ? name.size() : dot));
+
+  std::ranges::transform(extension, extension.begin(),
+                         [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+
+  if (extension == ".png")
+    return "image/png";
+  if (extension == ".jpg" || extension == ".jpeg")
+    return "image/jpeg";
+  if (extension == ".gif")
+    return "image/gif";
+  if (extension == ".bmp")
+    return "image/bmp";
+  if (extension == ".svg")
+    return "image/svg+xml";
+
+  return "application/octet-stream";
+}
+
+std::string internalTarget(std::string_view base, std::string_view uri) {
+  if (uri.empty() || uri.starts_with("//"))
+    return {};
+
+  const auto hash = uri.find('#');
+  auto path = uri.substr(0, hash);
+
+  path = path.substr(0, path.find('?'));
+
+  // Preserve only book-local navigation. The reader never launches external URIs.
+  if (path.find(':') != std::string_view::npos)
+    return {};
+
+  std::string target = canonicalPath(path.empty() ? std::string(base) : resolvePath(base, path));
+
+  if (hash == std::string_view::npos)
+    return target;
+
+  const auto fragment = uri.substr(hash + 1);
+  std::string decoded;
+
+  for (std::size_t index = 0; index < fragment.size(); ++index) {
+    unsigned char value = fragment[index];
+
+    if (value == '%') {
+      const auto hex = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9')
+          return ch - '0';
+        if (ch >= 'a' && ch <= 'f')
+          return ch - 'a' + 10;
+        if (ch >= 'A' && ch <= 'F')
+          return ch - 'A' + 10;
+        return -1;
+      };
+
+      if (index + 2 >= fragment.size() || hex(fragment[index + 1]) < 0 || hex(fragment[index + 2]) < 0) {
+        throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid fragment percent escape");
+      }
+
+      value = static_cast<unsigned char>(hex(fragment[index + 1]) * 16 + hex(fragment[index + 2]));
+      index += 2;
+    }
+
+    if (value < 32 || value == 127)
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Control character in link target");
+    decoded += static_cast<char>(value);
+  }
+
+  if (!decoded.empty())
+    target += "#" + decoded;
+
+  return target;
+}
+
+std::string targetDocumentPath(std::string_view target) {
+  // A canonical key escapes path delimiters before appending the fragment.
+  // Decode the member path exactly once, only when looking it up in an archive.
+  return resolvePath({}, target.substr(0, target.find('#')));
+}
+
+void appendNcx(pugi::xml_node navMap, Document &document, std::string_view base, const Limits &limits,
+               unsigned depth) {
+  requireSize(depth, MAX_NESTING, "Navigation nesting");
+
+  for (auto point : navMap.children()) {
+    if (localName(point.name()) != "navPoint")
+      continue;
+
+    const auto target = internalTarget(base, child(point, "content").attribute("src").value());
+    const auto title = nodeText(child(point, "navLabel"));
+
+    if (!target.empty() && !title.empty()) {
+      if (document.contents.size() >= limits.maxBlocks)
+        throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Contents entries exceed the configured limit");
+      document.contents.push_back({title, target, depth});
+    }
+
+    appendNcx(point, document, base, limits, depth + 1);
+  }
+}
+
+void retainResolvedContents(Document &document) {
+  std::erase_if(document.anchors, [&](const auto &item) { return item.second >= document.blocks.size(); });
+  std::erase_if(document.contents,
+                [&](const auto &entry) { return !document.anchors.contains(entry.target); });
+}
+
+BlockWriter::BlockWriter(Document &document, const Limits &limits) : document(document), limits(limits) {}
+
+void BlockWriter::text(std::string_view text, const Span &style) {
+  for (const auto ch : text) {
+    if (whitespace(ch)) {
+      pendingSpace = !current.spans.empty();
+      continue;
+    }
+
+    if (current.spans.empty() || current.spans.back().bold != style.bold ||
+        current.spans.back().italic != style.italic || current.spans.back().underline != style.underline ||
+        current.spans.back().link != style.link) {
+      current.spans.push_back({{}, style.bold, style.italic, style.underline, style.link});
+    }
+
+    auto &destination = current.spans.back().text;
+
+    if (pendingSpace)
+      destination += ' ';
+    destination += ch;
+    pendingSpace = false;
+  }
+}
+
+void BlockWriter::flush() {
+  if (!current.spans.empty()) {
+    if (document.blocks.size() >= limits.maxBlocks)
+      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Document blocks exceed the configured limit");
+    document.blocks.emplace_back(std::move(current));
+  }
+
+  current = {};
+  pendingSpace = false;
+}
+
+void BlockWriter::image(std::string resource, std::string alternative) {
+  flush();
+  if (document.blocks.size() >= limits.maxBlocks)
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Document blocks exceed the configured limit");
+  document.blocks.emplace_back(ImageBlock{std::move(resource), std::move(alternative)});
+}
+
+void BlockWriter::paragraph(unsigned heading, std::optional<Alignment> alignment) {
+  current.heading = heading;
+  current.alignment = alignment;
+}
+
+void BlockWriter::anchor(std::string target) {
+  if (target.empty() || document.anchors.contains(target))
+    return;
+  if (document.anchors.size() >= limits.maxBlocks)
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Anchors exceed the configured limit");
+  document.anchors.emplace(std::move(target), document.blocks.size());
+}
+
+void BlockWriter::contents(std::string title, std::string target, unsigned depth) {
+  if (title.empty())
+    return;
+  if (document.contents.size() >= limits.maxBlocks)
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Contents entries exceed the configured limit");
+
+  anchor(target);
+  document.contents.push_back({std::move(title), std::move(target), depth});
+}
+
+std::string BlockWriter::generatedTarget() {
+  // Authored local paths cannot contain a colon, and fragments start with '#'.
+  // This document-private URI namespace therefore cannot shadow an authored ID.
+  auto target = "reader:heading:" + std::to_string(document.contents.size());
+
+  while (document.anchors.contains(target))
+    target += '-';
+
+  return target;
+}
+
+void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &image, Span style,
+               unsigned depth, unsigned inheritedHeading, unsigned sectionDepth, bool includeContents) {
+  requireSize(depth, MAX_NESTING, "XML nesting");
+
+  if (node.type() == pugi::node_pcdata || node.type() == pugi::node_cdata) {
+    writer.text(node.value(), style);
+    return;
+  }
+
+  const auto name = localName(node.name());
+  const auto heading = std::max(inheritedHeading, headingLevel(name));
+
+  if (name == "image")
+    writer.flush();
+
+  if (blockTag(name)) {
+    writer.flush();
+    writer.paragraph(heading, alignment(node.attribute("align").value()));
+  }
+
+  const std::string id = node.attribute("id").value();
+
+  if (!id.empty())
+    writer.anchor("#" + id);
+
+  if (name == "section" && includeContents) {
+    const auto title = nodeText(child(node, "title"));
+    const auto target = id.empty() ? writer.generatedTarget() : "#" + id;
+
+    writer.contents(title, target, sectionDepth);
+  }
+
+  if (name == "a") {
+    for (auto attribute : node.attributes()) {
+      if (localName(attribute.name()) == "href")
+        style.link = internalTarget({}, attribute.value());
+    }
+  }
+
+  if (name == "image") {
+    std::string uri;
+
+    for (auto attribute : node.attributes()) {
+      if (localName(attribute.name()) == "href")
+        uri = attribute.value();
+    }
+
+    writer.image(image(uri), node.attribute("alt").value());
+  } else {
+    const auto nextStyle = applyStyle(std::move(style), name);
+
+    for (auto child : node.children())
+      appendXml(child, writer, image, nextStyle, depth + 1, heading,
+                sectionDepth + (name == "section" ? 1 : 0), includeContents);
+  }
+
+  if (blockTag(name))
+    writer.flush();
+}
+
+void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const ResolveImage &image,
+                std::string_view base) {
+  using HtmlDocument = std::unique_ptr<lxb_html_document_t, decltype(&lxb_html_document_destroy)>;
+  HtmlDocument document(lxb_html_document_create(), lxb_html_document_destroy);
+
+  if (!document)
+    throw std::bad_alloc{};
+
+  const auto status = lxb_html_document_parse(document.get(), html.data(), html.size());
+
+  if (status != LXB_STATUS_OK) {
+    if (status == LXB_STATUS_ERROR_MEMORY_ALLOCATION)
+      throw std::bad_alloc{};
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, "HTML parser could not read the book content");
+  }
+
+  auto *body = lxb_html_document_body_element(document.get());
+
+  if (!body)
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, "HTML content has no body");
+
+  writer.anchor(canonicalPath(base));
+  appendHtmlNode(lxb_dom_interface_node(body), writer, image, {}, 0, base);
+  writer.flush();
+}
+} // namespace reader::formats

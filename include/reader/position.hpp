@@ -1,0 +1,34 @@
+#pragma once
+#include "layout.hpp"
+#include <filesystem>
+#include <optional>
+
+namespace reader {
+/** @brief Logical per-book position, independent of terminal dimensions. */
+struct ReadingPosition {
+  Anchor anchor;                        ///< Source block/fraction; restored against a newly built layout.
+  Alignment alignment{Alignment::LEFT}; ///< Reader paragraph preference.
+  int columns{90};                      ///< Preferred maximum reading width.
+  bool images{true};                    ///< Whether to show raster illustrations.
+};
+/** @brief Owning small per-book local position store; no network or implicit terminal I/O. */
+class PositionStore {
+public:
+  /** @param directory Explicit state directory; empty selects the native per-user Reader directory. */
+  explicit PositionStore(std::filesystem::path directory = {});
+  /** @param book Existing local book. @return Verified position or nullopt for missing/stale/corrupt data.
+   * Throws ReaderError for genuine filesystem failures; no directories are created by load.
+   */
+  std::optional<ReadingPosition> load(const std::filesystem::path &book) const;
+  /** @param book Existing local book. @param position Bounded finite logical values.
+   * Atomically replace only this book's state after a successful complete write.
+   * Throws ReaderError on failure and preserves the previous valid state.
+   */
+  void save(const std::filesystem::path &book, const ReadingPosition &position) const;
+  /** @return State root, useful for diagnostics and --state-dir documentation. */
+  const std::filesystem::path &directory() const noexcept;
+
+private:
+  std::filesystem::path directory_;
+};
+} // namespace reader

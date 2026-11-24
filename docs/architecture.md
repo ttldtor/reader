@@ -1,0 +1,44 @@
+# Architecture
+
+Reader separates book extraction, layout, image preparation and terminal presentation. Each stage owns the data needed after its caller returns. The native UI uses the public Portals application and widget APIs.
+
+## Data flow and ownership
+
+| Stage | Input | Owning result |
+| --- | --- | --- |
+| Format loading | A local path and `Limits` | `Document`: UTF-8 spans, paragraphs, image references, encoded resources, contents and anchors. |
+| Layout | Immutable `Document`, width, alignment and pixel cell geometry | `Layout`: text/image rows and mappings from source blocks to rows. |
+| Image preparation | A document-local encoded resource | Validated dimensions, decoded RGB pixels and scaled crops for the visible viewport. |
+| Presentation | Portals cell frame and matching immutable `RasterFrame` | One bounded terminal transaction containing clearing, text, SIXEL and terminal-state restoration. |
+
+XML, HTML, ZIP and MOBI parser buffers are confined to loading. The returned document does not borrow parser memory or hold an open book file. An `ImageStore` retains shared ownership of its document; decoded image handles remain valid when a cache entry is evicted. No loader starts a converter process or downloads document resources.
+
+`Document::anchors` maps canonical internal targets to source-block indices. `Span::link` retains internal links, and `Document::contents` carries explicit navigation or a heading fallback. EPUB targets include the source member path, so identical IDs in different chapters remain distinct. The UI resolves a target to a block, then uses the layout's block mapping to scroll. Back navigation records a logical reading location rather than relying on an old physical row number.
+
+## Text and geometry
+
+The layout uses Portals text segmentation and width policy to wrap graphemes into terminal cells. It sanitizes terminal controls before display and preserves span styles and links while wrapping. A source-block anchor records progress through a block; after width or alignment changes, layout restoration finds the closest corresponding row. This keeps a reading position meaningful across reflow without promising an exact character offset.
+
+Images need a second coordinate system: pixels. Reader captures the terminal's cell width and height with a `CSI 16 t` query before starting the Portals event loop, or takes an explicit `--cell-size WxH`. Geometry is fixed for the session. The result is terminal graphic geometry, not a guessed Windows console font metric. Changing the terminal font requires a new geometry query or override. The initial Windows probe retains unrelated input records, but queue reinsertion cannot preserve FIFO against keys typed concurrently with the probe; an explicit cell-size override bypasses it.
+
+Encoded images stay in `Document::resources`. Decoding is lazy and bounded. Visible image portions are scaled/cropped, then encoded as complete SIXEL DCS payloads with an RGB332 palette. This reduces color precision; it is not lossless image reproduction. Text-only mode displays an illustration placeholder instead of SIXEL.
+
+## One terminal output owner
+
+Portals owns application lifecycle, input decoding, focus, menus, frames, text painting and the text-cell diff. Reader supplies the document pane and an exclusive `MixedTerminal` decorator around the native terminal. The Portals SDK and its Canvas implementation are unchanged.
+
+The document pane leaves every raster-covered cell blank in the matching text frame. Reader prepares immutable, clipped raster placements before the terminal accepts a frame. `MixedTerminal` then combines clearing of previously occupied image cells, the Portals cell update, new raster payloads and a terminal-state suffix into one output transaction. The permanent Commands panel avoids popup text being painted over active raster areas. A small reserved status marker changes once per prepared frame: this guarantees a nonempty cell update even when scrolling only changes a raster crop or a status message stays unchanged. The marker indicates presentation work, not display acknowledgement.
+
+The decorator retains an accepted transaction until it drains or terminates. Replacing a desired raster frame does not replace bytes already accepted by the terminal. Each raster frame retains the terminal extent used for its preparation. If the live extent changes before submission, the adapter suppresses that stale raster and commits an owning empty raster observation; the resize event then prepares fresh geometry. This avoids rejecting a normal resize or recording pixels that were never sent. Its write accounting translates transport progress through prefix, cell payload, raster payload and suffix back into Portals' logical cell-byte progress. Partial writes must not make the application acknowledge a cell update before its associated transaction completes. Shutdown drains its own pending output within the close budget and restores terminal state; it does not stop unrelated processes.
+
+## Reading state
+
+`PositionStore` writes small per-book XML records. On Windows the default directory is `%LOCALAPPDATA%\Reader\positions`; `--state-dir` selects another directory and `--no-state` disables persistence. Identity includes canonical book path, file size and modification time. A stale or malformed record is ignored; filesystem failures remain observable errors.
+
+State contains a logical source-block position, width, default alignment and image preference. Explicit command-line preferences take precedence over restored preferences. Saves replace a temporary file atomically, avoiding a partially overwritten position record after an interrupted write.
+
+## Failure boundaries
+
+`ReaderError` carries an owning message and a stable failure category: I/O, invalid document, unsupported format, unsupported DRM, resource limit or invalid image. Allocation failure remains `std::bad_alloc`. Resource limits constrain inputs and retained/expanded content, not total process RSS or all temporary allocations made by dependencies. The UI and CLI translate failures into a user-visible diagnostic and an exit status.
+
+See [format contracts](formats.md), [developer checks](developers.md), and the public declarations in `include/reader` for the concrete interfaces.

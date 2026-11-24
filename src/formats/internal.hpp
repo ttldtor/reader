@@ -1,0 +1,53 @@
+#pragma once
+
+#include "reader/document.hpp"
+#include <functional>
+#include <pugixml.hpp>
+#include <span>
+
+namespace reader::formats {
+using Bytes = std::vector<std::uint8_t>;
+using ResolveImage = std::function<std::string(std::string_view)>;
+
+void requireSize(std::size_t size, std::size_t limit, std::string_view what);
+Bytes readFile(const std::filesystem::path &path, const Limits &limits);
+std::string localName(std::string_view name);
+pugi::xml_node child(pugi::xml_node node, std::string_view name);
+pugi::xml_node descendant(pugi::xml_node node, std::string_view name);
+std::string nodeText(pugi::xml_node node);
+void parseXml(pugi::xml_document &xml, std::span<const std::uint8_t> bytes);
+std::string resolvePath(std::string_view base, std::string_view uri);
+std::string internalTarget(std::string_view base, std::string_view uri);
+std::string targetDocumentPath(std::string_view target);
+void appendNcx(pugi::xml_node navMap, Document &document, std::string_view base, const Limits &limits,
+               unsigned depth = 0);
+void retainResolvedContents(Document &document);
+std::string inferMediaType(std::string_view name);
+
+class BlockWriter {
+public:
+  BlockWriter(Document &document, const Limits &limits);
+  void text(std::string_view text, const Span &style);
+  void flush();
+  void image(std::string resource, std::string alternative);
+  void paragraph(unsigned heading, std::optional<Alignment> alignment);
+  void anchor(std::string target);
+  void contents(std::string title, std::string target, unsigned depth);
+  std::string generatedTarget();
+
+private:
+  Document &document;
+  const Limits &limits;
+  Paragraph current;
+  bool pendingSpace{};
+};
+
+void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &image, Span style = {},
+               unsigned depth = 0, unsigned inheritedHeading = 0, unsigned sectionDepth = 0,
+               bool includeContents = true);
+void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const ResolveImage &image,
+                std::string_view base = {});
+Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits);
+Document loadArchive(Bytes bytes, BookFormat format, const Limits &limits);
+Document loadMobi(const std::filesystem::path &path, const Limits &limits);
+} // namespace reader::formats

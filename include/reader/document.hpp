@@ -7,8 +7,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -18,56 +18,71 @@ enum class BookFormat { FB2, FB2_ZIP, EPUB, MOBI };
 /** @brief Paragraph alignment in terminal cells. */
 enum class Alignment { LEFT, CENTER, RIGHT, JUSTIFY };
 /** @brief Observable application failure category. */
-enum class ErrorCode { IO_ERROR, INVALID_DOCUMENT, UNSUPPORTED_FORMAT, UNSUPPORTED_DRM, LIMIT_EXCEEDED, INVALID_IMAGE };
+enum class ErrorCode {
+  IO_ERROR,
+  INVALID_DOCUMENT,
+  UNSUPPORTED_FORMAT,
+  UNSUPPORTED_DRM,
+  LIMIT_EXCEEDED,
+  INVALID_IMAGE
+};
 /** @brief Owning diagnostic propagated to the CLI or the UI error dialog. */
 class ReaderError : public std::runtime_error {
 public:
   /** @param code Failure category. @param message Owning human-readable diagnostic. */
-  ReaderError(ErrorCode code, std::string message) : std::runtime_error(std::move(message)), code(code) {
-  }
+  ReaderError(ErrorCode code, std::string message) : std::runtime_error(std::move(message)), code(code) {}
   ErrorCode code; ///< Category independent of the message text.
 };
 /** @brief One owning UTF-8 inline text run. */
 struct Span {
   std::string text; ///< Logical UTF-8; terminal controls are sanitized before display.
-  bool bold{}; ///< Bold presentation.
-  bool italic{}; ///< Italic presentation.
+  bool bold{};      ///< Bold presentation.
+  bool italic{};    ///< Italic presentation.
   bool underline{}; ///< Explicit underline, e.g. a hyperlink.
+  std::string link; ///< Canonical internal target key; empty for ordinary text/external links.
 };
 /** @brief A paragraph or heading before terminal reflow. */
 struct Paragraph {
-  std::vector<Span> spans; ///< Owning rich-text runs.
+  std::vector<Span> spans;            ///< Owning rich-text runs.
   std::optional<Alignment> alignment; ///< Document alignment; null uses reader preference.
-  unsigned heading{}; ///< Zero for body text, positive for heading level.
+  unsigned heading{};                 ///< Zero for body text, positive for heading level.
 };
 /** @brief A block illustration referencing a resource in Document::resources. */
 struct ImageBlock {
-  std::string resource; ///< Document-local resource key.
+  std::string resource;    ///< Document-local resource key.
   std::string alternative; ///< Plain-text alternative when images are disabled/unavailable.
 };
 using Block = std::variant<Paragraph, ImageBlock>; ///< Owning block-level document stream.
 /** @brief Encoded image resource; decoded lazily by the renderer. */
 struct Resource {
   std::vector<std::uint8_t> bytes; ///< Encoded payload, not a borrowed parser buffer.
-  std::string mediaType; ///< Declared or inferred media type.
+  std::string mediaType;           ///< Declared or inferred media type.
+};
+/** @brief One original/fallback table-of-contents entry. */
+struct ContentsEntry {
+  std::string title;  ///< Plain UTF-8 caption.
+  std::string target; ///< Canonical key in Document::anchors.
+  unsigned depth{};   ///< Zero-based nesting depth.
 };
 /** @brief Owning format-independent book. No parser or file handle escapes loading. */
 struct Document {
-  std::filesystem::path source; ///< Original local source path.
-  BookFormat format{BookFormat::FB2}; ///< Detected container.
-  std::string title; ///< UTF-8 title.
-  std::string author; ///< UTF-8 author when available.
-  std::vector<Block> blocks; ///< Reading order, including spine order for EPUB.
+  std::filesystem::path source;                        ///< Original local source path.
+  BookFormat format{BookFormat::FB2};                  ///< Detected container.
+  std::string title;                                   ///< UTF-8 title.
+  std::string author;                                  ///< UTF-8 author when available.
+  std::vector<Block> blocks;                           ///< Reading order, including spine order for EPUB.
   std::unordered_map<std::string, Resource> resources; ///< Only document-local resources.
+  std::vector<ContentsEntry> contents; ///< Explicit contents when available; headings as fallback.
+  std::unordered_map<std::string, std::size_t> anchors; ///< Canonical internal link -> source block index.
 };
 /** @brief Explicit loader/decoder resource limits, separate from process RSS. */
 struct Limits {
-  std::size_t maxFileBytes{64 * 1024 * 1024}; ///< Maximum input container bytes.
+  std::size_t maxFileBytes{64 * 1024 * 1024};      ///< Maximum input container bytes.
   std::size_t maxExpandedBytes{128 * 1024 * 1024}; ///< Aggregate decoded archive/content bytes.
-  std::size_t maxImageBytes{16 * 1024 * 1024}; ///< Maximum encoded image bytes.
-  std::size_t maxImagePixels{16 * 1024 * 1024}; ///< Maximum decoded image pixels.
-  std::size_t maxBlocks{500000}; ///< Maximum logical blocks.
-  std::size_t maxLayoutRows{1000000}; ///< Maximum retained terminal rows.
+  std::size_t maxImageBytes{16 * 1024 * 1024};     ///< Maximum encoded image bytes.
+  std::size_t maxImagePixels{16 * 1024 * 1024};    ///< Maximum decoded image pixels.
+  std::size_t maxBlocks{500000};                   ///< Maximum logical blocks.
+  std::size_t maxLayoutRows{1000000};              ///< Maximum retained terminal rows.
 };
 /** @param path Local FB2, FB2.ZIP, EPUB or unencrypted MOBI. @param limits Resource caps.
  * @return Fully owning book, or throws ReaderError/std::bad_alloc; no partial book is returned.

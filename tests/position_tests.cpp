@@ -1,0 +1,140 @@
+#include "reader/position.hpp"
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <pugixml.hpp>
+#include <stdexcept>
+#include <string>
+
+namespace fs = std::filesystem;
+using namespace reader;
+
+void check(bool condition, const char *message) {
+  if (!condition)
+    throw std::runtime_error(message);
+}
+void write(const fs::path &path, const std::string &data) {
+  std::ofstream output(path, std::ios::binary | std::ios::trunc);
+  output << data;
+  check(static_cast<bool>(output), "fixture write failed");
+}
+std::string read(const fs::path &path) {
+  std::ifstream input(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(input), {}};
+}
+void replace(std::string &text, const std::string &oldValue, const std::string &newValue) {
+  auto at = text.find(oldValue);
+  check(at != std::string::npos, "fixture attribute missing");
+  text.replace(at, oldValue.size(), newValue);
+}
+void *denyAllocation(std::size_t) { return nullptr; }
+
+class DenyPugiAllocations {
+public:
+  DenyPugiAllocations()
+      : allocate_(pugi::get_memory_allocation_function()),
+        deallocate_(pugi::get_memory_deallocation_function()) {
+    pugi::set_memory_management_functions(denyAllocation, deallocate_);
+  }
+  ~DenyPugiAllocations() { pugi::set_memory_management_functions(allocate_, deallocate_); }
+  DenyPugiAllocations(const DenyPugiAllocations &) = delete;
+  DenyPugiAllocations &operator=(const DenyPugiAllocations &) = delete;
+
+private:
+  pugi::allocation_function allocate_;
+  pugi::deallocation_function deallocate_;
+};
+
+int main() {
+  auto root =
+    fs::temp_directory_path() /
+    ("reader-position-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  try {
+    fs::create_directories(root);
+    auto book = root / fs::path(u8"книга.fb2");
+    auto other = root / "other.fb2";
+    auto directory = root / "positions";
+    write(book, "first book");
+    write(other, "second book");
+    PositionStore store(directory);
+    check(!store.load(book), "missing state");
+    check(!fs::exists(directory), "load created directory");
+    PositionStore defaults;
+    check(!defaults.directory().empty(), "default directory empty");
+    ReadingPosition original{{42, 0.625}, Alignment::JUSTIFY, 72, false};
+    store.save(book, original);
+    store.save(other, ReadingPosition{{8, 0.25}, Alignment::CENTER, 100, true});
+    auto loaded = PositionStore(directory).load(book);
+    check(loaded && loaded->anchor.block == 42 && loaded->anchor.fraction == 0.625 &&
+            loaded->alignment == Alignment::JUSTIFY && loaded->columns == 72 && !loaded->images,
+          "roundtrip failed");
+    auto otherLoaded = store.load(other);
+    check(otherLoaded && otherLoaded->anchor.block == 8, "independent books failed");
+    fs::path state;
+    for (const auto &entry : fs::directory_iterator(directory)) {
+      if (read(entry.path()).find("block=\"42\"") != std::string::npos)
+        state = entry.path();
+    }
+    check(!state.empty(), "state file missing");
+    auto good = read(state);
+    bool allocationRejected = false;
+    {
+      DenyPugiAllocations denied;
+      try {
+        store.save(book, ReadingPosition{{99, 0.5}, Alignment::LEFT, 80, true});
+      } catch (const std::exception &) {
+        allocationRejected = true;
+      }
+    }
+    check(allocationRejected, "XML allocation failure accepted");
+    auto preserved = store.load(book);
+    check(read(state) == good && preserved && preserved->anchor.block == 42,
+          "XML allocation failure changed previous state");
+    for (const auto &[before, after] : {std::pair{"fraction=\"0.625\"", "fraction=\"nan\""},
+                                        {"fraction=\"0.625\"", "fraction=\"1.1\""},
+                                        {"block=\"42\"", "block=\"1000001\""},
+                                        {"columns=\"72\"", "columns=\"9\""},
+                                        {"alignment=\"3\"", "alignment=\"9\""},
+                                        {"version=\"1\"", "version=\"2\""},
+                                        {"images=\"0\"", "images=\"2\""}}) {
+      auto bad = good;
+      replace(bad, before, after);
+      write(state, bad);
+      check(!store.load(book), "invalid state accepted");
+    }
+    auto mismatch = good;
+    replace(mismatch, "source=\"", "source=\"different");
+    write(state, mismatch);
+    check(!store.load(book), "wrong identity accepted");
+    write(state, "<broken");
+    check(!store.load(book), "malformed state accepted");
+    write(state, std::string(65537, 'x'));
+    check(!store.load(book), "oversized state accepted");
+    write(state, good);
+    auto invalid = original;
+    invalid.anchor.fraction = std::numeric_limits<double>::infinity();
+    bool rejected = false;
+    try {
+      store.save(book, invalid);
+    } catch (const ReaderError &) {
+      rejected = true;
+    }
+    check(rejected && store.load(book).has_value(), "invalid save changed previous state");
+    write(book, "changed size");
+    check(!store.load(book), "stale state accepted");
+    check(store.load(other).has_value(), "other state lost");
+    fs::remove(book);
+    check(!store.load(book), "missing book accepted");
+    fs::remove_all(root);
+    std::cout << "position tests passed\n";
+    return 0;
+  } catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+    return 1;
+  }
+}

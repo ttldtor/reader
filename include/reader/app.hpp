@@ -1,0 +1,19 @@
+#pragma once
+#include "position.hpp"
+#include <optional>
+namespace reader {
+/** @brief Native session preferences; command-line values override restored preferences. */
+struct ReaderOptions {
+  std::filesystem::path book;           ///< Local input book.
+  std::optional<PixelSize> cell;        ///< Explicit graphic cell override.
+  std::optional<int> columns;           ///< Preferred maximum line width, 10..200.
+  std::optional<Alignment> alignment;   ///< Paragraph alignment preference.
+  bool images{true};                    ///< False explicitly disables image output.
+  bool state{true};                     ///< Persist per-book logical positions.
+  std::filesystem::path stateDirectory; ///< Empty selects the per-user default.
+};
+/** @param options Validated local book/session preferences. @return Zero after orderly shutdown.
+ * Throws ReaderError on setup or session failure; does not create desktop windows.
+ */
+int runReader(const ReaderOptions &options);
+} // namespace reader

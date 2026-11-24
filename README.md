@@ -1,0 +1,85 @@
+# Reader
+
+[Русский](README.ru.md)
+
+Reader is a native C++23 terminal e-book reader for Windows Terminal. It opens local FB2, FB2.ZIP, EPUB and unencrypted MOBI/KF8 books, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+
+The layout is monospaced. It preserves paragraph boundaries, headings, emphasis, supported alignment, the book's table of contents and internal note links. It does not implement a browser CSS engine or DRM removal. See [format support and limits](docs/formats.md).
+
+## Build
+
+Use a Visual Studio Developer PowerShell with the C++ toolset, a CMake version that reads preset schema 6, and Ninja. The compiler must support C++23. CMake downloads pinned dependency archives and verifies their SHA-256 hashes; the first configure needs network access.
+
+```powershell
+cmake --preset windows-debug
+cmake --build --preset windows-debug
+ctest --preset windows-debug
+```
+
+For an optimized build, replace `windows-debug` with `windows-release`. The executable is `build/windows-debug/reader.exe` or `build/windows-release/reader.exe`. See the [developer guide](docs/developers.md) for checks, documentation and dependency handling.
+
+## Open a book
+
+Run the interactive reader inside a SIXEL-capable Windows Terminal session:
+
+```powershell
+.\build\windows-debug\reader.exe .\samples\format-original.fb2
+```
+
+Reader queries the terminal's pixel cell size with `CSI 16 t` before entering its event loop. If the terminal does not return usable geometry, supply the actual cell width and height in pixels:
+
+```powershell
+.\build\windows-debug\reader.exe --cell-size 10x20 .\samples\format-original.epub
+```
+
+`10x20` is an example, not a universal terminal cell size. An inaccurate value misaligns text and images. Font changes can change cell geometry; restart with updated geometry after changing the terminal font.
+
+Use `--no-images` for text-only reading. Format inspection does not enter the interactive terminal UI:
+
+```powershell
+.\build\windows-debug\reader.exe --inspect .\samples\format-original.epub
+.\build\windows-debug\reader.exe --help
+```
+
+## Options
+
+| Option | Meaning |
+| --- | --- |
+| `BOOK` | Local book path. Quote paths containing spaces. |
+| `--inspect BOOK` | Load and report the book without starting the interactive UI. |
+| `--cell-size WxH` | Explicit terminal cell width and height, each 1–256 pixels. |
+| `--columns N` | Requested reading width, 10–200 terminal columns; default 90. |
+| `--alignment left\|center\|right\|justify` | Default paragraph alignment; default `left`. |
+| `--no-images` | Disable illustration display; images are enabled by default. |
+| `--state-dir DIR` | Store reading state in the selected directory. |
+| `--no-state` | Disable reading-state loading and saving. |
+| `--help` | Show built-in help without a book or terminal session. |
+
+Saved preferences are restored unless an explicit command-line option overrides them. Exit codes are `0` for successful reading, help or inspection, `2` for usage errors, `3` for book errors, and `4` for runtime failures.
+
+## Read and navigate
+
+The permanent **Commands** sidebar and the **Path / Open** line keep opening and navigation available without covering illustrations with popup windows. `Tab` moves focus between controls.
+
+| Key or input | Action |
+| --- | --- |
+| Arrow keys, mouse wheel | Scroll the document pane. |
+| `PageUp`, `PageDown` | Scroll by a page. |
+| `Home`, `End` | Go to the beginning or end. |
+| `F4` | Show the book's contents. |
+| `F5` | Change paragraph alignment. |
+| `F6`, `Shift+F6` | Select the next or previous internal link. |
+| `Enter` | Follow the selected link or activate the focused control. |
+| `Alt+Left` | Return from a contents or note jump. |
+| `F10` | Quit. |
+
+On Windows, state is stored under `%LOCALAPPDATA%\Reader\positions`. A saved position belongs to the canonical book path and is restored only when file size and modification time still match. State includes a source-block position and reading preferences. `--no-state` avoids these reads and writes.
+
+## Further reading
+
+- [Formats, contents, notes and resource limits](docs/formats.md)
+- [Architecture and terminal output ownership](docs/architecture.md)
+- [Developer guide](docs/developers.md)
+- [Third-party notices and redistribution requirements](THIRD_PARTY_NOTICES.md)
+
+The project currently targets native Windows Terminal. A successful headless test does not establish that a particular terminal renders SIXEL correctly; check text, images, scrolling, resize and terminal restoration in the terminal used for reading.

@@ -1,0 +1,16 @@
+PROJECT_NAME           = Reader
+PROJECT_NUMBER         = @PROJECT_VERSION@
+PROJECT_BRIEF          = "Native terminal e-book reader with bounded local format loading"
+OUTPUT_DIRECTORY       = "@PROJECT_BINARY_DIR@/docs"
+INPUT                  = "@PROJECT_SOURCE_DIR@/include" "@PROJECT_SOURCE_DIR@/docs" "@PROJECT_SOURCE_DIR@/README.md" "@PROJECT_SOURCE_DIR@/README.ru.md" "@PROJECT_SOURCE_DIR@/THIRD_PARTY_NOTICES.md"
+FILE_PATTERNS          = *.hpp *.md
+RECURSIVE              = YES
+USE_MDFILE_AS_MAINPAGE  = "@PROJECT_SOURCE_DIR@/README.md"
+EXTRACT_ALL            = NO
+WARN_IF_UNDOCUMENTED   = YES
+WARN_IF_DOC_ERROR      = YES
+WARN_LOGFILE           = "@PROJECT_BINARY_DIR@/docs/warnings.log"
+GENERATE_HTML          = YES
+HTML_COLORSTYLE        = AUTO_LIGHT
+GENERATE_LATEX         = NO
+QUIET                  = YES
