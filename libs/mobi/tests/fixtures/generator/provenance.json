@@ -1,0 +1,13 @@
+{
+  "writer_repository": "https://github.com/leotaku/mobi",
+  "writer_revision": "bf3c8d0354fe863c34742db0b8a2e498ad33aeb3",
+  "writer_license": "MIT",
+  "tool_only_dependency": "golang.org/x/text v0.21.0, BSD-3-Clause",
+  "producer_changes": "Private writer copy uses one SKEL fragment-count value and one geometry pair, matching emitted data. Exact patch included. Original malformed output is a negative fixture.",
+  "generated_text_and_pixels": "Original test material; no user books or copyrighted third-party book text.",
+  "fixtures": {
+    "format-kf8.azw3": "b8e84dabe8479dc425c1564775659e5e44b137fc054025f860c5712375486af4",
+    "independent-kf8.azw3": "f8733778c1ea2950b7e35f297dca7e160863f61545d4c2de00ab8fe1abece733",
+    "malformed-writer-skel.azw3": "a242790a22a52af89e543dbd000f386600a8b82fa93823039cd3a98d23daf9ad"
+  }
+}
