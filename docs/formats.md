@@ -9,6 +9,7 @@ Reader opens local books by supported extension. It performs no network fetches,
 | `.fb2` | Namespace-aware XML; paragraphs, titles, emphasis, alignment attributes and base64 embedded images. | Section/title hierarchy; `id` anchors and internal `a` links. The first unnamed or `main` body precedes named `notes` bodies. | Missing embedded images fail with a descriptive error. Other named bodies are not treated as the main reading stream. |
 | `.fb2.zip` / `.zip` | One FB2 member, read in memory through standalone miniz. | Same document semantics as FB2. | Exactly one `.fb2` member is required. Encrypted archives, unsafe/ambiguous member names and failed CRC checks are rejected. |
 | `.epub` | Package/container metadata and linear spine order; HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | General CSS, scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
+| `.mobi` / `.azw` / `.azw3` | Unencrypted MOBI6 and KF8; UTF-8/Windows-1252 text; uncompressed, PalmDOC and HUFF/CDIC records; encoded images. | MOBI6 filepos/ID links and NCX; KF8 SKEL/FRAG sections, Kindle position links, NCX and guide. Canonical section/fragment anchors; headings provide a fallback. | Combined MOBI6/KF8 selects KF8. DRM, KFX, custom font rendering and general CSS are unsupported. |
 
 CBZ archives and image folders use a separate fixed-page path. They index PNG, JPG/JPEG, GIF and BMP members/files, sort digit runs naturally and decode only explicitly requested pages. Nested folder traversal rejects symlinks/reparse points; archive member traversal, encrypted pages, duplicate case-folded names, corrupt data and CRC failures are rejected. No archive member is extracted to disk. Names are compared with ASCII case folding; Unicode normalization is not implemented. GIF decoding displays one static image, not animation. CBR, CB7, PDF and DjVu are not implemented.
 
@@ -16,7 +17,24 @@ The text-book layout is monospaced rather than fixed-page. Font files, arbitrary
 
 HTML `pre` content preserves line feeds, blank lines, indentation and tabs; tabs advance to four-column logical stops. Wrapping follows grapheme boundaries. Code blocks receive a background; inline `code` and legacy `tt` text use the same Nord foreground/background contrast. `tt` retains ordinary whitespace rules unless it is inside `pre`; it does not identify a preformatted code block. This preserves an authored monospace distinction in a terminal where all prose is already monospaced. The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#phrasing-content-3) group `code` and `tt` under the same monospace font. Reader does not implement full syntax-highlighting CSS.
 
-MOBI, AZW and AZW3 are temporarily unsupported while a compatible loader is evaluated.
+## Native MOBI core
+
+The independent [MOBI core](../libs/mobi/README.md) reconstructs owning UTF-8 HTML,
+encoded resources and navigation in memory. Reader converts those sections through
+the same HTML-to-document path as EPUB. It retains image resources for lazy decoding;
+font resources do not change the terminal font. FONT wrappers remain encoded in the
+core result and are not inflated or deobfuscated. CSS flow ranges are validated, but
+their presentation is not applied. MOBI parsing is eager; it is separate from the
+lazy comic page model. An image reference with no matching resource fails with an
+image diagnostic; Reader does not guess a replacement from unrelated records.
+
+Core limits additionally bound records, index entries, metadata, recursion and work.
+Expanded-byte charges include decompressed/staged text, UTF-8 output, resources and
+markup edits. These aggregate charges can exceed the final book size; increasing a
+Reader input limit does not remove the independent metadata/work limits. Malformed
+indices fail rather than falling back to reading unreconstructed KF8 fragments.
+A flat version-8 container is accepted only when both SKEL and FRAG fields explicitly
+mark their indices absent and its content is recognizable HTML.
 
 ## Images
 
@@ -26,9 +44,9 @@ SIXEL output requires a terminal that implements the protocol and suitable pixel
 
 ## Contents and notes
 
-An explicit EPUB nav/NCX caption is preserved rather than replaced with the visible chapter heading. Nested entries retain depth. When no usable explicit navigation exists, extracted headings provide fallback entries. FB2 sections supply their title hierarchy. A book without either navigation or headings is allowed to have no contents entries.
+An explicit EPUB nav/NCX or MOBI navigation caption is preserved rather than replaced with the visible chapter heading. Nested entries retain depth. When no usable explicit navigation exists, extracted headings provide fallback entries. FB2 sections supply their title hierarchy. A book without either navigation or headings is allowed to have no contents entries.
 
-Internal links refer to canonical keys in `Document::anchors`, whose values identify source blocks. FB2 uses fragment keys such as `#note-one`; EPUB uses keys such as `OPS/notes.xhtml#note-one`. External hyperlinks do not launch another application.
+Internal links refer to canonical keys in `Document::anchors`, whose values identify source blocks. FB2 uses fragment keys such as `#note-one`; EPUB uses keys such as `OPS/notes.xhtml#note-one`; MOBI uses normalized section keys such as `sections/1.xhtml#note-one`. External hyperlinks do not launch another application.
 
 Named FB2 note bodies are appended after the entire main body. EPUB can append locally linked HTML note documents outside the linear spine. This makes notes reachable without placing them before the main text. A target inside a paragraph jumps to that source block; Reader does not promise character-exact scrolling within a block. Invalid contents targets are omitted from the navigation list.
 
@@ -70,6 +88,8 @@ Manifest fingerprints detect ordinary file/name/size/time changes; they are not 
 ## Evidence and scope
 
 The format tests use original small books with genuine embedded PNG data. They check namespaced FB2, deflated FB2.ZIP, multiple EPUB spine documents, explicit nav/NCX and heading fallback, notes outside the linear spine, and Unicode local filenames. They assert that navigation targets resolve to the intended source blocks, and cover malformed inputs, DRM, traversal, remote image references and resource limits.
+
+MOBI tests cover original MOBI6/PalmDOC/HUFF and KF8 structures, malformed offsets and dictionary cycles, budget failures, encryption rejection and deterministic input mutations. Qualification also uses a separately produced KF8 fixture and privately retained published MOBI6/KF8 editions. Genuine HUFF and combined MOBI6/KF8 corpus coverage is not established; those paths have synthetic tests.
 
 Those focused checks do not establish fidelity for every book or terminal. Terminal rendering, focus, interactive scrolling and restoration require their own verification described in the [developer guide](developers.md).
 

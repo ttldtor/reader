@@ -32,6 +32,22 @@ cmake --build --preset linux-release -j 4
 ctest --preset linux-release
 ```
 
+## Standalone MOBI library
+
+The [MOBI core guide](../libs/mobi/README.md) documents a separate build and install.
+`mobi::core` requires only C++23 and the standard library. Root Reader tests include
+five core suites when `MOBI_BUILD_TESTS=ON` (the default with Reader tests enabled).
+For a library-only build, configure `libs/mobi` directly; this does not configure or
+download Reader dependencies. An installed-package check in
+`libs/mobi/tests/consumer` uses `find_package(mobi CONFIG REQUIRED)` and tests the
+public typed error without accessing a book file, terminal or user state.
+
+When changing this boundary, verify standalone Debug/Release builds, installation
+and a separate consumer as well as Reader integration. Run malformed-input and
+mutation tests under an available address/undefined-behavior sanitizer. Keep real
+book corpora private unless redistribution terms have been checked. Fixture
+provenance is documented beside the committed original test books.
+
 ## Checks
 
 CTest is the entry point for focused native tests. Keep checks appropriate to the changed contract:

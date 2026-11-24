@@ -14,6 +14,22 @@ Reader uses the following pinned components. The dependency archive URLs and SHA
 
 Portals supplies native UI/application facilities. pugixml reads XML, Lexbor parses HTML, miniz reads ZIP archives, and stb_image decodes raster images. Their names here identify actual dependencies and license holders.
 
+## Native MOBI implementation
+
+The native MOBI core adapts format handling from
+[foliate-js `mobi.js`](https://github.com/johnfactotum/foliate-js/blob/78914aef4466eb960965702401634c2cb348e9b1/mobi.js),
+pinned at `78914aef4466eb960965702401634c2cb348e9b1`, under MIT. Preserve
+`libs/mobi/NOTICE.md` and the complete
+`libs/mobi/licenses/foliate-js-LICENSE.txt` in source and binary distributions.
+The standalone core install includes these notices. JavaScript, Node and a browser
+are not runtime or build dependencies of the C++ core.
+
+A small original KF8 test book was generated with a corrected, pinned MIT
+`leotaku/mobi` writer. Its producer revision, original-writer negative sample,
+correction and tool-only dependency notices are recorded in
+`libs/mobi/tests/fixtures/generator`. The generated book contains original text
+and pixels. Go and the writer are not dependencies of Reader or its parser.
+
 ## miniz source notices
 
 The miniz `LICENSE` contains the project-level MIT text. Preserve the per-file MIT notices in the corresponding source as well: `miniz_zip.c` includes an additional copyright notice for Martin Raiber. A source or binary distribution must retain the applicable copyright notices and permission text.

@@ -15,6 +15,25 @@ XML, HTML and ZIP parser buffers are confined to loading. The returned document 
 
 `Document::anchors` maps canonical internal targets to source-block indices. `Span::link` retains internal links, and `Document::contents` carries explicit navigation or a heading fallback. EPUB targets include the source member path, so identical IDs in different chapters remain distinct. The UI resolves a target to a block, then uses the layout's block mapping to scroll. Back navigation records a logical reading location rather than relying on an old physical row number.
 
+## Independent MOBI parsing
+
+`libs/mobi` is a standard-library-only C++23 target, `mobi::core`. Its public
+`mobi::parse(span, limits)` borrows input only for the call and returns an owning
+`mobi::Book`. It performs no filesystem, network, process, terminal or image-decoder
+operations. Independent calls share no mutable parser state. The standalone CMake
+package can be installed and consumed without configuring Reader or Portals.
+
+The core checks PalmDB records and MOBI/EXTH headers, selects the effective family,
+expands bounded text records and reconstructs MOBI6 or KF8 sections. It normalizes
+resource and internal link references before returning. The Reader adapter maps
+core errors to `ReaderError`, converts HTML through `BlockWriter`, retains images
+and resolves authored navigation to document blocks. Allocation failure remains
+`std::bad_alloc` at both layers. No document borrows the core input or result.
+
+This boundary permits later source extraction without moving the application's
+layout, image cache or UI. The source API is experimental and has no stable ABI.
+See the [core guide](../libs/mobi/README.md) for standalone build and installation.
+
 ## Text and geometry
 
 The layout uses Portals text segmentation and width policy to wrap graphemes into terminal cells. It sanitizes terminal controls before display and preserves span styles and links while wrapping. A source-block anchor records progress through a block; after width or alignment changes, layout restoration finds the closest corresponding row. This keeps a reading position meaningful across reflow without promising an exact character offset.
