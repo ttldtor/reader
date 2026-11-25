@@ -55,7 +55,8 @@ public:
   void flush();
   void preserveWhitespace();
   void image(std::string resource, std::string alternative);
-  void paragraph(unsigned heading, std::optional<Alignment> alignment, bool preformatted = false);
+  void paragraph(unsigned heading, std::optional<Alignment> alignment, bool preformatted = false,
+                 ParagraphGeometry geometry = {});
   void codeRegion(std::size_t group, bool candidate, std::string_view language);
   std::size_t nextCodeGroup();
   void anchor(std::string target);

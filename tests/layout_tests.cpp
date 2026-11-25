@@ -99,6 +99,94 @@ void textLayout() {
   check(narrow.rows.size() == 3);
 }
 
+void paragraphGeometry() {
+  Paragraph paragraph{{{"one two three four five six"}}};
+  paragraph.geometry = {
+    .leftInset = 0.2, .rightInset = 0.1, .firstLineIndent = 0.2, .spaceBefore = 0.5, .spaceAfter = 1.0};
+
+  const auto prepared = layout(paragraph, 20);
+
+  check(prepared.rows.size() == 5);
+  check(text(std::get<TextRow>(prepared.rows.front())).empty());
+  check(std::get<TextRow>(prepared.rows[1]).leading == 8);
+  check(text(std::get<TextRow>(prepared.rows[1])) == "one two");
+  check(std::get<TextRow>(prepared.rows[2]).leading == 4);
+  check(text(std::get<TextRow>(prepared.rows[2])) == "three four");
+  check(prepared.rowForTextRange(0, 8, 13) == 2);
+  check(renderedMatchRanges(std::get<TextRow>(prepared.rows[2]), 8, 13) == std::vector<TextByteRange>{{0, 5}});
+  check(paragraphLayoutText(paragraph) == "one two three four five six");
+  check(prepared.restore(prepared.anchor(2)) == 2);
+
+  paragraph.geometry.spaceBefore = paragraph.geometry.spaceAfter = 0;
+  paragraph.geometry.firstLineIndent = -0.1;
+
+  const auto hanging = layout(paragraph, 20);
+
+  check(std::get<TextRow>(hanging.rows.front()).leading == 2);
+  check(std::get<TextRow>(hanging.rows[1]).leading == 4);
+
+  paragraph.spans = {{"hi"}};
+  paragraph.geometry = {.leftInset = 0.2, .rightInset = 0.1};
+
+  check(std::get<TextRow>(layout(paragraph, 20, Alignment::CENTER).rows[0]).leading == 10);
+  check(std::get<TextRow>(layout(paragraph, 20, Alignment::RIGHT).rows[0]).leading == 16);
+
+  paragraph.spans = {{"世界 e\xCC\x81"}};
+  paragraph.geometry = {.leftInset = 1.0, .rightInset = 1.0, .firstLineIndent = 1.0};
+
+  for (int columns : {2, 3, 5, 10}) {
+    const auto narrow = layout(paragraph, columns);
+
+    for (const auto &value : narrow.rows) {
+      const auto &row = std::get<TextRow>(value);
+      const auto measured = portals::GraphemeText::from(text(row));
+
+      check(measured && row.leading >= 0 && measured->measure() + row.leading <= columns);
+    }
+  }
+
+  paragraph.preformatted = true;
+  paragraph.spans = {{"ab\n\tx"}};
+  paragraph.geometry = {.leftInset = 0.2, .rightInset = 0.1, .firstLineIndent = 0.1};
+
+  const auto literal = layout(paragraph, 10);
+
+  check(std::get<TextRow>(literal.rows[0]).leading == 3);
+  check(std::get<TextRow>(literal.rows[1]).leading == 2);
+  check(text(std::get<TextRow>(literal.rows[1])) == "    x");
+
+  Document document;
+  paragraph.geometry = {.spaceBefore = 1000000, .spaceAfter = 1000000};
+  paragraph.preformatted = false;
+  paragraph.spans = {{"a"}};
+  document.blocks.emplace_back(paragraph);
+  LayoutOptions options;
+  options.columns = 1;
+  options.maxParagraphSpacingRows = 1;
+
+  check(buildLayout(document, options, {}).rows.size() == 3);
+  options.maxParagraphSpacingRows = 0;
+  check(buildLayout(document, options, {}).rows.size() == 1);
+  options.maxParagraphSpacingRows = 1;
+  options.maxRows = 2;
+
+  try {
+    buildLayout(document, options, {});
+    check(false);
+  } catch (const ReaderError &error) {
+    check(error.code == ErrorCode::LIMIT_EXCEEDED);
+  }
+
+  paragraph.geometry = {.firstLineIndent = std::numeric_limits<double>::infinity()};
+
+  try {
+    layout(paragraph, 10);
+    check(false);
+  } catch (const ReaderError &error) {
+    check(error.code == ErrorCode::INVALID_DOCUMENT);
+  }
+}
+
 void preformattedLayout() {
   Paragraph paragraph;
   paragraph.preformatted = true;
@@ -471,6 +559,7 @@ int main() {
     literalSourceRanges();
     omittedSourceRanges();
     expandedRowSelection();
+    paragraphGeometry();
     preformattedLayout();
     textLayout();
     imagesAndLimits();

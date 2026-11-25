@@ -152,12 +152,56 @@ void appendSourceRun(TextRow &row, std::size_t renderedBegin, std::size_t render
   row.sourceRuns.push_back({rendered, source});
 }
 
-void layoutPreformatted(Layout &layout, const Paragraph &paragraph, std::size_t block) {
+struct ParagraphArea {
+  int left;
+  int right;
+  int firstLeft;
+};
+
+ParagraphArea paragraphArea(const ParagraphGeometry &geometry, int columns) {
+  for (const auto value :
+       {geometry.leftInset, geometry.rightInset, geometry.firstLineIndent, geometry.spaceBefore, geometry.spaceAfter}) {
+    if (!std::isfinite(value)) {
+      fail(ErrorCode::INVALID_DOCUMENT, "Non-finite paragraph geometry");
+    }
+  }
+
+  const auto cells = [columns](double fraction) {
+    return static_cast<int>(std::llround(std::clamp(fraction, -1.0, 1.0) * columns));
+  };
+
+  auto left = std::max(0, cells(geometry.leftInset));
+  auto right = std::max(0, cells(geometry.rightInset));
+  // Keep room for a wide grapheme whenever the viewport itself allows one.
+  const auto available = columns - std::min(2, columns);
+  const auto total = static_cast<std::int64_t>(left) + right;
+
+  if (total > available) {
+    left = static_cast<int>(static_cast<std::int64_t>(left) * available / total);
+    right = available - left;
+  }
+
+  const auto first = static_cast<std::int64_t>(left) + cells(geometry.firstLineIndent);
+
+  return {left, right, static_cast<int>(std::clamp<std::int64_t>(first, 0, available - right))};
+}
+
+void paragraphSpacing(Layout &layout, std::size_t block, double requested) {
+  const auto count = static_cast<int>(
+    std::llround(std::clamp(requested, 0.0, static_cast<double>(layout.options.maxParagraphSpacingRows))));
+
+  for (int index = 0; index < count; ++index) {
+    addRow(layout, TextRow{block, {}, 0, false, {}, {}});
+  }
+}
+
+void layoutPreformatted(Layout &layout, const Paragraph &paragraph, std::size_t block, ParagraphArea area) {
   constexpr int TAB_COLUMNS = 4;
 
   const auto items = clusters(paragraph, layout.options.widthPolicy);
 
-  TextRow row{block, {}, 0, true, {}, {}};
+  TextRow row{block, {}, area.firstLeft, true, {}, {}};
+  int columns = layout.options.columns - area.firstLeft - area.right;
   int width{};
   int tabColumn{};
   std::size_t renderedBytes{};
@@ -165,17 +209,18 @@ void layoutPreformatted(Layout &layout, const Paragraph &paragraph, std::size_t 
     const auto sourceEnd = row.source.end;
 
     addRow(layout, std::move(row));
-    row = {block, {}, 0, true, {}, {}};
+    row = {block, {}, area.left, true, {}, {}};
+    columns = layout.options.columns - area.left - area.right;
     row.source = {sourceEnd, sourceEnd};
     width = 0;
     renderedBytes = 0;
   };
 
   const auto append = [&](const Span &style, std::string_view text, int cells, TextByteRange source) {
-    if (cells > layout.options.columns)
+    if (cells > columns)
       fail(ErrorCode::INVALID_DOCUMENT, "Grapheme wider than layout");
 
-    if (cells > layout.options.columns - width)
+    if (cells > columns - width)
       emitRow();
 
     appendSpan(row.spans, style, text);
@@ -213,12 +258,15 @@ void layoutPreformatted(Layout &layout, const Paragraph &paragraph, std::size_t 
   emitRow();
 }
 
-void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t block) {
+void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t block, ParagraphArea area) {
   auto items = clusters(paragraph, layout.options.widthPolicy);
   auto alignment = paragraph.alignment.value_or(paragraph.heading ? Alignment::CENTER : layout.options.alignment);
   std::size_t begin = 0;
+  bool firstRow = true;
 
   do {
+    const auto left = firstRow ? area.firstLeft : area.left;
+    const auto columns = layout.options.columns - left - area.right;
     const auto sourceBegin = begin < items.size() ? items[begin].source.begin
                              : items.empty()      ? 0
                                                   : items.back().source.end;
@@ -233,7 +281,7 @@ void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t blo
     int width = 0;
     int widthAtSpace = 0;
 
-    while (end < items.size() && items[end].cells <= layout.options.columns - width) {
+    while (end < items.size() && items[end].cells <= columns - width) {
       if (items[end].space) {
         lastSpace = end;
         widthAtSpace = width;
@@ -264,7 +312,7 @@ void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t blo
     }
 
     const bool lastRow = next == items.size();
-    int extra = layout.options.columns - width;
+    int extra = columns - width;
     int gaps = 0;
 
     if (alignment == Alignment::JUSTIFY && !lastRow) {
@@ -275,7 +323,7 @@ void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t blo
       }
     }
 
-    TextRow row{block, {}, 0, false, {}, {}};
+    TextRow row{block, {}, left, false, {}, {}};
     row.source = {sourceBegin, next < items.size() ? items[next].source.begin
                                : items.empty()     ? 0
                                                    : items.back().source.end};
@@ -283,9 +331,9 @@ void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t blo
     std::size_t renderedBytes{};
 
     if (alignment == Alignment::CENTER) {
-      row.leading = extra / 2;
+      row.leading += extra / 2;
     } else if (alignment == Alignment::RIGHT) {
-      row.leading = extra;
+      row.leading += extra;
     }
 
     for (auto i = begin; i < end; ++i) {
@@ -311,6 +359,7 @@ void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t blo
 
     addRow(layout, std::move(row));
     begin = next;
+    firstRow = false;
   } while (begin < items.size());
 }
 
@@ -463,7 +512,7 @@ std::vector<TextByteRange> renderedMatchRanges(const TextRow &row, std::size_t b
 
 Layout buildLayout(const Document &document, const LayoutOptions &options, const ImageSizeResolver &imageSize) {
   if (options.columns <= 0 || options.cell.width <= 0 || options.cell.height <= 0 || options.maxImageWidth <= 0 ||
-      options.maxRows == 0) {
+      options.maxParagraphSpacingRows < 0 || options.maxRows == 0) {
     fail(ErrorCode::INVALID_DOCUMENT, "Invalid layout geometry or row limit");
   }
 
@@ -474,10 +523,16 @@ Layout buildLayout(const Document &document, const LayoutOptions &options, const
     layout.starts.push_back(layout.rows.size());
 
     if (const auto *paragraph = std::get_if<Paragraph>(&document.blocks[block])) {
+      const auto area = paragraphArea(paragraph->geometry, options.columns);
+
+      paragraphSpacing(layout, block, paragraph->geometry.spaceBefore);
+
       if (paragraph->preformatted)
-        layoutPreformatted(layout, *paragraph, block);
+        layoutPreformatted(layout, *paragraph, block, area);
       else
-        layoutParagraph(layout, *paragraph, block);
+        layoutParagraph(layout, *paragraph, block, area);
+
+      paragraphSpacing(layout, block, paragraph->geometry.spaceAfter);
     } else {
       layoutImage(layout, std::get<ImageBlock>(document.blocks[block]), block, imageSize);
     }

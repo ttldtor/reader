@@ -130,6 +130,22 @@ struct Span {
   CodeToken token{CodeToken::NONE};         ///< Effective presentation role after optional highlighting.
 };
 
+/** @brief Source-independent paragraph geometry, adapted to terminal reflow.
+ * Horizontal values are fractions of the full text viewport width. The signed
+ * first-line indent is added to the left inset; negative values create hanging
+ * paragraphs. Vertical values are nominal text rows. Layout clamps insets to
+ * preserve readable text and caps spacing using LayoutOptions.
+ */
+struct ParagraphGeometry {
+  double leftInset{};       ///< Block inset from the left viewport edge.
+  double rightInset{};      ///< Block inset from the right viewport edge.
+  double firstLineIndent{}; ///< Additional first-row indent relative to the block.
+  double spaceBefore{};     ///< Requested blank rows before the paragraph.
+  double spaceAfter{};      ///< Requested blank rows after the paragraph.
+  /** @param other Geometry value to compare. @return Whether every component is equal. */
+  bool operator==(const ParagraphGeometry &other) const = default;
+};
+
 /** @brief A paragraph or heading before terminal reflow. */
 struct Paragraph {
   std::vector<Span> spans;            ///< Owning rich-text runs.
@@ -141,6 +157,7 @@ struct Paragraph {
   std::string codeLanguage;           ///< Author-supplied language hint, empty if absent.
   std::string syntaxLanguage;         ///< Selected language/family; empty when highlighting is inactive.
   CodeLanguageSource languageSource{CodeLanguageSource::NONE}; ///< Selection provenance.
+  ParagraphGeometry geometry{}; ///< Optional source insets/spacing; zero preserves the normal reflow.
 };
 
 /** @brief A block illustration referencing a resource in Document::resources. */

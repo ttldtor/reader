@@ -68,6 +68,52 @@ struct Group {
   bool starred{};
 };
 
+constexpr std::int32_t DEFAULT_FONT_HALF_POINTS = 24;
+constexpr std::int32_t DEFAULT_PAGE_TWIPS = 12240;
+constexpr std::int32_t DEFAULT_MARGIN_TWIPS = 1800;
+constexpr double TWIPS_PER_HALF_POINT = 10.0;
+constexpr double MULTIPLE_LINE_UNITS = 240.0;
+
+struct ParagraphMetrics {
+  std::int32_t left{};
+  std::int32_t right{};
+  std::int32_t first{};
+  std::int32_t before{};
+  std::int32_t after{};
+  std::int32_t line{};
+  std::int32_t multiple{};
+};
+
+struct MetricOverrides {
+  std::optional<std::int32_t> left;
+  std::optional<std::int32_t> right;
+  std::optional<std::int32_t> first;
+  std::optional<std::int32_t> before;
+  std::optional<std::int32_t> after;
+  std::optional<std::int32_t> line;
+  std::optional<std::int32_t> multiple;
+};
+
+struct MetricControl {
+  std::string_view name;
+  std::int32_t ParagraphMetrics::*value;
+  std::optional<std::int32_t> MetricOverrides::*overrideValue;
+};
+
+constexpr std::array METRIC_CONTROLS{MetricControl{"li", &ParagraphMetrics::left, &MetricOverrides::left},
+                                     MetricControl{"ri", &ParagraphMetrics::right, &MetricOverrides::right},
+                                     MetricControl{"fi", &ParagraphMetrics::first, &MetricOverrides::first},
+                                     MetricControl{"sb", &ParagraphMetrics::before, &MetricOverrides::before},
+                                     MetricControl{"sa", &ParagraphMetrics::after, &MetricOverrides::after},
+                                     MetricControl{"sl", &ParagraphMetrics::line, &MetricOverrides::line},
+                                     MetricControl{"slmult", &ParagraphMetrics::multiple, &MetricOverrides::multiple}};
+
+struct PageMetrics {
+  std::int32_t width{DEFAULT_PAGE_TWIPS};
+  std::int32_t left{DEFAULT_MARGIN_TWIPS};
+  std::int32_t right{DEFAULT_MARGIN_TWIPS};
+};
+
 struct State {
   bool bold{};
   bool italic{};
@@ -81,6 +127,11 @@ struct State {
   unsigned heading{};
   std::optional<Alignment> alignment;
   bool preformatted{};
+  ParagraphMetrics metrics;
+  std::array<bool, METRIC_CONTROLS.size()> directMetrics{};
+  bool directFontSize{};
+  PageMetrics page;
+  std::int32_t fontSize{DEFAULT_FONT_HALF_POINTS};
 };
 
 struct Properties {
@@ -91,6 +142,8 @@ struct Properties {
   std::optional<Alignment> alignment;
   std::optional<unsigned> heading;
   bool code{};
+  MetricOverrides metrics;
+  std::optional<std::int32_t> fontSize;
 };
 
 enum class Resolution {
@@ -256,6 +309,7 @@ private:
   std::size_t auxiliaryBytes{};
   std::size_t payloadSlices{};
   std::int32_t defaultFont{};
+  PageMetrics pageDefaults;
   bool paragraphActive{};
   State paragraphState;
   std::size_t codeGroup{};
@@ -496,6 +550,26 @@ private:
     headingTarget.clear();
   }
 
+  static ParagraphGeometry geometry(const State &state) {
+    const auto &page = state.page;
+    const auto &metrics = state.metrics;
+    const auto sourceWidth = static_cast<std::int64_t>(page.width) - page.left - page.right;
+    const auto width =
+      static_cast<double>(sourceWidth > 0 ? sourceWidth : DEFAULT_PAGE_TWIPS - 2 * DEFAULT_MARGIN_TWIPS);
+    const auto fontHeight = state.fontSize * TWIPS_PER_HALF_POINT;
+    const auto absoluteLine = metrics.line < 0 ? -static_cast<std::int64_t>(metrics.line) : metrics.line;
+    const auto line = metrics.line == 0                      ? fontHeight
+                      : metrics.multiple && metrics.line > 0 ? fontHeight * metrics.line / MULTIPLE_LINE_UNITS
+                      : metrics.line > 0                     ? std::max(fontHeight, static_cast<double>(absoluteLine))
+                                                             : static_cast<double>(absoluteLine);
+
+    // Relative source geometry survives font/DPI differences without pretending
+    // that a terminal cell is a physical paper measurement. Invalid page boxes
+    // retain readable default proportions; layout clamps excessive metrics.
+    return {static_cast<double>(metrics.left) / width, static_cast<double>(metrics.right) / width,
+            static_cast<double>(metrics.first) / width, metrics.before / line, metrics.after / line};
+  }
+
   void ensureParagraph(const State &state) {
     if (paragraphActive && (paragraphState.heading != state.heading || paragraphState.alignment != state.alignment ||
                             paragraphState.preformatted != state.preformatted)) {
@@ -508,7 +582,7 @@ private:
 
     paragraphActive = true;
     paragraphState = state;
-    writer.paragraph(state.heading, state.alignment, state.preformatted);
+    writer.paragraph(state.heading, state.alignment, state.preformatted, geometry(state));
 
     if (state.preformatted) {
       if (codeGroup == 0) {
@@ -534,6 +608,12 @@ private:
     if (context.capture) {
       appendCapture(*context.capture, text);
 
+      return;
+    }
+
+    // Match BlockWriter's discarded leading prose separators before capturing
+    // paragraph metrics; header whitespace must not win over the body style.
+    if (!paragraphActive && !state.preformatted && text.find_first_not_of(" \t\r\n\f") == std::string_view::npos) {
       return;
     }
 
@@ -746,6 +826,18 @@ private:
       destination.heading = source.heading;
     }
 
+    if (source.fontSize) {
+      destination.fontSize = source.fontSize;
+    }
+
+    for (const auto &property : METRIC_CONTROLS) {
+      const auto &value = source.metrics.*property.overrideValue;
+
+      if (value) {
+        destination.metrics.*property.overrideValue = value;
+      }
+    }
+
     destination.code = destination.code || source.code;
   }
 
@@ -802,12 +894,25 @@ private:
       state.font = *properties.font;
     }
 
+    if (properties.fontSize && !state.directFontSize) {
+      state.fontSize = *properties.fontSize;
+    }
+
     if (character) {
       state.inlineCode = properties.code;
     } else {
       state.heading = properties.heading.value_or(0);
       state.alignment = properties.alignment;
       state.preformatted = properties.code;
+      // Explicit paragraph properties override style defaults regardless of
+      // whether the exporter writes them before or after the style reference.
+      for (std::size_t index = 0; index < METRIC_CONTROLS.size(); ++index) {
+        const auto &property = METRIC_CONTROLS[index];
+
+        if (!state.directMetrics[index]) {
+          state.metrics.*property.value = (properties.metrics.*property.overrideValue).value_or(0);
+        }
+      }
     }
   }
 
@@ -825,7 +930,79 @@ private:
     return fonts.emplace(id, Font{}).first->second;
   }
 
+  bool geometryControl(const Token &token, State &state, Context &context) {
+    const auto name = token.text;
+
+    for (std::size_t index = 0; index < METRIC_CONTROLS.size(); ++index) {
+      const auto &property = METRIC_CONTROLS[index];
+
+      if (name != property.name) {
+        continue;
+      }
+
+      const auto value = required(token);
+
+      state.metrics.*property.value = value;
+
+      if (context.style) {
+        context.style->own.metrics.*property.overrideValue = value;
+      } else {
+        state.directMetrics[index] = true;
+      }
+
+      return true;
+    }
+
+    if (name == "fs") {
+      const auto value = required(token);
+
+      state.fontSize = value > 0 ? value : DEFAULT_FONT_HALF_POINTS;
+
+      if (context.style) {
+        context.style->own.fontSize = state.fontSize;
+      } else {
+        state.directFontSize = true;
+      }
+
+      return true;
+    }
+
+    const bool documentPage = name == "paperw" || name == "margl" || name == "margr";
+    const bool sectionPage = name == "pgwsxn" || name == "marglsxn" || name == "margrsxn";
+
+    if (!documentPage && !sectionPage && name != "sectd") {
+      return false;
+    }
+
+    if (context.capture || context.fontTable || context.style) {
+      return true;
+    }
+
+    if (name == "sectd") {
+      state.page = pageDefaults;
+
+      return true;
+    }
+
+    const auto value = required(token);
+    const auto member = name == "paperw" || name == "pgwsxn"    ? &PageMetrics::width
+                        : name == "margl" || name == "marglsxn" ? &PageMetrics::left
+                                                                : &PageMetrics::right;
+
+    state.page.*member = value;
+
+    if (documentPage) {
+      pageDefaults.*member = value;
+    }
+
+    return true;
+  }
+
   void control(const Token &token, State &state, Context &context) {
+    if (geometryControl(token, state, context)) {
+      return;
+    }
+
     const auto name = token.text;
     const auto on = !token.parameter || *token.parameter != 0;
 
@@ -950,10 +1127,14 @@ private:
       state.hidden = false;
       state.deleted = false;
       state.font = defaultFont;
+      state.fontSize = DEFAULT_FONT_HALF_POINTS;
+      state.directFontSize = false;
     } else if (name == "pard") {
       state.heading = 0;
       state.alignment.reset();
       state.preformatted = false;
+      state.metrics = {};
+      state.directMetrics = {};
     } else if (name == "par" || name == "line" || name == "row") {
       completeUnicode(*context.unicode);
 

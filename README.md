@@ -286,3 +286,8 @@ RTF nesting is limited to 64 groups, including the root; deeper input fails with
 For API callers, Limits::maxRtfWorkEvents controls cumulative RTF control/group
 visits separately from stored blocks (default 8,388,608). File, image, paragraph
 and depth limits still apply independently.
+
+RTF first-line and block indents adapt to the reading width. Paragraph spacing
+is rounded to terminal rows; large spacing is capped at two blank rows per side
+by default. Narrow terminals reduce excessive insets to keep text visible. This
+preserves the structure of indented front matter without reproducing paper pages.

@@ -22,6 +22,7 @@ struct LayoutOptions {
   Alignment alignment{Alignment::LEFT}; ///< Default paragraph alignment.
   portals::WidthPolicy widthPolicy{};   ///< Same policy as Portals cell rendering.
   std::size_t maxRows{1000000};         ///< Retained row cap.
+  int maxParagraphSpacingRows{2};       ///< Maximum blank rows per before/after request; zero hides spacing.
 };
 
 /** @brief Half-open UTF-8 byte interval; offsets exclude alignment cells. */
@@ -44,7 +45,7 @@ struct TextSourceRun {
 struct TextRow {
   std::size_t block{};                   ///< Source block index.
   std::vector<Span> spans;               ///< Owning text runs; no grapheme is split.
-  int leading{};                         ///< Leading empty terminal cells for center/right alignment.
+  int leading{};                         ///< Leading empty cells for paragraph insets and alignment.
   bool preformatted{};                   ///< Literal code row; preserve spaces and bypass prose alignment.
   std::vector<TextSourceRun> sourceRuns; ///< Ordered, coalesced owning mappings; no document views.
   TextByteRange source; ///< Canonical coverage, including omitted separators; may overlap after TAB wrapping.

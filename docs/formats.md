@@ -337,7 +337,7 @@ reads/decoding, and pixels stay lazy in the existing ImageStore. Raw input and
 retained model content use the larger bound, with encoded raster payloads added
 to the expanded-content ledger. These are logical limits, not an RSS cap.
 Unsupported vector/DIB pictures retain an alternative, and compatibility picture
-pairs do not duplicate a supported primary image. Word page geometry, arbitrary
+pairs do not duplicate a supported primary image. Fixed office pagination, arbitrary
 fields, OLE, scripts and external data access are outside this reading subset.
 
 An unsupported legacy font glyph in listtext/pntext is replaced by a generic
@@ -375,3 +375,25 @@ including one-way notes; ordinary external targets, other bases and ambiguous
 aliases remain inactive. This is an export-repair heuristic, not a general URL
 identity test. Raw bookmark names are not percent-decoded. A hidden field cannot
 establish reciprocity, and generated contents anchors are not origin evidence.
+
+
+RTF paragraph layout retains li/ri block insets and signed fi first-line indents,
+including inherited paragraph styles and pard resets. Explicit metric values,
+including zero, override style defaults before or after the style reference;
+scoped overrides do not leak out of their groups. Paper/section width and
+left/right margins provide the source text-box width; horizontal metrics become
+fractions of the terminal reading width. This supports an indented front-matter
+block without inventing a two-column table. Insets are reduced in a narrow
+viewport so at least one wide grapheme still fits whenever the viewport allows it.
+
+The sb/sa spacing is divided by a nominal source line height from fs/sl/slmult,
+then rounded to blank terminal rows. Positive absolute line spacing is a minimum;
+negative spacing is exact, and multiple spacing scales the nominal font height.
+Defaults use 12-point text and the RTF default page box. An invalid page box or
+nonpositive font size falls back to those readable metrics. The first visible
+text run establishes paragraph geometry; inline font changes do not split a
+paragraph. LayoutOptions::maxParagraphSpacingRows caps each spacing request
+(default two, zero hides spacing), independently of the total maxRows cap.
+These are reflow approximations, not reproduction of physical page typography.
+Images, floating objects, tabular page columns and page decorations do not acquire
+paragraph insets through this adapter.

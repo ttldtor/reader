@@ -87,6 +87,19 @@ confidence is assessed separately. See [code presentation](formats.md#code-prese
 
 ## Text and geometry
 
+Paragraph geometry belongs to the owning document model, separately from source
+text. Horizontal insets are fractions of the full viewport width; the signed
+first-line indent is added to the left inset. Reflow reserves at least two cells
+for text where possible, scales excessive left/right insets together, and clamps
+the first row independently. PRE uses the same insets while preserving its
+logical tab stops. Vertical spacing is rounded to terminal rows and capped per
+side by LayoutOptions::maxParagraphSpacingRows (default two; zero hides it).
+Spacing rows participate in the existing total row limit and block anchors;
+synthetic indentation/spacing never becomes searchable source text. Non-finite
+geometry is rejected before numeric conversion. A zero geometry preserves the
+previous layout of importers that do not supply paragraph metrics.
+
+
 The layout uses Portals text segmentation and width policy to wrap graphemes into terminal cells. It sanitizes terminal controls before display and preserves span styles and links while wrapping. A source-block anchor records progress through a block; after width or alignment changes, layout restoration finds the closest corresponding row. This keeps a reading position meaningful across reflow without promising an exact character offset.
 
 Images need a second coordinate system: pixels. Reader captures the terminal's cell width and height with a `CSI 16 t` query before starting the Portals event loop, or takes an explicit `--cell-size WxH`. Geometry is fixed for the session. The result is terminal graphic geometry, not a guessed Windows console font metric. Changing the terminal font requires a new geometry query or override. The initial Windows probe retains unrelated input records, but queue reinsertion cannot preserve FIFO against keys typed concurrently with the probe; an explicit cell-size override bypasses it. On Linux, a temporary Portals `TerminalSession` owns the bounded geometry query and restores POSIX modes and descriptor flags before the managed native session opens. Its owning byte prefix is delivered before input retained by native startup. The parser excludes bracketed-paste contents and bytes queued before the query from geometry matching. A failed startup consumes any bytes already read; it cannot safely reinsert them into a POSIX input stream. An explicit cell size skips this preflight on both platforms.

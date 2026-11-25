@@ -972,10 +972,12 @@ void BlockWriter::preserveWhitespace() {
   current.preformatted = true;
 }
 
-void BlockWriter::paragraph(unsigned heading, std::optional<Alignment> alignment, bool preformatted) {
+void BlockWriter::paragraph(unsigned heading, std::optional<Alignment> alignment, bool preformatted,
+                            ParagraphGeometry geometry) {
   current.heading = heading;
   current.alignment = alignment;
   current.preformatted = preformatted;
+  current.geometry = geometry;
 }
 
 void BlockWriter::codeRegion(std::size_t group, bool candidate, std::string_view language) {

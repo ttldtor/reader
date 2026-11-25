@@ -4,10 +4,12 @@
 #include "reader/document.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <source_location>
 
 namespace {
 using namespace reader;
@@ -89,6 +91,106 @@ void rejects(const std::function<void()> &call, ErrorCode expected = ErrorCode::
   }
 
   throw std::runtime_error("Expected RTF rejection");
+}
+
+void paragraphMetrics(Fixtures &fixtures) {
+  const auto near = [](double actual, double expected,
+                       std::source_location location = std::source_location::current()) {
+    if (!(std::abs(actual - expected) < 0.000001)) {
+      throw std::runtime_error("RTF paragraph metric conversion: actual=" + std::to_string(actual) +
+                               " expected=" + std::to_string(expected) + " at line " + std::to_string(location.line()));
+    }
+  };
+
+  const auto document =
+    loadBook(fixtures.write(rtf(R"(\li2000\ri1000\fi400\sb240\sa120\fs24\sl240\slmult0 first {\fs48 big} last\par)"
+                                R"(\pard reset\par{\li4000\fi-400 scoped\par}after\par)",
+                                R"(\paperw10000\margl1000\margr1000)")));
+
+  check(document.blocks.size() == 4 && blockText(document, 0) == "first big last",
+        "Character font changes do not split a paragraph or change its initial geometry");
+
+  const auto &geometry = std::get<Paragraph>(document.blocks[0]).geometry;
+
+  near(geometry.leftInset, 0.25);
+  near(geometry.rightInset, 0.125);
+  near(geometry.firstLineIndent, 0.05);
+  near(geometry.spaceBefore, 1.0);
+  near(geometry.spaceAfter, 0.5);
+  check(std::get<Paragraph>(document.blocks[1]).geometry == ParagraphGeometry{}, "pard resets paragraph metrics");
+  near(std::get<Paragraph>(document.blocks[2]).geometry.leftInset, 0.5);
+  near(std::get<Paragraph>(document.blocks[2]).geometry.firstLineIndent, -0.05);
+  check(std::get<Paragraph>(document.blocks[3]).geometry == ParagraphGeometry{}, "Group paragraph metrics do not leak");
+
+  const auto styled =
+    loadBook(fixtures.write(rtf(R"(\s1 inherited\par\s0 base\par\pard normal)",
+                                R"(\paperw10000\margl1000\margr1000{\stylesheet{\s0\li800\sb240\fs24 Normal;})"
+                                R"({\s1\sbasedon0\ri1600\fi-400\sb0 Indented;}})")));
+
+  const auto &inherited = std::get<Paragraph>(styled.blocks[0]).geometry;
+
+  near(inherited.leftInset, 0.1);
+  near(inherited.rightInset, 0.2);
+  near(inherited.firstLineIndent, -0.05);
+  near(inherited.spaceBefore, 0);
+  const auto &base = std::get<Paragraph>(styled.blocks[1]).geometry;
+
+  near(base.leftInset, 0.1);
+  near(base.rightInset, 0);
+  near(base.firstLineIndent, 0);
+  near(base.spaceBefore, 1);
+  check(std::get<Paragraph>(styled.blocks[2]).geometry == ParagraphGeometry{}, "Style metrics reset with pard");
+
+  const auto direct = loadBook(fixtures.write(
+    rtf(R"(\pard\li1600\fi0\sb480\fs48\s1 before\par\pard\s1\li1600\fi0\sb480\fs48 after\par)"
+        R"(\pard\s1 reset\par{\li800\s0 scoped\par}\s1 restored\par\plain\s1 plain)",
+        R"(\paperw10000\margl1000\margr1000{\stylesheet{\s0 Normal;}{\s1\li400\fi400\sb240\fs24 Indented;}})")));
+
+  for (const auto index : {0u, 1u}) {
+    const auto &value = std::get<Paragraph>(direct.blocks[index]).geometry;
+
+    near(value.leftInset, 0.2);
+    near(value.firstLineIndent, 0);
+    near(value.spaceBefore, 1);
+  }
+
+  near(std::get<Paragraph>(direct.blocks[2]).geometry.leftInset, 0.05);
+  near(std::get<Paragraph>(direct.blocks[2]).geometry.spaceBefore, 0.5);
+  near(std::get<Paragraph>(direct.blocks[3]).geometry.leftInset, 0.1);
+  near(std::get<Paragraph>(direct.blocks[4]).geometry.leftInset, 0.05);
+  near(std::get<Paragraph>(direct.blocks[5]).geometry.spaceBefore, 1);
+
+  const auto sections = loadBook(fixtures.write(
+    rtf(R"(\li800 document\par\sectd\pgwsxn6000 section\par\sectd reset)", R"(\paperw10000\margl1000\margr1000)")));
+
+  near(std::get<Paragraph>(sections.blocks[0]).geometry.leftInset, 0.1);
+  near(std::get<Paragraph>(sections.blocks[1]).geometry.leftInset, 0.2);
+  near(std::get<Paragraph>(sections.blocks[2]).geometry.leftInset, 0.1);
+
+  const auto lines =
+    loadBook(fixtures.write(rtf(R"(\fs24\sb240\sl120 minimum\par\sl-120 exact\par\sl480\slmult1 multiple\par)"
+                                R"(\pard\fs-1\sb240 fallback\par\fs48\plain plain)",
+                                {})));
+
+  near(std::get<Paragraph>(lines.blocks[0]).geometry.spaceBefore, 1);
+  near(std::get<Paragraph>(lines.blocks[1]).geometry.spaceBefore, 2);
+  near(std::get<Paragraph>(lines.blocks[2]).geometry.spaceBefore, 0.5);
+  near(std::get<Paragraph>(lines.blocks[3]).geometry.spaceBefore, 1);
+  near(std::get<Paragraph>(lines.blocks[4]).geometry.spaceBefore, 1);
+
+  const auto invalidPage = loadBook(fixtures.write(rtf(R"(\li800 fallback)", R"(\paperw-1\margl1000\margr1000)")));
+
+  near(std::get<Paragraph>(invalidPage.blocks[0]).geometry.leftInset, 800.0 / 8640.0);
+
+  const auto extremes =
+    loadBook(fixtures.write(rtf(R"(\li2147483647\fi-2147483648\sb2147483647\sl-2147483648 extremes)",
+                                R"(\paperw2147483647\margl-2147483648\margr-2147483648)")));
+
+  const auto &extreme = std::get<Paragraph>(extremes.blocks[0]).geometry;
+
+  near(extreme.leftInset, 2147483647.0 / 6442450943.0);
+  near(extreme.firstLineIndent, -2147483648.0 / 6442450943.0);
+  near(extreme.spaceBefore, 2147483647.0 / 2147483648.0);
 }
 
 void nativeFormattingAndMetadata(Fixtures &fixtures) {
@@ -690,6 +792,7 @@ int main() {
   try {
     Fixtures fixtures;
 
+    paragraphMetrics(fixtures);
     nativeFormattingAndMetadata(fixtures);
     stylesAndHeadings(fixtures);
     unicodeAndFallback(fixtures);
