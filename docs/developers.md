@@ -61,6 +61,7 @@ CTest is the entry point for focused native tests. Keep checks appropriate to th
 | Area | Required observations |
 | --- | --- |
 | Formats | Successful loads with pictures, source-order/contents/notes assertions, malformed/DRM inputs and resource bounds. |
+| Search | Immutable paragraph pins, thread-safe lazy projection, admission/query bounds, exact match mapping through reflow, query cancellation and source replacement. |
 | Layout | Grapheme boundaries, display-cell width, paragraph alignment, image geometry, limits and logical reflow anchors. |
 | Images | Valid/invalid encoded data, dimension limits, scaling/cropping and bounded SIXEL output. |
 | Terminal adapter | Owning frame lifetime, clipping, clearing old raster cells, partial output accounting, replacement, drain and close. |
@@ -101,6 +102,7 @@ Keep local test evidence and machine-specific helper scripts outside user-facing
 | `python tools/generate_syntax_catalog.py --help` | Rebuild the embedded syntax catalogue from explicitly supplied pinned Lexilla and SciTE source directories. Deterministic output; no downloads/subprocesses. Exit0 success/help,1 input or I/O error,2 argument error. |
 | `python3 tests/posix_smoke.py --help` | Linux-only PTY checks. Run with `--exe build/linux-release/reader --evidence-dir NEW_DIRECTORY`; records private fixtures, VT captures and JSON, returns 0 for pass/help, 1 for a runtime/assertion failure and 2 for argument errors. The evidence directory must not exist. Only owned child process groups are closed; no GUI is opened. |
 | `python tests/comic_smoke.py --help` | Windows ConPTY / Linux PTY comic interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional Windows `--conpty-dll FILE` selects an existing modern runtime. Creates private state/VT/text/JSON evidence and only owned hidden child processes; no GUI. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Checks navigation, zoom, pan, page list, tiny resize, EPUB switching, folder reading and bookmark restoration; does not judge physical pixels. |
+| `python tests/search_smoke.py --help` | Windows ConPTY / Linux PTY literal-search interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional `--conpty-dll FILE` selects an existing Windows runtime. Creates original EPUBs and private VT/text/JSON, never reading state or GUI windows. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Checks next/previous, Unicode, no-match, commit/cancel, compact resize, source replacement and orderly exit. |
 | `python tests/native_smoke.py --help` | Windows-only headless ConPTY regression harness. Creates only its own child processes and test artifacts; no desktop window is opened. Python is a test dependency, not a Reader runtime dependency. |
 
 The CTest-owned `tests/cli_tests.py` helper receives the built executable and sample directory from CMake. It returns nonzero for process-contract failures. Tests never use a user's actual reading-state directory.

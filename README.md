@@ -151,3 +151,9 @@ Saved comic state contains a stable page name, fit, zoom and pan. Restoration al
 - [Third-party notices and redistribution requirements](THIRD_PARTY_NOTICES.md)
 
 The project targets Windows Terminal with a native Windows process or a native Linux process in WSL2. Termux and other terminal hosts have not been qualified. A successful headless test does not establish that a particular terminal renders SIXEL correctly; check text, images, scrolling, resize and terminal restoration in the terminal used for reading.
+
+## Find text
+
+Press **Ctrl+F**, type a query, then use **F3 / Shift+F3** or Previous/Next to move through matches. The selected text is highlighted across wrapped lines. **Enter** in the query field keeps the found position and closes search; **Escape** cancels and returns to the position where search opened. Reopening keeps the last query for this book. Opening another book clears it.
+
+Search is literal and case-sensitive within each paragraph. It preserves whole graphemes but does not normalize Unicode, match across paragraph boundaries or search image-only books. Search runs in the background using Portals FindBar. It retains up to 4,096 matches and reports truncation rather than an exact total beyond that prefix. Source limits are 100,000 text paragraphs, 1 MiB raw bytes per paragraph and 32 MiB projected text per query; a limit failure is reported instead of a partial search presented as complete.

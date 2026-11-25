@@ -174,6 +174,205 @@ void preformattedLayout() {
   }
 }
 
+void canonicalParagraphText() {
+  Paragraph paragraph{{{"a\n\t\x1b"}, {"\xC2\x85z\r", true}}};
+
+  check(paragraphLayoutText(paragraph) == "a    z ");
+  paragraph.preformatted = true;
+  check(paragraphLayoutText(paragraph) == "a\n\t  z ");
+  check(paragraphLayoutText(Paragraph{}).empty());
+
+  // Each span is sanitized independently, matching the layout contract.
+  Paragraph splitCodePoint{{{"\xC3"}, {"\xA9"}}};
+
+  try {
+    (void)paragraphLayoutText(splitCodePoint);
+    check(false);
+  } catch (const ReaderError &error) {
+    check(error.code == ErrorCode::INVALID_DOCUMENT);
+  }
+
+  const auto prepared = layout(Paragraph{{{"a\xC2\x85"}, {"b", true}}}, 3);
+  const auto &row = std::get<TextRow>(prepared.rows.front());
+
+  check(text(row) == "a b");
+  check(renderedMatchRanges(row, 2, 3) == std::vector<TextByteRange>{{2, 3}});
+}
+
+void sourceRangesAndReflow() {
+  Paragraph paragraph{{{"one ", true}, {"two three", false, true}}};
+  const auto prepared = layout(paragraph, 7);
+  const auto &first = std::get<TextRow>(prepared.rows[0]);
+  const auto &second = std::get<TextRow>(prepared.rows[1]);
+
+  check((first.source == TextByteRange{0, 8}));
+  check((second.source == TextByteRange{8, 13}));
+  check(first.sourceRuns.size() == 1 && second.sourceRuns.size() == 1);
+  check(renderedMatchRanges(first, 4, 7) == std::vector<TextByteRange>{{4, 7}});
+  check(renderedMatchRanges(first, 6, 10) == std::vector<TextByteRange>{{6, 7}});
+  check(renderedMatchRanges(second, 6, 10) == std::vector<TextByteRange>{{0, 2}});
+  check(renderedMatchRanges(first, 7, 8).empty());
+  check(prepared.rowForTextRange(0, 8, 13) == 1);
+  check(prepared.rowForTextRange(0, 7, 8) == 0);
+  check(prepared.rowForTextRange(0, 7, 10) == 1);
+  check(prepared.rowForTextRange(0, 8, 8) == 1);
+  check(prepared.rowForTextRange(0, std::numeric_limits<std::size_t>::max(),
+                                 std::numeric_limits<std::size_t>::max()) == 1);
+
+  const auto reflowed = layout(paragraph, 5);
+
+  check(reflowed.rowForTextRange(0, 4, 7) == 1);
+  check(renderedMatchRanges(std::get<TextRow>(reflowed.rows[1]), 4, 7) == std::vector<TextByteRange>{{0, 3}});
+
+  const auto justified = layout(paragraph, 9, Alignment::JUSTIFY);
+  const auto &expanded = std::get<TextRow>(justified.rows.front());
+
+  check(text(expanded) == "one   two");
+  check(expanded.sourceRuns.size() <= 3);
+  check(renderedMatchRanges(expanded, 3, 4) == std::vector<TextByteRange>{{3, 6}});
+  check(renderedMatchRanges(expanded, 4, 7) == std::vector<TextByteRange>{{6, 9}});
+  check(renderedMatchRanges(expanded, 3, 7) == std::vector<TextByteRange>{{3, 9}});
+  check(renderedMatchRanges(expanded, 0, 13) == std::vector<TextByteRange>{{0, 9}});
+
+  const auto centered = layout(Paragraph{{{"hi"}}}, 8, Alignment::CENTER);
+  const auto &centerRow = std::get<TextRow>(centered.rows.front());
+
+  check(centerRow.leading == 3);
+  check(renderedMatchRanges(centerRow, 0, 2) == std::vector<TextByteRange>{{0, 2}});
+  check(renderedMatchRanges(centerRow, 2, 2).empty());
+  check(renderedMatchRanges(centerRow, 3, 1).empty());
+
+  // Per-byte style boundaries must not turn source mappings into per-byte storage.
+  Paragraph fragmented;
+
+  for (std::size_t index = 0; index < 512; ++index) {
+    fragmented.spans.push_back({"x", index % 2 == 0});
+  }
+
+  const auto compact = layout(fragmented, 512);
+  const auto &compactRow = std::get<TextRow>(compact.rows.front());
+
+  check(compactRow.spans.size() == 512);
+  check(compactRow.sourceRuns.size() == 1);
+  check(renderedMatchRanges(compactRow, 200, 400) == std::vector<TextByteRange>{{200, 400}});
+}
+
+void unicodeSourceRanges() {
+  Paragraph paragraph{{{" e"}, {"\xCC\x81", true}, {"世", false, true}, {"界 z"}}};
+  const auto canonical = paragraphLayoutText(paragraph);
+  const auto prepared = layout(paragraph, 4);
+  const auto &first = std::get<TextRow>(prepared.rows[0]);
+  const auto &second = std::get<TextRow>(prepared.rows[1]);
+
+  check(canonical == " e\xCC\x81世界 z");
+  check(text(first) == "e\xCC\x81世");
+  check(text(second) == "界 z");
+  check(first.spans.size() == 2 && !first.spans[0].bold && first.spans[1].italic);
+  check(first.sourceRuns.size() == 1 && second.sourceRuns.size() == 1);
+  check(renderedMatchRanges(first, 2, 3) == std::vector<TextByteRange>{{0, 3}});
+  check(renderedMatchRanges(first, 5, 6) == std::vector<TextByteRange>{{3, 6}});
+  check(renderedMatchRanges(first, 1, 10) == std::vector<TextByteRange>{{0, 6}});
+  check(renderedMatchRanges(second, 1, 10) == std::vector<TextByteRange>{{0, 3}});
+  check(prepared.rowForTextRange(0, 8, 9) == 1);
+
+  Paragraph joinedEmoji{{{"👩"}, {"‍", true}, {"💻!", false, true}}};
+  const auto emojiLayout = layout(joinedEmoji, 2);
+  const auto &emojiRow = std::get<TextRow>(emojiLayout.rows.front());
+
+  check(text(emojiRow) == "👩‍💻");
+  check(renderedMatchRanges(emojiRow, 5, 6) == std::vector<TextByteRange>{{0, 11}});
+  check(renderedMatchRanges(emojiRow, 11, 12).empty());
+  check(emojiLayout.rowForTextRange(0, 11, 12) == 1);
+}
+
+void literalSourceRanges() {
+  Paragraph paragraph{{{"\tabc\n\nx\tz\n"}}, {}, 0, true};
+  const auto prepared = layout(paragraph, 2);
+  const std::vector<std::string> expected{"  ", "  ", "ab", "c", "", "x ", "  ", "z", ""};
+
+  check(paragraphLayoutText(paragraph) == "\tabc\n\nx\tz\n");
+  check(prepared.rows.size() == expected.size());
+
+  for (std::size_t index = 0; index < expected.size(); ++index) {
+    check(text(std::get<TextRow>(prepared.rows[index])) == expected[index]);
+  }
+
+  check(renderedMatchRanges(std::get<TextRow>(prepared.rows[0]), 0, 1) == std::vector<TextByteRange>{{0, 2}});
+  check(renderedMatchRanges(std::get<TextRow>(prepared.rows[1]), 0, 1) == std::vector<TextByteRange>{{0, 2}});
+  check(prepared.rowForTextRange(0, 0, 1) == 0);
+  check(renderedMatchRanges(std::get<TextRow>(prepared.rows[3]), 4, 5).empty());
+  check(prepared.rowForTextRange(0, 4, 5) == 3);
+  check(prepared.rowForTextRange(0, 5, 6) == 4);
+  check(renderedMatchRanges(std::get<TextRow>(prepared.rows[5]), 7, 8) == std::vector<TextByteRange>{{1, 2}});
+  check(renderedMatchRanges(std::get<TextRow>(prepared.rows[6]), 7, 8) == std::vector<TextByteRange>{{0, 2}});
+  check(prepared.rowForTextRange(0, 7, 8) == 5);
+  check(prepared.rowForTextRange(0, 9, 10) == 7);
+  check(prepared.rowForTextRange(0, 10, 10) == 8);
+
+  const auto wide = layout(Paragraph{{{"x\tz"}}, {}, 0, true}, 8);
+  const auto &wideRow = std::get<TextRow>(wide.rows.front());
+
+  check(text(wideRow) == "x   z");
+  check(renderedMatchRanges(wideRow, 1, 2) == std::vector<TextByteRange>{{1, 4}});
+
+  // Rendering a TAB as spaces can join a following standalone combining mark.
+  // Selection follows the displayed grapheme while source offsets stay canonical.
+  const auto combining = layout(Paragraph{{{"\t\xCC\x81x"}}, {}, 0, true}, 8);
+  const auto &combiningRow = std::get<TextRow>(combining.rows.front());
+
+  check(renderedMatchRanges(combiningRow, 1, 3) == std::vector<TextByteRange>{{3, 6}});
+  check(renderedMatchRanges(combiningRow, 0, 1) == std::vector<TextByteRange>{{0, 6}});
+}
+
+void expandedRowSelection() {
+  constexpr std::size_t SOURCE_TABS = 256 * 1024 + 1;
+  constexpr std::size_t TAB_COLUMNS = 4;
+  constexpr auto RENDERED_BYTES = SOURCE_TABS * TAB_COLUMNS;
+  Paragraph paragraph{{{std::string(SOURCE_TABS, '\t')}}, {}, 0, true};
+  const auto prepared = layout(paragraph, static_cast<int>(RENDERED_BYTES));
+  const auto &row = std::get<TextRow>(prepared.rows.front());
+
+  check(prepared.rows.size() == 1);
+  check(text(row).size() == RENDERED_BYTES);
+  check(renderedMatchRanges(row, SOURCE_TABS - 1, SOURCE_TABS) ==
+        std::vector<TextByteRange>{{RENDERED_BYTES - TAB_COLUMNS, RENDERED_BYTES}});
+}
+
+void omittedSourceRanges() {
+  const auto trimmed = layout(Paragraph{{{"  aa   bb  "}}}, 3);
+  const auto &first = std::get<TextRow>(trimmed.rows[0]);
+  const auto &second = std::get<TextRow>(trimmed.rows[1]);
+
+  check(text(first) == "aa" && text(second) == "bb");
+  check(renderedMatchRanges(first, 0, 2).empty());
+  check(renderedMatchRanges(first, 4, 7).empty());
+  check(renderedMatchRanges(second, 9, 11).empty());
+  check(trimmed.rowForTextRange(0, 0, 2) == 0);
+  check(trimmed.rowForTextRange(0, 4, 7) == 0);
+  check(trimmed.rowForTextRange(0, 9, 11) == 1);
+
+  const auto blank = layout(Paragraph{{{"    "}}}, 2);
+
+  check(blank.rows.size() == 1);
+  check(std::get<TextRow>(blank.rows.front()).sourceRuns.empty());
+  check(blank.rowForTextRange(0, 1, 3) == 0);
+  check(Layout{}.rowForTextRange(50, 10, 20) == 0);
+
+  Document document;
+  document.blocks.emplace_back(ImageBlock{"cover", {}});
+  document.blocks.emplace_back(Paragraph{{{"abcd"}}});
+  document.blocks.emplace_back(Paragraph{});
+  LayoutOptions options;
+  options.columns = 2;
+
+  const auto mixed = buildLayout(document, options, [](std::string_view) { return PixelSize{1, 1}; });
+
+  check(mixed.rowForTextRange(0, 0, 1) == 0);
+  check(mixed.rowForTextRange(1, 2, 4) == 2);
+  check(mixed.rowForTextRange(2, 100, 101) == 3);
+  check(mixed.rowForTextRange(std::numeric_limits<std::size_t>::max(), 0, 1) == 3);
+}
+
 void imagesAndLimits() {
   Document doc;
   doc.blocks.emplace_back(ImageBlock{"cover", {}});
@@ -224,6 +423,12 @@ void anchorsAndSanitization() {
 
 int main() {
   try {
+    canonicalParagraphText();
+    sourceRangesAndReflow();
+    unicodeSourceRanges();
+    literalSourceRanges();
+    omittedSourceRanges();
+    expandedRowSelection();
     preformattedLayout();
     textLayout();
     imagesAndLimits();

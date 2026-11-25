@@ -103,6 +103,14 @@ A byte-charged LRU stores up to three explicitly requested ready pages. Eviction
 
 The application owns a single-worker `BackgroundPool` outside the UI scene and lends it to both the Portals runner and `PageModel`. Normal stop and exception unwinding retire the model while its tree is alive. The host then stops and joins the pool; pool destruction also outlives terminal/scene cleanup. Worker captures own source/cache/request data and never borrow widgets or the UI controller. Cooperative cancellation does not promise interruption of a blocked OS read.
 
+## Book text search
+
+Reader uses the pinned Portals model-backed `FindBar`, with the same application-owned background pool as comic pages. No book I/O or text scan runs from painting. An immutable `ModelSnapshot<BookSearchRow>` owns a `shared_ptr<const Document>` and bounded paragraph descriptors. Each row derives its owning canonical text on demand through a thread-safe cache; source reads only borrow already-owned descriptors. Projection and snapshot destruction are safe on the final worker or UI owner thread. A pin may keep a replaced book alive until cancelled work retires.
+
+`paragraphLayoutText()` is the shared source for search and layout sanitization. It keeps PRE line feeds/tabs and substitutes other terminal controls before assigning logical UTF-8 offsets. `TextRow` owns coalesced source/rendered byte mappings through soft wrapping, tab expansion and justification. `renderedMatchRanges()` expands an overlay to complete rendered graphemes; `Layout::rowForTextRange()` finds the first visible intersection, with a nearby row fallback for omitted separators. Leading alignment cells are not source text. Painting only changes the selected range's presentation; the original document and syntax roles remain unchanged.
+
+The source uses stable block identities and monotonically newer model revisions. Book replacement clears the query and publishes an empty source. Selected callbacks require both the current FindBar identity and Reader book/source revision; stale worker completions cannot jump into another book. Escape explicitly clears the accepted query and overlay before restoring the opening anchor. Enter in the query editor commits the found position. Search limits bound logical source/query/result work, not transitive document RSS or all temporary allocations. Literal matching is case-sensitive, within one paragraph, without Unicode normalization or regex; image-only books have no searchable text.
+
 ## One terminal output owner
 
 Portals owns application lifecycle, input decoding, focus, menus, frames, text painting and the text-cell diff. Reader supplies the document pane and an exclusive `MixedTerminal` decorator around the native terminal. The Portals SDK and its Canvas implementation are unchanged.

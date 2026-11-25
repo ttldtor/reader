@@ -1,3 +1,5 @@
+#include "search_source.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <concepts>
@@ -7,6 +9,7 @@
 #include <portals/background.hpp>
 #include <portals/layout_snapshot.hpp>
 #include <portals/ui.hpp>
+#include <portals/ui_model_find.hpp>
 #include <portals/ui_style.hpp>
 #include <reader/app.hpp>
 #include <reader/comic.hpp>
@@ -180,6 +183,8 @@ public:
     tocIndex = 0;
     history.clear();
     selectedLink.clear();
+    searchMatch = {};
+    pendingSearchJump = false;
     notice = std::move(warning);
     ++bookGeneration;
     dirty = true;
@@ -256,8 +261,11 @@ public:
   void ensureLayout(int columns, PixelSize cell, WidthPolicy policy) {
     columns = std::max(1, std::min(columns, preference.columns));
     if (!dirty && layout.options.columns == columns && layout.options.cell == cell &&
-        layout.options.widthPolicy == policy)
+        layout.options.widthPolicy == policy) {
+      applySearchJump();
+
       return;
+    }
     const auto anchor = pendingAnchor.value_or(layout.anchor(offset));
     LayoutOptions settings{
       .columns = columns, .cell = cell, .alignment = preference.alignment, .widthPolicy = policy};
@@ -274,8 +282,25 @@ public:
     layout = std::move(next);
     pendingAnchor.reset();
     dirty = false;
+
+    if (searchMatch) {
+      pendingSearchJump = true;
+    }
+
+    applySearchJump();
     clamp();
   }
+  void applySearchJump() {
+    if (!pendingSearchJump || !searchMatch) {
+      return;
+    }
+
+    offset = layout.rowForTextRange(searchMatch.rowId().value - 1, searchMatch.begin(), searchMatch.end());
+    pendingSearchJump = false;
+    clamp();
+    unsaved = true;
+  }
+
   void clamp() {
     const auto last = layout.rows.size() > pageRows ? layout.rows.size() - pageRows : 0;
     offset = std::min(offset, last);
@@ -423,6 +448,8 @@ public:
   std::optional<Anchor> pendingAnchor;
   std::vector<Anchor> history;
   std::string selectedLink, notice;
+  FindMatch searchMatch;
+  bool pendingSearchJump{};
 
 private:
   PageModelOptions pageOptions() const {
@@ -832,6 +859,11 @@ private:
         }
 
         int x = left + text->leading;
+        std::size_t renderedByte{};
+        const auto selected =
+          model_->searchMatch && model_->searchMatch.rowId().value == text->block + 1
+            ? renderedMatchRanges(*text, model_->searchMatch.begin(), model_->searchMatch.end())
+            : std::vector<TextByteRange>{};
 
         for (const auto &span : text->spans) {
           auto style = rowStyle;
@@ -854,12 +886,49 @@ private:
             style.background = RgbColor{67, 76, 94};
             style.bold = true;
           }
-          const auto count = runs_.size();
-          addText({x, y + contentTop_}, span.text, style, std::max(0, bounds_.size().width - x));
-          const auto cells = runs_.size() == count ? 0 : runs_.back().text.measure();
-          if (!span.link.empty() && cells > 0)
-            links_.push_back({rect({x, y + contentTop_}, {cells, 1}), span.link});
-          x += cells;
+          const auto paintPart = [&](std::string_view bytes, bool highlighted) {
+            if (bytes.empty()) {
+              return;
+            }
+
+            auto partStyle = style;
+
+            if (highlighted) {
+              partStyle.foreground = RgbColor{46, 52, 64};
+              partStyle.background = RgbColor{235, 203, 139};
+              partStyle.bold = true;
+            }
+
+            const auto count = runs_.size();
+
+            addText({x, y + contentTop_}, bytes, partStyle, std::max(0, bounds_.size().width - x));
+
+            const auto cells = runs_.size() == count ? 0 : runs_.back().text.measure();
+
+            if (!span.link.empty() && cells > 0) {
+              links_.push_back({rect({x, y + contentTop_}, {cells, 1}), span.link});
+            }
+
+            x += cells;
+          };
+          const auto spanEnd = renderedByte + span.text.size();
+          auto partBegin = renderedByte;
+
+          for (const auto &range : selected) {
+            const auto begin = std::max(renderedByte, range.begin);
+            const auto end = std::min(spanEnd, range.end);
+
+            if (begin >= end) {
+              continue;
+            }
+
+            paintPart(std::string_view(span.text).substr(partBegin - renderedByte, begin - partBegin), false);
+            paintPart(std::string_view(span.text).substr(begin - renderedByte, end - begin), true);
+            partBegin = end;
+          }
+
+          paintPart(std::string_view(span.text).substr(partBegin - renderedByte), false);
+          renderedByte = spanEnd;
         }
         continue;
       }
@@ -1085,13 +1154,262 @@ private:
   std::uint64_t lastHeight_{};
 };
 
+// Search owns immutable model pins; its callbacks stay on the application's UI thread.
+class BookSearch final : public std::enable_shared_from_this<BookSearch> {
+public:
+  BookSearch(std::shared_ptr<ReadingModel> model, std::shared_ptr<ReaderChrome> chrome)
+      : model_(std::move(model)), chrome_(std::move(chrome)) {}
+
+  ui::Ref<FindBar> bar;
+
+  void attach(ManagedScene &scene, Application &app) {
+    auto source = scene.model<BookSearchRow>(makeBookSearchSource({}, revision_));
+
+    if (!source) {
+      throw ReaderError(ErrorCode::IO_ERROR, "Could not create book search model.");
+    }
+
+    source_ = *source;
+    app_ = &app;
+  }
+
+  ui::FindBarConfig configuration() {
+    ui::FindBarConfig config;
+    const auto weak = weak_from_this();
+
+    config.previousLabel = TextValue{std::string_view{"Prev"}};
+    config.nextLabel = TextValue{std::string_view{"Next"}};
+    config.selected = [weak](FindMatch match) {
+      if (const auto self = weak.lock()) {
+        self->selected(std::move(match));
+      }
+    };
+    config.searchFailed = [weak](FindSearchError error) {
+      if (const auto self = weak.lock(); self && self->visible_) {
+        self->model_->searchMatch = {};
+        self->model_->pendingSearchJump = false;
+        self->model_->notice = error == FindSearchError::LIMIT_EXCEEDED
+                                 ? "Book exceeds the text search limits."
+                                 : "Book search unavailable for this query.";
+        self->refresh();
+      }
+    };
+
+    return config;
+  }
+
+  ManagedModel<BookSearchRow> source() const { return source_; }
+
+  void show() {
+    if (model_->comic) {
+      model_->notice = "Text search is unavailable for image-only books.";
+      refresh();
+
+      return;
+    }
+
+    try {
+      if (generation_ != model_->bookGeneration) {
+        publish(makeBookSearchSource(model_->document, nextRevision()));
+        generation_ = model_->bookGeneration;
+      }
+    } catch (const ReaderError &error) {
+      model_->notice = error.what();
+      refresh();
+
+      return;
+    }
+
+    if (!visible_) {
+      origin_ = model_->layout.anchor(model_->offset);
+      originContents_ = model_->contents;
+      visible_ = true;
+    }
+
+    model_->contents = false;
+    chrome_->read(*app_);
+    check(app_->tree().setVisible(bar.node(), true));
+
+    if (!lastQuery_.empty() && bar.text().get().value_or("").empty()) {
+      bar.text() = lastQuery_;
+    }
+
+    check(bar.editor().focus());
+    refresh();
+  }
+
+  void navigate(bool reverse) {
+    if (!visible_) {
+      show();
+
+      return;
+    }
+
+    const auto match = bar.navigate(reverse ? FindDirection::PREVIOUS : FindDirection::NEXT);
+
+    if (!match) {
+      throw ReaderError(ErrorCode::IO_ERROR, "Could not navigate book search.");
+    }
+
+    // A one-match search has no ordinal change and therefore no selected callback.
+    if (*match && !model_->pendingSearchJump) {
+      selected(*match);
+    }
+  }
+
+  void resetBook() {
+    visible_ = false;
+    generation_ = 0;
+    lastQuery_.clear();
+    model_->searchMatch = {};
+    model_->pendingSearchJump = false;
+    check(app_->tree().setVisible(bar.node(), false));
+
+    // Path submission runs inside an editor callback. Mutate the other editor
+    // only after dispatch, while fencing old source results immediately.
+    pendingReset_ = true;
+    publish(makeBookSearchSource({}, nextRevision()));
+  }
+
+  void service() {
+    if (!pendingReset_) {
+      return;
+    }
+
+    // The bar is already hidden; use a programmatic text update rather than
+    // the Clear input command, which requires an input-eligible widget.
+    const auto cleared = bar.text().set("");
+
+    if (!cleared.result()) {
+      throw ReaderError(ErrorCode::IO_ERROR, "Could not reset book search query.");
+    }
+
+    pendingReset_ = false;
+  }
+
+  bool input(const InputEvent &event) {
+    const auto *key = std::get_if<KeyEvent>(&event);
+
+    if (!visible_ || !key || key->action == KeyAction::RELEASE) {
+      return false;
+    }
+
+    if (key->key == InputKey::F3 && !key->modifiers.alt && !key->modifiers.control) {
+      navigate(key->modifiers.shift);
+
+      return true;
+    }
+
+    if (key->key == InputKey::ESCAPE) {
+      close(true);
+
+      return true;
+    }
+
+    const auto focused = app_->router().focused();
+
+    if (key->key == InputKey::ENTER && focused && *focused == bar.editor().node()) {
+      close(false);
+
+      return true;
+    }
+
+    return false;
+  }
+
+  void validate() {
+    if (model_->searchMatch &&
+        (!visible_ || model_->searchMatch.sourceRevision() != revision_ ||
+         generation_ != model_->bookGeneration || !bar.current(model_->searchMatch).value_or(false))) {
+      model_->searchMatch = {};
+      model_->pendingSearchJump = false;
+    }
+  }
+
+private:
+  template <class Error> static void check(std::expected<void, Error> result) {
+    if (!result) {
+      throw ReaderError(ErrorCode::IO_ERROR, "Could not arrange book search.");
+    }
+  }
+
+  std::uint64_t nextRevision() const {
+    if (revision_ == std::numeric_limits<std::uint64_t>::max()) {
+      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Search revision limit exceeded.");
+    }
+
+    return revision_ + 1;
+  }
+
+  void publish(std::shared_ptr<const ModelSnapshot<BookSearchRow>> snapshot) {
+    auto publisher = source_.publisher();
+
+    if (!publisher || !publisher->publish(snapshot)) {
+      throw ReaderError(ErrorCode::IO_ERROR, "Could not publish book search source.");
+    }
+
+    revision_ = snapshot->revision();
+  }
+
+  void selected(FindMatch match) {
+    model_->searchMatch = {};
+    model_->pendingSearchJump = false;
+
+    if (visible_ && match && match.sourceRevision() == revision_ && generation_ == model_->bookGeneration &&
+        bar.current(match).value_or(false) && match.rowId().generation == 1 && match.rowId().value > 0 &&
+        match.rowId().value <= model_->document->blocks.size()) {
+      model_->searchMatch = std::move(match);
+      model_->pendingSearchJump = true;
+      model_->contents = false;
+      model_->selectedLink.clear();
+      model_->notice.clear();
+    }
+
+    refresh();
+  }
+
+  void close(bool cancel) {
+    lastQuery_ = bar.text().get().value_or("");
+    visible_ = false;
+    model_->searchMatch = {};
+    model_->pendingSearchJump = false;
+
+    if (!bar.clear()) {
+      throw ReaderError(ErrorCode::IO_ERROR, "Could not clear book search.");
+    }
+
+    check(app_->tree().setVisible(bar.node(), false));
+
+    if (cancel && generation_ == model_->bookGeneration) {
+      model_->pendingAnchor = origin_;
+      model_->dirty = true;
+      model_->contents = originContents_;
+    }
+
+    check(chrome_->pane.focus());
+    refresh();
+  }
+
+  void refresh() { check(app_->tree().invalidate(chrome_->pane.node(), Invalidation::PAINT)); }
+
+  std::shared_ptr<ReadingModel> model_;
+  std::shared_ptr<ReaderChrome> chrome_;
+  ManagedModel<BookSearchRow> source_;
+  Application *app_{};
+  std::uint64_t revision_{1}, generation_{};
+  Anchor origin_;
+  std::string lastQuery_;
+  bool visible_{}, originContents_{}, pendingReset_{};
+};
+
 // This public scene decorator prepares raster tiles from the same final geometry as Portals text.
 class ReaderScene final : public ApplicationScene {
 public:
   ReaderScene(ManagedScene &managed, ui::Ref<ReaderPane> pane, std::shared_ptr<ReadingModel> model,
-              MixedTerminal &terminal, std::shared_ptr<ReaderChrome> chrome)
+              MixedTerminal &terminal, std::shared_ptr<ReaderChrome> chrome,
+              std::shared_ptr<BookSearch> search)
       : managed_(managed), pane_(std::move(pane)), model_(std::move(model)), terminal_(terminal),
-        chrome_(std::move(chrome)) {}
+        chrome_(std::move(chrome)), search_(std::move(search)) {}
   std::expected<void, TreeError> prepare(Application &app, CellSize size) override {
     ++model_->presentation;
     model_->terminalSize = size;
@@ -1100,6 +1418,10 @@ public:
     return managed_.prepare(app, size);
   }
   std::expected<bool, TreeError> input(Application &app, const InputEvent &event) override {
+    if (search_->input(event)) {
+      return true;
+    }
+
     return managed_.input(app, event);
   }
   bool usesPreparedLayout() const noexcept override { return true; }
@@ -1112,6 +1434,8 @@ public:
     if (auto result = chrome_->revealSelection(app, snapshot); !result) {
       return result;
     }
+
+    search_->validate();
 
     const auto geometry = snapshot.geometry(pane_.node());
     if (!geometry)
@@ -1130,6 +1454,7 @@ public:
         return changed;
     }
     model_->save();
+    search_->service();
 
     return managed_.afterDispatch(app);
   }
@@ -1146,6 +1471,7 @@ private:
   std::shared_ptr<ReadingModel> model_;
   MixedTerminal &terminal_;
   std::shared_ptr<ReaderChrome> chrome_;
+  std::shared_ptr<BookSearch> search_;
 };
 } // namespace
 
@@ -1157,6 +1483,7 @@ int runReader(const ReaderOptions &options) {
   auto model = std::make_shared<ReadingModel>(options);
   auto terminal = openReaderTerminal({.cell = options.cell});
   auto chrome = std::make_shared<ReaderChrome>();
+  auto search = std::make_shared<BookSearch>(model, chrome);
   ui::Ref<ReaderPane> pane = chrome->pane;
   ui::Ref<LineEdit> path;
   Application *application{};
@@ -1181,6 +1508,7 @@ int runReader(const ReaderOptions &options) {
   auto openPath = [&](std::string_view submitted) {
     try {
       model->open(textPath(submitted));
+      search->resetBook();
       focusPane();
     } catch (const ReaderError &error) {
       model->notice = error.what();
@@ -1302,16 +1630,26 @@ int runReader(const ReaderOptions &options) {
   auto quit = actions.action(
     "quit", ui::Action{{.caption = "Quit", .shortcut = "F10"}, [&] { application->requestStop(); }});
 
-  auto scene = ui::scene([&](ManagedScene &, Application &app) {
+  auto find = actions.action(
+    "find", ui::Action{{.caption = "Find text", .shortcut = "Ctrl+F"}, [search] { search->show(); }});
+  auto findNext = actions.action("find-next", ui::Action{{.caption = "Next match", .shortcut = "F3"},
+                                                         [search] { search->navigate(false); }});
+  auto findPrevious =
+    actions.action("find-previous", ui::Action{{.caption = "Previous match", .shortcut = "Shift+F3"},
+                                               [search] { search->navigate(true); }});
+
+  auto scene = ui::scene([&](ManagedScene &managedScene, Application &app) {
     application = &app;
+    search->attach(managedScene, app);
 
     // clang-format off
     return ui::vbox(
       ui::hbox(ui::label("Path ").fitWidth(), ui::lineEdit(path, pathText(options.book)).flexX(1),
                ui::button(commands).fitWidth()),
+      ui::findBar(search->bar, search->source(), BookSearchProjection{}, "", search->configuration()).visible(false),
       ui::hbox(
         ui::scrollArea(chrome->commandScroll,
-          ui::menu(chrome->menu, {read, open, contents, align, images, nextLink, previousLink,
+          ui::menu(chrome->menu, {read, open, contents, find, findNext, findPrevious, align, images, nextLink, previousLink,
                                 follow, back, up, down, previousPage, nextPage, beginning, ending, fit, zoomIn, zoomOut, quit}).flexX(1),
           {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
           .flexX(1).flexY(1).framed("rounded", "Commands / Tab focus"),
@@ -1332,6 +1670,7 @@ int runReader(const ReaderOptions &options) {
     ui::onKey("Ctrl+C", quit) | ui::onKey(key::F8, fit) | ui::onKey("Ctrl+Up", zoomIn) |
     ui::onKey("Ctrl+Down", zoomOut) | ui::onKey(key::F2, commands) | ui::onKey(key::F4, contents) |
     ui::onKey(key::F5, align) | ui::onKey(key::F7, images) | ui::onKey("Alt+Left", back) |
+    ui::onKey("Ctrl+F", find) | ui::onKey(key::F3, findNext) | ui::onKey("Shift+F3", findPrevious) |
     ui::onKey(key::F6, nextLink) | ui::onKey("Shift+F6", previousLink) | ui::onKey("Ctrl+O", open) |
     ui::onEditingFinished(path, [&](const EditingFinishedEvent &event) {
       if (event.reason == EditingFinishedReason::ENTER &&
@@ -1374,7 +1713,7 @@ int runReader(const ReaderOptions &options) {
   chrome->layout(*application, *size);
   focusPane();
 
-  ReaderScene prepared(managed->get(), pane, model, *terminal, chrome);
+  ReaderScene prepared(managed->get(), pane, model, *terminal, chrome, search);
   const auto result = application->run(prepared, *terminal);
   model->retireComic();
   pool->requestStop();

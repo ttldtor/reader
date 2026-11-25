@@ -19,12 +19,28 @@ struct LayoutOptions {
   portals::WidthPolicy widthPolicy{};   ///< Same policy as Portals cell rendering.
   std::size_t maxRows{1000000};         ///< Retained row cap.
 };
+/** @brief Half-open UTF-8 byte interval; offsets exclude alignment cells. */
+struct TextByteRange {
+  std::size_t begin{};                                    ///< First included byte.
+  std::size_t end{};                                      ///< First excluded byte.
+  bool operator==(const TextByteRange &) const = default; ///< Compare both offsets.
+};
+/** @brief One owning mapping run from rendered row bytes to canonical paragraph bytes.
+ * Equal-length intervals map byte-for-byte. Unequal lengths map the entire
+ * rendered interval to its source interval, as for expanded tabs/spaces.
+ */
+struct TextSourceRun {
+  TextByteRange rendered; ///< Offsets in concatenated TextRow::spans text.
+  TextByteRange source;   ///< Offsets in paragraphLayoutText() output.
+};
 /** @brief One laid-out text row with owning runs and explicit leading cells. */
 struct TextRow {
-  std::size_t block{};     ///< Source block index.
-  std::vector<Span> spans; ///< Owning text runs; no grapheme is split.
-  int leading{};           ///< Leading empty terminal cells for center/right alignment.
-  bool preformatted{};     ///< Literal code row; preserve spaces and bypass prose alignment.
+  std::size_t block{};                   ///< Source block index.
+  std::vector<Span> spans;               ///< Owning text runs; no grapheme is split.
+  int leading{};                         ///< Leading empty terminal cells for center/right alignment.
+  bool preformatted{};                   ///< Literal code row; preserve spaces and bypass prose alignment.
+  std::vector<TextSourceRun> sourceRuns; ///< Ordered, coalesced owning mappings; no document views.
+  TextByteRange source; ///< Canonical coverage, including omitted separators; may overlap after TAB wrapping.
 };
 /** @brief One terminal row belonging to an image, with source offset in scaled pixels. */
 struct ImageRow {
@@ -50,6 +66,14 @@ struct Layout {
   Anchor anchor(std::size_t offset) const;
   /** @param anchor Previously captured block position. @return Closest matching new row. */
   std::size_t restore(Anchor anchor) const;
+  /** @param block Source block index, clamped to the available blocks.
+   * @param begin First canonical paragraph UTF-8 byte in the selected range.
+   * @param end First excluded canonical byte; begin >= end requests a fallback position.
+   * @return Earliest row with intersecting visible source bytes. For omitted
+   * separators/empty ranges, a covering or nearest row in the block; zero for
+   * an empty layout. The result is within rows whenever the layout is nonempty.
+   */
+  std::size_t rowForTextRange(std::size_t block, std::size_t begin, std::size_t end) const;
 };
 using ImageSizeResolver = std::function<PixelSize(std::string_view)>;
 /** @param document Owning immutable book borrowed for this call. @param options Cell/graphic geometry.
@@ -58,6 +82,21 @@ using ImageSizeResolver = std::function<PixelSize(std::string_view)>;
  */
 Layout buildLayout(const Document &document, const LayoutOptions &options,
                    const ImageSizeResolver &imageSize);
+/** @param paragraph Borrowed source paragraph, sanitized independently per span as in layout.
+ * @return Owning canonical UTF-8 paragraph text. PRE retains LF/TAB; other
+ * terminal controls become spaces. Invalid UTF-8 throws ReaderError, including
+ * a code point split across spans. Graphemes may span style boundaries.
+ */
+std::string paragraphLayoutText(const Paragraph &paragraph);
+/** @param row Owning row produced by buildLayout().
+ * @param begin First selected canonical paragraph UTF-8 byte.
+ * @param end First excluded canonical byte; begin >= end selects nothing.
+ * @return Coalesced rendered UTF-8 byte intervals in concatenated row spans,
+ * expanded to complete graphemes. Expanded TAB/justification spaces share their
+ * original source byte. Trimmed spaces/newlines have no rendered range.
+ * No document or row references are retained; allocation/UTF-8 errors propagate.
+ */
+std::vector<TextByteRange> renderedMatchRanges(const TextRow &row, std::size_t begin, std::size_t end);
 /** @param text UTF-8 to sanitize. @return Printable UTF-8 with terminal controls removed/replaced. */
 std::string sanitizeText(std::string_view text);
 } // namespace reader

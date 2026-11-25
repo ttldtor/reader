@@ -19,6 +19,7 @@ struct Cluster {
   bool space;
   bool newline;
   bool tab;
+  TextByteRange source;
 };
 
 [[noreturn]] void fail(ErrorCode code, const char *message) { throw ReaderError(code, message); }
@@ -68,16 +69,26 @@ std::string sanitizePreformattedText(std::string_view text) {
   return result;
 }
 
-std::vector<Cluster> clusters(const Paragraph &paragraph, portals::WidthPolicy policy) {
+std::string paragraphText(const Paragraph &paragraph, std::vector<Piece> *pieces = nullptr) {
   std::string text;
-  std::vector<Piece> pieces;
 
   for (const auto &span : paragraph.spans) {
     auto clean = paragraph.preformatted ? sanitizePreformattedText(span.text) : sanitizeText(span.text);
-    auto begin = text.size();
+    const auto begin = text.size();
+
     text += clean;
-    pieces.push_back({begin, text.size(), span});
+
+    if (pieces) {
+      pieces->push_back({begin, text.size(), span});
+    }
   }
+
+  return text;
+}
+
+std::vector<Cluster> clusters(const Paragraph &paragraph, portals::WidthPolicy policy) {
+  std::vector<Piece> pieces;
+  const auto text = paragraphText(paragraph, &pieces);
 
   auto measured = portals::GraphemeText::from(text, policy);
 
@@ -92,7 +103,12 @@ std::vector<Cluster> clusters(const Paragraph &paragraph, portals::WidthPolicy p
 
   for (const auto &grapheme : measured->graphemes()) {
     auto bytes = measured->bytes().substr(grapheme.byte_begin, grapheme.byte_end - grapheme.byte_begin);
-    Cluster cluster{{}, grapheme.cells, bytes == " ", bytes == "\n", bytes == "\t"};
+    Cluster cluster{{},
+                    grapheme.cells,
+                    bytes == " ",
+                    bytes == "\n",
+                    bytes == "\t",
+                    {grapheme.byte_begin, grapheme.byte_end}};
 
     while (pieceIndex < pieces.size() && pieces[pieceIndex].end <= grapheme.byte_begin) {
       ++pieceIndex;
@@ -110,18 +126,48 @@ std::vector<Cluster> clusters(const Paragraph &paragraph, portals::WidthPolicy p
   return result;
 }
 
+void appendSourceRun(TextRow &row, std::size_t renderedBegin, std::size_t renderedLength,
+                     TextByteRange source) {
+  if (!renderedLength) {
+    return;
+  }
+
+  const TextByteRange rendered{renderedBegin, renderedBegin + renderedLength};
+
+  if (!row.sourceRuns.empty()) {
+    auto &last = row.sourceRuns.back();
+    const bool linear = last.rendered.end - last.rendered.begin == last.source.end - last.source.begin;
+
+    if (last.rendered.end == rendered.begin &&
+        ((linear && renderedLength == source.end - source.begin && last.source.end == source.begin) ||
+         last.source == source)) {
+      last.rendered.end = rendered.end;
+      last.source.end = source.end;
+
+      return;
+    }
+  }
+
+  row.sourceRuns.push_back({rendered, source});
+}
+
 void layoutPreformatted(Layout &layout, const Paragraph &paragraph, std::size_t block) {
   constexpr int TAB_COLUMNS = 4;
   const auto items = clusters(paragraph, layout.options.widthPolicy);
-  TextRow row{block, {}, 0, true};
+  TextRow row{block, {}, 0, true, {}, {}};
   int width{};
   int tabColumn{};
+  std::size_t renderedBytes{};
   const auto emitRow = [&] {
+    const auto sourceEnd = row.source.end;
+
     addRow(layout, std::move(row));
-    row = {block, {}, 0, true};
+    row = {block, {}, 0, true, {}, {}};
+    row.source = {sourceEnd, sourceEnd};
     width = 0;
+    renderedBytes = 0;
   };
-  const auto append = [&](const Span &style, std::string_view text, int cells) {
+  const auto append = [&](const Span &style, std::string_view text, int cells, TextByteRange source) {
     if (cells > layout.options.columns)
       fail(ErrorCode::INVALID_DOCUMENT, "Grapheme wider than layout");
 
@@ -129,6 +175,10 @@ void layoutPreformatted(Layout &layout, const Paragraph &paragraph, std::size_t 
       emitRow();
 
     appendSpan(row.spans, style, text);
+    appendSourceRun(row, renderedBytes, text.size(), source);
+    renderedBytes += text.size();
+    row.source.begin = std::min(row.source.begin, source.begin);
+    row.source.end = std::max(row.source.end, source.end);
     width += cells;
     // Tab stops belong to the authored logical line, independent of soft wrapping.
     tabColumn = (tabColumn + cells) % TAB_COLUMNS;
@@ -136,6 +186,7 @@ void layoutPreformatted(Layout &layout, const Paragraph &paragraph, std::size_t 
 
   for (const auto &item : items) {
     if (item.newline) {
+      row.source.end = item.source.end;
       emitRow();
       tabColumn = 0;
 
@@ -146,13 +197,13 @@ void layoutPreformatted(Layout &layout, const Paragraph &paragraph, std::size_t 
       const auto spaces = TAB_COLUMNS - tabColumn;
 
       for (int index = 0; index < spaces; ++index)
-        append(item.spans.front(), " ", 1);
+        append(item.spans.front(), " ", 1, item.source);
 
       continue;
     }
 
     for (const auto &span : item.spans)
-      append(span, span.text, item.cells);
+      append(span, span.text, item.cells, item.source);
   }
 
   emitRow();
@@ -165,6 +216,10 @@ void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t blo
   std::size_t begin = 0;
 
   do {
+    const auto sourceBegin = begin < items.size() ? items[begin].source.begin
+                             : items.empty()      ? 0
+                                                  : items.back().source.end;
+
     while (begin < items.size() && items[begin].space) {
       ++begin;
     }
@@ -216,7 +271,12 @@ void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t blo
       }
     }
 
-    TextRow row{block, {}, 0};
+    TextRow row{block, {}, 0, false, {}, {}};
+    row.source = {sourceBegin, next < items.size() ? items[next].source.begin
+                               : items.empty()     ? 0
+                                                   : items.back().source.end};
+
+    std::size_t renderedBytes{};
 
     if (alignment == Alignment::CENTER) {
       row.leading = extra / 2;
@@ -227,13 +287,20 @@ void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t blo
     for (auto i = begin; i < end; ++i) {
       for (const auto &span : items[i].spans) {
         appendSpan(row.spans, span, span.text);
+        appendSourceRun(row, renderedBytes, span.text.size(), items[i].source);
+        renderedBytes += span.text.size();
       }
 
       if (gaps && items[i].space && i > begin && i + 1 < end && !items[i - 1].space) {
         auto count = extra / gaps;
         extra -= count;
         --gaps;
-        appendSpan(row.spans, items[i].spans.front(), std::string(static_cast<std::size_t>(count), ' '));
+
+        const auto added = static_cast<std::size_t>(count);
+
+        appendSpan(row.spans, items[i].spans.front(), std::string(added, ' '));
+        appendSourceRun(row, renderedBytes, added, items[i].source);
+        renderedBytes += added;
       }
     }
 
@@ -303,6 +370,90 @@ std::string sanitizeText(std::string_view text) {
   return result;
 }
 
+std::string paragraphLayoutText(const Paragraph &paragraph) { return paragraphText(paragraph); }
+
+std::vector<TextByteRange> renderedMatchRanges(const TextRow &row, std::size_t begin, std::size_t end) {
+  std::vector<TextByteRange> selected;
+
+  if (begin >= end) {
+    return selected;
+  }
+
+  for (const auto &run : row.sourceRuns) {
+    const auto first = std::max(begin, run.source.begin);
+    const auto last = std::min(end, run.source.end);
+
+    if (first >= last) {
+      continue;
+    }
+
+    auto rendered = run.rendered;
+
+    if (run.rendered.end - run.rendered.begin == run.source.end - run.source.begin) {
+      rendered.begin += first - run.source.begin;
+      rendered.end = run.rendered.begin + last - run.source.begin;
+    }
+
+    if (!selected.empty() && selected.back().end >= rendered.begin) {
+      selected.back().end = std::max(selected.back().end, rendered.end);
+    } else {
+      selected.push_back(rendered);
+    }
+  }
+
+  if (selected.empty()) {
+    return selected;
+  }
+
+  std::string text;
+
+  for (const auto &span : row.spans) {
+    text += span.text;
+  }
+
+  // Expanded TAB rows can exceed the source paragraph's input cap. These
+  // temporary bounds follow already-owned row bytes; segmentation is independent
+  // of width policy, so the narrow policy also avoids extra display-cell growth.
+  portals::TextLimits limits;
+  limits.max_input_bytes = text.size();
+  limits.max_cluster_bytes = text.size();
+  limits.max_graphemes = text.size();
+  limits.max_cells = static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max());
+  portals::WidthPolicy policy;
+  policy.emoji = portals::EmojiWidth::ONE;
+
+  auto measured = portals::GraphemeText::from(text, policy, limits);
+
+  if (!measured) {
+    fail(measured.error().kind == portals::TextErrorKind::INVALID_UTF8 ? ErrorCode::INVALID_DOCUMENT
+                                                                       : ErrorCode::LIMIT_EXCEEDED,
+         "Cannot measure selected row text");
+  }
+
+  std::vector<TextByteRange> result;
+  std::size_t selectedIndex{};
+
+  for (const auto &grapheme : measured->graphemes()) {
+    while (selectedIndex < selected.size() && selected[selectedIndex].end <= grapheme.byte_begin) {
+      ++selectedIndex;
+    }
+
+    if (selectedIndex == selected.size()) {
+      break;
+    }
+
+    if (selected[selectedIndex].begin < grapheme.byte_end) {
+      if (!result.empty() && result.back().end == grapheme.byte_begin) {
+        result.back().end = grapheme.byte_end;
+      } else {
+        result.push_back({grapheme.byte_begin, grapheme.byte_end});
+      }
+    }
+  }
+
+  return result;
+}
+
 Layout buildLayout(const Document &document, const LayoutOptions &options,
                    const ImageSizeResolver &imageSize) {
   if (options.columns <= 0 || options.cell.width <= 0 || options.cell.height <= 0 ||
@@ -329,6 +480,52 @@ Layout buildLayout(const Document &document, const LayoutOptions &options,
   }
 
   return layout;
+}
+
+std::size_t Layout::rowForTextRange(std::size_t block, std::size_t begin, std::size_t end) const {
+  if (rows.empty() || starts.empty()) {
+    return 0;
+  }
+
+  block = std::min(block, starts.size() - 1);
+
+  const auto first = std::min(starts[block], rows.size() - 1);
+  const auto count = block < lengths.size() ? std::min(lengths[block], rows.size() - first) : 0;
+  auto nearest = first;
+  auto distance = std::numeric_limits<std::size_t>::max();
+  std::optional<std::size_t> covering;
+
+  for (auto index = first; index < first + count; ++index) {
+    const auto *row = std::get_if<TextRow>(&rows[index]);
+
+    if (!row) {
+      continue;
+    }
+
+    if (begin < end) {
+      for (const auto &run : row->sourceRuns) {
+        if (begin < run.source.end && end > run.source.begin) {
+          return index;
+        }
+      }
+    }
+
+    if (!covering && begin >= row->source.begin &&
+        (begin < row->source.end || (row->source.begin == row->source.end && begin == row->source.begin))) {
+      covering = index;
+    }
+
+    const auto gap = begin < row->source.begin ? row->source.begin - begin
+                     : begin > row->source.end ? begin - row->source.end
+                                               : 0;
+
+    if (gap < distance) {
+      nearest = index;
+      distance = gap;
+    }
+  }
+
+  return covering.value_or(nearest);
 }
 
 Anchor Layout::anchor(std::size_t offset) const {
