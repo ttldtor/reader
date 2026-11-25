@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "internal.hpp"
 
 #include <algorithm>
@@ -65,6 +68,7 @@ void appendNavigation(pugi::xml_node node, Document &document, std::string_view 
 
     if (isContents || std::string_view(node.attribute("role").value()) == "doc-toc") {
       appendNavList(child(node, "ol"), document, base, limits);
+
       return;
     }
   }
@@ -138,11 +142,16 @@ public:
     }
   }
 
-  ~Archive() { mz_zip_reader_end(&zip); }
+  ~Archive() {
+    mz_zip_reader_end(&zip);
+  }
+
   Archive(const Archive &) = delete;
   Archive &operator=(const Archive &) = delete;
 
-  bool contains(std::string_view name) const { return entries.contains(std::string(name)); }
+  bool contains(std::string_view name) const {
+    return entries.contains(std::string(name));
+  }
 
   Bytes read(std::string_view name, std::size_t cap) {
     const auto found = entries.find(std::string(name));
@@ -171,8 +180,9 @@ public:
     for (const auto &[name, index] : entries) {
       std::string lower = name;
 
-      std::ranges::transform(lower, lower.begin(),
-                             [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+      std::ranges::transform(lower, lower.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+      });
 
       if (lower.ends_with(".fb2"))
         result.push_back(name);
@@ -191,6 +201,7 @@ private:
 Document loadEpub(Archive &archive, const Limits &limits) {
   if (archive.contains("META-INF/encryption.xml")) {
     const auto encryption = archive.read("META-INF/encryption.xml", limits.maxExpandedBytes);
+
     pugi::xml_document xml;
 
     parseXml(xml, encryption);
@@ -200,6 +211,7 @@ Document loadEpub(Archive &archive, const Limits &limits) {
   }
 
   const auto container = archive.read("META-INF/container.xml", limits.maxExpandedBytes);
+
   pugi::xml_document containerXml;
 
   parseXml(containerXml, container);
@@ -207,6 +219,7 @@ Document loadEpub(Archive &archive, const Limits &limits) {
   const auto rootfile = descendant(containerXml, "rootfile");
   const auto packageName = resolvePath({}, rootfile.attribute("full-path").value());
   const auto package = archive.read(packageName, limits.maxExpandedBytes);
+
   pugi::xml_document packageXml;
 
   parseXml(packageXml, package);
@@ -217,6 +230,7 @@ Document loadEpub(Archive &archive, const Limits &limits) {
     throw ReaderError(ErrorCode::INVALID_DOCUMENT, "EPUB package root is missing");
 
   Document document;
+
   const auto metadata = child(root, "metadata");
 
   document.title = nodeText(child(metadata, "title"));
@@ -227,6 +241,7 @@ Document loadEpub(Archive &archive, const Limits &limits) {
     std::string media;
     std::string properties;
   };
+
   std::unordered_map<std::string, Item> manifest;
 
   for (auto item : child(root, "manifest").children()) {
@@ -258,8 +273,7 @@ Document loadEpub(Archive &archive, const Limits &limits) {
       const auto path = resolvePath(item.path, uri);
 
       if (!document.resources.contains(path)) {
-        auto bytes =
-          archive.read(path, std::min(limits.maxImageBytes, limits.maxExpandedBytes - expandedBytes));
+        auto bytes = archive.read(path, std::min(limits.maxImageBytes, limits.maxExpandedBytes - expandedBytes));
 
         expandedBytes += bytes.size();
 
@@ -303,8 +317,8 @@ Document loadEpub(Archive &archive, const Limits &limits) {
       Bytes bytes;
 
       try {
-        bytes = archive.read(
-          path, std::min(limits.maxStyleBytes - styleBytes, limits.maxExpandedBytes - expandedBytes));
+        bytes =
+          archive.read(path, std::min(limits.maxStyleBytes - styleBytes, limits.maxExpandedBytes - expandedBytes));
       } catch (const ReaderError &error) {
         if (error.code != ErrorCode::LIMIT_EXCEEDED) {
           throw;
@@ -346,8 +360,7 @@ Document loadEpub(Archive &archive, const Limits &limits) {
   };
 
   for (auto reference : child(root, "spine").children()) {
-    if (localName(reference.name()) != "itemref" ||
-        std::string_view(reference.attribute("linear").value()) == "no")
+    if (localName(reference.name()) != "itemref" || std::string_view(reference.attribute("linear").value()) == "no")
       continue;
 
     const auto item = manifest.find(reference.attribute("idref").value());
@@ -375,9 +388,9 @@ Document loadEpub(Archive &archive, const Limits &limits) {
         continue;
 
       for (const auto &[id, candidate] : manifest) {
-        if (candidate.path == path &&
-            (candidate.media == "application/xhtml+xml" || candidate.media == "text/html")) {
+        if (candidate.path == path && (candidate.media == "application/xhtml+xml" || candidate.media == "text/html")) {
           appendDocument(candidate);
+
           break;
         }
       }
@@ -402,6 +415,7 @@ Document loadEpub(Archive &archive, const Limits &limits) {
   if (!navigationPath.empty() || !ncxPath.empty()) {
     const auto path = navigationPath.empty() ? ncxPath : navigationPath;
     const auto bytes = archive.read(path, limits.maxExpandedBytes - expandedBytes);
+
     pugi::xml_document navigation;
 
     parseXml(navigation, bytes);

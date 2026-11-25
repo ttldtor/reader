@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #pragma once
 
 #include "reader/document.hpp"
@@ -105,16 +108,24 @@ class MarkupNode {
 public:
   MarkupNode() = default;
 
-  explicit MarkupNode(lxb_dom_node_t *node) : html(node) {}
+  explicit MarkupNode(lxb_dom_node_t *node) : html(node) {
+  }
 
   MarkupNode(pugi::xml_node node, const XmlNamespaces *resolver, bool legacy = false)
-      : xml(node), namespaces(resolver), legacyXml(legacy) {}
+      : xml(node), namespaces(resolver), legacyXml(legacy) {
+  }
 
-  explicit operator bool() const { return html || xml; }
+  explicit operator bool() const {
+    return html || xml;
+  }
 
-  bool operator==(const MarkupNode &other) const { return html == other.html && xml == other.xml; }
+  bool operator==(const MarkupNode &other) const {
+    return html == other.html && xml == other.xml;
+  }
 
-  bool isHtml() const noexcept { return html != nullptr; }
+  bool isHtml() const noexcept {
+    return html != nullptr;
+  }
 
   // Identity borrows this node's DOM and is valid only while that DOM is retained.
   const void *identity() const noexcept {
@@ -199,9 +210,8 @@ public:
 
     if (html) {
       std::size_t length{};
-      const auto *value = lxb_dom_element_get_attribute(lxb_dom_interface_element(html),
-                                                        reinterpret_cast<const lxb_char_t *>(name.data()),
-                                                        name.size(), &length);
+      const auto *value = lxb_dom_element_get_attribute(
+        lxb_dom_interface_element(html), reinterpret_cast<const lxb_char_t *>(name.data()), name.size(), &length);
 
       return value ? std::string_view(reinterpret_cast<const char *>(value), length) : std::string_view{};
     }
@@ -251,6 +261,7 @@ public:
 
       if (current.firstChild()) {
         current = current.firstChild();
+
         continue;
       }
 

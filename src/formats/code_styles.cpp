@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "code_styles.hpp"
 #include "markup_node.hpp"
 #include <algorithm>
@@ -25,15 +28,21 @@ void checkStatus(lxb_status_t status) {
 }
 
 struct DestroyParser {
-  void operator()(lxb_css_parser_t *parser) const { lxb_css_parser_destroy(parser, true); }
+  void operator()(lxb_css_parser_t *parser) const {
+    lxb_css_parser_destroy(parser, true);
+  }
 };
 
 struct DestroySheet {
-  void operator()(lxb_css_stylesheet_t *sheet) const { lxb_css_stylesheet_destroy(sheet, true); }
+  void operator()(lxb_css_stylesheet_t *sheet) const {
+    lxb_css_stylesheet_destroy(sheet, true);
+  }
 };
 
 struct DestroyMemory {
-  void operator()(lxb_css_memory_t *memory) const { lxb_css_memory_destroy(memory, true); }
+  void operator()(lxb_css_memory_t *memory) const {
+    lxb_css_memory_destroy(memory, true);
+  }
 };
 
 struct DestroyTokenizer {
@@ -60,8 +69,7 @@ Parser createParser() {
 }
 
 std::string_view stringView(const lexbor_str_t &value) {
-  return value.length ? std::string_view(reinterpret_cast<const char *>(value.data), value.length)
-                      : std::string_view{};
+  return value.length ? std::string_view(reinterpret_cast<const char *>(value.data), value.length) : std::string_view{};
 }
 
 char asciiLower(char value) {
@@ -88,7 +96,9 @@ struct Budget {
     used += amount;
   }
 
-  void step(std::size_t count = 1) { consume(steps, count, limits.maxMatchSteps); }
+  void step(std::size_t count = 1) {
+    consume(steps, count, limits.maxMatchSteps);
+  }
 };
 
 inline constexpr std::string_view FONT_MARKER = "--rdr-font";
@@ -106,8 +116,7 @@ std::string preflight(std::string_view css, Budget &budget, bool declarations) {
   }
 
   checkStatus(lxb_css_syntax_tokenizer_init(tokenizer.get()));
-  lxb_css_syntax_tokenizer_buffer_set(tokenizer.get(), reinterpret_cast<const lxb_char_t *>(css.data()),
-                                      css.size());
+  lxb_css_syntax_tokenizer_buffer_set(tokenizer.get(), reinterpret_cast<const lxb_char_t *>(css.data()), css.size());
 
   std::size_t depth{};
   std::optional<std::size_t> selectorBegin;
@@ -140,8 +149,7 @@ std::string preflight(std::string_view css, Budget &budget, bool declarations) {
         // Rename privately, and neutralize original custom names to prevent marker
         // collisions. All copied bytes keep the same offsets as the author input.
         std::fill_n(prepared.begin() + static_cast<std::ptrdiff_t>(begin), length, ' ');
-        std::copy(replacement.begin(), replacement.end(),
-                  prepared.begin() + static_cast<std::ptrdiff_t>(begin));
+        std::copy(replacement.begin(), replacement.end(), prepared.begin() + static_cast<std::ptrdiff_t>(begin));
       }
 
       property.reset();
@@ -149,13 +157,12 @@ std::string preflight(std::string_view css, Budget &budget, bool declarations) {
       if (type == LXB_CSS_SYNTAX_TOKEN_IDENT && (declarations || depth != 0)) {
         const auto *ident = lxb_css_syntax_token_ident(token);
         const std::string_view name(reinterpret_cast<const char *>(ident->data), ident->length);
-        const bool font =
-          std::ranges::equal(name, std::string_view("font-family"), {}, asciiLower, asciiLower);
+        const bool font = std::ranges::equal(name, std::string_view("font-family"), {}, asciiLower, asciiLower);
 
         if (font || name.starts_with("--")) {
-          property = std::pair{static_cast<std::size_t>(token->types.base.begin -
-                                                        reinterpret_cast<const lxb_char_t *>(css.data())),
-                               token->types.base.length};
+          property = std::pair{
+            static_cast<std::size_t>(token->types.base.begin - reinterpret_cast<const lxb_char_t *>(css.data())),
+            token->types.base.length};
           fontProperty = font;
         }
       }
@@ -164,8 +171,9 @@ std::string preflight(std::string_view css, Budget &budget, bool declarations) {
     if (!declarations && depth == 0) {
       const auto offset =
         static_cast<std::size_t>(token->types.base.begin - reinterpret_cast<const lxb_char_t *>(css.data()));
-      const bool boundary = type == LXB_CSS_SYNTAX_TOKEN_LC_BRACKET ||
-                            type == LXB_CSS_SYNTAX_TOKEN_SEMICOLON || type == LXB_CSS_SYNTAX_TOKEN_COMMA;
+
+      const bool boundary = type == LXB_CSS_SYNTAX_TOKEN_LC_BRACKET || type == LXB_CSS_SYNTAX_TOKEN_SEMICOLON ||
+                            type == LXB_CSS_SYNTAX_TOKEN_COMMA;
 
       if (!selectorBegin && !boundary && type != LXB_CSS_SYNTAX_TOKEN_WHITESPACE &&
           type != LXB_CSS_SYNTAX_TOKEN_COMMENT) {
@@ -283,7 +291,9 @@ struct Declarations {
   Specified<StyleWhiteSpace> whiteSpace;
   Specified<bool> monospace;
 
-  bool empty() const { return !whiteSpace.value && !monospace.value; }
+  bool empty() const {
+    return !whiteSpace.value && !monospace.value;
+  }
 };
 
 Declarations declarationValues(const lxb_css_rule_declaration_list_t *list, Budget &budget) {
@@ -339,8 +349,7 @@ std::optional<Selector> compileSelector(const lxb_css_selector_list_t &list, Bud
   for (const auto *item = list.first; item; item = item->next) {
     budget.step();
 
-    if ((item != list.first && item->combinator != LXB_CSS_SELECTOR_COMBINATOR_CLOSE) ||
-        item->ns.data != nullptr) {
+    if ((item != list.first && item->combinator != LXB_CSS_SELECTOR_COMBINATOR_CLOSE) || item->ns.data != nullptr) {
       return {};
     }
 
@@ -380,8 +389,7 @@ template <class T> struct Winner {
   std::optional<T> value;
   Priority priority{};
 
-  void apply(const Specified<T> &next, const Selector &selector, std::size_t order,
-             bool inlineStyle = false) {
+  void apply(const Specified<T> &next, const Selector &selector, std::size_t order, bool inlineStyle = false) {
     const Priority incoming{next.important, inlineStyle, selector.specificity, order};
 
     if (next.value && (!value || incoming >= priority)) {
@@ -458,7 +466,8 @@ struct CodeStyles::Impl {
   std::vector<Rule> rules;
   Index tags, ids, classes;
 
-  explicit Impl(CodeStyleLimits limits) : budget{limits} {}
+  explicit Impl(CodeStyleLimits limits) : budget{limits} {
+  }
 
   void add(Rule rule) {
     const auto index = rules.size();
@@ -473,7 +482,8 @@ struct CodeStyles::Impl {
   }
 };
 
-CodeStyles::CodeStyles(CodeStyleLimits limits) : impl(std::make_unique<Impl>(limits)) {}
+CodeStyles::CodeStyles(CodeStyleLimits limits) : impl(std::make_unique<Impl>(limits)) {
+}
 
 CodeStyles::~CodeStyles() = default;
 
@@ -489,8 +499,9 @@ void CodeStyles::append(std::string_view css) {
   const auto prepared = preflight(css, impl->budget, false);
 
   auto parser = createParser();
-  Sheet sheet(lxb_css_stylesheet_parse(parser.get(), reinterpret_cast<const lxb_char_t *>(prepared.data()),
-                                       prepared.size()));
+
+  Sheet sheet(
+    lxb_css_stylesheet_parse(parser.get(), reinterpret_cast<const lxb_char_t *>(prepared.data()), prepared.size()));
 
   checkStatus(parser->status);
 
@@ -543,6 +554,7 @@ CodeStyle CodeStyles::evaluate(MarkupNode node) {
 
   Winner<StyleWhiteSpace> whiteSpace;
   Winner<bool> monospace;
+
   const auto applyIndex = [&](const Index &index, std::string_view key) {
     impl->budget.step();
 
@@ -588,6 +600,7 @@ CodeStyle CodeStyles::evaluate(MarkupNode node) {
     const auto prepared = preflight(inlineCss, impl->budget, true);
 
     auto parser = createParser();
+
     Memory memory(lxb_css_memory_create());
 
     if (!memory) {
@@ -608,6 +621,7 @@ CodeStyle CodeStyles::evaluate(MarkupNode node) {
     }
 
     const auto values = declarationValues(list, impl->budget);
+
     const Selector inlineSelector;
 
     whiteSpace.apply(values.whiteSpace, inlineSelector, 0, true);

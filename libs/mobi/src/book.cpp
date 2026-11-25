@@ -1,3 +1,8 @@
+// Copyright (c) 2026 ttldtor.
+// Copyright (c) 2022 John Factotum.
+// SPDX-License-Identifier: BSL-1.0 AND MIT
+// Adapted portions: see ../NOTICE.md and ../licenses/foliate-js-LICENSE.txt.
+
 #include "detail.hpp"
 
 #include <algorithm>
@@ -54,10 +59,9 @@ void readRecords(Context &context) {
 
   for (std::size_t index = 0; index < count; ++index) {
     const auto start = u32(bytes, PDB_HEADER_SIZE + index * RECORD_INDEX_SIZE);
-    const auto end =
-      index + 1 < count
-        ? static_cast<std::size_t>(u32(bytes, PDB_HEADER_SIZE + (index + 1) * RECORD_INDEX_SIZE))
-        : bytes.size();
+    const auto end = index + 1 < count
+                       ? static_cast<std::size_t>(u32(bytes, PDB_HEADER_SIZE + (index + 1) * RECORD_INDEX_SIZE))
+                       : bytes.size();
 
     if (start < tableEnd || start > end || end > bytes.size()) {
       throw Error(ErrorCode::INVALID_DATA, "Invalid Palm database record extent");
@@ -169,6 +173,7 @@ std::string exthText(Context &context, std::uint32_t type) {
 
 Metadata readMetadata(Context &context) {
   Metadata result;
+
   const auto title = slice(context.record(0), context.field(84, 0), context.field(88, 0));
 
   context.budget.addMetadata(title.size());
@@ -197,30 +202,39 @@ Metadata readMetadata(Context &context) {
     switch (context.field(92, 0) & 0xff) {
     case 7:
       result.language = "de";
+
       break;
     case 9:
       result.language = "en";
+
       break;
     case 10:
       result.language = "es";
+
       break;
     case 12:
       result.language = "fr";
+
       break;
     case 16:
       result.language = "it";
+
       break;
     case 17:
       result.language = "ja";
+
       break;
     case 18:
       result.language = "ko";
+
       break;
     case 25:
       result.language = "ru";
+
       break;
     case 4:
       result.language = "zh";
+
       break;
     default:
       break;

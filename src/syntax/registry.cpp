@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "registry.hpp"
 #include "transcript.hpp"
 #include <algorithm>
@@ -28,7 +31,9 @@ bool identifier(char value) noexcept {
   return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
 }
 
-bool separator(char value) noexcept { return value == ' ' || value == '\t' || value == '_' || value == '-'; }
+bool separator(char value) noexcept {
+  return value == ' ' || value == '\t' || value == '_' || value == '-';
+}
 
 bool equalName(std::string_view left, std::string_view right) noexcept {
   std::size_t a{}, b{};
@@ -63,6 +68,7 @@ bool contains(std::string_view text, std::string_view part) noexcept {
     for (std::size_t offset = 0; offset < part.size(); ++offset) {
       if (lower(text[index + offset]) != lower(part[offset])) {
         equal = false;
+
         break;
       }
     }
@@ -153,7 +159,9 @@ bool ambiguousHeadingWord(std::string_view name) noexcept {
   constexpr std::string_view WORDS[] = {"make",    "basic", "text", "txt", "null", "none",    "node",
                                         "console", "go",    "as",   "lot", "gap",  "registry"};
 
-  return std::ranges::any_of(WORDS, [&](std::string_view word) { return equalName(name, word); });
+  return std::ranges::any_of(WORDS, [&](std::string_view word) {
+    return equalName(name, word);
+  });
 }
 
 bool parenthesizedCode(std::string_view text) noexcept {
@@ -176,8 +184,8 @@ bool parenthesizedCode(std::string_view text) noexcept {
   // casts such as (int)function(value), despite their leading parentheses.
   const auto headEnd = text.find_first_of(" \t\r\n)", 1);
 
-  return headEnd != std::string_view::npos && text[headEnd] != ')' &&
-         std::count(text.begin(), text.end(), '(') >= 2 && text.find(')') != std::string_view::npos;
+  return headEnd != std::string_view::npos && text[headEnd] != ')' && std::count(text.begin(), text.end(), '(') >= 2 &&
+         text.find(')') != std::string_view::npos;
 }
 
 const LanguageRecord *headingLanguage(std::string_view heading) noexcept {
@@ -194,8 +202,8 @@ const LanguageRecord *headingLanguage(std::string_view heading) noexcept {
   }
 
   for (const auto &alias : LANGUAGE_ALIASES) {
-    if ((alias.name.size() >= 3 || alias.name == "c#" || alias.name == "f#") &&
-        !ambiguousHeadingWord(alias.name) && word(heading, alias.name)) {
+    if ((alias.name.size() >= 3 || alias.name == "c#" || alias.name == "f#") && !ambiguousHeadingWord(alias.name) &&
+        word(heading, alias.name)) {
       return findLanguage(alias.canonical);
     }
   }
@@ -213,10 +221,9 @@ const LanguageRecord *headingLanguage(std::string_view heading) noexcept {
 
 std::size_t codeLines(std::string_view text) noexcept {
   constexpr std::string_view STARTERS[] = {
-    "def",  "class",   "struct", "enum",     "int",    "void",    "bool",   "const",  "let",
-    "var",  "val",     "fun",    "fn",       "public", "private", "using",  "return", "import",
-    "from", "package", "func",   "function", "local",  "select",  "create", "match",  "module",
-    "open", "type",    "data",   "if",       "for",    "while"};
+    "def",   "class",  "struct", "enum",    "int",    "void",   "bool",   "const", "let",     "var",  "val",
+    "fun",   "fn",     "public", "private", "using",  "return", "import", "from",  "package", "func", "function",
+    "local", "select", "create", "match",   "module", "open",   "type",   "data",  "if",      "for",  "while"};
   std::size_t count{};
 
   while (!text.empty()) {
@@ -224,9 +231,9 @@ std::size_t codeLines(std::string_view text) noexcept {
     const auto line = trim(text.substr(0, newline));
 
     if (!line.empty()) {
-      bool shaped = line.front() == '(' || line.front() == '{' || line.front() == '}' ||
-                    line.starts_with("//") || line.starts_with("/*") || line.starts_with("#!") ||
-                    line.starts_with("$ ") || line.starts_with("#include") || line.starts_with("#define");
+      bool shaped = line.front() == '(' || line.front() == '{' || line.front() == '}' || line.starts_with("//") ||
+                    line.starts_with("/*") || line.starts_with("#!") || line.starts_with("$ ") ||
+                    line.starts_with("#include") || line.starts_with("#define");
 
       for (const auto starter : STARTERS) {
         if (line.size() > starter.size() && word(line.substr(0, starter.size() + 1), starter)) {
@@ -238,11 +245,10 @@ std::size_t codeLines(std::string_view text) noexcept {
                       line.find(" := ") != std::string_view::npos)) {
         const auto firstSpace = line.find(' ');
 
-        shaped =
-          firstSpace != std::string_view::npos && firstSpace <= 32 &&
-          line.substr(0, firstSpace)
-              .find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$[]") ==
-            std::string_view::npos;
+        shaped = firstSpace != std::string_view::npos && firstSpace <= 32 &&
+                 line.substr(0, firstSpace)
+                     .find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$[]") ==
+                   std::string_view::npos;
       }
 
       count += shaped;
@@ -300,8 +306,9 @@ const LanguageRecord *formatLanguage(std::string_view text) noexcept {
 
   if (brace != std::string_view::npos) {
     const auto selector = trim(stripped.substr(0, brace));
-    bool styledSelector = selector.starts_with('.') || selector.starts_with('#') ||
-                          selector.starts_with(':') || selector.starts_with('*');
+
+    bool styledSelector =
+      selector.starts_with('.') || selector.starts_with('#') || selector.starts_with(':') || selector.starts_with('*');
     constexpr std::string_view HTML_SELECTORS[] = {"html", "body", "p",  "div", "span",  "a",  "h1",
                                                    "h2",   "h3",   "ul", "li",  "table", "td", "nav"};
 
@@ -312,8 +319,8 @@ const LanguageRecord *formatLanguage(std::string_view text) noexcept {
 
     const auto colon = stripped.find(':', brace + 1);
 
-    if (styledSelector && selector.find_first_of("=(") == std::string_view::npos &&
-        colon != std::string_view::npos && stripped.find(';', colon + 1) != std::string_view::npos &&
+    if (styledSelector && selector.find_first_of("=(") == std::string_view::npos && colon != std::string_view::npos &&
+        stripped.find(';', colon + 1) != std::string_view::npos &&
         stripped.find('}', colon + 1) != std::string_view::npos) {
       return findLanguage("css");
     }
@@ -363,6 +370,7 @@ bool zigBuiltin(std::string_view text) noexcept {
 
   for (std::size_t index = 0; index < text.size(); ++index) {
     const char ch = text[index];
+
     const auto suffix = text.substr(index);
 
     if (blockDepth != 0) {
@@ -443,9 +451,8 @@ bool zigBuiltin(std::string_view text) noexcept {
 bool assemblySource(std::string_view text) noexcept {
   constexpr std::string_view INSTRUCTIONS[] = {"mov", "lea",  "add", "sub", "cmp",  "xor", "and",
                                                "or",  "test", "shl", "shr", "imul", "idiv"};
-  constexpr std::string_view DECLARATIONS[] = {"equ",  "sbyte", "sword", "sdword", "sqword",
-                                               "byte", "word",  "dword", "qword",  "db",
-                                               "dw",   "dd",    "dq",    "real4",  "real8"};
+  constexpr std::string_view DECLARATIONS[] = {"equ",   "sbyte", "sword", "sdword", "sqword", "byte",  "word", "dword",
+                                               "qword", "db",    "dw",    "dd",     "dq",     "real4", "real8"};
 
   while (!text.empty()) {
     const auto newline = text.find('\n');
@@ -453,16 +460,16 @@ bool assemblySource(std::string_view text) noexcept {
     const auto line = trim(rawLine.substr(0, rawLine.find(';')));
     const auto firstSpace = line.find_first_of(" \t");
     const auto first = line.substr(0, firstSpace);
-    const auto rest =
-      firstSpace == std::string_view::npos ? std::string_view{} : trim(line.substr(firstSpace));
+    const auto rest = firstSpace == std::string_view::npos ? std::string_view{} : trim(line.substr(firstSpace));
     const auto matches = [](std::string_view token, const auto &names) {
-      return std::ranges::any_of(names, [&](std::string_view name) { return equalName(token, name); });
+      return std::ranges::any_of(names, [&](std::string_view name) {
+        return equalName(token, name);
+      });
     };
 
     if ((matches(first, INSTRUCTIONS) && rest.find(',') != std::string_view::npos) ||
         (equalName(first, "ret") && rest.empty()) ||
-        ((equalName(first, ".data") || equalName(first, ".code") || equalName(first, ".const")) &&
-         rest.empty())) {
+        ((equalName(first, ".data") || equalName(first, ".code") || equalName(first, ".const")) && rest.empty())) {
       return true;
     }
 
@@ -561,8 +568,7 @@ const LanguageRecord *distinctiveLanguage(std::string_view text) noexcept {
     return findLanguage("clojure");
   }
 
-  if (contains(text, "fun main(") || contains(text, "data class ") ||
-      (word(text, "fun") && word(text, "val"))) {
+  if (contains(text, "fun main(") || contains(text, "data class ") || (word(text, "fun") && word(text, "val"))) {
     return findLanguage("kotlin");
   }
 
@@ -607,8 +613,7 @@ const LanguageRecord *distinctiveLanguage(std::string_view text) noexcept {
     return findLanguage("csharp");
   }
 
-  if (contains(text, "system.out.") || contains(text, "import java.") ||
-      contains(text, "implements runnable")) {
+  if (contains(text, "system.out.") || contains(text, "import java.") || contains(text, "implements runnable")) {
     return findLanguage("java");
   }
 
@@ -646,8 +651,7 @@ const LanguageRecord *distinctiveLanguage(std::string_view text) noexcept {
     return findLanguage("go");
   }
 
-  if ((word(text, "puts") && (word(text, "def") || word(text, "require"))) ||
-      contains(text, "require_relative")) {
+  if ((word(text, "puts") && (word(text, "def") || word(text, "require"))) || contains(text, "require_relative")) {
     return findLanguage("ruby");
   }
 
@@ -703,8 +707,7 @@ const LanguageRecord *distinctiveLanguage(std::string_view text) noexcept {
 
   const auto stripped = trim(text);
 
-  if ((stripped.starts_with('{') || stripped.starts_with('[')) &&
-      (contains(text, "\":") || contains(text, "\" :"))) {
+  if ((stripped.starts_with('{') || stripped.starts_with('[')) && (contains(text, "\":") || contains(text, "\" :"))) {
     return findLanguage("json");
   }
 
@@ -768,6 +771,7 @@ Selection keywordLanguage(std::string_view text) {
   while (start < text.size()) {
     if (!identifier(text[start])) {
       ++start;
+
       continue;
     }
 
@@ -887,6 +891,7 @@ bool isCodeCaption(std::string_view text) noexcept {
 const LanguageRecord *bookLanguage(std::string_view title) noexcept {
   const LanguageRecord *selected{};
   bool ambiguous{};
+
   const auto consider = [&](const LanguageRecord *language) {
     if (language && selected && selected != language) {
       ambiguous = true;
@@ -903,24 +908,21 @@ const LanguageRecord *bookLanguage(std::string_view title) noexcept {
   }
 
   for (const auto &alias : LANGUAGE_ALIASES) {
-    if ((alias.name.size() >= 3 || alias.name == "c#" || alias.name == "f#") &&
-        !ambiguousHeadingWord(alias.name) && word(title, alias.name)) {
+    if ((alias.name.size() >= 3 || alias.name == "c#" || alias.name == "f#") && !ambiguousHeadingWord(alias.name) &&
+        word(title, alias.name)) {
       consider(findLanguage(alias.canonical));
     }
   }
 
-  if (contains(title, "c language") || contains(title, "c programming") ||
-      contains(title, "programming in c ")) {
+  if (contains(title, "c language") || contains(title, "c programming") || contains(title, "programming in c ")) {
     consider(findLanguage("c"));
   }
 
-  if (contains(title, "programming in d") || contains(title, "d programming") ||
-      contains(title, "d language")) {
+  if (contains(title, "programming in d") || contains(title, "d programming") || contains(title, "d language")) {
     consider(findLanguage("d"));
   }
 
-  if (contains(title, "go language") || contains(title, "go programming") ||
-      contains(title, "programming in go")) {
+  if (contains(title, "go language") || contains(title, "go programming") || contains(title, "programming in go")) {
     consider(findLanguage("go"));
   }
 
@@ -935,21 +937,19 @@ Selection detectLanguage(std::string_view text, std::string_view heading, bool c
 
   const auto shapedLines = codeLines(text);
   const auto distinctive = distinctiveLanguage(text);
+
   const bool singleDeclaration =
     shapedLines == 1 &&
     (text.find("->") != std::string_view::npos || text.find("=>") != std::string_view::npos ||
      (text.find('{') != std::string_view::npos && text.find('}') != std::string_view::npos) ||
-     ((word(text, "int") || word(text, "const") || word(text, "return")) &&
-      text.find(';') != std::string_view::npos));
+     ((word(text, "int") || word(text, "const") || word(text, "return")) && text.find(';') != std::string_view::npos));
   bool punctuationEvidence = text.find_first_of("(){}[]=;#$") != std::string_view::npos ||
-                             text.find("->") != std::string_view::npos ||
-                             text.find("=>") != std::string_view::npos;
+                             text.find("->") != std::string_view::npos || text.find("=>") != std::string_view::npos;
   const bool strong =
     ((shapedLines >= 2 || (distinctive && shapedLines >= 1)) && punctuationEvidence) || singleDeclaration;
 
-  const bool contextualCode =
-    bookContext && ((punctuationEvidence && (shapedLines != 0 || callOrAssignment(text))) ||
-                    (bookContext->name == "asm" && assemblySource(text)));
+  const bool contextualCode = bookContext && ((punctuationEvidence && (shapedLines != 0 || callOrAssignment(text))) ||
+                                              (bookContext->name == "asm" && assemblySource(text)));
 
   if (candidate && !strong && !contextualCode) {
     return {};
@@ -1000,7 +1000,9 @@ Selection detectLanguage(std::string_view text, std::string_view heading, bool c
 }
 
 CodeToken semanticToken(std::string_view tags, std::string_view name) noexcept {
-  const auto has = [&](std::string_view key) { return word(tags, key) || contains(name, key); };
+  const auto has = [&](std::string_view key) {
+    return word(tags, key) || contains(name, key);
+  };
 
   if (has("comment"))
     return CodeToken::COMMENT;
@@ -1034,7 +1036,9 @@ CodeToken semanticToken(std::string_view tags, std::string_view name) noexcept {
 } // namespace reader::syntax
 
 namespace reader {
-std::span<const CodeLanguage> codeLanguages() noexcept { return syntax::LANGUAGE_CATALOGUE; }
+std::span<const CodeLanguage> codeLanguages() noexcept {
+  return syntax::LANGUAGE_CATALOGUE;
+}
 
 std::string_view canonicalCodeLanguage(std::string_view name) noexcept {
   const auto *language = syntax::findLanguage(name);
@@ -1067,20 +1071,19 @@ CodeToken authoredCodeToken(std::string_view classes) noexcept {
     if (name == "k" || name == "kd" || name == "kn" || name == "kp" || name == "kr" || name == "kc" ||
         name == "keyword" || name == "literal")
       return CodeToken::KEYWORD;
-    if (name == "kt" || name == "nc" || name == "nb" || name == "type" || name == "built_in" ||
-        name == "class-name" || name == "class_")
+    if (name == "kt" || name == "nc" || name == "nb" || name == "type" || name == "built_in" || name == "class-name" ||
+        name == "class_")
       return CodeToken::TYPE;
-    if (name == "nf" || name == "fm" || name == "function" || name == "title.function_" ||
-        name == "function_")
+    if (name == "nf" || name == "fm" || name == "function" || name == "title.function_" || name == "function_")
       return CodeToken::FUNCTION;
     if (name == "nv" || name == "vc" || name == "vg" || name == "vi" || name == "variable")
       return CodeToken::VARIABLE;
-    if (name == "s" || name == "s1" || name == "s2" || name == "sa" || name == "sb" || name == "sc" ||
-        name == "sd" || name == "se" || name == "sh" || name == "si" || name == "sr" || name == "ss" ||
-        name == "sx" || name == "string" || name == "char" || name == "regexp")
+    if (name == "s" || name == "s1" || name == "s2" || name == "sa" || name == "sb" || name == "sc" || name == "sd" ||
+        name == "se" || name == "sh" || name == "si" || name == "sr" || name == "ss" || name == "sx" ||
+        name == "string" || name == "char" || name == "regexp")
       return CodeToken::STRING;
-    if (name == "m" || name == "mb" || name == "mf" || name == "mh" || name == "mi" || name == "mo" ||
-        name == "il" || name == "number")
+    if (name == "m" || name == "mb" || name == "mf" || name == "mh" || name == "mi" || name == "mo" || name == "il" ||
+        name == "number")
       return CodeToken::NUMBER;
     if (name == "o" || name == "ow" || name == "operator")
       return CodeToken::OPERATOR;

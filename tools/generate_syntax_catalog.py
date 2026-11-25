@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+
 """Generate Reader's embedded Lexilla/SciTE language catalogue.
 
 Command: python tools/generate_syntax_catalog.py --lexilla-dir DIR --scite-dir DIR --output FILE

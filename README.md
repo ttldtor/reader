@@ -157,3 +157,7 @@ The project targets Windows Terminal with a native Windows process or a native L
 Press **Ctrl+F**, type a query, then use **F3 / Shift+F3** or Previous/Next to move through matches. The selected text is highlighted across wrapped lines. **Enter** in the query field keeps the found position and closes search; **Escape** cancels and returns to the position where search opened. Reopening keeps the last query for this book. Opening another book clears it.
 
 Search is literal and case-sensitive within each paragraph. It preserves whole graphemes but does not normalize Unicode, match across paragraph boundaries or search image-only books. Search runs in the background using Portals FindBar. It retains up to 4,096 matches and reports truncation rather than an exact total beyond that prefix. Source limits are 100,000 text paragraphs, 1 MiB raw bytes per paragraph and 32 MiB projected text per query; a limit failure is reported instead of a partial search presented as complete.
+
+## License
+
+Reader's original code is distributed under the [Boost Software License 1.0](LICENSE.txt), with short SPDX source notices. Adapted MOBI implementation portions retain their MIT terms and attribution; generated syntax data and dependencies retain their own notices. See [third-party notices](THIRD_PARTY_NOTICES.md) and [MOBI source provenance](libs/mobi/NOTICE.md).

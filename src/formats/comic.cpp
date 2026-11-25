@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "reader/comic.hpp"
 
 #include <algorithm>
@@ -12,9 +15,9 @@
 #include <utility>
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
+#  define WIN32_LEAN_AND_MEAN
+#  define NOMINMAX
+#  include <windows.h>
 #endif
 
 namespace reader {
@@ -24,7 +27,9 @@ constexpr std::size_t IO_CHUNK_BYTES = 64 * 1024;
 constexpr std::uint64_t FNV_OFFSET = 14695981039346656037ULL;
 constexpr std::uint64_t FNV_PRIME = 1099511628211ULL;
 
-[[noreturn]] void fail(ErrorCode code, std::string message) { throw ReaderError(code, std::move(message)); }
+[[noreturn]] void fail(ErrorCode code, std::string message) {
+  throw ReaderError(code, std::move(message));
+}
 
 std::string utf8(const fs::path &path) {
   const auto text = path.generic_u8string();
@@ -137,7 +142,9 @@ bool naturalLess(std::string_view left, std::string_view right) {
   std::size_t a{}, b{};
 
   while (a < left.size() && b < right.size()) {
-    const auto digit = [](char ch) { return ch >= '0' && ch <= '9'; };
+    const auto digit = [](char ch) {
+      return ch >= '0' && ch <= '9';
+    };
 
     if (digit(left[a]) && digit(right[b])) {
       const auto startA = a, startB = b;
@@ -395,7 +402,9 @@ public:
   ZipReader(const ZipReader &) = delete;
   ZipReader &operator=(const ZipReader &) = delete;
 
-  mz_zip_archive *get() { return &archive_; }
+  mz_zip_archive *get() {
+    return &archive_;
+  }
 
   void checkMetadata(std::size_t outsideBytes) const {
     if (outsideBytes > io_.limit - std::min(io_.allocated, io_.limit))
@@ -477,11 +486,25 @@ public:
     }
   }
 
-  const fs::path &sourcePath() const noexcept override { return path_; }
-  const std::string &title() const noexcept override { return title_; }
-  ComicKind kind() const noexcept override { return kind_; }
-  std::span<const ComicPageInfo> pages() const noexcept override { return pages_; }
-  std::uint64_t fingerprint() const noexcept override { return fingerprint_; }
+  const fs::path &sourcePath() const noexcept override {
+    return path_;
+  }
+
+  const std::string &title() const noexcept override {
+    return title_;
+  }
+
+  ComicKind kind() const noexcept override {
+    return kind_;
+  }
+
+  std::span<const ComicPageInfo> pages() const noexcept override {
+    return pages_;
+  }
+
+  std::uint64_t fingerprint() const noexcept override {
+    return fingerprint_;
+  }
 
   std::vector<std::uint8_t> readPage(std::size_t index, std::stop_token stop) const override {
     try {
@@ -525,6 +548,7 @@ public:
 private:
   void indexArchive(std::vector<Entry> &entries) {
     ZipReader zip(path_, archiveStamp_, limits_);
+
     const auto count = mz_zip_reader_get_num_files(zip.get());
 
     if (count > limits_.maxPages)
@@ -695,8 +719,7 @@ bool isComicPath(const fs::path &path) {
 }
 
 std::shared_ptr<const ComicSource> openComic(const fs::path &path, ComicLimits limits) {
-  if (limits.maxPages == 0 || limits.maxPageBytes == 0 || limits.maxIndexBytes == 0 ||
-      limits.maxArchiveBytes == 0 ||
+  if (limits.maxPages == 0 || limits.maxPageBytes == 0 || limits.maxIndexBytes == 0 || limits.maxArchiveBytes == 0 ||
       limits.maxPages > std::numeric_limits<std::size_t>::max() / INDEX_ENTRY_CHARGE) {
     fail(ErrorCode::LIMIT_EXCEEDED, "Comic source limits must be positive and representable");
   }

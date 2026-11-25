@@ -1,3 +1,8 @@
+// Copyright (c) 2026 ttldtor.
+// Copyright (c) 2022 John Factotum.
+// SPDX-License-Identifier: BSL-1.0 AND MIT
+// Adapted portions: see ../NOTICE.md and ../licenses/foliate-js-LICENSE.txt.
+
 #include "detail.hpp"
 
 #include <algorithm>
@@ -9,10 +14,10 @@
 
 namespace mobi::detail {
 namespace {
-constexpr std::array<std::uint16_t, 32> CP1252{
-  0x20ac, 0x0081, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160,
-  0x2039, 0x0152, 0x008d, 0x017d, 0x008f, 0x0090, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022,
-  0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x009d, 0x017e, 0x0178};
+constexpr std::array<std::uint16_t, 32> CP1252{0x20ac, 0x0081, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+                                               0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008d, 0x017d, 0x008f,
+                                               0x0090, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+                                               0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x009d, 0x017e, 0x0178};
 
 std::string_view view(std::span<const std::uint8_t> bytes) {
   return {reinterpret_cast<const char *>(bytes.data()), bytes.size()};
@@ -42,10 +47,7 @@ void appendUtf8(std::string &result, std::uint32_t value, Budget &budget) {
   if (count == 1) {
     result.push_back(static_cast<char>(value));
   } else {
-    result.push_back(static_cast<char>((count == 2   ? 0xc0
-                                        : count == 3 ? 0xe0
-                                                     : 0xf0) |
-                                       (value >> ((count - 1) * 6))));
+    result.push_back(static_cast<char>((count == 2 ? 0xc0 : count == 3 ? 0xe0 : 0xf0) | (value >> ((count - 1) * 6))));
 
     for (std::size_t index = count - 1; index > 0; --index) {
       result.push_back(static_cast<char>(0x80 | ((value >> ((index - 1) * 6)) & 0x3f)));
@@ -70,7 +72,9 @@ struct LegacyLinkAttributes {
   const Attribute *filepos{};
   std::size_t fileposCount{}, hrefCount{};
 
-  bool ambiguous() const { return fileposCount > 1 || hrefCount > 1; }
+  bool ambiguous() const {
+    return fileposCount > 1 || hrefCount > 1;
+  }
 };
 
 LegacyLinkAttributes legacyLinkAttributes(const Token &token, Budget &budget) {
@@ -92,8 +96,7 @@ LegacyLinkAttributes legacyLinkAttributes(const Token &token, Budget &budget) {
 
 // Textual destinations are optional presentation metadata. Reject an unusable
 // destination without weakening the strict numeric parser used by structural data.
-std::optional<std::size_t> optionalFilepos(std::string_view value, std::string_view text,
-                                           std::uint32_t encoding) {
+std::optional<std::size_t> optionalFilepos(std::string_view value, std::string_view text, std::uint32_t encoding) {
   if (value.empty()) {
     return {};
   }
@@ -105,8 +108,7 @@ std::optional<std::size_t> optionalFilepos(std::string_view value, std::string_v
     return {};
   }
 
-  if (encoding == 65001 && position < text.size() &&
-      (static_cast<unsigned char>(text[position]) & 0xc0) == 0x80) {
+  if (encoding == 65001 && position < text.size() && (static_cast<unsigned char>(text[position]) & 0xc0) == 0x80) {
     return {};
   }
 
@@ -133,6 +135,7 @@ std::vector<Token> tokens(std::string_view text, Budget &budget) {
           (offset + 2 + raw.size() < text.size() && !space(text[offset + 2 + raw.size()]) &&
            text[offset + 2 + raw.size()] != '>')) {
         ++offset;
+
         continue;
       }
 
@@ -141,6 +144,7 @@ std::vector<Token> tokens(std::string_view text, Budget &budget) {
 
     if (text[offset] != '<') {
       ++offset;
+
       continue;
     }
 
@@ -158,6 +162,7 @@ std::vector<Token> tokens(std::string_view text, Budget &budget) {
       budget.addWork(token.end - offset);
       offset = token.end;
       result.push_back(std::move(token));
+
       continue;
     }
 
@@ -177,6 +182,7 @@ std::vector<Token> tokens(std::string_view text, Budget &budget) {
     while (offset < text.size() && text[offset] != '>') {
       if (space(text[offset]) || text[offset] == '/') {
         ++offset;
+
         continue;
       }
 
@@ -193,6 +199,7 @@ std::vector<Token> tokens(std::string_view text, Budget &budget) {
 
       if (offset == attribute.start) {
         ++offset;
+
         continue;
       }
 
@@ -207,13 +214,11 @@ std::vector<Token> tokens(std::string_view text, Budget &budget) {
           ++offset;
         }
 
-        const char quote =
-          offset < text.size() && (text[offset] == '\'' || text[offset] == '"') ? text[offset++] : 0;
+        const char quote = offset < text.size() && (text[offset] == '\'' || text[offset] == '"') ? text[offset++] : 0;
 
         attribute.valueStart = offset;
 
-        while (offset < text.size() &&
-               (quote ? text[offset] != quote : !space(text[offset]) && text[offset] != '>')) {
+        while (offset < text.size() && (quote ? text[offset] != quote : !space(text[offset]) && text[offset] != '>')) {
           ++offset;
         }
 
@@ -271,21 +276,27 @@ std::string escapeAttribute(std::string_view value) {
     switch (byte) {
     case '&':
       result += "&amp;";
+
       break;
     case '"':
       result += "&quot;";
+
       break;
     case '\'':
       result += "&#39;";
+
       break;
     case '<':
       result += "&lt;";
+
       break;
     case '>':
       result += "&gt;";
+
       break;
     default:
       result += byte;
+
       break;
     }
   }
@@ -315,6 +326,7 @@ std::string collisionId(std::string_view value, Budget &budget) {
 
     if (value[offset] == '&' && offset + 1 < value.size() && value[offset + 1] == '#') {
       auto position = offset + 2;
+
       unsigned base = 10;
 
       if (position < value.size() && (value[position] == 'x' || value[position] == 'X')) {
@@ -328,6 +340,7 @@ std::string collisionId(std::string_view value, Budget &budget) {
 
       while (position < value.size()) {
         const auto byte = lower(value[position]);
+
         const unsigned digit = byte >= '0' && byte <= '9'   ? static_cast<unsigned>(byte - '0')
                                : byte >= 'a' && byte <= 'f' ? static_cast<unsigned>(byte - 'a' + 10)
                                                             : base;
@@ -357,6 +370,7 @@ std::string collisionId(std::string_view value, Budget &budget) {
         }
 
         offset = position;
+
         continue;
       }
     }
@@ -366,6 +380,7 @@ std::string collisionId(std::string_view value, Budget &budget) {
         if (value.substr(offset + 1).starts_with(name)) {
           result.push_back(decoded);
           offset += name.size() + 1;
+
           break;
         }
       }
@@ -424,8 +439,7 @@ std::size_t anchorPosition(std::string_view text, std::size_t offset, const std:
     throw Error(ErrorCode::INVALID_DATA, "MOBI anchor exceeds section extent");
   }
 
-  if (encoding == 65001 && offset < text.size() &&
-      (static_cast<unsigned char>(text[offset]) & 0xc0) == 0x80) {
+  if (encoding == 65001 && offset < text.size() && (static_cast<unsigned char>(text[offset]) & 0xc0) == 0x80) {
     throw Error(ErrorCode::INVALID_DATA, "MOBI anchor splits a UTF-8 sequence");
   }
 
@@ -469,11 +483,12 @@ std::size_t anchorPosition(std::string_view text, std::size_t offset, const std:
   }
 
   // A target in an entity is moved before '&', preserving the entity spelling.
-  const auto after = std::upper_bound(entities.begin(), entities.end(), offset,
-                                      [&budget](std::size_t value, const EntityRange &range) {
-                                        budget.addWork();
-                                        return value < range.begin;
-                                      });
+  const auto after =
+    std::upper_bound(entities.begin(), entities.end(), offset, [&budget](std::size_t value, const EntityRange &range) {
+      budget.addWork();
+
+      return value < range.begin;
+    });
 
   if (after != entities.begin()) {
     const auto &entity = *std::prev(after);
@@ -520,12 +535,15 @@ ResourceType resourceType(std::span<const std::uint8_t> bytes) {
 }
 
 bool structural(std::span<const std::uint8_t> bytes) {
-  constexpr std::array<std::string_view, 16> signatures{
-    "INDX", "HUFF", "CDIC",     "FDST", "FLIS", "FCIS", "DATP", "SRCS",
-    "RESC", "EXTH", "BOUNDARY", "CMET", "PAGE", "GESW", "CONT", "\xe9\x8e\r\n"};
+  constexpr std::array<std::string_view, 16> signatures{"INDX", "HUFF", "CDIC", "FDST",        "FLIS",     "FCIS",
+                                                        "DATP", "SRCS", "RESC", "EXTH",        "BOUNDARY", "CMET",
+                                                        "PAGE", "GESW", "CONT", "\xe9\x8e\r\n"};
+
   const auto text = view(bytes);
 
-  return std::ranges::any_of(signatures, [text](auto magic) { return text.starts_with(magic); });
+  return std::ranges::any_of(signatures, [text](auto magic) {
+    return text.starts_with(magic);
+  });
 }
 
 std::map<std::size_t, std::string> readResources(Context &context, Book &book) {
@@ -597,6 +615,7 @@ std::map<std::size_t, std::string> readResources(Context &context, Book &book) {
     const auto type = resourceType(bytes);
     const auto resourceIndex = index - context.resourceStart + 1;
     auto path = "resources/" + std::to_string(resourceIndex) + "." + std::string(type.extension);
+
     Resource resource;
 
     resource.id = path;
@@ -614,8 +633,7 @@ struct Edit {
   std::string replacement;
 };
 
-std::set<std::string> collectAuthoredIds(std::string_view text, const std::vector<Token> &markup,
-                                         Budget &budget) {
+std::set<std::string> collectAuthoredIds(std::string_view text, const std::vector<Token> &markup, Budget &budget) {
   std::set<std::string> result;
 
   for (const auto &token : markup) {
@@ -654,6 +672,7 @@ void avoidAnchorCollisions(Context &context, Draft &draft) {
     for (auto &anchor : section.anchors) {
       if (!occupied.contains(anchor.id)) {
         occupied.insert(anchor.id);
+
         continue;
       }
 
@@ -719,8 +738,7 @@ Rewrites linkRewrites(Context &context, const Draft &draft) {
 }
 
 bool uriAttribute(std::string_view name) {
-  constexpr std::array<std::string_view, 6> NAMES{"src",        "href",       "poster",
-                                                  "background", "xlink:href", "data"};
+  constexpr std::array<std::string_view, 6> NAMES{"src", "href", "poster", "background", "xlink:href", "data"};
 
   return std::ranges::find(NAMES, name) != NAMES.end();
 }
@@ -743,8 +761,7 @@ std::string rewriteSection(Context &context, const RawSection &section, const Re
 
     authoredIds.insert(anchor.id);
 
-    const auto position =
-      anchorPosition(text, anchor.offset, markup, entities, context.encoding, context.budget);
+    const auto position = anchorPosition(text, anchor.offset, markup, entities, context.encoding, context.budget);
 
     constexpr std::string_view OPEN = "<span id=\"";
     constexpr std::string_view CLOSE = "\"></span>";
@@ -754,16 +771,17 @@ std::string rewriteSection(Context &context, const RawSection &section, const Re
   }
 
   for (const auto &token : markup) {
-    const bool legacyImage =
-      token.name == "img" && std::ranges::any_of(token.attributes, [](const auto &attribute) {
-        return attribute.name == "recindex";
-      });
+    const bool legacyImage = token.name == "img" && std::ranges::any_of(token.attributes, [](const auto &attribute) {
+                               return attribute.name == "recindex";
+                             });
+
     const auto legacyLink = legacyLinkAttributes(token, context.budget);
     std::string_view legacyTarget;
 
     if (legacyLink.filepos && !legacyLink.ambiguous()) {
       const auto &attribute = *legacyLink.filepos;
       const auto value = text.substr(attribute.valueStart, attribute.valueEnd - attribute.valueStart);
+
       context.budget.addWork(value.size());
 
       if (optionalFilepos(value, text, context.encoding)) {
@@ -785,6 +803,7 @@ std::string rewriteSection(Context &context, const RawSection &section, const Re
 
       if ((legacyImage && attribute.name == "src") || (suppressHref && attribute.name == "href")) {
         edits.push_back({attribute.start, attribute.end, {}});
+
         continue;
       }
 
@@ -803,6 +822,7 @@ std::string rewriteSection(Context &context, const RawSection &section, const Re
       } else if (name == "filepos") {
         if (legacyTarget.empty()) {
           edits.push_back({attribute.start, attribute.end, {}});
+
           continue;
         }
 
@@ -852,8 +872,8 @@ std::string rewriteSection(Context &context, const RawSection &section, const Re
 
   encoded.append(text.substr(offset));
 
-  return decodeText(std::span(reinterpret_cast<const std::uint8_t *>(encoded.data()), encoded.size()),
-                    context.encoding, context.budget);
+  return decodeText(std::span(reinterpret_cast<const std::uint8_t *>(encoded.data()), encoded.size()), context.encoding,
+                    context.budget);
 }
 } // namespace
 
@@ -896,8 +916,8 @@ std::string decodeText(std::span<const std::uint8_t> bytes, std::uint32_t encodi
         value = (value << 6) | (continuation & 0x3f);
       }
 
-      if ((length == 2 && value < 0x80) || (length == 3 && value < 0x800) ||
-          (length == 4 && value < 0x10000) || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
+      if ((length == 2 && value < 0x80) || (length == 3 && value < 0x800) || (length == 4 && value < 0x10000) ||
+          value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
         throw Error(ErrorCode::INVALID_DATA, "Invalid UTF-8 scalar in MOBI text");
       }
     }
@@ -1026,8 +1046,7 @@ Draft readLegacy(Context &context) {
 
       auto target = section.id + '#' + anchorFor(offset);
 
-      context.budget.addMetadata(
-        checkedAdd(sizeof(NavigationEntry), checkedAdd(label->second.size(), target.size())));
+      context.budget.addMetadata(checkedAdd(sizeof(NavigationEntry), checkedAdd(label->second.size(), target.size())));
       result.navigation.push_back({label->second, std::move(target), static_cast<unsigned>(depth)});
     }
   }

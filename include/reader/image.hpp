@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #pragma once
 #include "document.hpp"
 #include "layout.hpp"
@@ -10,6 +13,7 @@ struct RgbImage {
   PixelSize size;                   ///< Positive dimensions.
   std::vector<std::uint8_t> pixels; ///< Row-major RGB bytes, exactly width*height*3.
 };
+
 /** @brief UI-owned lazy image decoder/cache. No file or terminal I/O is performed. */
 class ImageStore {
 public:
@@ -28,6 +32,7 @@ private:
   std::unordered_map<std::string, std::shared_ptr<const RgbImage>> cache_;
   std::size_t retained_{};
 };
+
 /** @param source Owning RGB borrowed for this call. @param target Full scaled dimensions.
  * @param firstY First requested scaled row. @param height Number of requested scaled rows.
  * @return Owning bilinearly resampled crop; throws ReaderError for invalid geometry/limits.

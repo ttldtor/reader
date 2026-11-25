@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "internal.hpp"
 
 #include <algorithm>
@@ -90,8 +93,8 @@ Document loadMobi(std::span<const std::uint8_t> bytes, const Limits &limits) {
 
       return id;
     };
-    const auto markup =
-      std::span(reinterpret_cast<const std::uint8_t *>(section.html.data()), section.html.size());
+
+    const auto markup = std::span(reinterpret_cast<const std::uint8_t *>(section.html.data()), section.html.size());
 
     appendHtml(markup, writer, image, section.id, markupOptions(document, limits));
   }

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "reader/comic.hpp"
 
 #include <algorithm>
@@ -12,10 +15,10 @@
 #include <utility>
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#include <winioctl.h>
+#  define WIN32_LEAN_AND_MEAN
+#  define NOMINMAX
+#  include <windows.h>
+#  include <winioctl.h>
 #endif
 
 namespace {
@@ -32,16 +35,14 @@ class Fixtures {
 public:
   Fixtures()
       : root(fs::temp_directory_path() /
-             ("reader-comic-tests-" +
-              std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
+             ("reader-comic-tests-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
     check(fs::create_directory(root), "Cannot create private comic fixture directory");
   }
 
   ~Fixtures() {
     std::error_code ignored;
 
-    if (root.parent_path() == fs::temp_directory_path() &&
-        root.filename().string().starts_with("reader-comic-tests-"))
+    if (root.parent_path() == fs::temp_directory_path() && root.filename().string().starts_with("reader-comic-tests-"))
       fs::remove_all(root, ignored);
   }
 
@@ -183,48 +184,81 @@ void archiveBasics(const fs::path &root) {
   check(bytes(source->readPage(5)) == "UNICODE", "Unicode ZIP member payload differs");
   check(source->fingerprint() == openComic(path)->fingerprint(), "Unchanged index fingerprint differs");
 
-  auto first = std::async(std::launch::async, [&] { return source->readPage(0); });
-  auto second = std::async(std::launch::async, [&] { return source->readPage(4); });
+  auto first = std::async(std::launch::async, [&] {
+    return source->readPage(0);
+  });
+
+  auto second = std::async(std::launch::async, [&] {
+    return source->readPage(4);
+  });
 
   check(bytes(first.get()) == "PAGE2" && bytes(second.get()) == "CHAPTER10",
         "Concurrent page reads shared mutable archive state");
-  expectError([&] { (void)source->readPage(pages.size()); }, ErrorCode::INVALID_DOCUMENT,
-              "Out-of-range comic index accepted");
+  expectError(
+    [&] {
+      (void)source->readPage(pages.size());
+    },
+    ErrorCode::INVALID_DOCUMENT, "Out-of-range comic index accepted");
 
   std::stop_source stopped;
 
   stopped.request_stop();
-  expectError([&] { (void)source->readPage(0, stopped.get_token()); }, ErrorCode::IO_ERROR,
-              "Cancelled page read completed");
+  expectError(
+    [&] {
+      (void)source->readPage(0, stopped.get_token());
+    },
+    ErrorCode::IO_ERROR, "Cancelled page read completed");
 
   write(path, "replacement archive");
-  expectError([&] { (void)source->readPage(0); }, ErrorCode::IO_ERROR,
-              "Changed archive was read using stale metadata");
+  expectError(
+    [&] {
+      (void)source->readPage(0);
+    },
+    ErrorCode::IO_ERROR, "Changed archive was read using stale metadata");
 }
 
 void invalidArchives(const fs::path &root) {
   const auto path = root / "bad.cbz";
 
-  for (const auto *name : {"../outside.png", "/absolute.png", "nested/../outside.png", "drive:c.png",
-                           "empty//name.png", "dot./name.png"}) {
+  for (const auto *name : {"../outside.png", "/absolute.png", "nested/../outside.png", "drive:c.png", "empty//name.png",
+                           "dot./name.png"}) {
     write(path, archive({{name, "PAGE"}}));
-    expectError([&] { (void)openComic(path); }, ErrorCode::INVALID_DOCUMENT, "Unsafe member path accepted");
+    expectError(
+      [&] {
+        (void)openComic(path);
+      },
+      ErrorCode::INVALID_DOCUMENT, "Unsafe member path accepted");
   }
 
-  for (const auto &members : {std::vector<Member>{{"A.png", "A"}, {"a.png", "B"}},
-                              std::vector<Member>{{"a/b.png", "A"}, {"a\\b.png", "B"}},
-                              std::vector<Member>{{"same.png", "A"}, {"same.png", "B"}}}) {
+  for (const auto &members :
+       {std::vector<Member>{{"A.png", "A"}, {"a.png", "B"}}, std::vector<Member>{{"a/b.png", "A"}, {"a\\b.png", "B"}},
+        std::vector<Member>{{"same.png", "A"}, {"same.png", "B"}}}) {
     write(path, archive(members));
-    expectError([&] { (void)openComic(path); }, ErrorCode::INVALID_DOCUMENT,
-                "Ambiguous member names accepted");
+    expectError(
+      [&] {
+        (void)openComic(path);
+      },
+      ErrorCode::INVALID_DOCUMENT, "Ambiguous member names accepted");
   }
 
   write(path, archive({{std::string("\xc0\xaf") + ".png", "PAGE"}}));
-  expectError([&] { (void)openComic(path); }, ErrorCode::INVALID_DOCUMENT, "Invalid UTF-8 member accepted");
+  expectError(
+    [&] {
+      (void)openComic(path);
+    },
+    ErrorCode::INVALID_DOCUMENT, "Invalid UTF-8 member accepted");
   write(path, archive({{"notes.txt", "No raster pages"}}));
-  expectError([&] { (void)openComic(path); }, ErrorCode::INVALID_DOCUMENT, "Page-less ZIP accepted");
+  expectError(
+    [&] {
+      (void)openComic(path);
+    },
+    ErrorCode::INVALID_DOCUMENT, "Page-less ZIP accepted");
   write(path, "not a ZIP");
-  expectError([&] { (void)openComic(path); }, ErrorCode::INVALID_DOCUMENT, "Malformed ZIP accepted");
+  expectError(
+    [&] {
+      (void)openComic(path);
+    },
+    ErrorCode::INVALID_DOCUMENT, "Malformed ZIP accepted");
 
   auto encrypted = archive({{"page.png", "PAGE"}});
   const auto central = signature(encrypted, std::string_view("PK\1\2", 4));
@@ -233,7 +267,11 @@ void invalidArchives(const fs::path &root) {
   encrypted[central + 8] |= 1;
   encrypted[local + 6] |= 1;
   write(path, encrypted);
-  expectError([&] { (void)openComic(path); }, ErrorCode::UNSUPPORTED_FORMAT, "Encrypted comic page accepted");
+  expectError(
+    [&] {
+      (void)openComic(path);
+    },
+    ErrorCode::UNSUPPORTED_FORMAT, "Encrypted comic page accepted");
 
   auto corrupt = archive({{"page.png", "UNIQUE_PAGE_PAYLOAD"}});
   const auto payload = signature(corrupt, "UNIQUE_PAGE_PAYLOAD");
@@ -243,8 +281,11 @@ void invalidArchives(const fs::path &root) {
 
   const auto crcSource = openComic(path);
 
-  expectError([&] { (void)crcSource->readPage(0); }, ErrorCode::INVALID_DOCUMENT,
-              "Corrupt comic payload escaped CRC verification");
+  expectError(
+    [&] {
+      (void)crcSource->readPage(0);
+    },
+    ErrorCode::INVALID_DOCUMENT, "Corrupt comic payload escaped CRC verification");
 }
 
 void bounds(const fs::path &root) {
@@ -255,20 +296,39 @@ void bounds(const fs::path &root) {
   ComicLimits limits;
 
   limits.maxPages = 1;
-  expectError([&] { (void)openComic(path, limits); }, ErrorCode::LIMIT_EXCEEDED, "Entry cap ignored");
+  expectError(
+    [&] {
+      (void)openComic(path, limits);
+    },
+    ErrorCode::LIMIT_EXCEEDED, "Entry cap ignored");
   limits = {};
   limits.maxPageBytes = 3;
-  expectError([&] { (void)openComic(path, limits); }, ErrorCode::LIMIT_EXCEEDED, "Page byte cap ignored");
+  expectError(
+    [&] {
+      (void)openComic(path, limits);
+    },
+    ErrorCode::LIMIT_EXCEEDED, "Page byte cap ignored");
   limits = {};
   limits.maxIndexBytes = 64;
-  expectError([&] { (void)openComic(path, limits); }, ErrorCode::LIMIT_EXCEEDED,
-              "Miniz metadata allocation exceeded its cap");
+  expectError(
+    [&] {
+      (void)openComic(path, limits);
+    },
+    ErrorCode::LIMIT_EXCEEDED, "Miniz metadata allocation exceeded its cap");
   limits = {};
   limits.maxArchiveBytes = 3;
-  expectError([&] { (void)openComic(path, limits); }, ErrorCode::LIMIT_EXCEEDED, "Archive cap ignored");
+  expectError(
+    [&] {
+      (void)openComic(path, limits);
+    },
+    ErrorCode::LIMIT_EXCEEDED, "Archive cap ignored");
   limits = {};
   limits.maxPages = 0;
-  expectError([&] { (void)openComic(path, limits); }, ErrorCode::LIMIT_EXCEEDED, "Zero bounds accepted");
+  expectError(
+    [&] {
+      (void)openComic(path, limits);
+    },
+    ErrorCode::LIMIT_EXCEEDED, "Zero bounds accepted");
 }
 
 void folderBasics(const fs::path &root) {
@@ -282,8 +342,7 @@ void folderBasics(const fs::path &root) {
   const auto source = openComic(folder);
 
   check(source->kind() == ComicKind::DIRECTORY && isComicPath(folder), "Folder detection failed");
-  check(source->pages().size() == 3 && source->pages()[0].id == "2.png" &&
-          source->pages()[2].id == "nested/1.bmp",
+  check(source->pages().size() == 3 && source->pages()[0].id == "2.png" && source->pages()[2].id == "nested/1.bmp",
         "Folder index order failed");
   check(bytes(source->readPage(1)) == "TEN", "Folder payload differs");
   check(!isComicPath(root / "book.epub"), "Ordinary book was classified as a comic");
@@ -293,17 +352,27 @@ void folderBasics(const fs::path &root) {
   write(folder / "1.png", "NEW_PAGE");
   check(openComic(folder)->fingerprint() != fingerprint, "Changed folder manifest kept its fingerprint");
   write(folder / "2.png", "CHANGED_PAGE_LENGTH");
-  expectError([&] { (void)source->readPage(0); }, ErrorCode::IO_ERROR, "Changed folder page accepted");
+  expectError(
+    [&] {
+      (void)source->readPage(0);
+    },
+    ErrorCode::IO_ERROR, "Changed folder page accepted");
 
   ComicLimits limits;
 
   limits.maxPages = 1;
-  expectError([&] { (void)openComic(folder, limits); }, ErrorCode::LIMIT_EXCEEDED,
-              "Folder entry cap ignored");
+  expectError(
+    [&] {
+      (void)openComic(folder, limits);
+    },
+    ErrorCode::LIMIT_EXCEEDED, "Folder entry cap ignored");
   limits = {};
   limits.maxIndexBytes = 64;
-  expectError([&] { (void)openComic(folder, limits); }, ErrorCode::LIMIT_EXCEEDED,
-              "Folder metadata cap ignored");
+  expectError(
+    [&] {
+      (void)openComic(folder, limits);
+    },
+    ErrorCode::LIMIT_EXCEEDED, "Folder metadata cap ignored");
 
   const auto links = root / "links";
 
@@ -314,9 +383,16 @@ void folderBasics(const fs::path &root) {
   fs::create_directory_symlink(folder, links / "redirect", error);
 
   if (!error) {
-    expectError([&] { (void)openComic(links); }, ErrorCode::INVALID_DOCUMENT, "Folder symlink was followed");
-    expectError([&] { (void)openComic(links / "redirect"); }, ErrorCode::INVALID_DOCUMENT,
-                "Root folder symlink was followed");
+    expectError(
+      [&] {
+        (void)openComic(links);
+      },
+      ErrorCode::INVALID_DOCUMENT, "Folder symlink was followed");
+    expectError(
+      [&] {
+        (void)openComic(links / "redirect");
+      },
+      ErrorCode::INVALID_DOCUMENT, "Root folder symlink was followed");
   } else {
     std::cout << "SKIP symbolic-link fixture: " << error.message() << '\n';
   }
@@ -331,12 +407,16 @@ void folderPathBudget(const fs::path &root) {
   ComicLimits limits;
 
   limits.maxIndexBytes = 1200;
-  expectError([&] { (void)openComic(folder, limits); }, ErrorCode::LIMIT_EXCEEDED,
-              "Full native page paths escaped the folder metadata budget");
+  expectError(
+    [&] {
+      (void)openComic(folder, limits);
+    },
+    ErrorCode::LIMIT_EXCEEDED, "Full native page paths escaped the folder metadata budget");
 }
 
 void sparseArchive(const fs::path &root) {
   constexpr std::uint32_t PREFIX_BYTES = 128 * 1024 * 1024;
+
   const auto path = root / "sparse.cbz";
   auto data = archive({{"page.png", "SPARSE_PAGE"}});
   const auto central = signature(data, std::string_view("PK\1\2", 4));
@@ -355,6 +435,7 @@ void sparseArchive(const fs::path &root) {
   check(handle != INVALID_HANDLE_VALUE, "Cannot open owned sparse fixture handle");
 
   DWORD returned{};
+
   const auto marked = DeviceIoControl(handle, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &returned, nullptr);
 
   CloseHandle(handle);
@@ -394,8 +475,7 @@ int main() {
     folderPathBudget(fixture.root);
     sparseArchive(fixture.root);
 
-    std::cout
-      << "Comic source ordering, payloads, concurrency, bounds, malformed inputs and folders passed\n";
+    std::cout << "Comic source ordering, payloads, concurrency, bounds, malformed inputs and folders passed\n";
 
     return 0;
   } catch (const std::exception &error) {

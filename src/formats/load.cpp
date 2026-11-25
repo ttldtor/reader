@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "internal.hpp"
 
 #include <algorithm>
@@ -7,8 +10,9 @@ namespace reader {
 Document loadBook(const std::filesystem::path &path, const Limits &limits) {
   auto extension = path.extension().string();
 
-  std::ranges::transform(extension, extension.begin(),
-                         [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  std::ranges::transform(extension, extension.begin(), [](unsigned char ch) {
+    return static_cast<char>(std::tolower(ch));
+  });
 
   BookFormat format;
 

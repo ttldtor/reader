@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #pragma once
 
 #include "comic.hpp"
@@ -13,14 +16,17 @@ class BackgroundExecutor;
 
 namespace reader {
 /** @brief Observable readiness for the latest explicitly requested comic page. */
-enum class PageLoadState { PENDING, READY, FAILED };
+enum class PageLoadState {
+  PENDING,
+  READY,
+  FAILED
+};
 
 /** @brief Bounds for source-resolution RGB ownership, independent of archive and decoder scratch bytes. */
 struct PageModelOptions {
-  Limits imageLimits{}; ///< Encoded-image and pixel bounds applied by ImageStore.
-  std::size_t maxDecodedBytes{128 * 1024 *
-                              1024}; ///< Positive RGB reservation cap, including externally pinned images.
-  std::size_t cachePages{3};         ///< Positive maximum number of strongly cached ready pages.
+  Limits imageLimits{};                           ///< Encoded-image and pixel bounds applied by ImageStore.
+  std::size_t maxDecodedBytes{128 * 1024 * 1024}; ///< Positive RGB reservation cap, including externally pinned images.
+  std::size_t cachePages{3};                      ///< Positive maximum number of strongly cached ready pages.
 };
 
 /** @brief UI-owned finite Portals model with worker-loaded immutable source-resolution pages.
@@ -45,9 +51,8 @@ public:
    * @param options Positive cache/count and image bounds.
    * Throws ReaderError on invalid input/model setup; allocation failure remains std::bad_alloc.
    */
-  PageModel(portals::WidgetTree &tree, portals::Node<portals::Widget> context,
-            portals::BackgroundExecutor &executor, std::shared_ptr<const ComicSource> source,
-            PageModelOptions options = {});
+  PageModel(portals::WidgetTree &tree, portals::Node<portals::Widget> context, portals::BackgroundExecutor &executor,
+            std::shared_ptr<const ComicSource> source, PageModelOptions options = {});
   ~PageModel(); ///< Retire requests on UI; never stop or join the borrowed executor.
   PageModel(const PageModel &) = delete;
   PageModel &operator=(const PageModel &) = delete;

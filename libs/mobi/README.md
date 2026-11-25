@@ -77,3 +77,7 @@ bundled with the library.
 Read [NOTICE.md](NOTICE.md) for the upstream MIT attribution. This component is still
 part of Reader's source tree; its target boundary and installed-consumer checks make
 later extraction possible without assigning an unrelated project license.
+
+## License
+
+Original code uses [BSL-1.0](LICENSE.txt). Adapted MOBI/KF8 portions also retain the MIT terms and John Factotum's copyright identified in [NOTICE.md](NOTICE.md). Installation retains the complete BSL and MIT texts with that provenance notice.

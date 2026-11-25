@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #pragma once
 #include "layout.hpp"
 #include "page_view.hpp"
@@ -15,6 +18,7 @@ struct ReadingPosition {
   PageViewSettings pageView;            ///< Comic fit, zoom and pixel pan intent.
   std::uint64_t comicFingerprint{};     ///< Index identity used to reject a changed comic manifest.
 };
+
 /** @brief Owning small per-book local position store; no network or implicit terminal I/O. */
 class PositionStore {
 public:

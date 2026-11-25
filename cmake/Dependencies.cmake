@@ -1,3 +1,6 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+
 include(FetchContent)
 set(PORTALS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(PORTALS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)

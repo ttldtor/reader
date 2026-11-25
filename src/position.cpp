@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "reader/position.hpp"
 #include <atomic>
 #include <charconv>
@@ -11,11 +14,11 @@
 #include <sstream>
 #include <system_error>
 #ifdef _WIN32
-#define NOMINMAX
-#include <windows.h>
+#  define NOMINMAX
+#  include <windows.h>
 #else
-#include <fcntl.h>
-#include <unistd.h>
+#  include <fcntl.h>
+#  include <unistd.h>
 #endif
 
 namespace reader {
@@ -25,7 +28,9 @@ constexpr std::size_t MAX_BLOCK = 1000000;
 constexpr int MIN_COLUMNS = 10;
 constexpr int MAX_COLUMNS = 200;
 
-[[noreturn]] void ioError(const char *message) { throw ReaderError(ErrorCode::IO_ERROR, message); }
+[[noreturn]] void ioError(const char *message) {
+  throw ReaderError(ErrorCode::IO_ERROR, message);
+}
 
 struct Identity {
   std::string path;
@@ -36,24 +41,33 @@ struct Identity {
 std::optional<Identity> identity(const std::filesystem::path &book) {
   std::error_code error;
   auto canonical = std::filesystem::canonical(book, error);
+
   if (error == std::errc::no_such_file_or_directory)
     return std::nullopt;
   if (error)
     ioError("Cannot resolve book path");
+
   const auto directory = std::filesystem::is_directory(canonical, error);
+
   if (error)
     ioError("Cannot inspect book kind");
+
   auto size = directory ? std::uintmax_t{} : std::filesystem::file_size(canonical, error);
+
   if (error == std::errc::no_such_file_or_directory)
     return std::nullopt;
   if (error)
     ioError("Cannot determine book size");
+
   auto modified = std::filesystem::last_write_time(canonical, error);
+
   if (error == std::errc::no_such_file_or_directory)
     return std::nullopt;
   if (error)
     ioError("Cannot determine book modification time");
+
   auto utf8 = canonical.generic_u8string();
+
   return Identity{std::string(utf8.begin(), utf8.end()), size, modified.time_since_epoch().count()};
 }
 
@@ -65,24 +79,28 @@ std::filesystem::path statePath(const std::filesystem::path &directory, const st
   }
   std::ostringstream name;
   name << std::hex << std::setfill('0') << std::setw(16) << hash << ".xml";
+
   return directory / name.str();
 }
 
 template <typename T> bool parseNumber(const char *text, T &value) {
   if (!text || !*text)
     return false;
+
   auto end = text + std::char_traits<char>::length(text);
   auto result = std::from_chars(text, end, value);
+
   return result.ec == std::errc{} && result.ptr == end;
 }
 
 bool valid(const ReadingPosition &position) {
   auto alignment = position.alignment;
+
   return position.anchor.block <= MAX_BLOCK && std::isfinite(position.anchor.fraction) &&
          position.anchor.fraction >= 0 && position.anchor.fraction <= 1 && position.pageId.size() <= 4096 &&
          position.pageView.zoomPercent >= 25 && position.pageView.zoomPercent <= 800 &&
-         position.pageView.offsetX >= 0 && position.pageView.offsetY >= 0 &&
-         position.pageView.offsetX <= 131072 && position.pageView.offsetY <= 131072 &&
+         position.pageView.offsetX >= 0 && position.pageView.offsetY >= 0 && position.pageView.offsetX <= 131072 &&
+         position.pageView.offsetY <= 131072 &&
          (position.pageView.fit == PageFit::PAGE || position.pageView.fit == PageFit::WIDTH ||
           position.pageView.fit == PageFit::ACTUAL) &&
          position.columns >= MIN_COLUMNS && position.columns <= MAX_COLUMNS &&
@@ -100,10 +118,10 @@ std::filesystem::path defaultDirectory() {
   if (!length || length >= size)
     ioError("Cannot read LOCALAPPDATA");
   value.resize(length);
+
   return std::filesystem::path(value) / L"Reader" / L"positions";
 #else
-  if (const char *state = std::getenv("XDG_STATE_HOME");
-      state && *state && std::filesystem::path(state).is_absolute())
+  if (const char *state = std::getenv("XDG_STATE_HOME"); state && *state && std::filesystem::path(state).is_absolute())
     return std::filesystem::path(state) / "Reader" / "positions";
   if (const char *home = std::getenv("HOME"); home && *home && std::filesystem::path(home).is_absolute())
     return std::filesystem::path(home) / ".local" / "state" / "Reader" / "positions";
@@ -148,8 +166,10 @@ void atomicWrite(const std::filesystem::path &target, const std::string &data) {
   bool ok = true;
   while (offset < data.size()) {
     auto count = write(fd, data.data() + offset, data.size() - offset);
+
     if (count <= 0) {
       ok = false;
+
       break;
     }
     offset += static_cast<std::size_t>(count);
@@ -169,17 +189,23 @@ void atomicWrite(const std::filesystem::path &target, const std::string &data) {
 } // namespace
 
 PositionStore::PositionStore(std::filesystem::path directory)
-    : directory_(directory.empty() ? defaultDirectory() : std::move(directory)) {}
+    : directory_(directory.empty() ? defaultDirectory() : std::move(directory)) {
+}
 
-const std::filesystem::path &PositionStore::directory() const noexcept { return directory_; }
+const std::filesystem::path &PositionStore::directory() const noexcept {
+  return directory_;
+}
 
 std::optional<ReadingPosition> PositionStore::load(const std::filesystem::path &book) const {
   auto source = identity(book);
+
   if (!source)
     return std::nullopt;
+
   auto path = statePath(directory_, source->path);
   std::error_code error;
   auto size = std::filesystem::file_size(path, error);
+
   if (error == std::errc::no_such_file_or_directory)
     return std::nullopt;
   if (error)
@@ -198,6 +224,7 @@ std::optional<ReadingPosition> PositionStore::load(const std::filesystem::path &
   pugi::xml_document xml;
   if (!xml.load_buffer(data.data(), data.size()))
     return std::nullopt;
+
   auto root = xml.child("position");
   const std::string_view version = root.attribute("version").value();
   if (!root || (version != "1" && version != "2") || source->path != root.attribute("source").value())
@@ -229,32 +256,42 @@ std::optional<ReadingPosition> PositionStore::load(const std::filesystem::path &
   position.images = images != 0;
   if (!valid(position))
     return std::nullopt;
+
   return position;
 }
 
 void PositionStore::save(const std::filesystem::path &book, const ReadingPosition &position) const {
   if (!valid(position))
     throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid reading position");
+
   auto source = identity(book);
+
   if (!source)
     ioError("Book does not exist");
   pugi::xml_document xml;
+
   auto root = xml.append_child("position");
+
   if (!root)
     ioError("Cannot allocate position XML");
+
   const auto attribute = [&](const char *name, const std::string &value) {
     auto item = root.append_attribute(name);
+
     if (!item || !item.set_value(value.c_str()))
       ioError("Cannot allocate position XML");
   };
+
   attribute("version", "2");
   attribute("source", source->path);
   attribute("size", std::to_string(source->size));
   attribute("mtime", std::to_string(source->modified));
   attribute("block", std::to_string(position.anchor.block));
   char fraction[64];
+
   auto result = std::to_chars(fraction, fraction + sizeof(fraction), position.anchor.fraction,
                               std::chars_format::general, std::numeric_limits<double>::max_digits10);
+
   if (result.ec != std::errc{})
     ioError("Cannot encode position fraction");
   attribute("fraction", std::string(fraction, result.ptr));
@@ -272,7 +309,9 @@ void PositionStore::save(const std::filesystem::path &book, const ReadingPositio
   xml.save(output, "", pugi::format_raw, pugi::encoding_utf8);
   if (!output)
     ioError("Cannot serialize position XML");
+
   auto data = output.str();
+
   if (data.size() > MAX_STATE_BYTES)
     ioError("Position file exceeds size limit");
   std::error_code error;

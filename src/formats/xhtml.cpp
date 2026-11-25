@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "xhtml.hpp"
 #include "markup_node.hpp"
 
@@ -39,14 +42,17 @@ void validateEncodedCharacters(std::span<const std::uint8_t> bytes, pugi::xml_en
   case pugi::encoding_utf16_be:
   case pugi::encoding_utf16:
     unit = 2;
+
     break;
   case pugi::encoding_utf32_le:
   case pugi::encoding_utf32_be:
   case pugi::encoding_utf32:
     unit = 4;
+
     break;
   case pugi::encoding_wchar:
     unit = sizeof(wchar_t);
+
     break;
   default:
     break;
@@ -59,7 +65,9 @@ void validateEncodedCharacters(std::span<const std::uint8_t> bytes, pugi::xml_en
   for (std::size_t offset = 0; offset < bytes.size(); offset += unit) {
     const auto character = bytes.subspan(offset, unit);
 
-    if (std::ranges::all_of(character, [](std::uint8_t value) { return value == 0; })) {
+    if (std::ranges::all_of(character, [](std::uint8_t value) {
+          return value == 0;
+        })) {
       invalidXhtml("XHTML source contains a forbidden NUL character");
     }
   }
@@ -132,6 +140,7 @@ void appendReference(std::string &destination, std::string_view reference, Decod
     }
 
     appendScalar(destination, value, budget);
+
     return;
   }
 
@@ -157,10 +166,12 @@ std::string decodeReferences(std::string_view source, DecodeBudget &budget) {
 
     if (ampersand == std::string_view::npos) {
       appendDecoded(result, source.substr(offset), budget);
+
       break;
     }
 
     appendDecoded(result, source.substr(offset, ampersand - offset), budget);
+
     const auto semicolon = source.find(';', ampersand + 1);
 
     if (semicolon == std::string_view::npos) {
@@ -179,6 +190,7 @@ void decodeNodeValue(pugi::xml_node node, DecodeBudget &budget) {
 
   if (node.type() == pugi::node_cdata || value.find('&') == std::string_view::npos) {
     budget.charge(value.size());
+
     return;
   }
 
@@ -195,6 +207,7 @@ void decodeAttributes(pugi::xml_node node, DecodeBudget &budget) {
 
     if (value.find('&') == std::string_view::npos) {
       budget.charge(value.size());
+
       continue;
     }
 
@@ -224,8 +237,8 @@ void validateNamespaces(pugi::xml_node node, const XmlNamespaces &namespaces) {
     if (declaration) {
       const auto prefix = key == "xmlns" ? std::string_view{} : key.substr(6);
 
-      if ((key != "xmlns" && (prefix.empty() || prefix.find(':') != std::string_view::npos)) ||
-          prefix == "xmlns" || value == XMLNS_NAMESPACE || (prefix == "xml" && value != XML_NAMESPACE) ||
+      if ((key != "xmlns" && (prefix.empty() || prefix.find(':') != std::string_view::npos)) || prefix == "xmlns" ||
+          value == XMLNS_NAMESPACE || (prefix == "xml" && value != XML_NAMESPACE) ||
           (prefix != "xml" && value == XML_NAMESPACE) || (!prefix.empty() && value.empty())) {
         invalidXhtml("Invalid XHTML namespace declaration");
       }
@@ -244,6 +257,7 @@ void prepareTree(pugi::xml_node node, DecodeBudget &budget, XmlNamespaces &names
 
   if (node.type() == pugi::node_pcdata || node.type() == pugi::node_cdata) {
     decodeNodeValue(node, budget);
+
     return;
   }
 
@@ -260,14 +274,14 @@ void prepareTree(pugi::xml_node node, DecodeBudget &budget, XmlNamespaces &names
 }
 } // namespace
 
-std::size_t parseXhtml(pugi::xml_document &document, std::span<const std::uint8_t> bytes,
-                       const Limits &limits, XmlNamespaces &namespaces) {
+std::size_t parseXhtml(pugi::xml_document &document, std::span<const std::uint8_t> bytes, const Limits &limits,
+                       XmlNamespaces &namespaces) {
   requireSize(bytes.size(), limits.maxExpandedBytes, "XHTML source");
 
   // Preserve whitespace-only source nodes, especially between inline elements
   // and inside PRE. Decode references ourselves once; CDATA remains literal.
-  constexpr unsigned FLAGS =
-    (pugi::parse_default | pugi::parse_ws_pcdata | pugi::parse_doctype) & ~pugi::parse_escapes;
+  constexpr unsigned FLAGS = (pugi::parse_default | pugi::parse_ws_pcdata | pugi::parse_doctype) & ~pugi::parse_escapes;
+
   const auto parsed = document.load_buffer(bytes.data(), bytes.size(), FLAGS);
 
   if (!parsed) {
@@ -275,8 +289,7 @@ std::size_t parseXhtml(pugi::xml_document &document, std::span<const std::uint8_
       throw std::bad_alloc{};
     }
 
-    throw ReaderError(ErrorCode::INVALID_DOCUMENT,
-                      std::string("Invalid EPUB XHTML: ") + parsed.description());
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, std::string("Invalid EPUB XHTML: ") + parsed.description());
   }
 
   validateEncodedCharacters(bytes, parsed.encoding);
@@ -296,8 +309,10 @@ std::size_t parseXhtml(pugi::xml_document &document, std::span<const std::uint8_
   DecodeBudget budget{0, limits.maxExpandedBytes};
 
   prepareTree(document, budget, namespaces, 0);
+
   const auto element = document.document_element();
   const auto uri = namespaces.resolve(element, element.name());
+
   const MarkupNode root(element, &namespaces, uri.empty());
 
   if (root.name() != "html") {

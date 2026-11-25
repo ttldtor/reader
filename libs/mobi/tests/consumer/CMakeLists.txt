@@ -1,3 +1,6 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+
 cmake_minimum_required(VERSION 3.25)
 project(MobiConsumer LANGUAGES CXX)
 find_package(mobi CONFIG REQUIRED)

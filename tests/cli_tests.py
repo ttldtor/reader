@@ -1,3 +1,6 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+
 """Process tests: python cli_tests.py <reader executable> <samples directory>."""
 import pathlib
 import shutil

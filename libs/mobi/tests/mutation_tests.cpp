@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 // Bounded deterministic mutation smoke through the public parser entry point.
 // CTest passes the original fixture directory; no network or GUI is involved.
 #include <mobi/book.hpp>

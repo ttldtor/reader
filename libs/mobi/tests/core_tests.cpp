@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include <mobi/book.hpp>
 
 #include <algorithm>
@@ -69,7 +72,9 @@ Bytes pack(const Bytes &original, const std::vector<Bytes> &records) {
 void exth(Bytes &header, const std::vector<std::pair<unsigned, Bytes>> &entries) {
   const auto titleStart = get(header, 84);
   const auto titleLength = get(header, 88);
+
   const Bytes title(header.begin() + titleStart, header.begin() + titleStart + titleLength);
+
   const auto headerLength = 16 + get(header, 20);
 
   header.resize(headerLength + 12);
@@ -136,6 +141,7 @@ Bytes ncxBook(const Bytes &original, unsigned childParent = 0) {
   records.push_back(std::move(index));
 
   Bytes data(56);
+
   const auto childOffset = 56u + 6u;
 
   std::copy_n("INDX", 4, data.begin());
@@ -220,10 +226,8 @@ int main(int argc, char **argv) {
 
     require(book.format == mobi::Format::MOBI6 && !book.hybrid, "Wrong original book family");
     require(book.metadata.title == "Original Reader fixture", "Original title mismatch");
-    require(book.sections.size() == 1 && book.sections[0].id == "sections/1.xhtml",
-            "Canonical section mismatch");
-    require(book.sections[0].html.find("MOBI footnote source text.") != std::string::npos,
-            "Lost original text");
+    require(book.sections.size() == 1 && book.sections[0].id == "sections/1.xhtml", "Canonical section mismatch");
+    require(book.sections[0].html.find("MOBI footnote source text.") != std::string::npos, "Lost original text");
     require(book.resources.size() == 1 && book.resources[0].id == "resources/1.png" &&
               book.resources[0].mediaType == "image/png",
             "Original image mismatch");
@@ -233,14 +237,12 @@ int main(int argc, char **argv) {
     auto owned = mobi::parse(borrowed);
 
     std::fill(borrowed.begin(), borrowed.end(), 0);
-    require(owned.sections[0].html == book.sections[0].html &&
-              owned.resources[0].bytes == book.resources[0].bytes,
+    require(owned.sections[0].html == book.sections[0].html && owned.resources[0].bytes == book.resources[0].bytes,
             "Result borrowed input bytes");
 
     const auto cp = mobi::parse(read(directory / "format-cp1252.mobi"));
 
-    require(cp.sections[0].html.find("caf\xc3\xa9 \xe2\x82\xac") != std::string::npos,
-            "CP1252 conversion mismatch");
+    require(cp.sections[0].html.find("caf\xc3\xa9 \xe2\x82\xac") != std::string::npos, "CP1252 conversion mismatch");
     require(mobi::parse(read(directory / "format-palmdoc.mobi")).sections[0].html == book.sections[0].html,
             "PalmDOC fixture differs from original plaintext");
     require(mobi::parse(read(directory / "format-kf8.azw3")).format == mobi::Format::KF8,
@@ -306,8 +308,7 @@ int main(int argc, char **argv) {
     // A declared short header must not read DRM/extra-data fields from the appended title.
     changed = original;
     put(changed, get(changed, 78) + 20, 116);
-    require(mobi::parse(changed).sections[0].html == book.sections[0].html,
-            "Optional fields escaped declared header");
+    require(mobi::parse(changed).sections[0].html == book.sections[0].html, "Optional fields escaped declared header");
 
     auto records = unpack(original);
 
@@ -367,8 +368,7 @@ int main(int argc, char **argv) {
               structuralHybrid.sections[2].html.find("Omega section marker.") != std::string::npos &&
               structuralHybrid.sections[0].html.find("../resources/1.png") != std::string::npos &&
               structuralHybrid.resources.front().bytes == book.resources.front().bytes &&
-              structuralHybrid.sections[1].html.find("Note destination survives reconstruction.") !=
-                std::string::npos,
+              structuralHybrid.sections[1].html.find("Note destination survives reconstruction.") != std::string::npos,
             "Public structural hybrid lost selected sections, navigation or shared resources");
 
     // A multi-flow KF8 declaration measures the main text, while FDST also
@@ -436,8 +436,7 @@ int main(int argc, char **argv) {
     const auto notePosition = cpNote.find("<p id='n'>");
     const auto positionDigits = std::to_string(notePosition);
 
-    cpNote.replace(cpNote.find("0000000000"), 10,
-                   std::string(10 - positionDigits.size(), '0') + positionDigits);
+    cpNote.replace(cpNote.find("0000000000"), 10, std::string(10 - positionDigits.size(), '0') + positionDigits);
     records[1] = Bytes(cpNote.begin(), cpNote.end());
     put(records[0], 4, static_cast<std::uint32_t>(cpNote.size()));
 
@@ -465,33 +464,28 @@ int main(int argc, char **argv) {
     require(collisionHtml.find("id='&#109obi-filepos&#X2d;4096'") != std::string::npos &&
               collisionHtml.find("href='#mobi-filepos-4096'") != std::string::npos &&
               collisionHtml.find("href=\"1.xhtml#mobi-filepos-4096-\"") != std::string::npos &&
-              collisionHtml.find("<span id=\"mobi-filepos-4096-\"></span><p>Generated target</p>") !=
-                std::string::npos,
+              collisionHtml.find("<span id=\"mobi-filepos-4096-\"></span><p>Generated target</p>") != std::string::npos,
             "Entity-equivalent authored ID aliased a generated filepos target");
 
     records = unpack(original);
 
-    const std::string fullDocument =
-      "<?xml version='1.0'?><html><head><title>Hidden metadata</title></head>"
-      "<body><p>Visible chapter</p><a filepos='0'>First chapter</a></body></html>";
+    const std::string fullDocument = "<?xml version='1.0'?><html><head><title>Hidden metadata</title></head>"
+                                     "<body><p>Visible chapter</p><a filepos='0'>First chapter</a></body></html>";
 
     records[1] = Bytes(fullDocument.begin(), fullDocument.end());
     put(records[0], 4, static_cast<std::uint32_t>(fullDocument.size()));
 
     const auto documentHtml = mobi::parse(pack(original, records)).sections[0].html;
 
-    require(documentHtml.starts_with(
-              "<?xml version='1.0'?><html><head><title>Hidden metadata</title></head><body>") &&
-              documentHtml.find("<body><span id=\"mobi-filepos-0\"></span><p>Visible chapter</p>") !=
-                std::string::npos,
+    require(documentHtml.starts_with("<?xml version='1.0'?><html><head><title>Hidden metadata</title></head><body>") &&
+              documentHtml.find("<body><span id=\"mobi-filepos-0\"></span><p>Visible chapter</p>") != std::string::npos,
             "Document-start anchor escaped body and changed head/title parsing");
 
     const auto withNcx = mobi::parse(ncxBook(original));
 
     require(withNcx.navigation.size() == 2 && withNcx.navigation[0].label == "Chapter" &&
               withNcx.navigation[0].depth == 0 && withNcx.navigation[1].label == "Child" &&
-              withNcx.navigation[1].depth == 1 &&
-              withNcx.navigation[1].target == "sections/1.xhtml#mobi-filepos-6",
+              withNcx.navigation[1].depth == 1 && withNcx.navigation[1].target == "sections/1.xhtml#mobi-filepos-6",
             "Legacy authored NCX labels/ancestry/targets lost");
     require(withNcx.sections[0].html.find("id=\"mobi-filepos-6\"") != std::string::npos,
             "Legacy authored NCX anchor not injected");

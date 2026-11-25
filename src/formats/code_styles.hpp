@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #pragma once
 
 #include <cstddef>
@@ -8,7 +11,11 @@
 namespace reader::formats {
 class MarkupNode;
 
-enum class StyleWhiteSpace { NORMAL, PRE, PRE_WRAP };
+enum class StyleWhiteSpace {
+  NORMAL,
+  PRE,
+  PRE_WRAP
+};
 
 /** Specified values for one element; the markup traversal applies inheritance. */
 struct CodeStyle {

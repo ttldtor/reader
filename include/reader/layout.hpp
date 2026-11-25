@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #pragma once
 #include "document.hpp"
 #include <functional>
@@ -10,6 +13,7 @@ struct PixelSize {
   int height{};                                       ///< Vertical graphic units.
   bool operator==(const PixelSize &) const = default; ///< Compare both dimensions.
 };
+
 /** @brief Per-layout geometry and width policy. */
 struct LayoutOptions {
   int columns{80};                      ///< Available document columns, excluding outer frame.
@@ -19,12 +23,14 @@ struct LayoutOptions {
   portals::WidthPolicy widthPolicy{};   ///< Same policy as Portals cell rendering.
   std::size_t maxRows{1000000};         ///< Retained row cap.
 };
+
 /** @brief Half-open UTF-8 byte interval; offsets exclude alignment cells. */
 struct TextByteRange {
   std::size_t begin{};                                    ///< First included byte.
   std::size_t end{};                                      ///< First excluded byte.
   bool operator==(const TextByteRange &) const = default; ///< Compare both offsets.
 };
+
 /** @brief One owning mapping run from rendered row bytes to canonical paragraph bytes.
  * Equal-length intervals map byte-for-byte. Unequal lengths map the entire
  * rendered interval to its source interval, as for expanded tabs/spaces.
@@ -33,6 +39,7 @@ struct TextSourceRun {
   TextByteRange rendered; ///< Offsets in concatenated TextRow::spans text.
   TextByteRange source;   ///< Offsets in paragraphLayoutText() output.
 };
+
 /** @brief One laid-out text row with owning runs and explicit leading cells. */
 struct TextRow {
   std::size_t block{};                   ///< Source block index.
@@ -42,6 +49,7 @@ struct TextRow {
   std::vector<TextSourceRun> sourceRuns; ///< Ordered, coalesced owning mappings; no document views.
   TextByteRange source; ///< Canonical coverage, including omitted separators; may overlap after TAB wrapping.
 };
+
 /** @brief One terminal row belonging to an image, with source offset in scaled pixels. */
 struct ImageRow {
   std::size_t block{};  ///< Source block index.
@@ -50,12 +58,15 @@ struct ImageRow {
   PixelSize size;       ///< Complete scaled image size.
   int leading{};        ///< Leading cells inside the document viewport.
 };
+
 using Row = std::variant<TextRow, ImageRow>; ///< Prepared row independent of parser state.
+
 /** @brief Logical resize anchor, approximate within one source block. */
 struct Anchor {
   std::size_t block{}; ///< Source block index.
   double fraction{};   ///< Progress inside the block, between zero and one.
 };
+
 /** @brief Owning layout, reusable until document/policy/geometry changes. */
 struct Layout {
   std::vector<Row> rows;            ///< Reading-order rows.
@@ -75,13 +86,13 @@ struct Layout {
    */
   std::size_t rowForTextRange(std::size_t block, std::size_t begin, std::size_t end) const;
 };
+
 using ImageSizeResolver = std::function<PixelSize(std::string_view)>;
 /** @param document Owning immutable book borrowed for this call. @param options Cell/graphic geometry.
  * @param imageSize Resolves validated image dimensions; may throw ReaderError.
  * @return Fully owning rows; throws ReaderError for limits/invalid geometry or text.
  */
-Layout buildLayout(const Document &document, const LayoutOptions &options,
-                   const ImageSizeResolver &imageSize);
+Layout buildLayout(const Document &document, const LayoutOptions &options, const ImageSizeResolver &imageSize);
 /** @param paragraph Borrowed source paragraph, sanitized independently per span as in layout.
  * @return Owning canonical UTF-8 paragraph text. PRE retains LF/TAB; other
  * terminal controls become spaces. Invalid UTF-8 throws ReaderError, including

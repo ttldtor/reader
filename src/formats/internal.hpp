@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #pragma once
 
 #include "code_styles.hpp"
@@ -62,17 +65,16 @@ private:
   std::size_t codeGroups{};
 };
 
-void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &image, Span style = {},
-               unsigned depth = 0, unsigned inheritedHeading = 0, unsigned sectionDepth = 0,
-               bool includeContents = true);
+void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &image, Span style = {}, unsigned depth = 0,
+               unsigned inheritedHeading = 0, unsigned sectionDepth = 0, bool includeContents = true);
 void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const ResolveImage &image,
                 std::string_view base = {}, const MarkupOptions &options = {});
 // chargeDecoded is a required synchronous callback, borrowed only for this call.
 // It reserves decoded-content bytes exactly once before writer/image callbacks;
 // any exception propagates and no callback or parsed-DOM reference is retained.
 void appendXhtml(std::span<const std::uint8_t> bytes, BlockWriter &writer, const ResolveImage &image,
-                 std::string_view base, const Limits &limits,
-                 const std::function<void(std::size_t)> &chargeDecoded, const MarkupOptions &options = {});
+                 std::string_view base, const Limits &limits, const std::function<void(std::size_t)> &chargeDecoded,
+                 const MarkupOptions &options = {});
 Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits);
 Document loadArchive(Bytes bytes, BookFormat format, const Limits &limits);
 Document loadMobi(std::span<const std::uint8_t> bytes, const Limits &limits);

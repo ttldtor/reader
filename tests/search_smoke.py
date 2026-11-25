@@ -1,3 +1,6 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+
 """Hidden Reader search checks on Windows ConPTY or Linux PTY.
 Run: python tests/search_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY.
 Creates original EPUB fixtures and private VT/text/JSON evidence, no reading state.

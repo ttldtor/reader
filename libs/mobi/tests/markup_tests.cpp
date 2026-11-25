@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "detail.hpp"
 
 #include <filesystem>
@@ -16,7 +19,9 @@ void require(bool condition, const char *message) {
   }
 }
 
-Bytes ascii(std::string_view text) { return {text.begin(), text.end()}; }
+Bytes ascii(std::string_view text) {
+  return {text.begin(), text.end()};
+}
 
 Bytes read(const std::filesystem::path &path) {
   std::ifstream stream(path, std::ios::binary);
@@ -65,8 +70,7 @@ Book legacy(std::string_view text, Limits limits = {}) {
 void checkOptionalFilepos() {
   for (const auto value :
        {"", "XXXXXXXXXX", "12tail", "-1", "+1", " 1", "4096", "999999999999999999999999999999999999999"}) {
-    const auto html =
-      "<p>Before <a filepos='" + std::string(value) + "'><b>readable</b> label</a> after.</p>";
+    const auto html = "<p>Before <a filepos='" + std::string(value) + "'><b>readable</b> label</a> after.</p>";
     const auto book = legacy(html);
     const auto &result = book.sections.at(0).html;
 
@@ -99,15 +103,13 @@ void checkOptionalFilepos() {
   require(fallback.find("href='#note' >fallback</a>") != std::string::npos &&
             fallback.find("filepos=") == std::string::npos,
           "A single authored href must survive an unusable optional filepos");
-  require(
-    finish("<a filepos='bad' href='old'>fallback</a>", {}, {{"old", "2.xhtml#note"}}).sections[0].html ==
-      "<a  href=\"2.xhtml#note\">fallback</a>",
-    "The retained fallback href must still receive ordinary URI normalization");
+  require(finish("<a filepos='bad' href='old'>fallback</a>", {}, {{"old", "2.xhtml#note"}}).sections[0].html ==
+            "<a  href=\"2.xhtml#note\">fallback</a>",
+          "The retained fallback href must still receive ordinary URI normalization");
 
   for (const auto text :
        {"<a filepos='0' filepos='0' href='#note'>ambiguous</a>", "<a filepos='bad' filepos='0'>ambiguous</a>",
-        "<a filepos='0' href='#a' href='#b'>ambiguous</a>",
-        "<a filepos='bad' href='#a' href='#b'>ambiguous</a>"}) {
+        "<a filepos='0' href='#a' href='#b'>ambiguous</a>", "<a filepos='bad' href='#a' href='#b'>ambiguous</a>"}) {
     const auto html = legacy(text).sections[0].html;
 
     require(html.find("filepos") == std::string::npos && html.find("href") == std::string::npos &&
@@ -165,8 +167,7 @@ void checkGlobalRewriteWork() {
 
   const auto book = finalize(context, std::move(draft), {});
 
-  require(book.sections.size() == 80 &&
-            book.sections.back().html.find("href=\"1.xhtml#target\"") != std::string::npos,
+  require(book.sections.size() == 80 && book.sections.back().html.find("href=\"1.xhtml#target\"") != std::string::npos,
           "Global URI table work must not multiply by the section count");
 }
 
@@ -188,8 +189,8 @@ void checkRenamedTargetBudget() {
   try {
     (void)finalize(context, std::move(draft), {});
   } catch (const Error &error) {
-    require(error.code() == ErrorCode::LIMIT_EXCEEDED,
-            "Renamed target growth must report a metadata limit failure");
+    require(error.code() == ErrorCode::LIMIT_EXCEEDED, "Renamed target growth must report a metadata limit failure");
+
     return;
   }
 
@@ -202,11 +203,11 @@ void checkEditRetentionBudget() {
   limits.maxExpandedBytes = 100;
 
   try {
-    (void)finish("<a href='old'>link</a><img recindex='9'>", {}, {{"old", std::string(200, 'x')}}, 65001,
-                 limits);
+    (void)finish("<a href='old'>link</a><img recindex='9'>", {}, {{"old", std::string(200, 'x')}}, 65001, limits);
   } catch (const Error &error) {
     require(error.code() == ErrorCode::LIMIT_EXCEEDED,
             "An excessive retained edit must fail before the later missing-resource lookup");
+
     return;
   }
 
@@ -229,8 +230,7 @@ int main(int argc, char **argv) {
     const auto &html = original.sections.at(0).html;
 
     require(html.find("src=\"../resources/1.png\"") != std::string::npos, "Legacy recindex not normalized");
-    require(html.find("id=\"mobi-note\"") != std::string::npos &&
-              html.find("href=\"#mobi-note\"") != std::string::npos,
+    require(html.find("id=\"mobi-note\"") != std::string::npos && html.find("href=\"#mobi-note\"") != std::string::npos,
             "Authored note ID/link changed");
 
     const auto filepos = parse(read(directory / "format-filepos.mobi"));
@@ -245,8 +245,7 @@ int main(int argc, char **argv) {
     const auto tt = parse(read(directory / "format-tt.mobi"));
 
     require(tt.sections[0].html.find("<tt>") != std::string::npos, "TT markup was discarded");
-    require(parse(read(directory / "format-kf8.azw3")).sections[0].html.find("../resources/1.png") !=
-              std::string::npos,
+    require(parse(read(directory / "format-kf8.azw3")).sections[0].html.find("../resources/1.png") != std::string::npos,
             "kindle:embed resource not normalized");
 
     require(finish("abc<script>x</script>", {{1, "spot"}}).sections[0].html ==
@@ -279,13 +278,13 @@ int main(int argc, char **argv) {
               "caf\xc3\xa9<span id=\"spot\"></span><tt>x</tt>",
             "CP1252 anchor used converted byte offset");
 
-    require(finish("<a href='old' filepos='00001'>x</a>", {}, {{"filepos:00001", "1.xhtml#target"}})
-                .sections[0]
-                .html == "<a  href=\"1.xhtml#target\">x</a>",
+    require(finish("<a href='old' filepos='00001'>x</a>", {}, {{"filepos:00001", "1.xhtml#target"}}).sections[0].html ==
+              "<a  href=\"1.xhtml#target\">x</a>",
             "Filepos produced duplicate href attributes");
 
     const std::string document =
       "<?xml version='1.0'?><html><head><title>Hidden</title></head><body><p>Visible</p></body></html>";
+
     const auto bodyContent = document.find("<body>") + 6;
 
     require(finish(document, {{0, "spot"}}).sections[0].html ==
@@ -306,8 +305,8 @@ int main(int argc, char **argv) {
             "Generated target must not split an authored hyperlink");
 
     const std::string source = "kindle:pos:fid:0001:off:0000";
-    const auto rewritten = finish("<a href='" + source + "' title='" + source + "' id='" + source + "'>" +
-                                    source + "</a><!-- href='" + source + "' -->",
+    const auto rewritten = finish("<a href='" + source + "' title='" + source + "' id='" + source + "'>" + source +
+                                    "</a><!-- href='" + source + "' -->",
                                   {}, {{source, "2.xhtml#target"}})
                              .sections[0]
                              .html;

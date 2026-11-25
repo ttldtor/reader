@@ -1,3 +1,6 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+
 include("${CMAKE_CURRENT_LIST_DIR}/LexillaDmis.cmake")
 
 # Compile only the pinned headless lexer library; no editor/window implementation.

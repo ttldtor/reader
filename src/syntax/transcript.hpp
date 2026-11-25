@@ -1,9 +1,19 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #pragma once
 #include <cstddef>
 #include <string_view>
 
 namespace reader::syntax {
-enum class PromptKind { NONE, PYTHON, CONTINUATION, WINDOWS, POWERSHELL, SHELL };
+enum class PromptKind {
+  NONE,
+  PYTHON,
+  CONTINUATION,
+  WINDOWS,
+  POWERSHELL,
+  SHELL
+};
 
 struct Prompt {
   PromptKind kind{PromptKind::NONE};
@@ -11,7 +21,9 @@ struct Prompt {
   std::size_t calloutBegin{}, calloutEnd{};
 };
 
-inline bool promptSpace(char ch) noexcept { return ch == ' ' || ch == '\t' || ch == '\r'; }
+inline bool promptSpace(char ch) noexcept {
+  return ch == ' ' || ch == '\t' || ch == '\r';
+}
 
 inline std::string_view trimPromptLine(std::string_view line) noexcept {
   while (!line.empty() && promptSpace(line.front())) {
@@ -65,9 +77,10 @@ inline Prompt linePrompt(std::string_view line) noexcept {
     result.end = begin + 1;
   } else {
     const bool powershell = text.starts_with("PS ") || text.starts_with("ps ");
+
     const auto path = powershell ? text.substr(3) : text;
-    const bool drive = path.size() >= 3 &&
-                       ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
+
+    const bool drive = path.size() >= 3 && ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
                        path[1] == ':' && (path[2] == '\\' || path[2] == '/');
 
     if (drive) {
@@ -132,11 +145,11 @@ inline bool unifiedDiff(std::string_view text) noexcept {
 
     if (!first.empty()) {
       const auto prompt = linePrompt(first);
-      const bool command = prompt.kind == PromptKind::WINDOWS || prompt.kind == PromptKind::POWERSHELL ||
-                           prompt.kind == PromptKind::SHELL;
 
-      if (!command && !first.starts_with("--- ") && !first.starts_with("diff ") &&
-          !first.starts_with("Index: ")) {
+      const bool command =
+        prompt.kind == PromptKind::WINDOWS || prompt.kind == PromptKind::POWERSHELL || prompt.kind == PromptKind::SHELL;
+
+      if (!command && !first.starts_with("--- ") && !first.starts_with("diff ") && !first.starts_with("Index: ")) {
         return false;
       }
 

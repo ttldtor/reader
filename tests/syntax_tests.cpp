@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "../src/syntax/lexer_document.hpp"
 #include "reader/syntax.hpp"
 #include <algorithm>
@@ -12,8 +15,8 @@
 #include <tuple>
 #include <vector>
 #ifdef _MSC_VER
-#include <crtdbg.h>
-#include <cstdlib>
+#  include <crtdbg.h>
+#  include <cstdlib>
 #endif
 
 namespace {
@@ -61,7 +64,9 @@ std::string text(const Document &document) {
   return result;
 }
 
-const Paragraph &first(const Document &document) { return std::get<Paragraph>(document.blocks.front()); }
+const Paragraph &first(const Document &document) {
+  return std::get<Paragraph>(document.blocks.front());
+}
 
 bool hasToken(const Document &document, CodeToken token, std::string_view needle = {}) {
   for (const auto &block : document.blocks) {
@@ -82,6 +87,7 @@ void lispPresentation() {
     const std::string source = std::string(language) == "lisp"
                                  ? "(defun answer (x)\n  (if (< x 42) \"yes\" x)) ; note\n"
                                  : "(define (answer x)\n  (if (< x 42) \"yes\" x)) ; note\n";
+
     auto document = code(source, language);
 
     highlightCode(document);
@@ -133,8 +139,8 @@ void bookLanguageContext() {
         "A single book-language hint did not resolve ambiguous source");
   check(hasToken(constants, CodeToken::NUMBER, "60"), "Title-selected Python did not tokenize source");
 
-  for (const auto source : {"print('Hello')\nname = input()\nprint(name)\n",
-                            "for color in ['red', 'blue']:\n    print(color)\n"}) {
+  for (const auto source :
+       {"print('Hello')\nname = input()\nprint(name)\n", "for color in ['red', 'blue']:\n    print(color)\n"}) {
     auto document = code(source);
 
     document.title = "A Python Guide";
@@ -169,11 +175,13 @@ void bookLanguageContext() {
   prose.title = "Learning Python";
   highlightCode(prose);
   check(first(prose).syntaxLanguage == "plain", "Title alone turned output/prose into Python");
+
   auto candidate = code("A friendly note for readers.", {}, true);
 
   candidate.title = "Learning Python";
   highlightCode(candidate);
   check(first(candidate).syntaxLanguage.empty(), "Book context promoted a prose candidate");
+
   auto anonymous = code("draw(item)\n");
 
   highlightCode(anonymous);
@@ -197,6 +205,7 @@ void bookLanguageContext() {
   check(first(css).syntaxLanguage == "css", "Book title overrode a CSS selector/property block");
 
   auto local = code("let value = 42;\n");
+
   Paragraph heading;
 
   heading.heading = 2;
@@ -214,20 +223,21 @@ void bookLanguageContext() {
   check(first(markup).syntaxLanguage == "html" || first(markup).syntaxLanguage == "xml" ||
           first(markup).syntaxLanguage == "markup",
         "Book title overrode a markup block");
+
   auto authored = code("print('hello')\n", "ruby");
 
   authored.title = "Learning Python";
   highlightCode(authored);
-  check(first(authored).syntaxLanguage == "ruby" &&
-          first(authored).languageSource == CodeLanguageSource::AUTHOR,
+  check(first(authored).syntaxLanguage == "ruby" && first(authored).languageSource == CodeLanguageSource::AUTHOR,
         "Book context overrode author metadata");
+
   auto unknown = code(">>> print('hello')\nhello\n", "publisher-opaque");
 
   unknown.title = "Learning Python";
   highlightCode(unknown);
-  check(first(unknown).syntaxLanguage == "plain" &&
-          first(unknown).languageSource == CodeLanguageSource::AUTHOR,
+  check(first(unknown).syntaxLanguage == "plain" && first(unknown).languageSource == CodeLanguageSource::AUTHOR,
         "Transcript/title inference overrode unknown author metadata");
+
   auto independent = code("WIDTH = 42\n");
 
   independent.title = "Ruby Examples";
@@ -251,6 +261,7 @@ void corpusDerivedLanguageEvidence() {
   highlightCode(rust);
   check(first(rust).syntaxLanguage == "rust" && hasToken(rust, CodeToken::KEYWORD, "fn"),
         "An email address in Rust was misread as a Zig builtin");
+
   auto zig = code("const std = @import(\"std\");\npub fn main() void {}\n");
 
   highlightCode(zig);
@@ -273,6 +284,7 @@ void corpusDerivedLanguageEvidence() {
 void conservativeLanguageCaptions() {
   for (const auto caption : {"R", "r-", "null", "NULL", "Console", "Registry"}) {
     auto document = code("WIDTH = 42\n");
+
     Paragraph preceding;
 
     document.title = "C# Reference";
@@ -285,6 +297,7 @@ void conservativeLanguageCaptions() {
 
   for (const auto caption : {"Language: R", "Code in R"}) {
     auto document = code("value <- 42\n");
+
     Paragraph preceding;
 
     document.title = "C# Reference";
@@ -296,6 +309,7 @@ void conservativeLanguageCaptions() {
   }
 
   auto cpp = code("#include <iostream>\nint main() { std::cout << 42; }\n");
+
   Paragraph section;
 
   cpp.title = "Large-Scale C++";
@@ -317,6 +331,7 @@ void conservativeLanguageCaptions() {
         "An explicit registry language label was ignored");
 
   auto actualHeading = code("value <- 42\n");
+
   Paragraph heading;
 
   actualHeading.title = "C# Reference";
@@ -329,11 +344,10 @@ void conservativeLanguageCaptions() {
 }
 
 void transcriptAndDiffPresentation() {
-  for (const auto source :
-       {">>> for value in range(2):\n...     print(value)\n...\n0\n1\n",
-        ">>> print('import java.util.*')\nimport java.util.*\n",
-        ">>> for value in range(2):\r\n...     print(value)\r\n...\r\n0\r\n1",
-        "9 >>> values = {str(n) for n in range(3)}\n>>> values\n{'0', '1', '2'}\n--snip--\n"}) {
+  for (const auto source : {">>> for value in range(2):\n...     print(value)\n...\n0\n1\n",
+                            ">>> print('import java.util.*')\nimport java.util.*\n",
+                            ">>> for value in range(2):\r\n...     print(value)\r\n...\r\n0\r\n1",
+                            "9 >>> values = {str(n) for n in range(3)}\n>>> values\n{'0', '1', '2'}\n--snip--\n"}) {
     auto document = code(source);
     const auto original = text(document);
 
@@ -367,6 +381,7 @@ void transcriptAndDiffPresentation() {
   check(hasToken(literal, CodeToken::STRING, ">>>") && !hasToken(literal, CodeToken::PROMPT) &&
           !hasToken(literal, CodeToken::OUTPUT),
         "Prompt text inside a Python literal became a transcript");
+
   auto command = code("C:\\Temp>python -m black --diff sample.py\n");
 
   command.title = "Learning Python";
@@ -376,13 +391,13 @@ void transcriptAndDiffPresentation() {
         "A Windows console command was confused with the book language");
   const std::string diff = "C:\\Temp>python -m black --diff sample.py\n--- sample.py\n+++ sample.py\n"
                            "@@ -1 +1 @@\n-old = 1\n+new = 2\n";
+
   auto mixed = code(diff);
 
   mixed.title = "Learning Python";
   highlightCode(mixed);
   check(first(mixed).syntaxLanguage == "diff", "Mixed console/diff block was not recognized");
-  check(text(mixed) == diff && hasToken(mixed, CodeToken::PROMPT) &&
-          hasToken(mixed, CodeToken::DIFF_HEADER, "---") &&
+  check(text(mixed) == diff && hasToken(mixed, CodeToken::PROMPT) && hasToken(mixed, CodeToken::DIFF_HEADER, "---") &&
           hasToken(mixed, CodeToken::DIFF_REMOVED, "-old") && hasToken(mixed, CodeToken::DIFF_ADDED, "+new"),
         "Diff headers, additions, removals or source preservation failed");
 }
@@ -427,10 +442,12 @@ void adapterBoundaries() {
   char bytes[4]{1, 1, 1, 1};
 
   empty.GetCharRange(bytes, -1, 4);
-  check(std::all_of(std::begin(bytes), std::end(bytes), [](char ch) { return ch == 0; }),
+  check(std::all_of(std::begin(bytes), std::end(bytes),
+                    [](char ch) {
+                      return ch == 0;
+                    }),
         "Out-of-range reads were not padded safely");
-  check(empty.Length() == 0 && empty.StyleAt(-1) == 0 && empty.StyleAt(4) == 0,
-        "Empty adapter bounds failed");
+  check(empty.Length() == 0 && empty.StyleAt(-1) == 0 && empty.StyleAt(4) == 0, "Empty adapter bounds failed");
   check(empty.LineStart(-1) == 0 && empty.LineStart(100) == 0 && empty.GetRelativePosition(0, 1) == -1,
         "Empty adapter positions failed");
   empty.StartStyling(0);
@@ -450,15 +467,13 @@ void adapterBoundaries() {
   LexerDocument unicode(utf8);
   Sci_Position width{};
 
-  check(unicode.GetCharacterAndWidth(3, &width) == 0x1f600 && width == 4,
-        "Four-byte UTF8 scalar decoded incorrectly");
+  check(unicode.GetCharacterAndWidth(3, &width) == 0x1f600 && width == 4, "Four-byte UTF8 scalar decoded incorrectly");
   check(unicode.GetRelativePosition(1, 1) == 3 && unicode.GetRelativePosition(3, 1) == 7 &&
           unicode.GetRelativePosition(7, -1) == 3,
         "UTF8 relative positions wrong");
   LexerDocument malformed("x\xe2\x82");
 
-  check(malformed.GetCharacterAndWidth(1, &width) == 0xe2 && width == 1,
-        "Truncated UTF8 was read beyond its extent");
+  check(malformed.GetCharacterAndWidth(1, &width) == 0xe2 && width == 1, "Truncated UTF8 was read beyond its extent");
   check(malformed.GetCharacterAndWidth(9, &width) == 0 && width == 1,
         "Outside UTF8 position did not return the sentinel");
 }
@@ -473,9 +488,8 @@ void catalogue() {
   check(canonicalCodeLanguage("racket") == "scheme", "Racket family alias missing");
   check(canonicalCodeLanguage("unknown-meaningless-language").empty(), "Unsupported alias accepted");
 
-  for (const auto name :
-       {"kotlin", "swift", "scala", "elixir", "clojure", "php", "groovy", "solidity", "dockerfile", "vue",
-        "svelte", "c-like", "ml-like", "lisp-like", "shell-like", "markup", "plain"}) {
+  for (const auto name : {"kotlin", "swift", "scala", "elixir", "clojure", "php", "groovy", "solidity", "dockerfile",
+                          "vue", "svelte", "c-like", "ml-like", "lisp-like", "shell-like", "markup", "plain"}) {
     check(!canonicalCodeLanguage(name).empty(), "Common language/family profile missing");
   }
 
@@ -526,6 +540,7 @@ void commonLanguages() {
     const char *language;
     const char *source;
   };
+
   const Example examples[] = {
     {"ada", "with Ada.Text_IO;\nprocedure Example is begin null; end Example;"},
     {"pascal", "program Example;\nbegin writeln(42); end."},
@@ -570,13 +585,12 @@ void commonLanguages() {
     highlightCode(document);
 
     if (first(document).syntaxLanguage != example.language) {
-      throw std::runtime_error(std::string("Wrong content detection: expected ") + example.language +
-                               ", got " + first(document).syntaxLanguage);
+      throw std::runtime_error(std::string("Wrong content detection: expected ") + example.language + ", got " +
+                               first(document).syntaxLanguage);
     }
 
     check(text(document) == example.source, "Language detection changed text");
-    check(first(document).languageSource == CodeLanguageSource::CONTENT,
-          "Distinctive content source missing");
+    check(first(document).languageSource == CodeLanguageSource::CONTENT, "Distinctive content source missing");
   }
 
   auto cpp = code("constexpr int answer = 42;\n// a comment\nconst char *s = \"value\";", "cpp");
@@ -590,6 +604,7 @@ void commonLanguages() {
 
 void precedenceAndFamilies() {
   auto document = code("def example():\n  return 1", "ruby");
+
   Paragraph heading;
 
   heading.heading = 2;
@@ -606,8 +621,7 @@ void precedenceAndFamilies() {
   check(std::get<Paragraph>(document.blocks[1]).syntaxLanguage == "csharp", "Override lost to heading");
   options.language.clear();
   highlightCode(document, options);
-  check(std::get<Paragraph>(document.blocks[1]).syntaxLanguage == "python",
-        "Heading not used before content");
+  check(std::get<Paragraph>(document.blocks[1]).syntaxLanguage == "python", "Heading not used before content");
   check(std::get<Paragraph>(document.blocks[1]).languageSource == CodeLanguageSource::HEADING,
         "Heading source missing");
 
@@ -615,6 +629,7 @@ void precedenceAndFamilies() {
 
   highlightCode(ambiguous);
   check(first(ambiguous).syntaxLanguage == "c-like", "Ambiguous C-like syntax overidentified");
+
   auto ml = code("let f = fun x -> x + 1");
 
   highlightCode(ml);
@@ -626,12 +641,14 @@ void candidatesAndGroups() {
 
   highlightCode(prose);
   check(first(prose).syntaxLanguage.empty(), "Ordinary prose candidate was colored as code");
-  auto keywordProse =
-    code("Return to the caller.\nClass documentation follows.\nA final explanation.", {}, true);
+
+  auto keywordProse = code("Return to the caller.\nClass documentation follows.\nA final explanation.", {}, true);
 
   highlightCode(keywordProse);
   check(first(keywordProse).syntaxLanguage.empty(), "English starter words alone made prose a code region");
+
   auto sicp = code("(controller\n (assign continue (label fib-done))", {}, true);
+
   Paragraph continuation;
 
   continuation.codeGroup = 1;
@@ -640,11 +657,11 @@ void candidatesAndGroups() {
   sicp.blocks.push_back(std::move(continuation));
   highlightCode(sicp);
   check(first(sicp).syntaxLanguage == "scheme", "Controller DSL did not get Lisp lexical profile");
-  check(std::get<Paragraph>(sicp.blocks[1]).syntaxLanguage == "scheme",
-        "Shared code group lost after TT boundary");
+  check(std::get<Paragraph>(sicp.blocks[1]).syntaxLanguage == "scheme", "Shared code group lost after TT boundary");
   check(hasToken(sicp, CodeToken::TEXT, "save"), "Unmarked instruction text did not receive a code role");
 
   auto multiline = code("/* first line", "cpp");
+
   Paragraph tail;
 
   tail.codeGroup = 1;
@@ -660,12 +677,14 @@ void candidatesAndGroups() {
 void conservativeContext() {
   for (const bool actualHeading : {false, true}) {
     auto document = code("(compress (decompress (arccosine x)))");
+
     Paragraph prose;
 
     prose.spans.push_back(span("We make a new procedure here."));
     prose.heading = actualHeading ? 2 : 0;
     document.blocks.insert(document.blocks.begin(), prose);
     highlightCode(document);
+
     const auto &example = std::get<Paragraph>(document.blocks[1]);
 
     check(example.syntaxLanguage == "lisp-like" && example.languageSource == CodeLanguageSource::FAMILY,
@@ -673,11 +692,13 @@ void conservativeContext() {
   }
 
   auto explicitCaption = code("value = 42");
+
   Paragraph label;
 
   label.spans.push_back(span("Language: Python"));
   explicitCaption.blocks.insert(explicitCaption.blocks.begin(), label);
   highlightCode(explicitCaption);
+
   const auto &labeled = std::get<Paragraph>(explicitCaption.blocks[1]);
 
   check(labeled.syntaxLanguage == "python" && labeled.languageSource == CodeLanguageSource::HEADING,
@@ -693,6 +714,7 @@ void conservativeContext() {
 
 void runBudget() {
   auto document = code("return 1;", "cpp");
+
   Paragraph separator;
 
   separator.spans.push_back(span("Ordinary prose between examples."));
@@ -708,20 +730,21 @@ void runBudget() {
 
   std::get<Paragraph>(last.blocks[0]).codeGroup = 3;
   document.blocks.push_back(last.blocks[0]);
+
   const auto original = text(document);
+
   SyntaxOptions options;
 
   options.maxTokenRuns = 6;
   highlightCode(document, options);
-  check(!std::get<Paragraph>(document.blocks[0]).syntaxLanguage.empty(),
-        "First fitting region did not use the budget");
+  check(!std::get<Paragraph>(document.blocks[0]).syntaxLanguage.empty(), "First fitting region did not use the budget");
   check(std::get<Paragraph>(document.blocks[2]).syntaxLanguage.empty(),
         "Dense region was partially published after budget exhaustion");
-  check(std::get<Paragraph>(document.blocks[3]).syntaxLanguage.empty(),
-        "Later region ignored exhausted global budget");
+  check(std::get<Paragraph>(document.blocks[3]).syntaxLanguage.empty(), "Later region ignored exhausted global budget");
   check(text(document) == original, "Global token limit changed text");
 
   auto grouped = code("return 1;", "cpp");
+
   Paragraph second;
 
   second.codeGroup = 1;
@@ -730,8 +753,7 @@ void runBudget() {
   grouped.blocks.push_back(second);
   options.maxTokenRuns = 6;
   highlightCode(grouped, options);
-  check(first(grouped).syntaxLanguage.empty() &&
-          std::get<Paragraph>(grouped.blocks[1]).syntaxLanguage.empty(),
+  check(first(grouped).syntaxLanguage.empty() && std::get<Paragraph>(grouped.blocks[1]).syntaxLanguage.empty(),
         "Token cap published a prefix of a multi-paragraph group");
 }
 
@@ -740,8 +762,10 @@ void annotationBudget() {
   auto &paragraph = std::get<Paragraph>(document.blocks[0]);
 
   paragraph.spans[0].link.assign(4096, 'x');
+
   const auto original = text(document);
   const auto originalLink = paragraph.spans[0].link;
+
   SyntaxOptions options;
 
   options.maxAnnotationBytes = 8192;
@@ -757,22 +781,27 @@ void exactAnnotationBounds() {
   auto &paragraph = std::get<Paragraph>(input.blocks[0]);
 
   paragraph.spans[0].link = "local#target";
+
   const auto charge = sizeof(Span) + paragraph.spans[0].text.size() + paragraph.spans[0].link.size();
+
   SyntaxOptions options;
 
   options.maxAnnotationBytes = charge;
   options.maxTokenRuns = 1;
+
   auto exact = input;
 
   highlightCode(exact, options);
   check(first(exact).syntaxLanguage == "cpp", "Exact-fit annotation budget rejected a valid region");
   --options.maxAnnotationBytes;
+
   auto shortByOne = input;
 
   highlightCode(shortByOne, options);
   check(first(shortByOne).syntaxLanguage.empty() && text(shortByOne) == text(input),
         "One-byte-short annotation budget partially published a region");
   options.maxAnnotationBytes = std::numeric_limits<std::size_t>::max();
+
   auto maximum = input;
 
   highlightCode(maximum, options);
@@ -789,6 +818,7 @@ void exactAnnotationBounds() {
 void splitUnicode() {
   auto document = code("const char *s = \"", "cpp");
   auto &paragraph = std::get<Paragraph>(document.blocks[0]);
+
   Span firstByte = span("\xe4");
 
   firstByte.bold = true;
@@ -797,6 +827,7 @@ void splitUnicode() {
   firstByte.text = "\xb8\x96\xcc\x81\";";
   firstByte.italic = true;
   paragraph.spans.push_back(firstByte);
+
   const auto original = text(document);
 
   highlightCode(document);
@@ -808,8 +839,7 @@ void splitUnicode() {
     }
 
     if (span.text.find('\xb8') != std::string::npos) {
-      check(span.bold && span.italic && span.link == "section#unicode",
-            "Continuation-byte source style changed");
+      check(span.bold && span.italic && span.link == "section#unicode", "Continuation-byte source style changed");
     }
   }
 }
@@ -817,6 +847,7 @@ void splitUnicode() {
 void sourcePreservationAndLimits() {
   auto document = code("const char *", "cpp");
   auto &paragraph = std::get<Paragraph>(document.blocks[0]);
+
   Span unicode = span("name = \"世界e\xcc\x81\"; // comment");
 
   unicode.bold = true;
@@ -826,6 +857,7 @@ void sourcePreservationAndLimits() {
   paragraph.spans.push_back(unicode);
   document.anchors["section#note"] = 0;
   document.resources.emplace("picture", Resource{{1, 2, 3}, "image/example"});
+
   const auto original = text(document);
 
   highlightCode(document);
@@ -844,8 +876,7 @@ void sourcePreservationAndLimits() {
   const auto spanCount = first(document).spans.size();
 
   highlightCode(document);
-  check(text(document) == original && first(document).spans.size() == spanCount,
-        "Repeated AUTO was not idempotent");
+  check(text(document) == original && first(document).spans.size() == spanCount, "Repeated AUTO was not idempotent");
   SyntaxOptions limited;
 
   limited.maxBlockBytes = 8;

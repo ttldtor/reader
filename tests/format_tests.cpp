@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "reader/document.hpp"
 #include "reader/syntax.hpp"
 
@@ -53,6 +56,7 @@ void checkLink(const reader::Document &document, std::string_view caption, std::
         check(found != document.anchors.end(), "Internal note target must resolve");
         check(blockText(document, found->second).find(expectedText) != std::string::npos,
               "Note target must resolve to the original note source block");
+
         return;
       }
     }
@@ -71,6 +75,7 @@ void checkContents(const reader::Document &document, std::size_t index, std::str
   check(entry.title == caption, "Original contents caption must be preserved");
   check(entry.depth == depth, "Original contents hierarchy must be preserved");
   check(found != document.anchors.end(), "Contents target must resolve");
+
   const auto targetText = blockText(document, found->second);
 
   if (targetText.find(expectedText) == std::string::npos) {
@@ -99,14 +104,14 @@ void checkPicture(const reader::Document &document) {
 
 void anchorStyles(const std::filesystem::path &samples) {
   const auto document = reader::loadBook(samples / "format-code.epub");
+
   bool internal{}, external{}, authored{};
 
   for (const auto &block : document.blocks) {
     if (const auto *paragraph = std::get_if<reader::Paragraph>(&block)) {
       for (const auto &span : paragraph->spans) {
         if (span.text.find("Anchor paragraph") != std::string::npos ||
-            span.text.find("Named anchor") != std::string::npos ||
-            span.text.find("empty href") != std::string::npos) {
+            span.text.find("Named anchor") != std::string::npos || span.text.find("empty href") != std::string::npos) {
           check(!span.underline, "Anchor-only and empty-href text must not acquire underline");
         }
 
@@ -116,8 +121,7 @@ void anchorStyles(const std::filesystem::path &samples) {
         }
 
         if (span.text.find("External link") != std::string::npos) {
-          check(span.underline && span.link.empty(),
-                "External hyperlinks retain underline without navigation");
+          check(span.underline && span.link.empty(), "External hyperlinks retain underline without navigation");
           external = true;
         }
 
@@ -135,6 +139,7 @@ void anchorStyles(const std::filesystem::path &samples) {
 
 void codeFormatting(const std::filesystem::path &samples) {
   const auto document = reader::loadBook(samples / "format-code.epub");
+
   bool inlineCode{}, blockCode{}, emptyCode{};
 
   for (std::size_t index = 0; index < document.blocks.size(); ++index) {
@@ -165,8 +170,7 @@ void codeFormatting(const std::filesystem::path &samples) {
 
     for (const auto &span : paragraph->spans) {
       if (span.text.find("inline_code()") != std::string::npos) {
-        check(span.code && !paragraph->preformatted,
-              "Inline CODE must not change prose whitespace semantics");
+        check(span.code && !paragraph->preformatted, "Inline CODE must not change prose whitespace semantics");
         inlineCode = true;
       }
     }
@@ -195,8 +199,8 @@ void xhtmlSemantics(const std::filesystem::path &samples) {
     const auto text = blockText(document, index);
 
     for (const auto &span : paragraph->spans) {
-      for (const auto marker : {"Ordinary after empty tags.", "Plain following paragraph.",
-                                "Prefix after code.", "Final ordinary paragraph."}) {
+      for (const auto marker : {"Ordinary after empty tags.", "Plain following paragraph.", "Prefix after code.",
+                                "Final ordinary paragraph."}) {
         if (span.text.find(marker) != std::string::npos) {
           check(!span.code && !span.italic, "Empty XHTML elements leaked formatting into prose");
           ++ordinary;
@@ -280,6 +284,7 @@ void publisherCodePresentation(const std::filesystem::path &samples) {
 
       return std::get<reader::Paragraph>(document.blocks.at(found->second));
     };
+
     const auto content = [](const reader::Paragraph &paragraph) {
       std::string text;
 
@@ -290,8 +295,7 @@ void publisherCodePresentation(const std::filesystem::path &samples) {
       return text;
     };
 
-    check(paragraph("css-code").preformatted &&
-            content(paragraph("css-code")) == "  value = 42\n    puts value",
+    check(paragraph("css-code").preformatted && content(paragraph("css-code")) == "  value = 42\n    puts value",
           "External CSS failed to preserve source indentation and line feeds");
     check(paragraph("mono-code").preformatted && paragraph("mono-code").codeCandidate &&
             paragraph("mono-code").codeLanguage.empty(),
@@ -299,36 +303,34 @@ void publisherCodePresentation(const std::filesystem::path &samples) {
     check(paragraph("inline-source").preformatted && paragraph("inline-attr").preformatted &&
             paragraph("priority").preformatted && !paragraph("priority-inline").preformatted,
           "Publisher stylesheet/inline/important cascade failed");
+
     const auto prefix = std::string("text.") + mode + "#";
 
     check(document.anchors.at(prefix + "inherited") == document.anchors.at(prefix + "inline-source") + 1,
           "A CSS container fabricated an empty source paragraph before its block child");
-    check(paragraph("inherited").preformatted && !paragraph("reset").preformatted &&
-            paragraph("reset").codeGroup == 0,
+    check(paragraph("inherited").preformatted && !paragraph("reset").preformatted && paragraph("reset").codeGroup == 0,
           "Block whitespace inheritance/reset lost paragraph boundaries");
     check(paragraph("semantic-pre").preformatted && paragraph("styled-heading").heading == 2,
           "CSS normal or pre text erased semantic PRE/heading metadata");
     check(paragraph("case").preformatted == (std::string_view(mode) == "html"),
           "HTML and XHTML type-selector case policy was confused");
 
-    for (const auto id : {"mono", "unsupported", "print-only", "disabled-only", "not-css", "before-ruby",
-                          "after-ruby", "truncated", "not-code"}) {
+    for (const auto id : {"mono", "unsupported", "print-only", "disabled-only", "not-css", "before-ruby", "after-ruby",
+                          "truncated", "not-code"}) {
       check(!paragraph(id).preformatted && paragraph(id).codeGroup == 0,
             "Publisher font, unsupported CSS or Ruby prose became code");
     }
 
-    for (const auto &[first, last] :
-         std::vector<std::pair<std::string_view, std::string_view>>{{"ruby-start", "ruby-end"},
-                                                                    {"ruby-class", "ruby-class-end"},
-                                                                    {"ruby-module", "ruby-module-end"}}) {
-      check(paragraph(first).codeGroup != 0 && paragraph(first).preformatted &&
-              paragraph(first).codeCandidate && paragraph(first).codeLanguage.empty() &&
-              paragraph(first).codeGroup == paragraph(last).codeGroup,
+    for (const auto &[first, last] : std::vector<std::pair<std::string_view, std::string_view>>{
+           {"ruby-start", "ruby-end"}, {"ruby-class", "ruby-class-end"}, {"ruby-module", "ruby-module-end"}}) {
+      check(paragraph(first).codeGroup != 0 && paragraph(first).preformatted && paragraph(first).codeCandidate &&
+              paragraph(first).codeLanguage.empty() && paragraph(first).codeGroup == paragraph(last).codeGroup,
             "Balanced publisher Ruby paragraphs did not form one conservative region");
     }
 
     check(content(paragraph("ruby-yield")) == "  yield", "Ruby source indentation was not preserved");
     checkLink(document, "After example", "После примера");
+
     const auto originalText = textOf(document);
 
     reader::highlightCode(document);
@@ -403,6 +405,7 @@ void percentFragmentNavigation(const std::filesystem::path &samples) {
 
 void publisherLanguageHints(const std::filesystem::path &samples) {
   auto document = reader::loadBook(samples / "format-syntax.epub");
+
   bool language{}, keyword{}, string{}, comment{}, prose{};
 
   for (const auto &block : document.blocks) {
@@ -429,16 +432,14 @@ void publisherLanguageHints(const std::filesystem::path &samples) {
     }
   }
 
-  check(language && keyword && string && comment && prose,
-        "Registered-language publisher metadata was not preserved");
+  check(language && keyword && string && comment && prose, "Registered-language publisher metadata was not preserved");
   reader::highlightCode(document);
   bool authorPriority{};
 
   for (const auto &block : document.blocks) {
     if (const auto *paragraph = std::get_if<reader::Paragraph>(&block)) {
-      authorPriority =
-        authorPriority || (paragraph->codeLanguage == "d" && paragraph->syntaxLanguage == "d" &&
-                           paragraph->languageSource == reader::CodeLanguageSource::AUTHOR);
+      authorPriority = authorPriority || (paragraph->codeLanguage == "d" && paragraph->syntaxLanguage == "d" &&
+                                          paragraph->languageSource == reader::CodeLanguageSource::AUTHOR);
     }
   }
 
@@ -448,6 +449,7 @@ void publisherLanguageHints(const std::filesystem::path &samples) {
 void legacyTeletype(const std::filesystem::path &samples) {
   for (const auto *name : {"format-tt.epub"}) {
     const auto document = reader::loadBook(samples / name);
+
     bool inlineText{}, wholeParagraph{}, preformattedText{}, followingText{};
 
     for (std::size_t index = 0; index < document.blocks.size(); ++index) {
@@ -501,6 +503,7 @@ void legacyTeletype(const std::filesystem::path &samples) {
 
 void preformattedImage(const std::filesystem::path &samples) {
   const auto document = reader::loadBook(samples / "format-code.epub");
+
   bool found{};
 
   for (std::size_t index = 1; index + 2 < document.blocks.size(); ++index) {
@@ -530,6 +533,7 @@ void preformattedImage(const std::filesystem::path &samples) {
 
 void preformattedTerminalImage(const std::filesystem::path &samples) {
   const auto document = reader::loadBook(samples / "format-code.epub");
+
   bool found{};
 
   for (std::size_t index = 1; index + 1 < document.blocks.size(); ++index) {
@@ -548,8 +552,8 @@ void preformattedTerminalImage(const std::filesystem::path &samples) {
 }
 
 void nativeMobi(const std::filesystem::path &samples) {
-  for (const auto *name : {"format-original.mobi", "format-palmdoc.mobi", "format-filepos.mobi",
-                           "format-heading-collision.mobi"}) {
+  for (const auto *name :
+       {"format-original.mobi", "format-palmdoc.mobi", "format-filepos.mobi", "format-heading-collision.mobi"}) {
     const auto document = reader::loadBook(samples / name);
     const auto text = textOf(document);
 
@@ -566,8 +570,7 @@ void nativeMobi(const std::filesystem::path &samples) {
 
   const auto singleBlock = reader::loadBook(samples / "format-single-block.mobi", singleBlockLimits);
 
-  check(singleBlock.blocks.size() == 1 &&
-          textOf(singleBlock).find("One authored paragraph.") != std::string::npos,
+  check(singleBlock.blocks.size() == 1 && textOf(singleBlock).find("One authored paragraph.") != std::string::npos,
         "MOBI metadata records must not consume the Reader logical-block limit");
 
   const auto targetInsideLink = reader::loadBook(samples / "format-link-target.mobi");
@@ -586,6 +589,7 @@ void nativeMobi(const std::filesystem::path &samples) {
   checkPicture(flat);
 
   const auto teletype = reader::loadBook(samples / "format-tt.mobi");
+
   bool code{};
 
   for (const auto &block : teletype.blocks) {
@@ -607,8 +611,7 @@ void nativeMobi(const std::filesystem::path &samples) {
         "KF8 fragments must remain in source reading order");
   check(text.find("Note destination survives reconstruction.") < text.find("Omega section marker."),
         "KF8 chapter order must remain intact");
-  check(text.find("Final independent fragment marker.") != std::string::npos,
-        "KF8 final fragment disappeared");
+  check(text.find("Final independent fragment marker.") != std::string::npos, "KF8 final fragment disappeared");
   checkLink(structured, "note jump", "Note destination survives reconstruction.");
   checkContents(structured, 0, "First authored chapter", "Alpha section marker.", 0);
   checkContents(structured, 1, "Second authored chapter", "Omega section marker.", 0);
@@ -627,6 +630,7 @@ void codeMetadata(const std::filesystem::path &samples) {
   const auto originalText = textOf(document);
   const auto originalAnchors = document.anchors;
   const auto originalBlocks = document.blocks.size();
+
   bool language{}, authoredKeyword{}, candidate{}, mixedProse{}, unknown{};
   std::size_t candidateGroup{};
   unsigned candidateParagraphs{};
@@ -667,8 +671,7 @@ void codeMetadata(const std::filesystem::path &samples) {
 
     for (const auto &span : paragraph->spans) {
       if (span.text.find("Before inline") != std::string::npos) {
-        check(paragraph->codeGroup == 0,
-              "Inline sourceCode/programlisting classes must not capture surrounding prose");
+        check(paragraph->codeGroup == 0, "Inline sourceCode/programlisting classes must not capture surrounding prose");
       }
     }
 
@@ -681,8 +684,7 @@ void codeMetadata(const std::filesystem::path &samples) {
 
     for (const auto &span : paragraph->spans) {
       if (span.text.find("console comment") != std::string::npos) {
-        check(span.authoredToken == reader::CodeToken::COMMENT,
-              "Pygments c must retain its authored comment role");
+        check(span.authoredToken == reader::CodeToken::COMMENT, "Pygments c must retain its authored comment role");
       }
 
       if (span.text.find("console output") != std::string::npos) {
@@ -726,11 +728,13 @@ void expectError(const std::filesystem::path &path, reader::ErrorCode code, read
     (void)reader::loadBook(path, limits);
   } catch (const reader::ReaderError &error) {
     check(error.code == code, error.what());
+
     return;
   }
 
   throw std::runtime_error("Expected ReaderError was not thrown for " + path.string());
 }
+
 void xhtmlExpansionBudget(const std::filesystem::path &samples) {
   // Each named nGt reference becomes two three-byte Unicode scalars.
   constexpr std::size_t REFERENCES = 1000;
@@ -752,8 +756,8 @@ void xhtmlExpansionBudget(const std::filesystem::path &samples) {
   const auto illustrated = reader::loadBook(samples / "format-xhtml-expansion-image.epub");
 
   check(illustrated.resources.size() == 1, "Expansion image fixture resource missing");
-  limits.maxExpandedBytes = DECODED_TEXT_BYTES + std::string_view("tiny.png").size() +
-                            illustrated.resources.begin()->second.bytes.size();
+  limits.maxExpandedBytes =
+    DECODED_TEXT_BYTES + std::string_view("tiny.png").size() + illustrated.resources.begin()->second.bytes.size();
   checkPicture(reader::loadBook(samples / "format-xhtml-expansion-image.epub", limits));
   --limits.maxExpandedBytes;
   expectError(samples / "format-xhtml-expansion-image.epub", reader::ErrorCode::LIMIT_EXCEEDED, limits);
@@ -768,8 +772,8 @@ int main(int argc, char **argv) {
 
     unsigned formattingFailures{};
 
-    for (const auto checkFormatting : {anchorStyles, codeFormatting, legacyTeletype, preformattedImage,
-                                       preformattedTerminalImage, codeMetadata}) {
+    for (const auto checkFormatting :
+         {anchorStyles, codeFormatting, legacyTeletype, preformattedImage, preformattedTerminalImage, codeMetadata}) {
       try {
         checkFormatting(samples);
       } catch (const std::exception &error) {
@@ -812,8 +816,7 @@ int main(int argc, char **argv) {
 
       check(document.title == "Original fixture", "FB2 title must be extracted across XML namespaces");
       check(document.author == "Ada Reader", "FB2 author must be extracted");
-      check(text.find("First bold & ") != std::string::npos,
-            "FB2 emphasis and entities must preserve logical text");
+      check(text.find("First bold & ") != std::string::npos, "FB2 emphasis and entities must preserve logical text");
       check(text.find("Nested chapter source text.") < text.find("Footnote source text."),
             "FB2 notes must follow the complete main reading stream");
       check(std::get<reader::Paragraph>(document.blocks.front()).heading == 1,
@@ -885,9 +888,11 @@ int main(int argc, char **argv) {
     expectError(samples / "format-original.fb2", reader::ErrorCode::LIMIT_EXCEEDED, limits);
 
     std::cout << "Format fixtures, pictures, spine order, malformed content, DRM and limits passed\n";
+
     return 0;
   } catch (const std::exception &error) {
     std::cerr << "Format test failure: " << error.what() << '\n';
+
     return 1;
   }
 }

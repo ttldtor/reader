@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include <mobi/book.hpp>
 
 #include <algorithm>
@@ -20,7 +23,9 @@ void put(Bytes &bytes, std::size_t offset, std::uint32_t value, unsigned width =
   }
 }
 
-Bytes ascii(std::string_view value) { return {value.begin(), value.end()}; }
+Bytes ascii(std::string_view value) {
+  return {value.begin(), value.end()};
+}
 
 Bytes container(Bytes text, std::size_t length, unsigned compression, std::vector<Bytes> extra = {},
                 unsigned trailing = 0) {
@@ -60,8 +65,7 @@ Bytes container(Bytes text, std::size_t length, unsigned compression, std::vecto
   return bytes;
 }
 
-void reject(const Bytes &bytes, mobi::ErrorCode code = mobi::ErrorCode::INVALID_DATA,
-            mobi::Limits limits = {}) {
+void reject(const Bytes &bytes, mobi::ErrorCode code = mobi::ErrorCode::INVALID_DATA, mobi::Limits limits = {}) {
   try {
     (void)mobi::parse(bytes, limits);
   } catch (const mobi::Error &error) {
@@ -94,11 +98,11 @@ std::vector<Bytes> dictionary(std::vector<std::pair<Bytes, bool>> values) {
 
   for (std::size_t index = 0; index < values.size(); ++index) {
     put(cdic, 16 + index * 2, static_cast<std::uint32_t>(cdic.size() - 16), 2);
+
     const auto size = cdic.size();
 
     cdic.resize(size + 2);
-    put(cdic, size,
-        static_cast<std::uint32_t>(values[index].first.size()) | (values[index].second ? 0x8000 : 0), 2);
+    put(cdic, size, static_cast<std::uint32_t>(values[index].first.size()) | (values[index].second ? 0x8000 : 0), 2);
     cdic.insert(cdic.end(), values[index].first.begin(), values[index].first.end());
   }
 
@@ -111,8 +115,7 @@ int main() {
     // The back-reference copies from newly emitted bytes (distance 1, length 6).
     require(mobi::parse(container({'x', 0x80, 0x0b}, 7, 2)).sections[0].html == "xxxxxxx",
             "PalmDOC overlap copy mismatch");
-    require(mobi::parse(container({3, 0x41, 0x42, 0x43, 0xc1, 0}, 6, 2)).sections[0].html ==
-              std::string("ABC A\0", 6),
+    require(mobi::parse(container({3, 0x41, 0x42, 0x43, 0xc1, 0}, 6, 2)).sections[0].html == std::string("ABC A\0", 6),
             "PalmDOC literals/space pair mismatch");
     reject(container({0x80, 0}, 3, 2));
     reject(container({'x', 0x80, 0x10}, 4, 2));
@@ -150,8 +153,7 @@ int main() {
       put(records[0], 24 + 256 * 4 + (length - 1) * 8, 1);
     }
 
-    require(mobi::parse(container({0, 0, 0, 0}, expected.size(), 17480, records)).sections[0].html ==
-              expected,
+    require(mobi::parse(container({0, 0, 0, 0}, expected.size(), 17480, records)).sections[0].html == expected,
             "HUFF 32-bit secondary code mismatch");
     put(records[0], 24 + 256 * 4 + 31 * 8, 1);
     reject(container({0, 0, 0, 0}, expected.size(), 17480, records));
@@ -186,9 +188,8 @@ int main() {
     mobi::Limits limits;
 
     limits.maxIndexEntries = 1;
-    reject(
-      container({1}, expected.size(), 17480, dictionary({{ascii(expected), true}, {ascii(expected), true}})),
-      mobi::ErrorCode::LIMIT_EXCEEDED, limits);
+    reject(container({1}, expected.size(), 17480, dictionary({{ascii(expected), true}, {ascii(expected), true}})),
+           mobi::ErrorCode::LIMIT_EXCEEDED, limits);
     limits = {};
     limits.maxExpandedBytes = 100;
     require(mobi::parse(container({0}, expected.size(), 17480, dictionary({{ascii(expected), true}})), limits)
@@ -201,8 +202,7 @@ int main() {
            mobi::ErrorCode::LIMIT_EXCEEDED, limits);
     limits = {};
     limits.maxRecursionDepth = 1;
-    reject(container({2}, expected.size(), 17480,
-                     dictionary({{{1}, false}, {{0}, false}, {ascii(expected), true}})),
+    reject(container({2}, expected.size(), 17480, dictionary({{{1}, false}, {{0}, false}, {ascii(expected), true}})),
            mobi::ErrorCode::LIMIT_EXCEEDED, limits);
     limits = {};
     limits.maxWorkUnits = 300;

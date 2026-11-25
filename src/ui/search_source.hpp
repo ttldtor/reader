@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #pragma once
 
 #include "reader/document.hpp"
@@ -41,8 +44,7 @@ private:
   BookSearchRow(std::size_t block, std::shared_ptr<const Cache> cache);
 
   friend std::shared_ptr<const portals::ModelSnapshot<BookSearchRow>>
-  makeBookSearchSource(std::shared_ptr<const Document> document, std::uint64_t revision,
-                       BookSearchOptions options);
+  makeBookSearchSource(std::shared_ptr<const Document> document, std::uint64_t revision, BookSearchOptions options);
 };
 
 /** Stateless worker-safe projection; returns a borrowed view, never a new owning book copy. */
@@ -64,6 +66,5 @@ struct BookSearchProjection {
  * Native FindBar query/projected-byte limits remain independently applicable.
  */
 std::shared_ptr<const portals::ModelSnapshot<BookSearchRow>>
-makeBookSearchSource(std::shared_ptr<const Document> document, std::uint64_t revision,
-                     BookSearchOptions options = {});
+makeBookSearchSource(std::shared_ptr<const Document> document, std::uint64_t revision, BookSearchOptions options = {});
 } // namespace reader

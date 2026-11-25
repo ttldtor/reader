@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "reader/layout.hpp"
 
 #include <algorithm>
@@ -22,7 +25,9 @@ struct Cluster {
   TextByteRange source;
 };
 
-[[noreturn]] void fail(ErrorCode code, const char *message) { throw ReaderError(code, message); }
+[[noreturn]] void fail(ErrorCode code, const char *message) {
+  throw ReaderError(code, message);
+}
 
 void appendSpan(std::vector<Span> &out, const Span &style, std::string_view text) {
   if (text.empty()) {
@@ -30,9 +35,8 @@ void appendSpan(std::vector<Span> &out, const Span &style, std::string_view text
   }
 
   if (!out.empty() && out.back().bold == style.bold && out.back().italic == style.italic &&
-      out.back().underline == style.underline && out.back().link == style.link &&
-      out.back().code == style.code && out.back().authoredToken == style.authoredToken &&
-      out.back().token == style.token) {
+      out.back().underline == style.underline && out.back().link == style.link && out.back().code == style.code &&
+      out.back().authoredToken == style.authoredToken && out.back().token == style.token) {
     out.back().text.append(text);
   } else {
     out.push_back({std::string(text), style.bold, style.italic, style.underline, style.link, style.code,
@@ -103,12 +107,9 @@ std::vector<Cluster> clusters(const Paragraph &paragraph, portals::WidthPolicy p
 
   for (const auto &grapheme : measured->graphemes()) {
     auto bytes = measured->bytes().substr(grapheme.byte_begin, grapheme.byte_end - grapheme.byte_begin);
-    Cluster cluster{{},
-                    grapheme.cells,
-                    bytes == " ",
-                    bytes == "\n",
-                    bytes == "\t",
-                    {grapheme.byte_begin, grapheme.byte_end}};
+
+    Cluster cluster{
+      {}, grapheme.cells, bytes == " ", bytes == "\n", bytes == "\t", {grapheme.byte_begin, grapheme.byte_end}};
 
     while (pieceIndex < pieces.size() && pieces[pieceIndex].end <= grapheme.byte_begin) {
       ++pieceIndex;
@@ -126,8 +127,7 @@ std::vector<Cluster> clusters(const Paragraph &paragraph, portals::WidthPolicy p
   return result;
 }
 
-void appendSourceRun(TextRow &row, std::size_t renderedBegin, std::size_t renderedLength,
-                     TextByteRange source) {
+void appendSourceRun(TextRow &row, std::size_t renderedBegin, std::size_t renderedLength, TextByteRange source) {
   if (!renderedLength) {
     return;
   }
@@ -136,6 +136,7 @@ void appendSourceRun(TextRow &row, std::size_t renderedBegin, std::size_t render
 
   if (!row.sourceRuns.empty()) {
     auto &last = row.sourceRuns.back();
+
     const bool linear = last.rendered.end - last.rendered.begin == last.source.end - last.source.begin;
 
     if (last.rendered.end == rendered.begin &&
@@ -153,7 +154,9 @@ void appendSourceRun(TextRow &row, std::size_t renderedBegin, std::size_t render
 
 void layoutPreformatted(Layout &layout, const Paragraph &paragraph, std::size_t block) {
   constexpr int TAB_COLUMNS = 4;
+
   const auto items = clusters(paragraph, layout.options.widthPolicy);
+
   TextRow row{block, {}, 0, true, {}, {}};
   int width{};
   int tabColumn{};
@@ -167,6 +170,7 @@ void layoutPreformatted(Layout &layout, const Paragraph &paragraph, std::size_t 
     width = 0;
     renderedBytes = 0;
   };
+
   const auto append = [&](const Span &style, std::string_view text, int cells, TextByteRange source) {
     if (cells > layout.options.columns)
       fail(ErrorCode::INVALID_DOCUMENT, "Grapheme wider than layout");
@@ -211,8 +215,7 @@ void layoutPreformatted(Layout &layout, const Paragraph &paragraph, std::size_t 
 
 void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t block) {
   auto items = clusters(paragraph, layout.options.widthPolicy);
-  auto alignment =
-    paragraph.alignment.value_or(paragraph.heading ? Alignment::CENTER : layout.options.alignment);
+  auto alignment = paragraph.alignment.value_or(paragraph.heading ? Alignment::CENTER : layout.options.alignment);
   std::size_t begin = 0;
 
   do {
@@ -226,6 +229,7 @@ void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t blo
 
     auto end = begin;
     auto lastSpace = items.size();
+
     int width = 0;
     int widthAtSpace = 0;
 
@@ -293,6 +297,7 @@ void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t blo
 
       if (gaps && items[i].space && i > begin && i + 1 < end && !items[i - 1].space) {
         auto count = extra / gaps;
+
         extra -= count;
         --gaps;
 
@@ -309,8 +314,7 @@ void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t blo
   } while (begin < items.size());
 }
 
-void layoutImage(Layout &layout, const ImageBlock &image, std::size_t block,
-                 const ImageSizeResolver &resolver) {
+void layoutImage(Layout &layout, const ImageBlock &image, std::size_t block, const ImageSizeResolver &resolver) {
   if (!resolver) {
     fail(ErrorCode::INVALID_IMAGE, "Image size resolver is missing");
   }
@@ -331,6 +335,7 @@ void layoutImage(Layout &layout, const ImageBlock &image, std::size_t block,
   }
 
   PixelSize size{static_cast<int>(width), static_cast<int>(height)};
+
   auto cells = (width + layout.options.cell.width - 1) / layout.options.cell.width;
   auto leading = static_cast<int>((layout.options.columns - cells) / 2);
 
@@ -370,7 +375,9 @@ std::string sanitizeText(std::string_view text) {
   return result;
 }
 
-std::string paragraphLayoutText(const Paragraph &paragraph) { return paragraphText(paragraph); }
+std::string paragraphLayoutText(const Paragraph &paragraph) {
+  return paragraphText(paragraph);
+}
 
 std::vector<TextByteRange> renderedMatchRanges(const TextRow &row, std::size_t begin, std::size_t end) {
   std::vector<TextByteRange> selected;
@@ -454,10 +461,9 @@ std::vector<TextByteRange> renderedMatchRanges(const TextRow &row, std::size_t b
   return result;
 }
 
-Layout buildLayout(const Document &document, const LayoutOptions &options,
-                   const ImageSizeResolver &imageSize) {
-  if (options.columns <= 0 || options.cell.width <= 0 || options.cell.height <= 0 ||
-      options.maxImageWidth <= 0 || options.maxRows == 0) {
+Layout buildLayout(const Document &document, const LayoutOptions &options, const ImageSizeResolver &imageSize) {
+  if (options.columns <= 0 || options.cell.width <= 0 || options.cell.height <= 0 || options.maxImageWidth <= 0 ||
+      options.maxRows == 0) {
     fail(ErrorCode::INVALID_DOCUMENT, "Invalid layout geometry or row limit");
   }
 
@@ -534,6 +540,7 @@ Anchor Layout::anchor(std::size_t offset) const {
   }
 
   offset = std::min(offset, rows.size() - 1);
+
   auto it = std::upper_bound(starts.begin(), starts.end(), offset);
   auto block = static_cast<std::size_t>(it - starts.begin() - 1);
   auto length = lengths[block];

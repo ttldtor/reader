@@ -2,6 +2,10 @@
 
 Reader uses the following pinned components. The dependency archive URLs and SHA-256 checks are maintained in `cmake/Dependencies.cmake`. This inventory describes source licenses and the required distribution material; it does not assert that a binary package has already been assembled or checked.
 
+## Reader source license
+
+Original Reader code is Copyright (c) 2026 ttldtor and licensed under BSL-1.0; the complete text is [LICENSE.txt](LICENSE.txt). This does not replace the licenses or copyright notices of dependencies, generated upstream data or adapted MOBI portions. Adapted source files identify the combined BSL-1.0 AND MIT conditions and preserve John Factotum's original 2022 notice. Full notices below remain part of source/distribution material.
+
 ## Direct dependencies
 
 | Component | Pinned revision | License and original text | Distribution copy |

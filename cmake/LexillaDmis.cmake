@@ -1,3 +1,6 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+
 # The pinned DMIS lexer uppercases its buffer in place, then uses overlapping
 # strncpy. Build a guarded source copy without mutating FetchContent/override data.
 file(READ "${lexilla_SOURCE_DIR}/lexers/LexDMIS.cxx" READER_DMIS_SOURCE)

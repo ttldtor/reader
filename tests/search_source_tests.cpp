@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "search_source.hpp"
 #include <atomic>
 #include <barrier>
@@ -9,8 +12,8 @@
 #include <type_traits>
 #include <vector>
 #ifdef _MSC_VER
-#include <crtdbg.h>
-#include <cstdlib>
+#  include <crtdbg.h>
+#  include <cstdlib>
 #endif
 
 namespace {
@@ -69,8 +72,7 @@ void identityAndRanges() {
 
   const auto all = source->read({0, 3});
 
-  check(all.state == RangeState::READY && all.rows.size() == 3 && all.error.empty(),
-        "descriptor read was not ready");
+  check(all.state == RangeState::READY && all.rows.size() == 3 && all.error.empty(), "descriptor read was not ready");
   check(all.rows[0].id == RowId{2, 1} && all.rows[1].id == RowId{3, 1} && all.rows[2].id == RowId{5, 1},
         "row IDs lost block identity");
   check(all.rows[2].value.blockIndex() == 4, "descriptor block index mismatch");
@@ -142,6 +144,7 @@ void ownershipAndConcurrency() {
   check(range.has_value(), "public pinned range rejected source");
 
   const BookSearchProjection projection;
+
   auto copiedRow = range->rows().front().value;
   const auto borrowed = projection(copiedRow);
   const auto *address = borrowed.data();
@@ -151,7 +154,8 @@ void ownershipAndConcurrency() {
   check(!lifetime.expired() && borrowed == "hello world", "copied descriptor did not retain canonical text");
   check(projection(copiedRow).data() == address, "cache changed projection address");
 
-  std::jthread destroyOnWorker([row = std::move(copiedRow)] {});
+  std::jthread destroyOnWorker([row = std::move(copiedRow)] {
+  });
 
   destroyOnWorker.join();
   check(lifetime.expired(), "final worker owner failed to release document");
@@ -160,34 +164,46 @@ void ownershipAndConcurrency() {
 void admissionAndEmptySources() {
   auto empty = makeBookSearchSource({}, 1);
 
-  check(empty->rowCount() == 0 && empty->read({0, 0}).state == RangeState::READY,
-        "null book not empty source");
+  check(empty->rowCount() == 0 && empty->read({0, 0}).state == RangeState::READY, "null book not empty source");
 
   auto images = std::make_shared<Document>();
 
   images->blocks.push_back(ImageBlock{"image", "Alternative text is not searchable paragraph text"});
   check(makeBookSearchSource(images, 2)->rowCount() == 0, "image-only book produced source rows");
 
-  rejected([] { makeBookSearchSource({}, 0); }, ErrorCode::INVALID_DOCUMENT, "zero revision accepted");
+  rejected(
+    [] {
+      makeBookSearchSource({}, 0);
+    },
+    ErrorCode::INVALID_DOCUMENT, "zero revision accepted");
 
   BookSearchOptions limits;
 
   limits.maxSourceRows = 2;
-  rejected([&] { makeBookSearchSource(book(), 3, limits); }, ErrorCode::LIMIT_EXCEEDED,
-           "row budget silently truncated source");
+  rejected(
+    [&] {
+      makeBookSearchSource(book(), 3, limits);
+    },
+    ErrorCode::LIMIT_EXCEEDED, "row budget silently truncated source");
 
   limits = {};
   limits.maxRowBytes = 10;
-  rejected([&] { makeBookSearchSource(book(), 4, limits); }, ErrorCode::LIMIT_EXCEEDED,
-           "multi-span paragraph byte cap not prechecked");
+  rejected(
+    [&] {
+      makeBookSearchSource(book(), 4, limits);
+    },
+    ErrorCode::LIMIT_EXCEEDED, "multi-span paragraph byte cap not prechecked");
 
   limits = {};
   limits.maxRowBytes = 11;
   check(makeBookSearchSource(book(), 5, limits)->rowCount() == 3, "exact raw-byte boundary rejected");
 
   limits.maxRowBytes = 0;
-  rejected([&] { makeBookSearchSource({}, 6, limits); }, ErrorCode::INVALID_DOCUMENT,
-           "zero byte budget accepted");
+  rejected(
+    [&] {
+      makeBookSearchSource({}, 6, limits);
+    },
+    ErrorCode::INVALID_DOCUMENT, "zero byte budget accepted");
 
   auto invalid = std::make_shared<Document>();
 
@@ -197,14 +213,16 @@ void admissionAndEmptySources() {
   const auto rows = lazy->read({0, 1});
 
   check(rows.state == RangeState::READY, "factory/read eagerly derived canonical text");
-  rejected([&] { BookSearchProjection{}(rows.rows.front().value); }, ErrorCode::INVALID_DOCUMENT,
-           "invalid canonical text silently omitted");
+  rejected(
+    [&] {
+      BookSearchProjection{}(rows.rows.front().value);
+    },
+    ErrorCode::INVALID_DOCUMENT, "invalid canonical text silently omitted");
 }
 } // namespace
 
-static_assert(
-  std::is_same_v<std::invoke_result_t<const reader::BookSearchProjection &, const reader::BookSearchRow &>,
-                 std::string_view>);
+static_assert(std::is_same_v<std::invoke_result_t<const reader::BookSearchProjection &, const reader::BookSearchRow &>,
+                             std::string_view>);
 
 int main() {
 #ifdef _MSC_VER

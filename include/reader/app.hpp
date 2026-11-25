@@ -1,7 +1,11 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #pragma once
 #include "position.hpp"
 #include "syntax.hpp"
 #include <optional>
+
 namespace reader {
 /** @brief Native session preferences; command-line values override restored preferences. */
 struct ReaderOptions {
@@ -16,6 +20,7 @@ struct ReaderOptions {
   bool state{true};                     ///< Persist per-book logical positions.
   std::filesystem::path stateDirectory; ///< Empty selects the per-user default.
 };
+
 /** @param options Validated local book/session preferences. @return Zero after orderly shutdown.
  * Throws ReaderError on setup or session failure; does not create desktop windows.
  */

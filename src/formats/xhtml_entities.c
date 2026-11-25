@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "xhtml_entities.h"
 #include <lexbor/core/sbst.h>
 #define LXB_HTML_TOKENIZER_RES_ENTITIES_SBST

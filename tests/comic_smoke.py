@@ -1,3 +1,6 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+
 """Headless comic interaction checks for Windows ConPTY or Linux PTY.
 Run: python tests/comic_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY.
 Creates original local fixtures/state and only owned child processes; opens no GUI.

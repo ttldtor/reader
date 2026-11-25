@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "lexer_document.hpp"
 #include <algorithm>
 #include <cstring>
@@ -8,7 +11,9 @@ constexpr int UTF8_CODE_PAGE = 65001;
 constexpr int BASE_FOLD_LEVEL = 0x400;
 constexpr int LEXER_FAILURE = 1;
 
-bool continuation(unsigned char value) noexcept { return (value & 0xc0) == 0x80; }
+bool continuation(unsigned char value) noexcept {
+  return (value & 0xc0) == 0x80;
+}
 } // namespace
 
 std::size_t characterWidth(std::string_view text, std::size_t position) noexcept {
@@ -37,8 +42,7 @@ std::size_t characterWidth(std::string_view text, std::size_t position) noexcept
 
 LexerDocument::LexerDocument(std::string_view text) : text_(text), styles_(text.size() + 1), lines_{0} {
   for (std::size_t index = 0; index < text.size(); ++index) {
-    if (text[index] == '\n' ||
-        (text[index] == '\r' && (index + 1 == text.size() || text[index + 1] != '\n'))) {
+    if (text[index] == '\n' || (text[index] == '\r' && (index + 1 == text.size() || text[index + 1] != '\n'))) {
       lines_.push_back(static_cast<Sci_Position>(index + 1));
     }
   }
@@ -47,11 +51,25 @@ LexerDocument::LexerDocument(std::string_view text) : text_(text), styles_(text.
   lineLevels_.resize(lines_.size() + 1, BASE_FOLD_LEVEL);
 }
 
-const std::vector<unsigned char> &LexerDocument::styles() const noexcept { return styles_; }
-int LexerDocument::errorStatus() const noexcept { return error_; }
-int SCI_METHOD LexerDocument::Version() const { return Scintilla::dvRelease4; }
-void SCI_METHOD LexerDocument::SetErrorStatus(int status) { error_ = status; }
-Sci_Position SCI_METHOD LexerDocument::Length() const { return static_cast<Sci_Position>(text_.size()); }
+const std::vector<unsigned char> &LexerDocument::styles() const noexcept {
+  return styles_;
+}
+
+int LexerDocument::errorStatus() const noexcept {
+  return error_;
+}
+
+int SCI_METHOD LexerDocument::Version() const {
+  return Scintilla::dvRelease4;
+}
+
+void SCI_METHOD LexerDocument::SetErrorStatus(int status) {
+  error_ = status;
+}
+
+Sci_Position SCI_METHOD LexerDocument::Length() const {
+  return static_cast<Sci_Position>(text_.size());
+}
 
 void SCI_METHOD LexerDocument::GetCharRange(char *buffer, Sci_Position position, Sci_Position length) const {
   if (!buffer || length <= 0) {
@@ -94,9 +112,8 @@ Sci_Position SCI_METHOD LexerDocument::LineStart(Sci_Position line) const {
 }
 
 int SCI_METHOD LexerDocument::GetLevel(Sci_Position line) const {
-  return line >= 0 && line < static_cast<Sci_Position>(lineLevels_.size())
-           ? lineLevels_[static_cast<std::size_t>(line)]
-           : BASE_FOLD_LEVEL;
+  return line >= 0 && line < static_cast<Sci_Position>(lineLevels_.size()) ? lineLevels_[static_cast<std::size_t>(line)]
+                                                                           : BASE_FOLD_LEVEL;
 }
 
 int SCI_METHOD LexerDocument::SetLevel(Sci_Position line, int level) {
@@ -110,9 +127,8 @@ int SCI_METHOD LexerDocument::SetLevel(Sci_Position line, int level) {
 }
 
 int SCI_METHOD LexerDocument::GetLineState(Sci_Position line) const {
-  return line >= 0 && line < static_cast<Sci_Position>(lineStates_.size())
-           ? lineStates_[static_cast<std::size_t>(line)]
-           : 0;
+  return line >= 0 && line < static_cast<Sci_Position>(lineStates_.size()) ? lineStates_[static_cast<std::size_t>(line)]
+                                                                           : 0;
 }
 
 int SCI_METHOD LexerDocument::SetLineState(Sci_Position line, int state) {
@@ -125,7 +141,9 @@ int SCI_METHOD LexerDocument::SetLineState(Sci_Position line, int state) {
   return previous;
 }
 
-void SCI_METHOD LexerDocument::StartStyling(Sci_Position position) { styled_ = position; }
+void SCI_METHOD LexerDocument::StartStyling(Sci_Position position) {
+  styled_ = position;
+}
 
 bool LexerDocument::validStyleRange(Sci_Position length) const noexcept {
   return length >= 0 && styled_ >= 0 && styled_ <= Length() && length <= Length() - styled_;
@@ -160,12 +178,26 @@ bool SCI_METHOD LexerDocument::SetStyles(Sci_Position length, const char *styles
   return true;
 }
 
-void SCI_METHOD LexerDocument::DecorationSetCurrentIndicator(int) {}
-void SCI_METHOD LexerDocument::DecorationFillRange(Sci_Position, int, Sci_Position) {}
-void SCI_METHOD LexerDocument::ChangeLexerState(Sci_Position, Sci_Position) {}
-int SCI_METHOD LexerDocument::CodePage() const { return UTF8_CODE_PAGE; }
-bool SCI_METHOD LexerDocument::IsDBCSLeadByte(char) const { return false; }
-const char *SCI_METHOD LexerDocument::BufferPointer() { return text_.data(); }
+void SCI_METHOD LexerDocument::DecorationSetCurrentIndicator(int) {
+}
+
+void SCI_METHOD LexerDocument::DecorationFillRange(Sci_Position, int, Sci_Position) {
+}
+
+void SCI_METHOD LexerDocument::ChangeLexerState(Sci_Position, Sci_Position) {
+}
+
+int SCI_METHOD LexerDocument::CodePage() const {
+  return UTF8_CODE_PAGE;
+}
+
+bool SCI_METHOD LexerDocument::IsDBCSLeadByte(char) const {
+  return false;
+}
+
+const char *SCI_METHOD LexerDocument::BufferPointer() {
+  return text_.data();
+}
 
 int SCI_METHOD LexerDocument::GetLineIndentation(Sci_Position line) {
   int columns = 0;
@@ -216,8 +248,7 @@ Sci_Position SCI_METHOD LexerDocument::GetRelativePosition(Sci_Position position
 
     --position;
 
-    while (position > 0 &&
-           continuation(static_cast<unsigned char>(text_[static_cast<std::size_t>(position)]))) {
+    while (position > 0 && continuation(static_cast<unsigned char>(text_[static_cast<std::size_t>(position)]))) {
       --position;
     }
 
@@ -247,11 +278,11 @@ int SCI_METHOD LexerDocument::GetCharacterAndWidth(Sci_Position position, Sci_Po
 
   const auto count = characterWidth(text_, static_cast<std::size_t>(position));
   const auto first = static_cast<unsigned char>(text_[static_cast<std::size_t>(position)]);
+
   int value = count == 1 ? first : first & (0x7f >> count);
 
   for (std::size_t index = 1; index < count; ++index) {
-    value =
-      (value << 6) | (static_cast<unsigned char>(text_[static_cast<std::size_t>(position) + index]) & 0x3f);
+    value = (value << 6) | (static_cast<unsigned char>(text_[static_cast<std::size_t>(position) + index]) & 0x3f);
   }
 
   if (width) {

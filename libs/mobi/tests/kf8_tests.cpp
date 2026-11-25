@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "../src/detail.hpp"
 
 #include <algorithm>
@@ -31,7 +34,9 @@ void put32(Bytes &bytes, std::size_t offset, std::uint32_t value) {
   }
 }
 
-void append(Bytes &bytes, std::string_view value) { bytes.insert(bytes.end(), value.begin(), value.end()); }
+void append(Bytes &bytes, std::string_view value) {
+  bytes.insert(bytes.end(), value.begin(), value.end());
+}
 
 void variable(Bytes &bytes, std::uint32_t value) {
   std::uint8_t groups[5]{};
@@ -163,18 +168,15 @@ Fixture makeFixture() {
   put32(fixture.records[0], 252, 1);
   put32(fixture.records[0], 260, 9);
 
-  const auto secondSource =
-    static_cast<std::uint32_t>(SKELETON.size() + FRAGMENT_A.size() + FRAGMENT_B.size());
+  const auto secondSource = static_cast<std::uint32_t>(SKELETON.size() + FRAGMENT_A.size() + FRAGMENT_B.size());
 
   fixture.records[1] = indexHeader({1, 1, 3, 0, 6, 2, 12, 0, 0, 0, 0, 1});
-  fixture.records[2] =
-    indexEntries({entry("0", 5, {2, 0, static_cast<std::uint32_t>(SKELETON.size())}),
-                  entry("1", 5, {1, secondSource, static_cast<std::uint32_t>(SKELETON.size())})});
+  fixture.records[2] = indexEntries({entry("0", 5, {2, 0, static_cast<std::uint32_t>(SKELETON.size())}),
+                                     entry("1", 5, {1, secondSource, static_cast<std::uint32_t>(SKELETON.size())})});
   fixture.records[3] = indexHeader({4, 1, 3, 0, 6, 2, 12, 0, 0, 0, 0, 1});
   fixture.records[4] = indexEntries(
     {entry("12", 5, {0, 0, static_cast<std::uint32_t>(FRAGMENT_A.size())}),
-     entry("12", 5,
-           {1, static_cast<std::uint32_t>(FRAGMENT_A.size()), static_cast<std::uint32_t>(FRAGMENT_B.size())}),
+     entry("12", 5, {1, static_cast<std::uint32_t>(FRAGMENT_A.size()), static_cast<std::uint32_t>(FRAGMENT_B.size())}),
      entry(std::to_string(secondSource + 12), 5, {2, 0, static_cast<std::uint32_t>(FRAGMENT_C.size())})});
   fixture.records[5] = indexHeader({3, 1, 3, 0, 4, 1, 12, 0, 6, 2, 48, 0, 21, 1, 192, 0, 0, 0, 0, 1}, 1);
   fixture.records[6] = indexEntries({entry("0", 0x15, {0, 0, 0, 11}), entry("1", 0x55, {12, 1, 2, 17, 0})});
@@ -201,6 +203,7 @@ Fixture makeFixture() {
 void rejects(Fixture fixture, const std::function<void(Context &)> &operation,
              mobi::ErrorCode expected = mobi::ErrorCode::INVALID_DATA, mobi::Limits limits = {}) {
   fixture.pack();
+
   auto context = fixture.context(limits);
 
   try {
@@ -234,8 +237,9 @@ void checkReconstruction() {
   require(draft.links[1].to == "1.xhtml#kf8-f0-o11", "Earlier fragment link target changed");
 
   const auto anchor = [](const mobi::detail::RawSection &section, std::string_view id) {
-    const auto found = std::find_if(section.anchors.begin(), section.anchors.end(),
-                                    [&](const auto &value) { return value.id == id; });
+    const auto found = std::find_if(section.anchors.begin(), section.anchors.end(), [&](const auto &value) {
+      return value.id == id;
+    });
 
     require(found != section.anchors.end(), "Missing raw anchor");
 
@@ -244,18 +248,15 @@ void checkReconstruction() {
 
   require(anchor(draft.sections[0], "kf8-f0-o11") == 23 + FRAGMENT_B.size(),
           "Later insertion did not shift earlier fragment anchor");
-  require(anchor(draft.sections[1], "kf8-f2-o17") == 29,
-          "UTF8 target was counted as characters instead of bytes");
+  require(anchor(draft.sections[1], "kf8-f2-o17") == 29, "UTF8 target was counted as characters instead of bytes");
   require(anchor(draft.sections[1], "kf8-f2-o3") == 15,
           "Within-tag Draft position must remain exact for finalizer snapping");
   require(draft.navigation.size() == 3, "Authored NCX or guide was dropped");
-  require(draft.navigation[0].label == "Chapter one" && draft.navigation[0].depth == 0,
-          "Wrong root navigation");
+  require(draft.navigation[0].label == "Chapter one" && draft.navigation[0].depth == 0, "Wrong root navigation");
   require(draft.navigation[1].label == "Child \xE4\xB8\x96\xE7\x95\x8C" && draft.navigation[1].depth == 1,
           "Nested authored navigation was flattened");
   require(draft.navigation[1].target == "sections/2.xhtml#kf8-f2-o17", "Navigation target is not canonical");
-  require(draft.navigation[2].label == "Start reading" &&
-            draft.navigation[2].target == "sections/2.xhtml#kf8-f2-o0",
+  require(draft.navigation[2].label == "Start reading" && draft.navigation[2].target == "sections/2.xhtml#kf8-f2-o0",
           "Guide position was not preserved");
 }
 
@@ -270,7 +271,9 @@ void checkFlowLayout() {
   require(mobi::detail::readKf8(context).sections.size() == 2,
           "Packed single-flow content range was used as an FDST record index");
 
-  const auto read = [](Context &value) { mobi::detail::readKf8(value); };
+  const auto read = [](Context &value) {
+    mobi::detail::readKf8(value);
+  };
 
   put32(fixture.records[0], 196, 2);
   rejects(fixture, read);
@@ -310,10 +313,8 @@ void checkIndexes() {
 
   const auto extended = mobi::detail::readIndex(context, 1);
 
-  require(extended.entries[0].tags.at(7) == std::vector<std::uint32_t>({129, 2}),
-          "TAGX byte-count form is wrong");
-  require(extended.entries[0].tags.at(8) == std::vector<std::uint32_t>({9}),
-          "TAGX byte count consumed next tag");
+  require(extended.entries[0].tags.at(7) == std::vector<std::uint32_t>({129, 2}), "TAGX byte-count form is wrong");
+  require(extended.entries[0].tags.at(8) == std::vector<std::uint32_t>({9}), "TAGX byte count consumed next tag");
 
   // CNCX keys restart in 64-KiB address windows for successive records.
   fixture.records[1] = indexHeader({7, 1, 1, 0, 0, 0, 0, 1}, 2);
@@ -325,28 +326,23 @@ void checkIndexes() {
 
   const auto windows = mobi::detail::readIndex(context, 1);
 
-  require(windows.strings.at(0) == "first" && windows.strings.at(65536) == "second",
-          "CNCX record base is wrong");
+  require(windows.strings.at(0) == "first" && windows.strings.at(65536) == "second", "CNCX record base is wrong");
 }
 
 void checkRawNavigationAndOpaqueText() {
   auto fixture = makeFixture();
-  const auto secondSource =
-    static_cast<std::uint32_t>(SKELETON.size() + FRAGMENT_A.size() + FRAGMENT_B.size());
+  const auto secondSource = static_cast<std::uint32_t>(SKELETON.size() + FRAGMENT_A.size() + FRAGMENT_B.size());
 
   fixture.records[5] = indexHeader({1, 1, 1, 0, 3, 1, 2, 0, 4, 1, 4, 0, 0, 0, 0, 1}, 1);
-  fixture.records[6] =
-    indexEntries({entry("0", 7, {0, 0, 0}), entry("1", 7, {secondSource + 26 + 17, 12, 1})});
+  fixture.records[6] = indexEntries({entry("0", 7, {0, 0, 0}), entry("1", 7, {secondSource + 26 + 17, 12, 1})});
   fixture.records[7].resize((fixture.records[7].size() + 3) & ~std::size_t(3), 0);
   fixture.pack();
 
   auto context = fixture.context();
   const auto draft = mobi::detail::readKf8(context);
 
-  require(draft.navigation[0].target == "sections/1.xhtml#kf8-s0-o0",
-          "Raw skeleton navigation was not mapped");
-  require(draft.navigation[1].target == "sections/2.xhtml#kf8-f2-o17",
-          "Raw fragment navigation was not mapped");
+  require(draft.navigation[0].target == "sections/1.xhtml#kf8-s0-o0", "Raw skeleton navigation was not mapped");
+  require(draft.navigation[1].target == "sections/2.xhtml#kf8-f2-o17", "Raw fragment navigation was not mapped");
   require(draft.navigation[1].depth == 1, "Heading-only navigation depth changed");
 
   fixture = makeFixture();
@@ -362,9 +358,8 @@ void checkRawNavigationAndOpaqueText() {
   // never be interpreted as an authored position link.
   const auto extraSource = static_cast<std::uint32_t>(fixture.text.size());
 
-  fixture.records[2] =
-    indexEntries({entry("0", 5, {2, 0, 26}), entry("1", 5, {1, secondSource, 26}),
-                  entry("2", 5, {0, extraSource, static_cast<std::uint32_t>(opaque.size())})});
+  fixture.records[2] = indexEntries({entry("0", 5, {2, 0, 26}), entry("1", 5, {1, secondSource, 26}),
+                                     entry("2", 5, {0, extraSource, static_cast<std::uint32_t>(opaque.size())})});
   append(fixture.text, opaque);
   put32(fixture.records[8], 16, static_cast<std::uint32_t>(fixture.text.size()));
   fixture.pack();
@@ -375,8 +370,7 @@ void checkRawNavigationAndOpaqueText() {
 
 void checkNavigationEntitiesAndExtensions() {
   auto fixture = makeFixture();
-  const auto secondSource =
-    static_cast<std::uint32_t>(SKELETON.size() + FRAGMENT_A.size() + FRAGMENT_B.size());
+  const auto secondSource = static_cast<std::uint32_t>(SKELETON.size() + FRAGMENT_A.size() + FRAGMENT_B.size());
 
   // Fully present repeated groups are accepted; unused extension values are
   // consumed inside the entry bounds before reconstruction selects its prefix.
@@ -397,13 +391,15 @@ void checkNavigationEntitiesAndExtensions() {
   fixture.pack();
   context = fixture.context();
 
-  require(mobi::detail::readKf8(context).navigation[0].label ==
-            "<>\"'\xC2\xA0 \xEF\xBF\xBD \xEF\xBF\xBD &#xZZ;",
+  require(mobi::detail::readKf8(context).navigation[0].label == "<>\"'\xC2\xA0 \xEF\xBF\xBD \xEF\xBF\xBD &#xZZ;",
           "Invalid scalar or unknown entity handling changed");
 }
 
 void checkMalformedIndexes() {
-  const auto read = [](Context &context) { mobi::detail::readIndex(context, 1); };
+  const auto read = [](Context &context) {
+    mobi::detail::readIndex(context, 1);
+  };
+
   auto fixture = makeFixture();
 
   fixture.records[1].resize(60);
@@ -449,7 +445,9 @@ void checkMalformedIndexes() {
   fixture.records[2] = indexEntries({entry("x", 3, {2, 1})});
   rejects(fixture, read);
 
-  const auto readNcx = [](Context &context) { mobi::detail::readIndex(context, 5); };
+  const auto readNcx = [](Context &context) {
+    mobi::detail::readIndex(context, 5);
+  };
 
   fixture = makeFixture();
   fixture.records[7] = {0};
@@ -464,7 +462,10 @@ void checkMalformedIndexes() {
 }
 
 void checkMalformedKf8() {
-  const auto read = [](Context &context) { mobi::detail::readKf8(context); };
+  const auto read = [](Context &context) {
+    mobi::detail::readKf8(context);
+  };
+
   auto fixture = makeFixture();
 
   put32(fixture.records[0], 252, mobi::detail::NO_RECORD);
@@ -499,12 +500,10 @@ void checkMalformedKf8() {
     indexEntries({entry("not-a-number", 5, {0, 0, 1}), entry("12", 5, {1, 1, 1}), entry("0", 5, {2, 0, 1})});
   rejects(fixture, read);
   fixture = makeFixture();
-  fixture.records[4] =
-    indexEntries({entry("12", 5, {0, 0, 1}), entry("12", 5, {0, 1, 1}), entry("0", 5, {2, 0, 1})});
+  fixture.records[4] = indexEntries({entry("12", 5, {0, 0, 1}), entry("12", 5, {0, 1, 1}), entry("0", 5, {2, 0, 1})});
   rejects(fixture, read);
   fixture = makeFixture();
-  fixture.records[6] =
-    indexEntries({entry("0", 0x55, {0, 0, 0, 11, 1}), entry("1", 0x55, {12, 1, 2, 17, 0})});
+  fixture.records[6] = indexEntries({entry("0", 0x55, {0, 0, 0, 11, 1}), entry("1", 0x55, {12, 1, 2, 17, 0})});
   rejects(fixture, read);
   fixture = makeFixture();
   fixture.records[6] = indexEntries({entry("0", 0x15, {0, 0, 999, 0})});
@@ -518,7 +517,10 @@ void checkMalformedKf8() {
 }
 
 void checkLimitsAndBases() {
-  const auto read = [](Context &context) { mobi::detail::readKf8(context); };
+  const auto read = [](Context &context) {
+    mobi::detail::readKf8(context);
+  };
+
   mobi::Limits limits;
 
   limits.maxSections = 1;
@@ -538,8 +540,8 @@ void checkLimitsAndBases() {
 
   auto fixture = makeFixture();
 
-  fixture.records[6] = indexEntries({entry("0", 0x15, {0, 0, 0, 11}), entry("1", 0x55, {12, 1, 2, 17, 0}),
-                                     entry("2", 0x55, {12, 2, 2, 0, 1})});
+  fixture.records[6] = indexEntries(
+    {entry("0", 0x15, {0, 0, 0, 11}), entry("1", 0x55, {12, 1, 2, 17, 0}), entry("2", 0x55, {12, 2, 2, 0, 1})});
   limits = {};
   limits.maxRecursionDepth = 1;
   rejects(fixture, read, mobi::ErrorCode::LIMIT_EXCEEDED, limits);
@@ -556,15 +558,16 @@ void checkLimitsAndBases() {
 
   const auto draft = mobi::detail::readKf8(context);
 
-  require(draft.sections.size() == 2 && draft.navigation.size() == 3,
-          "Indexes did not honor hybrid record base");
+  require(draft.sections.size() == 2 && draft.navigation.size() == 3, "Indexes did not honor hybrid record base");
 }
+
 void checkIndependentCorpus(const std::filesystem::path &directory) {
   std::ifstream stream(directory / "independent-kf8.azw3", std::ios::binary);
 
   require(stream.good(), "Independent KF8 corpus could not be opened");
 
   const Bytes bytes{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+
   const auto book = mobi::parse(bytes);
 
   require(book.format == mobi::Format::KF8 && !book.hybrid, "Wrong independent corpus family");

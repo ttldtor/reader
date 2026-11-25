@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "lexer_document.hpp"
 #include "reader/syntax.hpp"
 #include "registry.hpp"
@@ -80,6 +83,7 @@ void normalizeCodeSpaces(std::string &text) {
 
     if (width == 0) {
       ++offset;
+
       continue;
     }
 
@@ -150,11 +154,11 @@ std::vector<CodeToken> prepareTranscript(std::string_view text, const LanguageRe
   using syntax::PromptKind;
 
   const auto kind = syntax::transcriptKind(text);
+
   const bool python = language.name == "python" && kind == PromptKind::PYTHON;
-  const bool console =
-    (language.name == "console" || language.name == "bash" || language.name == "batch" ||
-     language.name == "powershell") &&
-    (kind == PromptKind::WINDOWS || kind == PromptKind::POWERSHELL || kind == PromptKind::SHELL);
+  const bool console = (language.name == "console" || language.name == "bash" || language.name == "batch" ||
+                        language.name == "powershell") &&
+                       (kind == PromptKind::WINDOWS || kind == PromptKind::POWERSHELL || kind == PromptKind::SHELL);
   const bool diff = language.name == "diff";
 
   if (!python && !console && !diff) {
@@ -164,8 +168,8 @@ std::vector<CodeToken> prepareTranscript(std::string_view text, const LanguageRe
   std::vector<CodeToken> overlay(text.size(), CodeToken::NONE);
 
   const auto mark = [&](std::size_t begin, std::size_t end, CodeToken role) {
-    std::fill(overlay.begin() + static_cast<std::ptrdiff_t>(begin),
-              overlay.begin() + static_cast<std::ptrdiff_t>(end), role);
+    std::fill(overlay.begin() + static_cast<std::ptrdiff_t>(begin), overlay.begin() + static_cast<std::ptrdiff_t>(end),
+              role);
   };
 
   for (std::size_t offset = 0; offset < text.size();) {
@@ -173,11 +177,11 @@ std::vector<CodeToken> prepareTranscript(std::string_view text, const LanguageRe
     const auto end = newline == std::string_view::npos ? text.size() : newline;
     const auto line = text.substr(offset, end - offset);
     const auto prompt = syntax::linePrompt(line);
-    const bool input = python ? prompt.kind == PromptKind::PYTHON || prompt.kind == PromptKind::CONTINUATION
-                       : console
-                         ? prompt.kind == kind
-                         : prompt.kind == PromptKind::WINDOWS || prompt.kind == PromptKind::POWERSHELL ||
-                             prompt.kind == PromptKind::SHELL;
+
+    const bool input = python    ? prompt.kind == PromptKind::PYTHON || prompt.kind == PromptKind::CONTINUATION
+                       : console ? prompt.kind == kind
+                                 : prompt.kind == PromptKind::WINDOWS || prompt.kind == PromptKind::POWERSHELL ||
+                                     prompt.kind == PromptKind::SHELL;
 
     if (input) {
       maskLexerBytes(lexerText, offset, offset + prompt.code);
@@ -190,8 +194,8 @@ std::vector<CodeToken> prepareTranscript(std::string_view text, const LanguageRe
       if (!python) {
         auto commandEnd = prompt.code;
 
-        while (commandEnd < line.size() && !syntax::promptSpace(line[commandEnd]) &&
-               line[commandEnd] != ';' && line[commandEnd] != '|' && line[commandEnd] != '&') {
+        while (commandEnd < line.size() && !syntax::promptSpace(line[commandEnd]) && line[commandEnd] != ';' &&
+               line[commandEnd] != '|' && line[commandEnd] != '&') {
           ++commandEnd;
         }
 
@@ -223,7 +227,9 @@ std::vector<CodeToken> lexicalTokens(std::string_view text, const LanguageRecord
   // before independent lexer instances are used by synchronous loading calls.
   static std::once_flag CATALOGUE_READY;
 
-  std::call_once(CATALOGUE_READY, [] { (void)GetLexerCount(); });
+  std::call_once(CATALOGUE_READY, [] {
+    (void)GetLexerCount();
+  });
 
   const std::string lexerName(language.lexer);
   Lexer lexer(CreateLexer(lexerName.c_str()));
@@ -291,8 +297,7 @@ std::vector<CodeToken> lexicalTokens(std::string_view text, const LanguageRecord
 
   for (std::size_t index = 0; index < text.size();) {
     const auto width = syntax::characterWidth(text, index);
-    const auto role =
-      !overlay.empty() && overlay[index] != CodeToken::NONE ? overlay[index] : roles[styles[index]];
+    const auto role = !overlay.empty() && overlay[index] != CodeToken::NONE ? overlay[index] : roles[styles[index]];
 
     std::fill_n(tokens.begin() + static_cast<std::ptrdiff_t>(index), width, role);
     index += width;
@@ -349,6 +354,7 @@ Region collectRegion(const Document &document, std::size_t first, const SyntaxOp
 
       if (span.text.size() > options.maxBlockBytes - region.text.size()) {
         region.oversized = true;
+
         continue;
       }
 
@@ -377,8 +383,7 @@ Selection selectLanguage(const Region &region, std::string_view heading, const S
     return {};
   }
 
-  return syntax::detectLanguage(region.text.substr(0, options.maxProbeBytes), heading, region.candidate,
-                                bookContext);
+  return syntax::detectLanguage(region.text.substr(0, options.maxProbeBytes), heading, region.candidate, bookContext);
 }
 
 struct StyledParagraph {
@@ -395,9 +400,12 @@ bool stageRegion(const Document &document, const Region &region, const std::vect
   for (auto index = region.first; index < region.end; ++index) {
     const auto &paragraph = std::get<Paragraph>(document.blocks[index]);
     auto position = region.paragraphStarts[index - region.first];
+
     StyledParagraph next{index, {}};
+
     const auto append = [&](const Span &source, std::string_view slice, CodeToken role) {
       const bool merge = !next.spans.empty() && sameStyle(next.spans.back(), source, role);
+
       if (slice.size() > availableBytes - usedBytes) {
         return false;
       }
@@ -442,15 +450,13 @@ bool stageRegion(const Document &document, const Region &region, const std::vect
       std::size_t start{};
 
       while (start < original.text.size()) {
-        const auto role =
-          original.authoredToken != CodeToken::NONE ? original.authoredToken : tokens[position + start];
+        const auto role = original.authoredToken != CodeToken::NONE ? original.authoredToken : tokens[position + start];
         auto end = start;
 
         do {
           end += syntax::characterWidth(original.text, end);
         } while (end < original.text.size() &&
-                 (original.authoredToken != CodeToken::NONE ? original.authoredToken
-                                                            : tokens[position + end]) == role);
+                 (original.authoredToken != CodeToken::NONE ? original.authoredToken : tokens[position + end]) == role);
 
         if (!append(original, std::string_view(original.text).substr(start, end - start), role)) {
           return false;
@@ -486,8 +492,7 @@ void highlightCode(Document &document, const SyntaxOptions &options) {
   if (options.maxBlockBytes == 0 || options.maxProbeBytes == 0 || options.maxTokenRuns == 0 ||
       options.maxAnnotationBytes == 0 ||
       options.maxBlockBytes >= static_cast<std::size_t>(std::numeric_limits<Sci_Position>::max()) ||
-      (options.mode != SyntaxMode::AUTO && options.mode != SyntaxMode::AUTHOR &&
-       options.mode != SyntaxMode::OFF) ||
+      (options.mode != SyntaxMode::AUTO && options.mode != SyntaxMode::AUTHOR && options.mode != SyntaxMode::OFF) ||
       (!options.language.empty() && !syntax::findLanguage(options.language))) {
     throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid code-highlighting options");
   }
@@ -508,6 +513,7 @@ void highlightCode(Document &document, const SyntaxOptions &options) {
 
     if (!paragraph) {
       ++index;
+
       continue;
     }
 
@@ -523,6 +529,7 @@ void highlightCode(Document &document, const SyntaxOptions &options) {
       }
 
       ++index;
+
       continue;
     }
 
@@ -565,6 +572,7 @@ void highlightCode(Document &document, const SyntaxOptions &options) {
     if (!stageRegion(document, region, tokens, remainingRuns, remainingBytes, staged, usedRuns, usedBytes)) {
       remainingRuns = 0;
       remainingBytes = 0;
+
       continue;
     }
 

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+
 """Headless native Reader smoke: python tests/native_smoke.py --exe build/windows-debug/reader.exe.
 
 Creates a hidden child attached to an owned Windows ConPTY, a private FB2 fixture,

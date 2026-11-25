@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "code_regions.hpp"
 #include "internal.hpp"
 #include "markup_node.hpp"
@@ -23,9 +26,13 @@ bool whitespace(char value) {
   return value == ' ' || value == '\t' || value == '\r' || value == '\n' || value == '\f';
 }
 
-bool asciiLetter(char value) { return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z'); }
+bool asciiLetter(char value) {
+  return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z');
+}
 
-bool digit(char value) { return value >= '0' && value <= '9'; }
+bool digit(char value) {
+  return value >= '0' && value <= '9';
+}
 
 bool identifierByte(char value) {
   return asciiLetter(value) || digit(value) || value == '_' || static_cast<unsigned char>(value) >= 128;
@@ -37,7 +44,9 @@ bool asciiIdentifier(std::string_view value, bool constant = false) {
     return false;
   }
 
-  return std::ranges::all_of(value, [](char ch) { return asciiLetter(ch) || digit(ch) || ch == '_'; });
+  return std::ranges::all_of(value, [](char ch) {
+    return asciiLetter(ch) || digit(ch) || ch == '_';
+  });
 }
 
 bool explicitLanguage(MarkupNode node) {
@@ -52,8 +61,7 @@ bool explicitLanguage(MarkupNode node) {
     return true;
   }
 
-  return classes.find("language-") != std::string_view::npos ||
-         classes.find("lang-") != std::string_view::npos;
+  return classes.find("language-") != std::string_view::npos || classes.find("lang-") != std::string_view::npos;
 }
 
 bool semanticCode(std::string_view name) {
@@ -170,7 +178,12 @@ bool paragraphProbe(MarkupNode paragraph, std::string &probe, Budget &budget) {
   return true;
 }
 
-enum class TokenKind { WORD, NUMBER, STRING, SYMBOL };
+enum class TokenKind {
+  WORD,
+  NUMBER,
+  STRING,
+  SYMBOL
+};
 
 struct Token {
   std::string_view text;
@@ -252,8 +265,8 @@ bool tokenize(std::string_view line, std::vector<Token> &tokens) {
     }
 
     if (ch == '/') {
-      if (tokens.empty() || (tokens.back().kind == TokenKind::SYMBOL && tokens.back().text != ")" &&
-                             tokens.back().text != "]")) {
+      if (tokens.empty() ||
+          (tokens.back().kind == TokenKind::SYMBOL && tokens.back().text != ")" && tokens.back().text != "]")) {
         return false;
       }
     }
@@ -315,7 +328,9 @@ bool definition(const std::vector<Token> &tokens) {
   }
 
   // Endless definitions do not pair with `end`; leave them to explicit markup.
-  return std::ranges::none_of(tokens, [](const Token &token) { return token.text == "="; });
+  return std::ranges::none_of(tokens, [](const Token &token) {
+    return token.text == "=";
+  });
 }
 
 bool adjacentWords(std::string_view previous, std::string_view current) {
@@ -326,6 +341,7 @@ bool adjacentWords(std::string_view previous, std::string_view current) {
   return std::ranges::find(PREFIXES, previous) != PREFIXES.end() ||
          std::ranges::find(SUFFIXES, current) != SUFFIXES.end();
 }
+
 bool codeShaped(const std::vector<Token> &tokens) {
   if (tokens.empty()) {
     return true;
@@ -333,18 +349,17 @@ bool codeShaped(const std::vector<Token> &tokens) {
 
   const auto &first = tokens.front();
 
-  if (first.kind == TokenKind::WORD && !first.text.empty() &&
-      static_cast<unsigned char>(first.text.front()) >= 128) {
+  if (first.kind == TokenKind::WORD && !first.text.empty() && static_cast<unsigned char>(first.text.front()) >= 128) {
     return false;
   }
 
   constexpr std::array COMMANDS = {"yield", "return", "break",       "next",        "redo",
                                    "retry", "super",  "puts",        "print",       "printf",
                                    "p",     "raise",  "attr_reader", "attr_writer", "attr_accessor"};
-  const bool command =
-    first.kind == TokenKind::WORD && std::ranges::find(COMMANDS, first.text) != COMMANDS.end();
-  const bool punctuation = std::ranges::any_of(
-    tokens, [](const Token &token) { return token.kind == TokenKind::SYMBOL && token.text != ","; });
+  const bool command = first.kind == TokenKind::WORD && std::ranges::find(COMMANDS, first.text) != COMMANDS.end();
+  const bool punctuation = std::ranges::any_of(tokens, [](const Token &token) {
+    return token.kind == TokenKind::SYMBOL && token.text != ",";
+  });
 
   const bool structural = isWord(first, "if") || isWord(first, "unless") || isWord(first, "case") ||
                           isWord(first, "begin") || isWord(first, "while") || isWord(first, "until") ||
@@ -364,8 +379,9 @@ bool codeShaped(const std::vector<Token> &tokens) {
       continue;
     }
 
-    const bool unicode =
-      std::ranges::any_of(token.text, [](char ch) { return static_cast<unsigned char>(ch) >= 128; });
+    const bool unicode = std::ranges::any_of(token.text, [](char ch) {
+      return static_cast<unsigned char>(ch) >= 128;
+    });
 
     if (unicode && (index == 0 || tokens[index - 1].kind != TokenKind::SYMBOL ||
                     (index + 1 < tokens.size() && tokens[index + 1].kind == TokenKind::WORD))) {
@@ -415,6 +431,7 @@ bool acceptLine(std::string_view line, Balance &balance) {
   }
 
   const auto &first = tokens.front();
+
   const bool startsDefinition = definition(tokens);
   const bool control = isWord(first, "if") || isWord(first, "unless") || isWord(first, "case") ||
                        isWord(first, "begin") || isWord(first, "while") || isWord(first, "until") ||
@@ -448,7 +465,9 @@ bool acceptLine(std::string_view line, Balance &balance) {
     ++balance.depth;
   }
 
-  const auto doCount = std::ranges::count_if(tokens, [](const Token &token) { return isWord(token, "do"); });
+  const auto doCount = std::ranges::count_if(tokens, [](const Token &token) {
+    return isWord(token, "do");
+  });
 
   if (doCount > 1 || (doCount && startsDefinition)) {
     return false;
@@ -509,8 +528,7 @@ Range inferRange(MarkupNode start, MarkupNode root, std::string firstProbe, Budg
       if (!std::ranges::all_of(text, whitespace)) {
         break;
       }
-    } else if (node.isSemanticElement() && node.name() == "br" && !node.firstChild() &&
-               !explicitLanguage(node)) {
+    } else if (node.isSemanticElement() && node.name() == "br" && !node.firstChild() && !explicitLanguage(node)) {
       // Publisher paragraph gaps do not change the logical Ruby balance.
     } else if (node.isSemanticElement() && node.name() == "p") {
       range.last = node;
@@ -574,12 +592,12 @@ MarkupNode afterSubtree(MarkupNode node, MarkupNode root, std::size_t &depth) {
 InferredCodeRegions inferRubyParagraphRegions(MarkupNode root, BlockWriter &writer) {
   InferredCodeRegions result;
   Budget budget;
+
   auto node = root;
   std::size_t depth{};
 
   while (node && budget.bytes && budget.visit()) {
-    if (node.isElement() &&
-        (!node.isSemanticElement() || semanticCode(node.name()) || explicitLanguage(node))) {
+    if (node.isElement() && (!node.isSemanticElement() || semanticCode(node.name()) || explicitLanguage(node))) {
       node = afterSubtree(node, root, depth);
 
       continue;

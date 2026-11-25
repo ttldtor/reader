@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "markup_styles.hpp"
 #include "../syntax/registry.hpp"
 #include "internal.hpp"
@@ -72,6 +75,7 @@ bool stylesheetLink(MarkupNode node) {
   }
 
   auto rel = node.attribute("rel");
+
   bool stylesheet{};
 
   while (!rel.empty()) {
@@ -115,8 +119,7 @@ MarkupOptions markupOptions(const Document &document, const Limits &limits) {
   options.maxStyleSheets = limits.maxStyleSheets;
   options.maxStyledNodes = limits.maxBlocks;
 
-  const auto *language =
-    syntax::bookLanguage(std::string_view(document.title).substr(0, MAX_BOOK_CONTEXT_BYTES));
+  const auto *language = syntax::bookLanguage(std::string_view(document.title).substr(0, MAX_BOOK_CONTEXT_BYTES));
 
   options.inferRubyParagraphs = language && language->name == "ruby";
   options.bookLanguage = language ? language->name : std::string_view{};
@@ -147,8 +150,7 @@ PreparedStyles prepareMarkupStyles(MarkupNode root, MarkupNode body, const Marku
 
     const auto media = node.attribute("media");
 
-    if (node.hasAttribute("disabled") ||
-        (!media.empty() && !cssWord(media, "all") && !cssWord(media, "screen"))) {
+    if (node.hasAttribute("disabled") || (!media.empty() && !cssWord(media, "all") && !cssWord(media, "screen"))) {
       return true;
     }
 

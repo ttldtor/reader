@@ -1,3 +1,6 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+
 """Owned POSIX PTY checks: python3 tests/posix_smoke.py --exe build/linux-debug/reader.
 
 Requires Linux, Python 3 and a built Reader. Creates only owned PTYs/process

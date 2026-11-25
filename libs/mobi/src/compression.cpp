@@ -1,3 +1,8 @@
+// Copyright (c) 2026 ttldtor.
+// Copyright (c) 2022 John Factotum.
+// SPDX-License-Identifier: BSL-1.0 AND MIT
+// Adapted portions: see ../NOTICE.md and ../licenses/foliate-js-LICENSE.txt.
+
 #include "detail.hpp"
 
 #include <algorithm>
@@ -86,7 +91,11 @@ class HuffDecoder {
   struct Entry {
     std::span<const std::uint8_t> encoded;
     Bytes decoded;
-    enum class State { ENCODED, VISITING, DECODED } state{State::ENCODED};
+    enum class State {
+      ENCODED,
+      VISITING,
+      DECODED
+    } state{State::ENCODED};
     bool literal{};
   };
 
@@ -181,8 +190,7 @@ public:
     }
 
     for (std::size_t index = 1; index <= 32; ++index) {
-      lengths_[index] = {u32(huff, lengthOffset + (index - 1) * 8),
-                         u32(huff, lengthOffset + (index - 1) * 8 + 4)};
+      lengths_[index] = {u32(huff, lengthOffset + (index - 1) * 8), u32(huff, lengthOffset + (index - 1) * 8 + 4)};
     }
 
     std::size_t total = 0;
@@ -198,16 +206,15 @@ public:
       const auto declaredTotal = u32(cdic, 8);
       const auto codeLength = u32(cdic, 12);
 
-      if (headerLength < 16 || codeLength > 16 || declaredTotal == 0 ||
-          (index != 1 && declaredTotal != total) || dictionary_.size() >= declaredTotal) {
+      if (headerLength < 16 || codeLength > 16 || declaredTotal == 0 || (index != 1 && declaredTotal != total) ||
+          dictionary_.size() >= declaredTotal) {
         throw Error(ErrorCode::INVALID_DATA, "Invalid CDIC dictionary dimensions");
       }
 
       total = declaredTotal;
 
       const auto entries = std::min<std::size_t>(std::size_t{1} << codeLength, total - dictionary_.size());
-      const auto data =
-        slice(cdic, headerLength, cdic.size() - std::min<std::size_t>(headerLength, cdic.size()));
+      const auto data = slice(cdic, headerLength, cdic.size() - std::min<std::size_t>(headerLength, cdic.size()));
 
       slice(data, 0, entries * 2);
       context.budget.addEntries(entries);
@@ -235,6 +242,7 @@ public:
 
   Bytes decode(std::span<const std::uint8_t> bytes, std::size_t depth = 0) {
     Bytes output;
+
     const auto bitLength = checkedAdd(bytes.size(), bytes.size());
 
     // Multiplication is checked without relying on a platform's size_t width.
@@ -300,6 +308,7 @@ std::span<const std::uint8_t> removeTrailing(std::span<const std::uint8_t> bytes
       if (byte & 0x80) {
         found = true;
         encodedLength = count + 1;
+
         break;
       }
     }

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #pragma once
 
 #include "document.hpp"
@@ -12,7 +15,10 @@
 
 namespace reader {
 /** @brief Indexed containers whose reading order consists of raster pages. */
-enum class ComicKind { CBZ, DIRECTORY };
+enum class ComicKind {
+  CBZ,
+  DIRECTORY
+};
 
 /** @brief One immutable encoded page descriptor; no image bytes are retained here. */
 struct ComicPageInfo {
@@ -22,11 +28,10 @@ struct ComicPageInfo {
 
 /** @brief Positive limits for source indexing and one encoded page read. */
 struct ComicLimits {
-  std::size_t maxPages{100000};                ///< Maximum indexed archive entries or folder files.
-  std::size_t maxPageBytes{32 * 1024 * 1024};  ///< Maximum owned encoded bytes returned for one page.
-  std::size_t maxIndexBytes{64 * 1024 * 1024}; ///< Maximum metadata charge per index/archive operation.
-  std::uintmax_t maxArchiveBytes{16ULL * 1024 * 1024 *
-                                 1024}; ///< Maximum CBZ file length, independent of page bytes.
+  std::size_t maxPages{100000};                               ///< Maximum indexed archive entries or folder files.
+  std::size_t maxPageBytes{32 * 1024 * 1024};                 ///< Maximum owned encoded bytes returned for one page.
+  std::size_t maxIndexBytes{64 * 1024 * 1024};                ///< Maximum metadata charge per index/archive operation.
+  std::uintmax_t maxArchiveBytes{16ULL * 1024 * 1024 * 1024}; ///< Maximum CBZ file length, independent of page bytes.
 };
 
 /** @brief Immutable page index with bounded, independent worker-side reads.

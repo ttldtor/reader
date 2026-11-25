@@ -1,3 +1,8 @@
+// Copyright (c) 2026 ttldtor.
+// Copyright (c) 2022 John Factotum.
+// SPDX-License-Identifier: BSL-1.0 AND MIT
+// Adapted portions: see ../NOTICE.md and ../licenses/foliate-js-LICENSE.txt.
+
 // KF8 reconstruction follows MIT-licensed foliate-js; see NOTICE.md.
 #include "detail.hpp"
 
@@ -168,17 +173,19 @@ std::pair<std::uint32_t, std::uint32_t> parsePosition(std::string_view value) {
     throw Error(ErrorCode::INVALID_DATA, "Missing KF8 position offset");
   }
 
-  return {base32(value.substr(PREFIX.size(), separator - PREFIX.size())),
-          base32(value.substr(separator + 5))};
+  return {base32(value.substr(PREFIX.size(), separator - PREFIX.size())), base32(value.substr(separator + 5))};
 }
 
-std::string relativeSection(std::size_t section) { return std::to_string(checkedAdd(section, 1)) + ".xhtml"; }
+std::string relativeSection(std::size_t section) {
+  return std::to_string(checkedAdd(section, 1)) + ".xhtml";
+}
 
 class Targets {
 public:
   Targets(Context &context, Draft &draft, const std::map<std::uint32_t, Fragment> &fragments,
           const std::vector<SectionLayout> &layouts)
-      : context_(context), draft_(draft), fragments_(fragments), layouts_(layouts) {}
+      : context_(context), draft_(draft), fragments_(fragments), layouts_(layouts) {
+  }
 
   std::string resolve(std::uint32_t fid, std::uint32_t offset, bool canonical) {
     const auto found = fragments_.find(fid);
@@ -203,8 +210,8 @@ public:
 
     auto &section = draft_.sections[fragment.section];
 
-    if (position > section.bytes.size() || (context_.encoding == 65001 && position < section.bytes.size() &&
-                                            (section.bytes[position] & 0xc0) == 0x80)) {
+    if (position > section.bytes.size() ||
+        (context_.encoding == 65001 && position < section.bytes.size() && (section.bytes[position] & 0xc0) == 0x80)) {
       throw Error(ErrorCode::INVALID_DATA, "KF8 position splits an encoded character");
     }
 
@@ -263,8 +270,7 @@ public:
 
       auto &section = draft_.sections[i];
 
-      if (context_.encoding == 65001 && position < section.bytes.size() &&
-          (section.bytes[position] & 0xc0) == 0x80) {
+      if (context_.encoding == 65001 && position < section.bytes.size() && (section.bytes[position] & 0xc0) == 0x80) {
         throw Error(ErrorCode::INVALID_DATA, "KF8 navigation source splits an encoded character");
       }
 
@@ -337,8 +343,7 @@ void collectLinks(Context &context, Draft &draft, Targets &targets) {
 
       const auto tagStart = position;
 
-      while (position < html.size() && !whitespace(html[position]) && html[position] != '>' &&
-             html[position] != '/') {
+      while (position < html.size() && !whitespace(html[position]) && html[position] != '>' && html[position] != '/') {
         ++position;
       }
 
@@ -372,9 +377,9 @@ void collectLinks(Context &context, Draft &draft, Targets &targets) {
           ++position;
         }
 
-        const auto quote = position < html.size() && (html[position] == '\'' || html[position] == '"')
-                             ? html[position++]
-                             : '\0';
+        const auto quote =
+          position < html.size() && (html[position] == '\'' || html[position] == '"') ? html[position++] : '\0';
+
         const auto valueStart = position;
 
         while (position < html.size() &&
@@ -391,8 +396,7 @@ void collectLinks(Context &context, Draft &draft, Targets &targets) {
         if ((asciiEqual(attribute, "href") || asciiEqual(attribute, "xlink:href")) && value.size() >= 11 &&
             asciiEqual(value.substr(0, 11), "kindle:pos:")) {
           if (!seen.contains(value)) {
-            context.budget.addMetadata(
-              checkedAdd(checkedAdd(value.size(), value.size()), sizeof(LinkRewrite)));
+            context.budget.addMetadata(checkedAdd(checkedAdd(value.size(), value.size()), sizeof(LinkRewrite)));
 
             auto from = std::string(value);
             const auto [fid, offset] = parsePosition(value);
@@ -503,9 +507,9 @@ std::string navigationLabel(Context &context, std::string_view label) {
       scalar = 0xa0;
     } else if (entity.starts_with('#')) {
       const bool hexadecimal = entity.size() > 1 && (entity[1] == 'x' || entity[1] == 'X');
+
       const auto digits = entity.substr(hexadecimal ? 2 : 1);
-      const auto parsed =
-        std::from_chars(digits.data(), digits.data() + digits.size(), scalar, hexadecimal ? 16 : 10);
+      const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), scalar, hexadecimal ? 16 : 10);
 
       decoded = !digits.empty() && parsed.ptr == digits.data() + digits.size() &&
                 (parsed.ec == std::errc{} || parsed.ec == std::errc::result_out_of_range);
@@ -583,8 +587,8 @@ void readNavigation(Context &context, Draft &draft, Targets &targets) {
         context.budget.addWork();
         ++depth;
 
-        if (current >= index.entries.size() || current == i ||
-            depth > context.budget.limits.maxRecursionDepth || depth >= index.entries.size()) {
+        if (current >= index.entries.size() || current == i || depth > context.budget.limits.maxRecursionDepth ||
+            depth >= index.entries.size()) {
           throw Error(depth > context.budget.limits.maxRecursionDepth ? ErrorCode::LIMIT_EXCEEDED
                                                                       : ErrorCode::INVALID_DATA,
                       "Invalid or excessive KF8 navigation ancestry");
@@ -630,9 +634,9 @@ void readNavigation(Context &context, Draft &draft, Targets &targets) {
       }
 
       context.budget.addMetadata(sizeof(NavigationEntry));
-      draft.navigation.push_back(
-        {indexLabel(context, index, entry, 1),
-         targets.resolve((*position)[0], position->size() == 2 ? (*position)[1] : 0, true), 0});
+      draft.navigation.push_back({indexLabel(context, index, entry, 1),
+                                  targets.resolve((*position)[0], position->size() == 2 ? (*position)[1] : 0, true),
+                                  0});
     }
   }
 }
@@ -716,11 +720,11 @@ Draft readKf8(Context &context) {
 
     context.budget.addExpanded(layout.length);
     context.budget.addWork(layout.skeleton);
-    context.budget.addMetadata(sizeof(SectionLayout) + sizeof(RawSection) +
-                               sizeof(decltype(sourceRanges)::value_type));
+    context.budget.addMetadata(sizeof(SectionLayout) + sizeof(RawSection) + sizeof(decltype(sourceRanges)::value_type));
     sourceRanges.emplace_back(layout.source, sourceEnd);
 
     RawSection section;
+
     const auto skeleton = slice(context.text, layout.source, layout.skeleton);
 
     section.id = sectionId(i);
@@ -746,14 +750,12 @@ Draft readKf8(Context &context) {
       context.budget.addWork(checkedAdd(section.bytes.size() - insertion, bytes.size()));
       context.budget.addMetadata(sizeof(Insertion) + sizeof(Fragment));
 
-      if (!positions.emplace(fid, Fragment{fid, i, payload[0], payload[1], layout.insertions.size()})
-             .second) {
+      if (!positions.emplace(fid, Fragment{fid, i, payload[0], payload[1], layout.insertions.size()}).second) {
         throw Error(ErrorCode::INVALID_DATA, "Duplicate KF8 fragment identifier");
       }
 
       layout.insertions.push_back({insertion, bytes.size()});
-      section.bytes.insert(section.bytes.begin() + static_cast<std::ptrdiff_t>(insertion), bytes.begin(),
-                           bytes.end());
+      section.bytes.insert(section.bytes.begin() + static_cast<std::ptrdiff_t>(insertion), bytes.begin(), bytes.end());
     }
 
     result.sections.push_back(std::move(section));

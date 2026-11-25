@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "reader/position.hpp"
 #include <chrono>
 #include <cmath>
@@ -16,30 +19,41 @@ void check(bool condition, const char *message) {
   if (!condition)
     throw std::runtime_error(message);
 }
+
 void write(const fs::path &path, const std::string &data) {
   std::ofstream output(path, std::ios::binary | std::ios::trunc);
   output << data;
   check(static_cast<bool>(output), "fixture write failed");
 }
+
 std::string read(const fs::path &path) {
   std::ifstream input(path, std::ios::binary);
+
   return {std::istreambuf_iterator<char>(input), {}};
 }
+
 void replace(std::string &text, const std::string &oldValue, const std::string &newValue) {
   auto at = text.find(oldValue);
+
   check(at != std::string::npos, "fixture attribute missing");
   text.replace(at, oldValue.size(), newValue);
 }
-void *denyAllocation(std::size_t) { return nullptr; }
+
+void *denyAllocation(std::size_t) {
+  return nullptr;
+}
 
 class DenyPugiAllocations {
 public:
   DenyPugiAllocations()
-      : allocate_(pugi::get_memory_allocation_function()),
-        deallocate_(pugi::get_memory_deallocation_function()) {
+      : allocate_(pugi::get_memory_allocation_function()), deallocate_(pugi::get_memory_deallocation_function()) {
     pugi::set_memory_management_functions(denyAllocation, deallocate_);
   }
-  ~DenyPugiAllocations() { pugi::set_memory_management_functions(allocate_, deallocate_); }
+
+  ~DenyPugiAllocations() {
+    pugi::set_memory_management_functions(allocate_, deallocate_);
+  }
+
   DenyPugiAllocations(const DenyPugiAllocations &) = delete;
   DenyPugiAllocations &operator=(const DenyPugiAllocations &) = delete;
 
@@ -49,14 +63,16 @@ private:
 };
 
 int main() {
-  auto root =
-    fs::temp_directory_path() /
-    ("reader-position-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  auto root = fs::temp_directory_path() /
+              ("reader-position-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+
   try {
     fs::create_directories(root);
+
     auto book = root / fs::path(u8"книга.fb2");
     auto other = root / "other.fb2";
     auto directory = root / "positions";
+
     write(book, "first book");
     write(other, "second book");
     PositionStore store(directory);
@@ -67,11 +83,15 @@ int main() {
     ReadingPosition original{{42, 0.625}, Alignment::JUSTIFY, 72, false};
     store.save(book, original);
     store.save(other, ReadingPosition{{8, 0.25}, Alignment::CENTER, 100, true});
+
     auto loaded = PositionStore(directory).load(book);
+
     check(loaded && loaded->anchor.block == 42 && loaded->anchor.fraction == 0.625 &&
             loaded->alignment == Alignment::JUSTIFY && loaded->columns == 72 && !loaded->images,
           "roundtrip failed");
+
     auto otherLoaded = store.load(other);
+
     check(otherLoaded && otherLoaded->anchor.block == 8, "independent books failed");
     fs::path state;
     for (const auto &entry : fs::directory_iterator(directory)) {
@@ -79,21 +99,26 @@ int main() {
         state = entry.path();
     }
     check(!state.empty(), "state file missing");
+
     auto good = read(state);
     auto folder = root / "comic-folder";
+
     fs::create_directories(folder);
     ReadingPosition comicPosition{{2, 0.25}, Alignment::LEFT, 90, true};
     comicPosition.pageId = "chapter/003.png";
     comicPosition.pageView = {PageFit::WIDTH, 150, 11, 88};
     comicPosition.comicFingerprint = 123456;
     store.save(folder, comicPosition);
+
     auto comicLoaded = store.load(folder);
-    check(comicLoaded && comicLoaded->pageId == comicPosition.pageId &&
-            comicLoaded->pageView.fit == PageFit::WIDTH && comicLoaded->pageView.zoomPercent == 150 &&
-            comicLoaded->pageView.offsetX == 11 && comicLoaded->pageView.offsetY == 88 &&
-            comicLoaded->comicFingerprint == 123456,
+
+    check(comicLoaded && comicLoaded->pageId == comicPosition.pageId && comicLoaded->pageView.fit == PageFit::WIDTH &&
+            comicLoaded->pageView.zoomPercent == 150 && comicLoaded->pageView.offsetX == 11 &&
+            comicLoaded->pageView.offsetY == 88 && comicLoaded->comicFingerprint == 123456,
           "Comic folder page/zoom state must roundtrip");
+
     auto legacy = good;
+
     replace(legacy, "version=\"2\"", "version=\"1\"");
     write(state, legacy);
     check(store.load(book).has_value(), "Version-one text positions remain readable");
@@ -109,7 +134,9 @@ int main() {
       }
     }
     check(allocationRejected, "XML allocation failure accepted");
+
     auto preserved = store.load(book);
+
     check(read(state) == good && preserved && preserved->anchor.block == 42,
           "XML allocation failure changed previous state");
     for (const auto &[before, after] : {std::pair{"fraction=\"0.625\"", "fraction=\"nan\""},
@@ -126,11 +153,13 @@ int main() {
                                         {"pan_y=\"0\"", "pan_y=\"131073\""},
                                         {"manifest=\"0\"", "manifest=\"invalid\""}}) {
       auto bad = good;
+
       replace(bad, before, after);
       write(state, bad);
       check(!store.load(book), "invalid state accepted");
     }
     auto mismatch = good;
+
     replace(mismatch, "source=\"", "source=\"different");
     write(state, mismatch);
     check(!store.load(book), "wrong identity accepted");
@@ -139,7 +168,9 @@ int main() {
     write(state, std::string(65537, 'x'));
     check(!store.load(book), "oversized state accepted");
     write(state, good);
+
     auto invalid = original;
+
     invalid.anchor.fraction = std::numeric_limits<double>::infinity();
     bool rejected = false;
     try {
@@ -155,11 +186,13 @@ int main() {
     check(!store.load(book), "missing book accepted");
     fs::remove_all(root);
     std::cout << "position tests passed\n";
+
     return 0;
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     std::error_code ignored;
     fs::remove_all(root, ignored);
+
     return 1;
   }
 }

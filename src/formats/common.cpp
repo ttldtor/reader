@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "../syntax/registry.hpp"
 #include "code_regions.hpp"
 #include "internal.hpp"
@@ -55,9 +58,9 @@ std::optional<Alignment> alignment(std::string_view value) {
 }
 
 bool blockTag(std::string_view name) {
-  return name == "p" || name == "div" || name == "section" || name == "li" || name == "blockquote" ||
-         name == "v" || name == "subtitle" || name == "title" || name == "empty-line" || name == "tr" ||
-         name == "h1" || name == "h2" || name == "h3" || name == "h4" || name == "h5" || name == "h6";
+  return name == "p" || name == "div" || name == "section" || name == "li" || name == "blockquote" || name == "v" ||
+         name == "subtitle" || name == "title" || name == "empty-line" || name == "tr" || name == "h1" ||
+         name == "h2" || name == "h3" || name == "h4" || name == "h5" || name == "h6";
 }
 
 unsigned headingLevel(std::string_view name) {
@@ -77,7 +80,9 @@ Span applyStyle(Span style, std::string_view name) {
   return style;
 }
 
-std::string_view htmlAttributeView(MarkupNode node, std::string_view name) { return node.attribute(name); }
+std::string_view htmlAttributeView(MarkupNode node, std::string_view name) {
+  return node.attribute(name);
+}
 
 std::string htmlAttribute(MarkupNode node, std::string_view name) {
   return std::string(htmlAttributeView(node, name));
@@ -104,8 +109,7 @@ struct PreparedMarkup {
   std::size_t remainingSourceBytes{MAX_MONOSPACE_SOURCE_BYTES};
 };
 
-PreparedMarkup prepareMarkup(MarkupNode root, MarkupNode body, BlockWriter &writer,
-                             const MarkupOptions &options) {
+PreparedMarkup prepareMarkup(MarkupNode root, MarkupNode body, BlockWriter &writer, const MarkupOptions &options) {
   PreparedMarkup prepared;
 
   prepared.styles = prepareMarkupStyles(root, body, options);
@@ -118,7 +122,9 @@ PreparedMarkup prepareMarkup(MarkupNode root, MarkupNode body, BlockWriter &writ
   return prepared;
 }
 
-std::string_view htmlName(MarkupNode node) { return node.name(); }
+std::string_view htmlName(MarkupNode node) {
+  return node.name();
+}
 
 bool hasClass(std::string_view classes, std::string_view wanted) {
   while (!classes.empty()) {
@@ -187,8 +193,7 @@ std::string codeLanguage(MarkupNode node, std::string_view name, bool inheritedL
     if (allowBareLanguage && item.ends_with(CODE_SUFFIX)) {
       const auto language = item.substr(0, item.size() - CODE_SUFFIX.size());
 
-      if (!language.empty() && language.size() <= MAX_CODE_LANGUAGE_BYTES &&
-          !canonicalCodeLanguage(language).empty()) {
+      if (!language.empty() && language.size() <= MAX_CODE_LANGUAGE_BYTES && !canonicalCodeLanguage(language).empty()) {
         return std::string(language);
       }
     }
@@ -260,6 +265,7 @@ bool multilineTeletype(MarkupNode node) {
     }
 
     startsWithCode = name == "tt" || name == "code";
+
     break;
   }
 
@@ -268,6 +274,7 @@ bool multilineTeletype(MarkupNode node) {
   }
 
   unsigned breaks{};
+
   auto current = node.firstChild();
 
   while (current) {
@@ -277,6 +284,7 @@ bool multilineTeletype(MarkupNode node) {
 
     if (current.firstChild()) {
       current = current.firstChild();
+
       continue;
     }
 
@@ -357,13 +365,14 @@ bool monospaceCode(MarkupNode node, PreparedMarkup &prepared) {
   return selected.strong && selected.language && selected.language->name != "plain";
 }
 
-void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &image, Span style,
-                    unsigned depth, std::string_view base, PreparedMarkup &prepared,
-                    MarkupPresentation presentation = {}, CodeRegion region = {}) {
+void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &image, Span style, unsigned depth,
+                    std::string_view base, PreparedMarkup &prepared, MarkupPresentation presentation = {},
+                    CodeRegion region = {}) {
   requireSize(depth, MAX_NESTING, "HTML nesting");
 
   if (node.isText()) {
     const auto text = node.text();
+
     const bool preserve = presentation.semanticPreformatted || region.preserveWhitespace ||
                           presentation.whiteSpace != StyleWhiteSpace::NORMAL;
 
@@ -384,6 +393,7 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
   }
 
   const bool insideSemanticPre = presentation.semanticPreformatted;
+
   const auto specified = prepared.styles.find(node.identity());
 
   if (specified != prepared.styles.end() && specified->second.monospace) {
@@ -423,12 +433,12 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
     }
 
     const auto classes = htmlAttributeView(node, "class");
-    const bool blockContainer = name == "div" || name == "p" || name == "section" || name == "blockquote" ||
-                                name == "td" || name == "li";
+
+    const bool blockContainer =
+      name == "div" || name == "p" || name == "section" || name == "blockquote" || name == "td" || name == "li";
     const bool explicitBlock =
-      name == "pre" ||
-      (blockContainer && (hasClass(classes, "programlisting") || hasClass(classes, "sourceCode") ||
-                          htmlAttribute(node, "data-type") == "programlisting"));
+      name == "pre" || (blockContainer && (hasClass(classes, "programlisting") || hasClass(classes, "sourceCode") ||
+                                           htmlAttribute(node, "data-type") == "programlisting"));
     const bool candidate = name == "p" && (multilineTeletype(node) || onlyCodeChildren(node));
 
     const bool styledPre = blockContainer && presentation.whiteSpace != StyleWhiteSpace::NORMAL;
@@ -504,8 +514,7 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
     }
   } else {
     auto nextStyle = applyStyle(std::move(style), name);
-    const auto token =
-      node.isSemanticElement() ? authoredCodeToken(htmlAttributeView(node, "class")) : CodeToken::NONE;
+    const auto token = node.isSemanticElement() ? authoredCodeToken(htmlAttributeView(node, "class")) : CodeToken::NONE;
 
     if (token != CodeToken::NONE && (nextStyle.code || region.group != 0)) {
       nextStyle.authoredToken = token;
@@ -576,6 +585,7 @@ pugi::xml_node descendant(pugi::xml_node node, std::string_view name) {
       return current;
     if (current.first_child()) {
       current = current.first_child();
+
       continue;
     }
 
@@ -598,6 +608,7 @@ std::string nodeText(pugi::xml_node node) {
       result += current.value();
     if (current.first_child()) {
       current = current.first_child();
+
       continue;
     }
 
@@ -624,6 +635,7 @@ void parseXml(pugi::xml_document &xml, std::span<const std::uint8_t> bytes) {
 
 std::string resolvePath(std::string_view base, std::string_view uri) {
   const auto fragment = uri.find_first_of("?#");
+
   uri = uri.substr(0, fragment);
 
   std::string decoded;
@@ -639,6 +651,7 @@ std::string resolvePath(std::string_view base, std::string_view uri) {
           return ch - 'a' + 10;
         if (ch >= 'A' && ch <= 'F')
           return ch - 'A' + 10;
+
         return -1;
       };
 
@@ -663,6 +676,7 @@ std::string resolvePath(std::string_view base, std::string_view uri) {
 
   std::string combined(base);
   const auto slash = combined.rfind('/');
+
   combined.resize(slash == std::string::npos ? 0 : slash + 1);
   combined += decoded;
 
@@ -704,8 +718,9 @@ std::string inferMediaType(std::string_view name) {
   const auto dot = name.rfind('.');
   std::string extension(name.substr(dot == std::string_view::npos ? name.size() : dot));
 
-  std::ranges::transform(extension, extension.begin(),
-                         [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  std::ranges::transform(extension, extension.begin(), [](unsigned char ch) {
+    return static_cast<char>(std::tolower(ch));
+  });
 
   if (extension == ".png")
     return "image/png";
@@ -741,7 +756,9 @@ std::string internalTarget(std::string_view base, std::string_view uri) {
 
   const auto fragment = uri.substr(hash + 1);
 
-  if (std::ranges::any_of(fragment, [](unsigned char ch) { return ch < 32 || ch == 127; })) {
+  if (std::ranges::any_of(fragment, [](unsigned char ch) {
+        return ch < 32 || ch == 127;
+      })) {
     return {};
   }
 
@@ -761,8 +778,7 @@ std::string targetDocumentPath(std::string_view target) {
   return resolvePath({}, target.substr(0, target.find('#')));
 }
 
-void appendNcx(pugi::xml_node navMap, Document &document, std::string_view base, const Limits &limits,
-               unsigned depth) {
+void appendNcx(pugi::xml_node navMap, Document &document, std::string_view base, const Limits &limits, unsigned depth) {
   requireSize(depth, MAX_NESTING, "Navigation nesting");
 
   for (auto point : navMap.children()) {
@@ -818,8 +834,7 @@ void resolveFragmentTarget(std::string &target, const Document &document) {
     auto value = static_cast<unsigned char>(fragment[index]);
 
     // Invalid percent escapes remain literal, as in URL percent-decoding.
-    if (value == '%' && index + 2 < fragment.size() && hex(fragment[index + 1]) >= 0 &&
-        hex(fragment[index + 2]) >= 0) {
+    if (value == '%' && index + 2 < fragment.size() && hex(fragment[index + 1]) >= 0 && hex(fragment[index + 2]) >= 0) {
       value = static_cast<unsigned char>(hex(fragment[index + 1]) * 16 + hex(fragment[index + 2]));
       index += 2;
     }
@@ -852,37 +867,35 @@ void resolveBookLinks(Document &document) {
 }
 
 void retainResolvedContents(Document &document) {
-  std::erase_if(document.anchors, [&](const auto &item) { return item.second >= document.blocks.size(); });
+  std::erase_if(document.anchors, [&](const auto &item) {
+    return item.second >= document.blocks.size();
+  });
   for (auto &entry : document.contents) {
     resolveFragmentTarget(entry.target, document);
   }
 
-  std::erase_if(document.contents,
-                [&](const auto &entry) { return !document.anchors.contains(entry.target); });
+  std::erase_if(document.contents, [&](const auto &entry) {
+    return !document.anchors.contains(entry.target);
+  });
 }
 
-BlockWriter::BlockWriter(Document &document, const Limits &limits) : document(document), limits(limits) {}
+BlockWriter::BlockWriter(Document &document, const Limits &limits) : document(document), limits(limits) {
+}
 
 void BlockWriter::text(std::string_view text, const Span &style) {
   for (const auto ch : text) {
     if (!current.preformatted && whitespace(ch)) {
       pendingSpace = !current.spans.empty();
+
       continue;
     }
 
     if (current.spans.empty() || current.spans.back().bold != style.bold ||
         current.spans.back().italic != style.italic || current.spans.back().underline != style.underline ||
         current.spans.back().link != style.link || current.spans.back().code != style.code ||
-        current.spans.back().authoredToken != style.authoredToken ||
-        current.spans.back().token != style.token) {
-      current.spans.push_back({{},
-                               style.bold,
-                               style.italic,
-                               style.underline,
-                               style.link,
-                               style.code,
-                               style.authoredToken,
-                               style.token});
+        current.spans.back().authoredToken != style.authoredToken || current.spans.back().token != style.token) {
+      current.spans.push_back(
+        {{}, style.bold, style.italic, style.underline, style.link, style.code, style.authoredToken, style.token});
     }
 
     auto &destination = current.spans.back().text;
@@ -898,8 +911,9 @@ void BlockWriter::flush() {
   if (!current.spans.empty() || current.preformatted) {
     if (document.blocks.size() >= limits.maxBlocks)
       throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Document blocks exceed the configured limit");
-    if (current.codeGroup == 0 && !current.spans.empty() &&
-        std::ranges::all_of(current.spans, [](const auto &span) { return span.code; })) {
+    if (current.codeGroup == 0 && !current.spans.empty() && std::ranges::all_of(current.spans, [](const auto &span) {
+          return span.code;
+        })) {
       current.codeGroup = nextCodeGroup();
       current.codeCandidate = true;
     }
@@ -918,7 +932,9 @@ void BlockWriter::image(std::string resource, std::string alternative) {
   document.blocks.emplace_back(ImageBlock{std::move(resource), std::move(alternative)});
 }
 
-void BlockWriter::preserveWhitespace() { current.preformatted = true; }
+void BlockWriter::preserveWhitespace() {
+  current.preformatted = true;
+}
 
 void BlockWriter::paragraph(unsigned heading, std::optional<Alignment> alignment, bool preformatted) {
   current.heading = heading;
@@ -976,12 +992,13 @@ std::string BlockWriter::generatedTarget() {
   return target;
 }
 
-void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &image, Span style,
-               unsigned depth, unsigned inheritedHeading, unsigned sectionDepth, bool includeContents) {
+void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &image, Span style, unsigned depth,
+               unsigned inheritedHeading, unsigned sectionDepth, bool includeContents) {
   requireSize(depth, MAX_NESTING, "XML nesting");
 
   if (node.type() == pugi::node_pcdata || node.type() == pugi::node_cdata) {
     writer.text(node.value(), style);
+
     return;
   }
 
@@ -1030,8 +1047,8 @@ void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &ima
     const auto nextStyle = applyStyle(std::move(style), name);
 
     for (auto child : node.children())
-      appendXml(child, writer, image, nextStyle, depth + 1, heading,
-                sectionDepth + (name == "section" ? 1 : 0), includeContents);
+      appendXml(child, writer, image, nextStyle, depth + 1, heading, sectionDepth + (name == "section" ? 1 : 0),
+                includeContents);
   }
 
   if (blockTag(name))
@@ -1061,6 +1078,7 @@ void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const R
 
   const MarkupNode bodyNode(lxb_dom_interface_node(body));
   const MarkupNode root(lxb_dom_interface_node(lxb_dom_document_element(&document->dom_document)));
+
   auto prepared = prepareMarkup(root, bodyNode, writer, options);
 
   writer.anchor(canonicalPath(base));
@@ -1069,21 +1087,24 @@ void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const R
 }
 
 void appendXhtml(std::span<const std::uint8_t> bytes, BlockWriter &writer, const ResolveImage &image,
-                 std::string_view base, const Limits &limits,
-                 const std::function<void(std::size_t)> &chargeDecoded, const MarkupOptions &options) {
+                 std::string_view base, const Limits &limits, const std::function<void(std::size_t)> &chargeDecoded,
+                 const MarkupOptions &options) {
   pugi::xml_document document;
   XmlNamespaces namespaces;
+
   const auto decodedBytes = parseXhtml(document, bytes, limits, namespaces);
 
   chargeDecoded(decodedBytes);
 
   const auto element = document.document_element();
+
   const MarkupNode root(element, &namespaces, namespaces.resolve(element, element.name()).empty());
   MarkupNode body;
 
   for (auto item = root.firstChild(); item; item = item.nextSibling()) {
     if (item.name() == "body") {
       body = item;
+
       break;
     }
   }

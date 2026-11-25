@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "reader/page_model.hpp"
 
 #include <algorithm>
@@ -29,13 +32,18 @@ struct LoadedPage {
 // same source revision contain the same original pixels, independent of view zoom.
 class PageSnapshot final : public portals::ModelSnapshot<LoadedPage> {
 public:
-  explicit PageSnapshot(std::size_t pages) : ModelSnapshot(SOURCE_REVISION, pages) {}
+  explicit PageSnapshot(std::size_t pages) : ModelSnapshot(SOURCE_REVISION, pages) {
+  }
+
   PageSnapshot(std::size_t pages, std::size_t index, std::shared_ptr<const RgbImage> image)
       : ModelSnapshot(SOURCE_REVISION, pages), index_(index),
-        row_{{index + 1, SOURCE_REVISION}, {index, std::move(image)}} {}
+        row_{{index + 1, SOURCE_REVISION}, {index, std::move(image)}} {
+  }
+
   PageSnapshot(std::size_t pages, std::size_t index, std::string error)
       : ModelSnapshot(SOURCE_REVISION, pages), index_(index),
-        error_(error.empty() ? "Could not load comic page" : std::move(error)) {}
+        error_(error.empty() ? "Could not load comic page" : std::move(error)) {
+  }
 
   portals::ModelRows<LoadedPage> read(portals::RowRange range) const override {
     if (range.count == 0) {
@@ -60,7 +68,8 @@ private:
 };
 
 struct PixelBudget {
-  explicit PixelBudget(std::size_t maximum) : maximum(maximum) {}
+  explicit PixelBudget(std::size_t maximum) : maximum(maximum) {
+  }
 
   bool acquire(std::size_t bytes) noexcept {
     auto previous = charged.load();
@@ -76,7 +85,9 @@ struct PixelBudget {
     }
   }
 
-  void release(std::size_t bytes) noexcept { charged.fetch_sub(bytes); }
+  void release(std::size_t bytes) noexcept {
+    charged.fetch_sub(bytes);
+  }
 
   const std::size_t maximum;
   std::atomic<std::size_t> charged{};
@@ -84,7 +95,9 @@ struct PixelBudget {
 
 class PixelReservation {
 public:
-  explicit PixelReservation(std::shared_ptr<PixelBudget> budget) : budget_(std::move(budget)) {}
+  explicit PixelReservation(std::shared_ptr<PixelBudget> budget) : budget_(std::move(budget)) {
+  }
+
   ~PixelReservation() {
     if (bytes_ != 0) {
       budget_->release(bytes_);
@@ -97,10 +110,13 @@ public:
     }
 
     bytes_ += bytes;
+
     return true;
   }
 
-  std::size_t transfer() noexcept { return std::exchange(bytes_, 0); }
+  std::size_t transfer() noexcept {
+    return std::exchange(bytes_, 0);
+  }
 
 private:
   std::shared_ptr<PixelBudget> budget_;
@@ -121,8 +137,8 @@ struct ChargedImage {
 
 class PageCache {
 public:
-  PageCache(std::size_t pages, std::size_t bytes)
-      : budget(std::make_shared<PixelBudget>(bytes)), maxPages_(pages) {}
+  PageCache(std::size_t pages, std::size_t bytes) : budget(std::make_shared<PixelBudget>(bytes)), maxPages_(pages) {
+  }
 
   std::shared_ptr<const RgbImage> find(std::size_t index) {
     const std::lock_guard lock(mutex_);
@@ -133,6 +149,7 @@ public:
     }
 
     found->second.used = ++clock_;
+
     return found->second.image;
   }
 
@@ -183,10 +200,10 @@ private:
   };
 
   void evictOne() {
-    const auto oldest =
-      std::min_element(pages_.begin(), pages_.end(), [](const auto &left, const auto &right) {
-        return left.second.used < right.second.used;
-      });
+    const auto oldest = std::min_element(pages_.begin(), pages_.end(), [](const auto &left, const auto &right) {
+      return left.second.used < right.second.used;
+    });
+
     pages_.erase(oldest);
   }
 
@@ -198,8 +215,8 @@ private:
 };
 
 std::shared_ptr<const RgbImage> loadPixels(const ComicSource &source, std::size_t index,
-                                           const PageModelOptions &options,
-                                           const std::shared_ptr<PageCache> &cache, std::stop_token stop) {
+                                           const PageModelOptions &options, const std::shared_ptr<PageCache> &cache,
+                                           std::stop_token stop) {
   if (auto image = cache->find(index)) {
     return image;
   }
@@ -223,6 +240,7 @@ std::shared_ptr<const RgbImage> loadPixels(const ComicSource &source, std::size_
 
     document->resources.emplace("page", Resource{std::move(encoded), {}});
     ImageStore images(document, options.imageLimits);
+
     const auto dimensions = images.size("page");
     const auto expected = static_cast<std::size_t>(dimensions.width) * dimensions.height * 3;
 
@@ -231,6 +249,7 @@ std::shared_ptr<const RgbImage> loadPixels(const ComicSource &source, std::size_
     }
 
     image = images.decode("page");
+
     const auto actual = image->pixels.capacity();
 
     if (actual > expected && !cache->reserve(reservation, actual - expected)) {
@@ -241,9 +260,11 @@ std::shared_ptr<const RgbImage> loadPixels(const ComicSource &source, std::size_
   // The temporary decoder cache is gone before the final-owner charge is armed.
   // Thus all remaining pixel aliases share this one lifetime/accounting owner.
   auto owner = std::make_shared<ChargedImage>();
+
   owner->budget = cache->budget;
   owner->image = std::move(image);
   owner->bytes = reservation.transfer();
+
   auto result = std::shared_ptr<const RgbImage>(owner, owner->image.get());
 
   if (!stop.stop_requested()) {
@@ -263,7 +284,8 @@ public:
           portals::ModelRequest<LoadedPage> request, PageModelOptions options)
       : source_(std::move(source)), cache_(std::move(cache)), request_(std::move(request)), options_(options),
         fallback_(std::make_shared<PageSnapshot>(source_->pages().size(), request_.range().first,
-                                                 std::string("Could not load comic page"))) {}
+                                                 std::string("Could not load comic page"))) {
+  }
 
   void run(std::stop_token stop) noexcept override {
     if (stop.stop_requested() || request_.stopRequested()) {
@@ -271,17 +293,15 @@ public:
     }
 
     try {
-      auto image =
-        loadPixels(*source_, static_cast<std::size_t>(request_.range().first), options_, cache_, stop);
+      auto image = loadPixels(*source_, static_cast<std::size_t>(request_.range().first), options_, cache_, stop);
 
       if (!stop.stop_requested() && !request_.stopRequested()) {
-        result_ =
-          std::make_shared<PageSnapshot>(source_->pages().size(), request_.range().first, std::move(image));
+        result_ = std::make_shared<PageSnapshot>(source_->pages().size(), request_.range().first, std::move(image));
       }
     } catch (const std::exception &error) {
       try {
-        result_ = std::make_shared<PageSnapshot>(source_->pages().size(), request_.range().first,
-                                                 std::string(error.what()));
+        result_ =
+          std::make_shared<PageSnapshot>(source_->pages().size(), request_.range().first, std::string(error.what()));
       } catch (...) {
         result_ = fallback_;
       }
@@ -324,14 +344,12 @@ private:
 } // namespace
 
 struct PageModel::State {
-  State(portals::WidgetTree &tree, portals::Node<portals::Widget> context,
-        portals::BackgroundExecutor &executor, std::shared_ptr<const ComicSource> source,
-        PageModelOptions options)
+  State(portals::WidgetTree &tree, portals::Node<portals::Widget> context, portals::BackgroundExecutor &executor,
+        std::shared_ptr<const ComicSource> source, PageModelOptions options)
       : executor(executor), latest(executor), source(std::move(source)), options(options),
         cache(std::make_shared<PageCache>(options.cachePages, options.maxDecodedBytes)) {
-    if (!this->source || this->source->pages().empty() || options.cachePages == 0 ||
-        options.maxDecodedBytes == 0 || options.imageLimits.maxImageBytes == 0 ||
-        options.imageLimits.maxImagePixels == 0 ||
+    if (!this->source || this->source->pages().empty() || options.cachePages == 0 || options.maxDecodedBytes == 0 ||
+        options.imageLimits.maxImageBytes == 0 || options.imageLimits.maxImagePixels == 0 ||
         this->source->pages().size() >= std::numeric_limits<std::uint64_t>::max()) {
       throw ReaderError(ErrorCode::IO_ERROR, "Invalid comic page model options/source");
     }
@@ -344,6 +362,7 @@ struct PageModel::State {
     }
 
     model = std::move(*created);
+
     auto opened = model->openRange();
 
     if (!opened) {
@@ -428,9 +447,12 @@ struct PageModel::State {
 PageModel::PageModel(portals::WidgetTree &tree, portals::Node<portals::Widget> context,
                      portals::BackgroundExecutor &executor, std::shared_ptr<const ComicSource> source,
                      PageModelOptions options)
-    : state_(std::make_unique<State>(tree, context, executor, std::move(source), options)) {}
+    : state_(std::make_unique<State>(tree, context, executor, std::move(source), options)) {
+}
 
-PageModel::~PageModel() { close(); }
+PageModel::~PageModel() {
+  close();
+}
 
 void PageModel::request(std::size_t index) {
   auto &state = *state_;
@@ -469,6 +491,7 @@ bool PageModel::service() {
 
   state.executor.service();
   state.beginRequest();
+
   const auto admission = state.latest.service();
 
   if (!admission) {
@@ -519,10 +542,27 @@ bool PageModel::service() {
   return std::exchange(state.changed, false);
 }
 
-PageLoadState PageModel::state() const noexcept { return state_->readiness; }
-std::size_t PageModel::pageIndex() const noexcept { return state_->index; }
-std::string_view PageModel::error() const noexcept { return state_->error; }
-std::shared_ptr<const RgbImage> PageModel::image() const noexcept { return state_->image; }
-std::size_t PageModel::chargedBytes() const noexcept { return state_->cache->budget->charged.load(); }
-void PageModel::close() noexcept { state_->close(); }
+PageLoadState PageModel::state() const noexcept {
+  return state_->readiness;
+}
+
+std::size_t PageModel::pageIndex() const noexcept {
+  return state_->index;
+}
+
+std::string_view PageModel::error() const noexcept {
+  return state_->error;
+}
+
+std::shared_ptr<const RgbImage> PageModel::image() const noexcept {
+  return state_->image;
+}
+
+std::size_t PageModel::chargedBytes() const noexcept {
+  return state_->cache->budget->charged.load();
+}
+
+void PageModel::close() noexcept {
+  state_->close();
+}
 } // namespace reader

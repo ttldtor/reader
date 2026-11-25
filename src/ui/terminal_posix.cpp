@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "terminal_posix.hpp"
 
 #include <algorithm>
@@ -44,10 +47,10 @@ std::optional<PixelSize> parseCellReply(std::string_view bytes) {
 
   const auto dimension = [](std::string_view text) -> std::optional<int> {
     int value{};
+
     const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
 
-    if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || value <= 0 ||
-        value > MAX_CELL_UNITS) {
+    if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || value <= 0 || value > MAX_CELL_UNITS) {
       return {};
     }
 
@@ -192,7 +195,8 @@ private:
 class RetainedInputTerminal final : public portals::ApplicationTerminal {
 public:
   RetainedInputTerminal(std::unique_ptr<portals::ApplicationTerminal> delegate, std::string prefix)
-      : delegate_(std::move(delegate)), prefix_(std::move(prefix)) {}
+      : delegate_(std::move(delegate)), prefix_(std::move(prefix)) {
+  }
 
   portals::TerminalRead read(portals::TerminalDeadline deadline, std::stop_token stop) override {
     if (closed_) {
@@ -214,26 +218,37 @@ public:
     return delegate_->read(deadline, stop);
   }
 
-  std::expected<portals::CellSize, TerminalError> size() const override { return delegate_->size(); }
+  std::expected<portals::CellSize, TerminalError> size() const override {
+    return delegate_->size();
+  }
+
   std::expected<void, TerminalError> submit(std::string bytes) override {
     return delegate_->submit(std::move(bytes));
   }
+
   portals::TerminalWrite flush(portals::TerminalDeadline deadline, std::stop_token stop) override {
     return delegate_->flush(deadline, stop);
   }
+
   std::expected<void, TerminalError> close() noexcept override {
     closed_ = true;
     prefix_.clear();
 
     return delegate_->close();
   }
+
   portals::PointerCaptureCapabilities pointerCaptureCapabilities() const noexcept override {
     return delegate_->pointerCaptureCapabilities();
   }
-  bool terminalReports() const noexcept override { return delegate_->terminalReports(); }
+
+  bool terminalReports() const noexcept override {
+    return delegate_->terminalReports();
+  }
+
   std::expected<void, TerminalError> protocol(const portals::InputProtocolEvent &report) override {
     return delegate_->protocol(report);
   }
+
   std::expected<void, TerminalError> pointerMetrics(bool usable) override {
     return delegate_->pointerMetrics(usable);
   }

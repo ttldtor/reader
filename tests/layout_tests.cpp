@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "reader/layout.hpp"
 
 #include <iostream>
@@ -30,31 +33,41 @@ Layout layout(Paragraph paragraph, int columns, Alignment alignment = Alignment:
   LayoutOptions options;
   options.columns = columns;
   options.alignment = alignment;
+
   return buildLayout(doc, options, {});
 }
 
 void textLayout() {
   Paragraph p;
   p.spans = {{"one ", true}, {"two three", false, true}};
+
   auto l = layout(p, 7);
+
   check(l.rows.size() == 2);
   check(text(std::get<TextRow>(l.rows[0])) == "one two");
   check(std::get<TextRow>(l.rows[0]).spans.size() == 2);
   check(text(std::get<TextRow>(l.rows[1])) == "three");
 
   auto center = layout(p, 10, Alignment::CENTER);
+
   check(std::get<TextRow>(center.rows[0]).leading == 1);
+
   auto right = layout(p, 10, Alignment::RIGHT);
+
   check(std::get<TextRow>(right.rows[0]).leading == 3);
+
   auto justified = layout(p, 9, Alignment::JUSTIFY);
+
   check(text(std::get<TextRow>(justified.rows[0])) == "one   two");
   check(text(std::get<TextRow>(justified.rows[1])) == "three");
 
   Paragraph links;
   links.spans = {{"one ", false, false, false, "first"}, {"two three", false, false, false, "second"}};
+
   auto linked = layout(links, 7);
   const auto &linkedFirst = std::get<TextRow>(linked.rows[0]);
   const auto &linkedSecond = std::get<TextRow>(linked.rows[1]);
+
   check(linkedFirst.spans.size() == 2);
   check(linkedFirst.spans[0].link == "first");
   check(linkedFirst.spans[1].link == "second");
@@ -66,16 +79,23 @@ void textLayout() {
   check(layout(Paragraph{}, 1).rows.size() == 1);
 
   Paragraph unicode{{{"Привет 世界 e\xCC\x81 👩‍💻"}}};
+
   auto u = layout(unicode, 4);
+
   for (const auto &row : u.rows) {
     auto measured = portals::GraphemeText::from(text(std::get<TextRow>(row)));
+
     check(measured && measured->measure() <= 4);
   }
   Paragraph mixed{{{"e"}, {"\xCC\x81", true}, {" xyz", false, true}}};
+
   auto m = layout(mixed, 2);
+
   check(text(std::get<TextRow>(m.rows[0])) == "e\xCC\x81");
   check(std::get<TextRow>(m.rows[0]).spans.size() == 1);
+
   auto narrow = layout(Paragraph{{{"abcdef"}}}, 2);
+
   check(narrow.rows.size() == 3);
 }
 
@@ -127,6 +147,7 @@ void preformattedLayout() {
   check(std::get<TextRow>(layout(Paragraph{{}, {}, 0, true}, 2).rows.front()).preformatted);
 
   Paragraph inlineCode{{{"a", false, false, false, {}, true}, {"b"}}};
+
   const auto inlineLayout = layout(inlineCode, 3);
   const auto &inlineRow = std::get<TextRow>(inlineLayout.rows.front());
 
@@ -134,12 +155,14 @@ void preformattedLayout() {
   check(inlineRow.spans[0].code && !inlineRow.spans[1].code);
 
   Paragraph tabAfterWrap{{{"abcdef\tz"}}, {}, 0, true};
+
   const auto tabLayout = layout(tabAfterWrap, 3);
 
   check(tabLayout.rows.size() == 3);
   check(text(std::get<TextRow>(tabLayout.rows[2])) == "  z");
 
   Paragraph unsafe{{{"a\x1b\tb\n\xC2\x85z"}}, {}, 0, true};
+
   const auto sanitized = layout(unsafe, 8);
 
   check(sanitized.rows.size() == 2);
@@ -201,6 +224,7 @@ void canonicalParagraphText() {
 
 void sourceRangesAndReflow() {
   Paragraph paragraph{{{"one ", true}, {"two three", false, true}}};
+
   const auto prepared = layout(paragraph, 7);
   const auto &first = std::get<TextRow>(prepared.rows[0]);
   const auto &second = std::get<TextRow>(prepared.rows[1]);
@@ -216,8 +240,8 @@ void sourceRangesAndReflow() {
   check(prepared.rowForTextRange(0, 7, 8) == 0);
   check(prepared.rowForTextRange(0, 7, 10) == 1);
   check(prepared.rowForTextRange(0, 8, 8) == 1);
-  check(prepared.rowForTextRange(0, std::numeric_limits<std::size_t>::max(),
-                                 std::numeric_limits<std::size_t>::max()) == 1);
+  check(prepared.rowForTextRange(0, std::numeric_limits<std::size_t>::max(), std::numeric_limits<std::size_t>::max()) ==
+        1);
 
   const auto reflowed = layout(paragraph, 5);
 
@@ -259,6 +283,7 @@ void sourceRangesAndReflow() {
 
 void unicodeSourceRanges() {
   Paragraph paragraph{{{" e"}, {"\xCC\x81", true}, {"世", false, true}, {"界 z"}}};
+
   const auto canonical = paragraphLayoutText(paragraph);
   const auto prepared = layout(paragraph, 4);
   const auto &first = std::get<TextRow>(prepared.rows[0]);
@@ -276,6 +301,7 @@ void unicodeSourceRanges() {
   check(prepared.rowForTextRange(0, 8, 9) == 1);
 
   Paragraph joinedEmoji{{{"👩"}, {"‍", true}, {"💻!", false, true}}};
+
   const auto emojiLayout = layout(joinedEmoji, 2);
   const auto &emojiRow = std::get<TextRow>(emojiLayout.rows.front());
 
@@ -287,6 +313,7 @@ void unicodeSourceRanges() {
 
 void literalSourceRanges() {
   Paragraph paragraph{{{"\tabc\n\nx\tz\n"}}, {}, 0, true};
+
   const auto prepared = layout(paragraph, 2);
   const std::vector<std::string> expected{"  ", "  ", "ab", "c", "", "x ", "  ", "z", ""};
 
@@ -329,6 +356,7 @@ void expandedRowSelection() {
   constexpr std::size_t TAB_COLUMNS = 4;
   constexpr auto RENDERED_BYTES = SOURCE_TABS * TAB_COLUMNS;
   Paragraph paragraph{{{std::string(SOURCE_TABS, '\t')}}, {}, 0, true};
+
   const auto prepared = layout(paragraph, static_cast<int>(RENDERED_BYTES));
   const auto &row = std::get<TextRow>(prepared.rows.front());
 
@@ -365,7 +393,9 @@ void omittedSourceRanges() {
   LayoutOptions options;
   options.columns = 2;
 
-  const auto mixed = buildLayout(document, options, [](std::string_view) { return PixelSize{1, 1}; });
+  const auto mixed = buildLayout(document, options, [](std::string_view) {
+    return PixelSize{1, 1};
+  });
 
   check(mixed.rowForTextRange(0, 0, 1) == 0);
   check(mixed.rowForTextRange(1, 2, 4) == 2);
@@ -379,15 +409,23 @@ void imagesAndLimits() {
   LayoutOptions options;
   options.columns = 10;
   options.cell = {10, 20};
-  auto l = buildLayout(doc, options, [](std::string_view) { return PixelSize{200, 100}; });
+
+  auto l = buildLayout(doc, options, [](std::string_view) {
+    return PixelSize{200, 100};
+  });
+
   check(l.rows.size() == 3);
+
   const auto &first = std::get<ImageRow>(l.rows[0]);
   const auto &last = std::get<ImageRow>(l.rows[2]);
+
   check((first.size == PixelSize{100, 50}));
   check(first.leading == 0 && last.pixelY == 40);
   options.maxRows = 2;
   try {
-    buildLayout(doc, options, [](std::string_view) { return PixelSize{1, std::numeric_limits<int>::max()}; });
+    buildLayout(doc, options, [](std::string_view) {
+      return PixelSize{1, std::numeric_limits<int>::max()};
+    });
     check(false);
   } catch (const ReaderError &e) {
     check(e.code == ErrorCode::LIMIT_EXCEEDED);
@@ -402,13 +440,17 @@ void imagesAndLimits() {
 
 void anchorsAndSanitization() {
   Paragraph p{{{"one two three four five six seven eight"}}};
+
   auto a = layout(p, 5);
   auto b = layout(p, 8);
   auto anchor = a.anchor(a.rows.size() / 2);
   auto restored = b.anchor(b.restore(anchor));
+
   check(restored.block == anchor.block);
   check(restored.fraction >= 0.0 && restored.fraction <= 1.0);
+
   auto clean = sanitizeText("a\x1b[31m\n\xC2\x85z");
+
   for (unsigned char c : clean) {
     check(c >= 0x20 && c != 0x7f);
   }
@@ -436,6 +478,7 @@ int main() {
     std::cout << "layout tests passed\n";
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
+
     return 1;
   }
 }

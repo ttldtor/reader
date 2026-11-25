@@ -1,3 +1,8 @@
+// Copyright (c) 2026 ttldtor.
+// Copyright (c) 2022 John Factotum.
+// SPDX-License-Identifier: BSL-1.0 AND MIT
+// Adapted portions: see ../NOTICE.md and ../licenses/foliate-js-LICENSE.txt.
+
 #pragma once
 
 #include <array>
@@ -116,7 +121,8 @@ struct Context {
   Bytes text;
   Budget budget;
 
-  Context(std::span<const std::uint8_t> bytes, Limits limits) : input(bytes), budget{limits} {}
+  Context(std::span<const std::uint8_t> bytes, Limits limits) : input(bytes), budget{limits} {
+  }
 
   std::span<const std::uint8_t> absoluteRecord(std::size_t index) const {
     if (index >= records.size()) {
@@ -145,14 +151,17 @@ struct RawAnchor {
   std::size_t offset{};
   std::string id;
 };
+
 struct RawSection {
   std::string id;
   Bytes bytes;
   std::vector<RawAnchor> anchors;
 };
+
 struct LinkRewrite {
   std::string from, to;
 };
+
 struct Draft {
   std::vector<RawSection> sections;
   std::vector<LinkRewrite> links;
@@ -163,6 +172,7 @@ struct IndexEntry {
   std::string name;
   std::map<std::uint32_t, std::vector<std::uint32_t>> tags;
 };
+
 struct IndexData {
   std::vector<IndexEntry> entries;
   std::map<std::uint32_t, std::string> strings;

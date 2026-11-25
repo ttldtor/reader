@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include <reader/image.hpp>
 
 #include <algorithm>
@@ -84,6 +87,7 @@ std::shared_ptr<const RgbImage> ImageStore::decode(std::string_view key) {
 
   const auto dimensions = size(key);
   const auto &encoded = resource(*document_, key).bytes;
+
   int width{}, height{}, channels{};
   std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> rgba(
     stbi_load_from_memory(encoded.data(), static_cast<int>(encoded.size()), &width, &height, &channels, 4),
@@ -94,6 +98,7 @@ std::shared_ptr<const RgbImage> ImageStore::decode(std::string_view key) {
   }
 
   auto result = std::make_shared<RgbImage>();
+
   result->size = dimensions;
   result->pixels.resize(pixelCount(dimensions) * 3);
 
@@ -102,6 +107,7 @@ std::shared_ptr<const RgbImage> ImageStore::decode(std::string_view key) {
 
     for (std::size_t channel = 0; channel < 3; ++channel) {
       const auto value = rgba.get()[pixel * 4 + channel];
+
       result->pixels[pixel * 3 + channel] =
         static_cast<std::uint8_t>((value * alpha + 255 * (255 - alpha) + 127) / 255);
     }
@@ -126,9 +132,8 @@ RgbImage scaleCrop(const RgbImage &source, PixelSize target, int firstY, int hei
 
 RgbImage scaleCrop(const RgbImage &source, PixelSize target, int firstX, int firstY, PixelSize crop) {
   if (source.pixels.size() != pixelCount(source.size) * 3 || firstX < 0 || firstY < 0 || target.width <= 0 ||
-      target.height <= 0 || firstX > target.width || firstY > target.height ||
-      crop.width > target.width - firstX || crop.height > target.height - firstY ||
-      pixelCount(crop) > MAX_CROP_PIXELS) {
+      target.height <= 0 || firstX > target.width || firstY > target.height || crop.width > target.width - firstX ||
+      crop.height > target.height - firstY || pixelCount(crop) > MAX_CROP_PIXELS) {
     throw ReaderError(ErrorCode::INVALID_IMAGE, "Invalid scaled image crop");
   }
 
@@ -137,6 +142,7 @@ RgbImage scaleCrop(const RgbImage &source, PixelSize target, int firstX, int fir
   for (int y = 0; y < crop.height; ++y) {
     const auto sy = std::clamp((firstY + y + 0.5) * source.size.height / target.height - 0.5, 0.0,
                                static_cast<double>(source.size.height - 1));
+
     const auto y0 = static_cast<int>(sy);
     const auto y1 = std::min(y0 + 1, source.size.height - 1);
     const auto fy = sy - y0;
@@ -144,6 +150,7 @@ RgbImage scaleCrop(const RgbImage &source, PixelSize target, int firstX, int fir
     for (int x = 0; x < crop.width; ++x) {
       const auto sx = std::clamp((firstX + x + 0.5) * source.size.width / target.width - 0.5, 0.0,
                                  static_cast<double>(source.size.width - 1));
+
       const auto x0 = static_cast<int>(sx);
       const auto x1 = std::min(x0 + 1, source.size.width - 1);
       const auto fx = sx - x0;
@@ -152,8 +159,10 @@ RgbImage scaleCrop(const RgbImage &source, PixelSize target, int firstX, int fir
         const auto at = [&](int px, int py) {
           return source.pixels[(static_cast<std::size_t>(py) * source.size.width + px) * 3 + channel];
         };
+
         const auto above = at(x0, y0) * (1 - fx) + at(x1, y0) * fx;
         const auto below = at(x0, y1) * (1 - fx) + at(x1, y1) * fx;
+
         result.pixels[(static_cast<std::size_t>(y) * crop.width + x) * 3 + channel] =
           static_cast<std::uint8_t>(std::lround(above * (1 - fy) + below * fy));
       }
@@ -178,11 +187,14 @@ std::string encodeSixel(const RgbImage &image, std::size_t maxBytes) {
 
     out.append(bytes);
   };
+
   const auto number = [&](int value) {
     std::array<char, 12> digits{};
     const auto converted = std::to_chars(digits.data(), digits.data() + digits.size(), value);
+
     append({digits.data(), static_cast<std::size_t>(converted.ptr - digits.data())});
   };
+
   const auto emit = [&](char value, int length) {
     if (length >= 4) {
       append("!");
@@ -216,6 +228,7 @@ std::string encodeSixel(const RgbImage &image, std::size_t maxBytes) {
     int next;
     std::uint8_t mask;
   };
+
   std::vector<Node> nodes;
   nodes.reserve(static_cast<std::size_t>(image.size.width) * 6);
   std::array<int, 256> heads{}, tails{};
@@ -228,14 +241,16 @@ std::string encodeSixel(const RgbImage &image, std::size_t maxBytes) {
     for (int x = 0; x < image.size.width; ++x) {
       for (int bit = 0; bit < std::min(6, image.size.height - top); ++bit) {
         const auto offset = (static_cast<std::size_t>(top + bit) * image.size.width + x) * 3;
-        const auto color = (image.pixels[offset] & 224) | ((image.pixels[offset + 1] & 224) >> 3) |
-                           (image.pixels[offset + 2] >> 6);
+        const auto color =
+          (image.pixels[offset] & 224) | ((image.pixels[offset + 1] & 224) >> 3) | (image.pixels[offset + 2] >> 6);
+
         auto &tail = tails[color];
 
         if (tail >= 0 && nodes[tail].x == x) {
           nodes[tail].mask |= static_cast<std::uint8_t>(1u << bit);
         } else {
           const auto index = static_cast<int>(nodes.size());
+
           nodes.push_back({x, -1, static_cast<std::uint8_t>(1u << bit)});
 
           if (tail < 0) {
@@ -264,6 +279,7 @@ std::string encodeSixel(const RgbImage &image, std::size_t maxBytes) {
       number(color);
       char previous{};
       int length{}, cursor{};
+
       const auto push = [&](char value, int repeat) {
         if (!repeat) {
           return;
@@ -278,6 +294,7 @@ std::string encodeSixel(const RgbImage &image, std::size_t maxBytes) {
 
       for (auto index = heads[color]; index >= 0; index = nodes[index].next) {
         const auto &node = nodes[index];
+
         push('?', node.x - cursor);
         push(static_cast<char>('?' + node.mask), 1);
         cursor = node.x + 1;

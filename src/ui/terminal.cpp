@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "reader/terminal.hpp"
 
 #include <algorithm>
@@ -14,11 +17,11 @@
 #include <vector>
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
+#  define WIN32_LEAN_AND_MEAN
+#  define NOMINMAX
+#  include <windows.h>
 #else
-#include "terminal_posix.hpp"
+#  include "terminal_posix.hpp"
 #endif
 
 namespace reader {
@@ -36,7 +39,8 @@ constexpr auto CLOSE_DRAIN = std::chrono::milliseconds{250};
 // Measuring and writing follow exactly the same bounded path.
 class Batch {
 public:
-  explicit Batch(std::size_t limit, std::string *output = nullptr) : limit_(limit), output_(output) {}
+  explicit Batch(std::size_t limit, std::string *output = nullptr) : limit_(limit), output_(output) {
+  }
 
   void append(std::string_view bytes) {
     if (bytes.size() > limit_ - size_) {
@@ -57,7 +61,9 @@ public:
     append({digits.data(), static_cast<std::size_t>(converted.ptr - digits.data())});
   }
 
-  std::size_t size() const noexcept { return size_; }
+  std::size_t size() const noexcept {
+    return size_;
+  }
 
 private:
   std::size_t limit_;
@@ -97,12 +103,15 @@ bool validPayload(const std::shared_ptr<const std::string> &payload) {
   const auto q = body.find('q');
 
   if (q == std::string_view::npos ||
-      !std::all_of(body.begin(), body.begin() + static_cast<std::ptrdiff_t>(q),
-                   [](char c) { return (c >= '0' && c <= '9') || c == ';'; })) {
+      !std::all_of(body.begin(), body.begin() + static_cast<std::ptrdiff_t>(q), [](char c) {
+        return (c >= '0' && c <= '9') || c == ';';
+      })) {
     return false;
   }
 
-  return std::all_of(body.begin(), body.end(), [](unsigned char c) { return c >= 0x20 && c <= 0x7e; });
+  return std::all_of(body.begin(), body.end(), [](unsigned char c) {
+    return c >= 0x20 && c <= 0x7e;
+  });
 }
 
 bool validFrame(const RasterFrame *frame, const MixedLimits &limits) {
@@ -110,8 +119,7 @@ bool validFrame(const RasterFrame *frame, const MixedLimits &limits) {
     return true;
   }
 
-  if (frame->images.size() > limits.maxImageTiles || frame->viewport.width < 0 ||
-      frame->viewport.height < 0 ||
+  if (frame->images.size() > limits.maxImageTiles || frame->viewport.width < 0 || frame->viewport.height < 0 ||
       (!frame->images.empty() && (frame->viewport.width == 0 || frame->viewport.height == 0))) {
     return false;
   }
@@ -126,8 +134,7 @@ bool validFrame(const RasterFrame *frame, const MixedLimits &limits) {
     const auto &image = frame->images[i];
 
     if (image.cells.empty() || !bounds->contains(image.cells) ||
-        (!image.opaqueCells.empty() && !image.cells.contains(image.opaqueCells)) ||
-        !validPayload(image.payload)) {
+        (!image.opaqueCells.empty() && !image.cells.contains(image.opaqueCells)) || !validPayload(image.payload)) {
       return false;
     }
 
@@ -247,11 +254,9 @@ struct MixedTerminal::State {
   bool closed{};
 };
 
-MixedTerminal::MixedTerminal(std::unique_ptr<portals::ApplicationTerminal> delegate, PixelSize cell,
-                             MixedLimits limits)
+MixedTerminal::MixedTerminal(std::unique_ptr<portals::ApplicationTerminal> delegate, PixelSize cell, MixedLimits limits)
     : state_(std::make_unique<State>()) {
-  if (!delegate || cell.width <= 0 || cell.height <= 0 || limits.maxFrameBytes == 0 ||
-      limits.maxImageTiles == 0) {
+  if (!delegate || cell.width <= 0 || cell.height <= 0 || limits.maxFrameBytes == 0 || limits.maxImageTiles == 0) {
     throw std::invalid_argument("Invalid mixed terminal options");
   }
 
@@ -260,13 +265,17 @@ MixedTerminal::MixedTerminal(std::unique_ptr<portals::ApplicationTerminal> deleg
   state_->limits = limits;
 }
 
-MixedTerminal::~MixedTerminal() { (void)close(); }
+MixedTerminal::~MixedTerminal() {
+  (void)close();
+}
 
 void MixedTerminal::setRasterFrame(std::shared_ptr<const RasterFrame> frame) noexcept {
   state_->desired = std::move(frame);
 }
 
-PixelSize MixedTerminal::cellSize() const noexcept { return state_->cell; }
+PixelSize MixedTerminal::cellSize() const noexcept {
+  return state_->cell;
+}
 
 std::expected<void, TerminalError> MixedTerminal::submit(std::string bytes) {
   auto &s = *state_;
@@ -315,6 +324,7 @@ std::expected<void, TerminalError> MixedTerminal::submit(std::string bytes) {
     }
 
     Batch measure(s.limits.maxFrameBytes);
+
     const auto prefix = encode(measure, s.committed.get(), actual.get(), *viewport, bytes);
     std::string batch;
 
@@ -381,8 +391,8 @@ portals::TerminalWrite MixedTerminal::flush(portals::TerminalDeadline deadline, 
 
   auto &pending = *s.pending;
   const auto remaining = pending.total - pending.actualDone;
-  const bool knownStatus = result.status == TerminalStatus::PROGRESS ||
-                           result.status == TerminalStatus::DEADLINE ||
+
+  const bool knownStatus = result.status == TerminalStatus::PROGRESS || result.status == TerminalStatus::DEADLINE ||
                            result.status == TerminalStatus::STOPPED;
   const bool consistent = result.completed <= remaining && result.pending == remaining - result.completed;
 
@@ -399,7 +409,9 @@ portals::TerminalWrite MixedTerminal::flush(portals::TerminalDeadline deadline, 
   // One logical byte remains withheld through every graphics/reset byte. A
   // FrameWriter can therefore never publish its cell frame during a partial DCS.
   const auto bodyDone = pending.actualDone > pending.prefix ? pending.actualDone - pending.prefix : 0;
+
   const bool complete = result.status == TerminalStatus::PROGRESS && result.pending == 0;
+
   const auto logicalDone = complete ? pending.logical : std::min(bodyDone, pending.logical - 1);
   const auto delta = logicalDone - pending.logicalDone;
 
@@ -483,15 +495,16 @@ std::expected<void, TerminalError> MixedTerminal::close() noexcept {
     failure->restoration_code = closed.error().native_code;
   }
 
-  return failure ? std::expected<void, TerminalError>{std::unexpected(*failure)}
-                 : std::expected<void, TerminalError>{};
+  return failure ? std::expected<void, TerminalError>{std::unexpected(*failure)} : std::expected<void, TerminalError>{};
 }
 
 portals::PointerCaptureCapabilities MixedTerminal::pointerCaptureCapabilities() const noexcept {
   return state_->delegate->pointerCaptureCapabilities();
 }
 
-bool MixedTerminal::terminalReports() const noexcept { return state_->delegate->terminalReports(); }
+bool MixedTerminal::terminalReports() const noexcept {
+  return state_->delegate->terminalReports();
+}
 
 std::expected<void, TerminalError> MixedTerminal::protocol(const portals::InputProtocolEvent &report) {
   return state_->delegate->protocol(report);
@@ -539,6 +552,7 @@ void writePreflight(HANDLE output, std::string_view bytes, std::chrono::millisec
   }
 
   Watchdog context{owner, finished, static_cast<DWORD>(budget.count())};
+
   const auto monitor = CreateThread(
     nullptr, 0,
     [](void *value) -> DWORD {
@@ -563,6 +577,7 @@ void writePreflight(HANDLE output, std::string_view bytes, std::chrono::millisec
   }
 
   DWORD written{};
+
   const auto success = WriteFile(output, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
   const auto error = success ? ERROR_SUCCESS : GetLastError();
 
@@ -599,17 +614,18 @@ public:
     reply_.reserve(MAX_REPLY_CHARS + 1);
   }
 
-  ~GeometryProbe() { (void)restore(); }
+  ~GeometryProbe() {
+    (void)restore();
+  }
 
   PixelSize query() {
     changed_ = true;
-    nativeCheck(SetConsoleMode(input_, (inputMode_ & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT |
-                                                       ENABLE_PROCESSED_INPUT | ENABLE_QUICK_EDIT_MODE)) |
+    nativeCheck(SetConsoleMode(input_, (inputMode_ & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT |
+                                                       ENABLE_QUICK_EDIT_MODE)) |
                                          ENABLE_EXTENDED_FLAGS | ENABLE_VIRTUAL_TERMINAL_INPUT),
                 "SetConsoleMode(input)");
-    nativeCheck(
-      SetConsoleMode(output_, outputMode_ | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING),
-      "SetConsoleMode(output)");
+    nativeCheck(SetConsoleMode(output_, outputMode_ | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING),
+                "SetConsoleMode(output)");
     nativeCheck(SetConsoleOutputCP(CP_UTF8), "SetConsoleOutputCP");
 
     // Preserve queued user input before issuing the query: an old typed reply
@@ -631,8 +647,7 @@ public:
 
     const auto deadline = std::chrono::steady_clock::now() + QUERY_BUDGET;
 
-    while (std::chrono::steady_clock::now() < deadline &&
-           retained_.size() + candidate_.size() < MAX_QUERY_RECORDS) {
+    while (std::chrono::steady_clock::now() < deadline && retained_.size() + candidate_.size() < MAX_QUERY_RECORDS) {
       const auto waited = WaitForSingleObject(input_, 10);
 
       if (waited == WAIT_TIMEOUT) {
@@ -679,8 +694,7 @@ private:
   }
 
   std::optional<PixelSize> consume(const INPUT_RECORD &record) {
-    if (record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown ||
-        record.Event.KeyEvent.wRepeatCount != 1) {
+    if (record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown || record.Event.KeyEvent.wRepeatCount != 1) {
       // Non-character records do not split a fragmented query response.
       (candidate_.empty() ? retained_ : candidate_).push_back(record);
 
@@ -719,7 +733,9 @@ private:
 
     const auto body = std::wstring_view(reply_).substr(prefix.size(), reply_.size() - prefix.size() - 1);
     const auto separator = body.find(L';');
+
     int height{}, width{};
+
     const auto parse = [](std::wstring_view value, int &number) {
       if (value.empty() || value.size() > 4) {
         return false;
@@ -744,8 +760,7 @@ private:
     }
 
     for (const auto &saved : candidate_) {
-      if (saved.EventType != KEY_EVENT || !saved.Event.KeyEvent.bKeyDown ||
-          saved.Event.KeyEvent.wRepeatCount != 1) {
+      if (saved.EventType != KEY_EVENT || !saved.Event.KeyEvent.bKeyDown || saved.Event.KeyEvent.wRepeatCount != 1) {
         retained_.push_back(saved);
       }
     }
@@ -771,8 +786,8 @@ private:
     while (offset < retained_.size()) {
       DWORD written{};
 
-      if (!WriteConsoleInputW(input_, retained_.data() + offset,
-                              static_cast<DWORD>(retained_.size() - offset), &written) ||
+      if (!WriteConsoleInputW(input_, retained_.data() + offset, static_cast<DWORD>(retained_.size() - offset),
+                              &written) ||
           written == 0) {
         success = FALSE;
 
@@ -821,6 +836,7 @@ std::unique_ptr<MixedTerminal> openReaderTerminal(const ReaderTerminalOptions &o
 #ifdef _WIN32
   const auto input = GetStdHandle(STD_INPUT_HANDLE);
   const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+
   PixelSize cell;
 
   if (options.cell) {
@@ -841,8 +857,8 @@ std::unique_ptr<MixedTerminal> openReaderTerminal(const ReaderTerminalOptions &o
 
   if (!terminal) {
     throw ReaderError(ErrorCode::IO_ERROR, "Could not open native Portals terminal (kind " +
-                                             std::to_string(static_cast<int>(terminal.error().kind)) +
-                                             ", Win32 " + std::to_string(terminal.error().native_code) + ")");
+                                             std::to_string(static_cast<int>(terminal.error().kind)) + ", Win32 " +
+                                             std::to_string(terminal.error().native_code) + ")");
   }
 
   return std::make_unique<MixedTerminal>(std::move(*terminal), cell, options.mixed);

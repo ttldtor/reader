@@ -1,3 +1,6 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+
 cmake_minimum_required(VERSION 3.25)
 project(mobi VERSION 0.1.0 LANGUAGES CXX)
 include(GNUInstallDirs)
@@ -35,7 +38,7 @@ endif()
 include(CMakePackageConfigHelpers)
 install(TARGETS mobi_core EXPORT mobiTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(FILES NOTICE.md DESTINATION ${CMAKE_INSTALL_DATADIR}/mobi)
+install(FILES LICENSE.txt NOTICE.md DESTINATION ${CMAKE_INSTALL_DATADIR}/mobi)
 install(FILES licenses/foliate-js-LICENSE.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/mobi/licenses)
 install(EXPORT mobiTargets FILE mobiTargets.cmake NAMESPACE mobi::
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mobi)
@@ -51,6 +54,12 @@ if(MOBI_BUILD_DOCS)
   configure_file(cmake/Doxyfile.in "${CMAKE_CURRENT_BINARY_DIR}/Doxyfile" @ONLY)
   add_custom_target(mobi_docs COMMAND "${DOXYGEN_EXECUTABLE}" "${CMAKE_CURRENT_BINARY_DIR}/Doxyfile"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/docs/html/licenses"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE.txt"
+      "${CMAKE_CURRENT_BINARY_DIR}/docs/html/LICENSE.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE.txt"
+      "${CMAKE_CURRENT_BINARY_DIR}/docs/html/licenses/mobi-LICENSE.txt"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${CMAKE_CURRENT_SOURCE_DIR}/licenses/foliate-js-LICENSE.txt"
       "${CMAKE_CURRENT_BINARY_DIR}/docs/html/licenses/foliate-js-LICENSE.txt"

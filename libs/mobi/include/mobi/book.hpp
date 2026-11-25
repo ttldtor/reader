@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #pragma once
 
 #include <cstddef>
@@ -10,19 +13,30 @@
 
 namespace mobi {
 /** @brief Text/container family selected after inspecting the MOBI headers. */
-enum class Format { MOBI6, KF8 };
+enum class Format {
+  MOBI6,
+  KF8
+};
 
 /** @brief Stable parser failure categories; allocation failure remains std::bad_alloc. */
-enum class ErrorCode { INVALID_DATA, UNSUPPORTED_FORMAT, UNSUPPORTED_ENCRYPTION, LIMIT_EXCEEDED };
+enum class ErrorCode {
+  INVALID_DATA,
+  UNSUPPORTED_FORMAT,
+  UNSUPPORTED_ENCRYPTION,
+  LIMIT_EXCEEDED
+};
 
 /** @brief Owning parser diagnostic, independent of any application error type. */
 class Error : public std::runtime_error {
 public:
   /** @param code Stable failure category. @param message Owning diagnostic text. */
-  Error(ErrorCode code, std::string message) : std::runtime_error(std::move(message)), code_(code) {}
+  Error(ErrorCode code, std::string message) : std::runtime_error(std::move(message)), code_(code) {
+  }
 
   /** @return The failure category, valid for this error object's lifetime. */
-  ErrorCode code() const noexcept { return code_; }
+  ErrorCode code() const noexcept {
+    return code_;
+  }
 
 private:
   ErrorCode code_;
@@ -34,12 +48,12 @@ struct Limits {
   std::size_t maxExpandedBytes{128 * 1024 * 1024}; ///< Aggregate charged expanded/parser-result bytes.
   std::size_t maxResourceBytes{16 * 1024 * 1024};  ///< Largest retained encoded resource.
   std::size_t maxMetadataBytes{16 * 1024 * 1024};  ///< Aggregate metadata/index storage charge.
-  std::size_t maxRecords{65535};               ///< Maximum PalmDB record count, limited by its 16-bit field.
-  std::size_t maxResources{100000};            ///< Maximum retained resource descriptors.
-  std::size_t maxSections{100000};             ///< Maximum reconstructed content sections.
-  std::size_t maxIndexEntries{500000};         ///< Maximum aggregate parsed index entries.
-  std::size_t maxRecursionDepth{64};           ///< Maximum dictionary/navigation recursion depth.
-  std::size_t maxWorkUnits{512 * 1024 * 1024}; ///< Aggregate parser/decompressor work charge.
+  std::size_t maxRecords{65535};                   ///< Maximum PalmDB record count, limited by its 16-bit field.
+  std::size_t maxResources{100000};                ///< Maximum retained resource descriptors.
+  std::size_t maxSections{100000};                 ///< Maximum reconstructed content sections.
+  std::size_t maxIndexEntries{500000};             ///< Maximum aggregate parsed index entries.
+  std::size_t maxRecursionDepth{64};               ///< Maximum dictionary/navigation recursion depth.
+  std::size_t maxWorkUnits{512 * 1024 * 1024};     ///< Aggregate parser/decompressor work charge.
 };
 
 /** @brief Owning UTF-8 book metadata. Missing optional properties are empty. */

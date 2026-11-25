@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "reader/terminal.hpp"
 #include <algorithm>
 #include <chrono>
@@ -10,9 +13,10 @@
 #include <utility>
 #include <vector>
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
+#  define WIN32_LEAN_AND_MEAN
+#  define NOMINMAX
+#  include <windows.h>
+
 namespace reader::detail {
 void writePreflight(HANDLE output, std::string_view bytes, std::chrono::milliseconds budget);
 }
@@ -22,6 +26,7 @@ namespace {
 using portals::TerminalError;
 using portals::TerminalErrorKind;
 using portals::TerminalStatus;
+
 void check(bool value, const char *message) {
   if (!value)
     throw std::runtime_error(message);
@@ -48,8 +53,10 @@ public:
       return std::unexpected(TerminalError{TerminalErrorKind::OUTPUT_LIMIT});
     batch = std::move(bytes);
     offset = 0;
+
     return {};
   }
+
   portals::TerminalWrite flush(portals::TerminalDeadline, std::stop_token) override {
     portals::TerminalWrite result{TerminalStatus::PROGRESS, batch.size() - offset, 0, {}};
     if (holdLast && result.completed > 1) {
@@ -63,26 +70,42 @@ public:
       results.pop_front();
     }
     const auto count = std::min(result.completed, batch.size() - offset);
+
     wire.append(batch, offset, count);
     offset += count;
+
     return result;
   }
+
   portals::TerminalRead read(portals::TerminalDeadline, std::stop_token) override {
     ++reads;
+
     return {TerminalStatus::STOPPED};
   }
-  std::expected<portals::CellSize, TerminalError> size() const override { return viewport; }
+
+  std::expected<portals::CellSize, TerminalError> size() const override {
+    return viewport;
+  }
+
   std::expected<void, TerminalError> close() noexcept override {
     ++closes;
+
     return {};
   }
-  bool terminalReports() const noexcept override { return true; }
+
+  bool terminalReports() const noexcept override {
+    return true;
+  }
+
   std::expected<void, TerminalError> protocol(const portals::InputProtocolEvent &) override {
     ++protocols;
+
     return {};
   }
+
   std::expected<void, TerminalError> pointerMetrics(bool) override {
     ++metrics;
+
     return {};
   }
 };
@@ -90,12 +113,18 @@ public:
 struct Fixture {
   FakeTerminal *fake{};
   reader::MixedTerminal terminal;
-  explicit Fixture(reader::MixedLimits limits = {}) : terminal(makeFake(), {10, 20}, limits) {}
+
+  explicit Fixture(reader::MixedLimits limits = {}) : terminal(makeFake(), {10, 20}, limits) {
+  }
+
   std::unique_ptr<FakeTerminal> makeFake() {
     auto result = std::make_unique<FakeTerminal>();
+
     fake = result.get();
+
     return result;
   }
+
   portals::TerminalWrite flush() {
     return terminal.flush(std::chrono::steady_clock::now() + std::chrono::seconds{1}, {});
   }
@@ -103,10 +132,11 @@ struct Fixture {
 
 std::shared_ptr<reader::RasterFrame> frame(int x = 3, int y = 4) {
   auto result = std::make_shared<reader::RasterFrame>();
+
   result->viewport = {80, 25};
-  result->images.push_back(
-    {*portals::CellRect::from({x, y}, {2, 2}),
-     std::make_shared<const std::string>("\x1bP0;1q\"1;1;20;40#0;2;0;0;0!20~-\x1b\\")});
+  result->images.push_back({*portals::CellRect::from({x, y}, {2, 2}),
+                            std::make_shared<const std::string>("\x1bP0;1q\"1;1;20;40#0;2;0;0;0!20~-\x1b\\")});
+
   return result;
 }
 
@@ -167,7 +197,9 @@ portals::CellRect rect(int x, int y, int width, int height) {
 
 void exposedRasterClears() {
   const auto oldRect = rect(2, 3, 6, 4);
+
   bool allPassed = true;
+
   const auto run = [&](const char *name, std::shared_ptr<reader::RasterFrame> old,
                        std::shared_ptr<reader::RasterFrame> next, std::vector<Clear> expected) {
     Fixture f;
@@ -190,8 +222,8 @@ void exposedRasterClears() {
     const auto body = f.fake->batch.find("CELLS");
 
     for (const auto &clear : actual) {
-      const auto command = "\x1b[" + std::to_string(clear.y + 1) + ";" + std::to_string(clear.x + 1) +
-                           "H\x1b[" + std::to_string(clear.width) + "X";
+      const auto command = "\x1b[" + std::to_string(clear.y + 1) + ";" + std::to_string(clear.x + 1) + "H\x1b[" +
+                           std::to_string(clear.width) + "X";
 
       check(f.fake->batch.find(command) < body, "clear overwrote newly revealed logical cells");
     }
@@ -203,8 +235,7 @@ void exposedRasterClears() {
 
   run("unchanged", tiles({oldRect}), tiles({oldRect}), {});
   run("scroll-one-row", tiles({oldRect}), tiles({rect(2, 4, 6, 4)}), {{2, 3, 6}});
-  run("moved-tile", tiles({oldRect}), tiles({rect(4, 4, 6, 4)}),
-      {{2, 3, 6}, {2, 4, 2}, {2, 5, 2}, {2, 6, 2}});
+  run("moved-tile", tiles({oldRect}), tiles({rect(4, 4, 6, 4)}), {{2, 3, 6}, {2, 4, 2}, {2, 5, 2}, {2, 6, 2}});
   run("two-opaque-tiles", tiles({rect(2, 3, 8, 2)}), tiles({rect(7, 3, 3, 2), rect(2, 3, 3, 2)}),
       {{5, 3, 2}, {5, 4, 2}});
 
@@ -223,8 +254,7 @@ void exposedRasterClears() {
   Fixture resized;
 
   resized.terminal.setRasterFrame(tiles({rect(2, 3, 8, 2)}));
-  check(resized.terminal.submit("OLD").has_value() && resized.flush().pending == 0,
-        "clamped coverage setup failed");
+  check(resized.terminal.submit("OLD").has_value() && resized.flush().pending == 0, "clamped coverage setup failed");
   resized.fake->viewport = {7, 4};
 
   auto clipped = tiles({rect(4, 3, 3, 1)});
@@ -282,24 +312,31 @@ void synchronizedBatch() {
 
 void progressAndOwnership() {
   Fixture f;
+
   auto first = frame();
   std::weak_ptr<const reader::RasterFrame> firstLife = first;
   f.terminal.setRasterFrame(first);
   check(f.fake->submissions == 0, "setRasterFrame performed I/O");
   check(f.terminal.submit("CELL").has_value(), "submit failed");
+
   const auto batch = f.fake->batch;
   const auto prefix = batch.find("CELL");
   const auto total = batch.size();
+
   f.fake->results = {{TerminalStatus::DEADLINE, prefix - 1, total - prefix + 1, {}},
                      {TerminalStatus::STOPPED, 3, total - prefix - 2, {}},
                      {TerminalStatus::DEADLINE, 2, total - prefix - 4, {}},
                      {TerminalStatus::DEADLINE, total - prefix - 5, 1, {}},
                      {TerminalStatus::PROGRESS, 1, 0, {}}};
+
   auto second = frame(8, 9);
+
   f.terminal.setRasterFrame(second);
   first.reset();
   check(!firstLife.expired(), "pending frame resources lost");
+
   auto result = f.flush();
+
   check(result.completed == 0 && result.pending == 4, "prefix credited as cells");
   result = f.flush();
   check(result.completed == 2 && result.pending == 2 && result.status == TerminalStatus::STOPPED,
@@ -312,16 +349,16 @@ void progressAndOwnership() {
   check(result.completed == 1 && result.pending == 0, "final logical credit missing");
   check(f.fake->wire == batch && f.fake->submissions == 1, "retry replayed or lost actual bytes");
   check(f.terminal.submit("NEW").has_value(), "next transaction rejected");
+
   const auto clear = f.fake->batch.find("\x1b[5;4H\x1b[2X");
-  check(clear != std::string::npos && clear < f.fake->batch.find("NEW"),
-        "old clear did not precede cell diff");
+
+  check(clear != std::string::npos && clear < f.fake->batch.find("NEW"), "old clear did not precede cell diff");
   check(f.fake->batch.find("\x1b[10;9H\x1bP") > f.fake->batch.find("NEW"), "new raster placement missing");
   check(!firstLife.expired(), "old committed resources lost before clear completion");
   check(f.flush().pending == 0 && firstLife.expired(), "old resources not retired at commit");
   f.terminal.setRasterFrame({});
   check(f.terminal.submit("REMOVE").has_value(), "remove submit failed");
-  check(f.fake->batch.find("\x1b[10;9H\x1b[2X") < f.fake->batch.find("REMOVE"),
-        "new committed metadata not used");
+  check(f.fake->batch.find("\x1b[10;9H\x1b[2X") < f.fake->batch.find("REMOVE"), "new committed metadata not used");
   check(f.flush().pending == 0, "remove incomplete");
   check(f.terminal.submit("TEXT").has_value(), "text submit failed");
   check(f.fake->batch.find("\x1b[2X") == std::string::npos, "removed images remained in metadata");
@@ -332,9 +369,13 @@ void singleByteAndZeroPendingDeadline() {
   Fixture f;
   f.terminal.setRasterFrame(frame());
   check(f.terminal.submit("x").has_value(), "one-byte submit failed");
+
   const auto total = f.fake->batch.size();
+
   f.fake->results = {{TerminalStatus::DEADLINE, total, 0, {}}, {TerminalStatus::PROGRESS, 0, 0, {}}};
+
   auto result = f.flush();
+
   check(result.completed == 0 && result.pending == 1, "deadline committed without progress completion");
   result = f.flush();
   check(result.completed == 1 && result.pending == 0, "one-byte completion not released");
@@ -350,15 +391,23 @@ void rejectionAndValidation() {
   check(f.terminal.submit("CELL").has_value(), "rejection consumed desired state");
   check(!f.terminal.submit("OTHER"), "pending transaction replaced");
   check(f.flush().pending == 0, "valid flush failed");
+
   auto outside = frame(79, 24);
+
   f.terminal.setRasterFrame(outside);
+
   const auto count = f.fake->submissions;
+
   check(!f.terminal.submit("BAD") && f.fake->submissions == count, "unclipped image reached delegate");
+
   auto overlap = frame();
+
   overlap->images.push_back(overlap->images.front());
   f.terminal.setRasterFrame(overlap);
   check(!f.terminal.submit("BAD") && f.fake->submissions == count, "overlapping images reached delegate");
+
   auto badPayload = frame();
+
   badPayload->images.front().payload = std::make_shared<const std::string>("\x1bPqno ST");
   f.terminal.setRasterFrame(badPayload);
   check(!f.terminal.submit("BAD") && f.fake->submissions == count, "incomplete DCS reached delegate");
@@ -372,6 +421,7 @@ void rejectionAndValidation() {
 
 void resizeBetweenPrepareAndSubmit() {
   Fixture f;
+
   auto old = frame(25, 4);
 
   f.terminal.setRasterFrame(old);
@@ -385,6 +435,7 @@ void resizeBetweenPrepareAndSubmit() {
   f.terminal.setRasterFrame(stale);
   f.fake->viewport = {26, 12};
   f.fake->reject = true;
+
   const auto rejected = f.terminal.submit("REJECTED");
 
   check(!rejected && rejected.error().kind == TerminalErrorKind::OUTPUT_LIMIT,
@@ -418,6 +469,7 @@ void resizeBetweenPrepareAndSubmit() {
 
   unknown->viewport = {};
   f.terminal.setRasterFrame(unknown);
+
   const auto before = f.fake->submissions;
 
   check(!f.terminal.submit("UNKNOWN") && f.fake->submissions == before,
@@ -429,21 +481,25 @@ void resizeBetweenPrepareAndSubmit() {
   check(f.fake->batch.find("\x1bP") == std::string::npos, "stale smaller raster emitted after growth");
   check(f.flush().pending == 0, "growth resize did not complete");
 }
+
 void failureAndClose() {
   for (const auto mode : {0, 1, 2, 3}) {
     Fixture f;
     check(f.terminal.submit("CELL").has_value(), "error setup failed");
+
     const auto total = f.fake->batch.size();
+
     if (mode == 0)
-      f.fake->results.push_back(
-        {TerminalStatus::DEADLINE, 0, total, TerminalError{TerminalErrorKind::SYSTEM, 42}});
+      f.fake->results.push_back({TerminalStatus::DEADLINE, 0, total, TerminalError{TerminalErrorKind::SYSTEM, 42}});
     if (mode == 1)
       f.fake->results.push_back({static_cast<TerminalStatus>(999), 0, total, {}});
     if (mode == 2)
       f.fake->results.push_back({TerminalStatus::PROGRESS, 1, total, {}});
     if (mode == 3)
       f.fake->results.push_back({TerminalStatus::PROGRESS, total - 1, 1, {}});
+
     const auto result = f.flush();
+
     check(result.status == TerminalStatus::FAILED && result.error && result.pending == 4,
           "transport error or inconsistency did not poison");
     if (mode == 0)
@@ -455,6 +511,7 @@ void failureAndClose() {
   Fixture f;
   f.terminal.setRasterFrame(frame());
   check(f.terminal.submit("CELL").has_value(), "close setup failed");
+
   const auto pendingBatch = f.fake->batch;
 
   check(f.terminal.close().has_value() && f.fake->wire == pendingBatch + "\x18\x1b[?2026l" &&
@@ -466,8 +523,8 @@ void failureAndClose() {
 void synchronizedClose() {
   Fixture idle;
 
-  check(idle.terminal.close().has_value() && idle.fake->wire == "\x18\x1b[?2026l" &&
-          idle.fake->submissions == 1 && idle.fake->closes == 1,
+  check(idle.terminal.close().has_value() && idle.fake->wire == "\x18\x1b[?2026l" && idle.fake->submissions == 1 &&
+          idle.fake->closes == 1,
         "idle close omitted ordered synchronized reset");
   check(idle.terminal.close().has_value() && idle.fake->submissions == 1 && idle.fake->closes == 1,
         "idle close replayed reset");
@@ -479,8 +536,8 @@ void synchronizedClose() {
 
   const auto result = blocked.terminal.close();
 
-  check(!result && result.error().kind == TerminalErrorKind::OUTPUT_UNCERTAIN &&
-          blocked.fake->submissions == 1 && blocked.fake->closes == 1,
+  check(!result && result.error().kind == TerminalErrorKind::OUTPUT_UNCERTAIN && blocked.fake->submissions == 1 &&
+          blocked.fake->closes == 1,
         "uncertain close competed with pending delegate output");
 
   Fixture rejected;
@@ -499,6 +556,7 @@ void synchronizedClose() {
 void writerCommitBoundary() {
   Fixture f;
   portals::FrameWriter writer(f.terminal);
+
   auto cells = portals::CellBuffer::from({80, 25});
 
   check(cells.has_value(), "cell frame allocation failed");
@@ -514,11 +572,14 @@ void writerCommitBoundary() {
   check(result.pending == 0 && !writer.pending() && writer.committedFrame() && !writer.poisoned(),
         "FrameWriter did not commit completed raster transaction");
 }
+
 void preflightBackpressure() {
 #ifdef _WIN32
   HANDLE input{}, output{};
   check(CreatePipe(&input, &output, nullptr, 4096) != FALSE, "CreatePipe failed");
+
   const auto started = std::chrono::steady_clock::now();
+
   bool cancelled = false;
 
   try {
@@ -535,13 +596,13 @@ void preflightBackpressure() {
   check(elapsed < std::chrono::seconds{3}, "preflight cancellation exceeded test bound");
 #endif
 }
+
 void forwarding() {
   Fixture f;
   check(f.terminal.cellSize() == reader::PixelSize{10, 20}, "graphic cell size changed");
   check(f.terminal.size().value() == portals::CellSize{80, 25}, "size not forwarded");
   check(f.terminal.terminalReports(), "protocol capability not forwarded");
-  check(f.terminal.read(std::chrono::steady_clock::now(), {}).status == TerminalStatus::STOPPED &&
-          f.fake->reads == 1,
+  check(f.terminal.read(std::chrono::steady_clock::now(), {}).status == TerminalStatus::STOPPED && f.fake->reads == 1,
         "input not forwarded");
   check(f.terminal.protocol(portals::InputModeReport{1006, 1}).has_value() && f.fake->protocols == 1,
         "protocol not forwarded");
@@ -563,9 +624,11 @@ int main() {
     writerCommitBoundary();
     preflightBackpressure();
     std::cout << "terminal tests passed\n";
+
     return 0;
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
+
     return 1;
   }
 }

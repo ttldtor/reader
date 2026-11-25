@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 // Installed-consumer check: configure this directory with CMAKE_PREFIX_PATH.
 // Input is deliberately malformed in-memory data; no file or terminal I/O occurs.
 #include <array>

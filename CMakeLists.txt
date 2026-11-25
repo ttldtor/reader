@@ -1,3 +1,6 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+
 cmake_minimum_required(VERSION 3.25)
 project(Reader VERSION 0.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 23)
@@ -158,6 +161,12 @@ if(READER_BUILD_DOCS)
   configure_file(docs/Doxyfile.in "${PROJECT_BINARY_DIR}/Doxyfile" @ONLY)
   add_custom_target(reader_docs COMMAND "${DOXYGEN_EXECUTABLE}" "${PROJECT_BINARY_DIR}/Doxyfile"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${PROJECT_BINARY_DIR}/docs/html/licenses"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${PROJECT_SOURCE_DIR}/LICENSE.txt"
+      "${PROJECT_BINARY_DIR}/docs/html/licenses/Reader-LICENSE.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${PROJECT_SOURCE_DIR}/LICENSE.txt"
+      "${PROJECT_BINARY_DIR}/docs/html/LICENSE.txt"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${PROJECT_SOURCE_DIR}/libs/mobi/licenses/foliate-js-LICENSE.txt"
       "${PROJECT_BINARY_DIR}/docs/html/licenses/foliate-js-LICENSE.txt"

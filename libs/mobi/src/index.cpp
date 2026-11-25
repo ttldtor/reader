@@ -1,3 +1,8 @@
+// Copyright (c) 2026 ttldtor.
+// Copyright (c) 2022 John Factotum.
+// SPDX-License-Identifier: BSL-1.0 AND MIT
+// Adapted portions: see ../NOTICE.md and ../licenses/foliate-js-LICENSE.txt.
+
 // Index decoding follows the MIT-licensed foliate-js implementation; see NOTICE.md.
 #include "detail.hpp"
 
@@ -67,6 +72,7 @@ TagTable readTags(Context &context, std::span<const std::uint8_t> record, std::s
 
   const auto header = slice(record, offset, TAGX_HEADER_SIZE);
   const auto length = u32(header, 4);
+
   TagTable result;
 
   result.controls = u32(header, 8);
@@ -100,8 +106,7 @@ TagTable readTags(Context &context, std::span<const std::uint8_t> record, std::s
         throw Error(ErrorCode::INVALID_DATA, "Invalid TAGX tag descriptor");
       }
 
-      const auto shifted =
-        static_cast<unsigned>(tag.mask) >> std::countr_zero(static_cast<unsigned>(tag.mask));
+      const auto shifted = static_cast<unsigned>(tag.mask) >> std::countr_zero(static_cast<unsigned>(tag.mask));
 
       if ((shifted & (shifted + 1)) != 0) {
         throw Error(ErrorCode::INVALID_DATA, "Noncontiguous TAGX mask");
@@ -150,6 +155,7 @@ IndexEntry readEntry(Context &context, std::span<const std::uint8_t> bytes, cons
     }
 
     const auto value = controls[control] & tag.mask;
+
     Pending item;
 
     item.id = tag.id;
@@ -202,8 +208,7 @@ IndexEntry readEntry(Context &context, std::span<const std::uint8_t> bytes, cons
   return result;
 }
 
-void readStrings(Context &context, IndexData &result, std::size_t first, std::uint32_t count,
-                 std::uint32_t encoding) {
+void readStrings(Context &context, IndexData &result, std::size_t first, std::uint32_t count, std::uint32_t encoding) {
   if (count > CNCX_RECORD_STRIDE) {
     throw Error(ErrorCode::INVALID_DATA, "Too many CNCX records for 32-bit string offsets");
   }
@@ -222,8 +227,9 @@ void readStrings(Context &context, IndexData &result, std::size_t first, std::ui
       const auto remaining = record.size() - position;
 
       if (position != 0 && remaining <= 3 &&
-          std::all_of(record.begin() + static_cast<std::ptrdiff_t>(position), record.end(),
-                      [](auto byte) { return byte == 0; })) {
+          std::all_of(record.begin() + static_cast<std::ptrdiff_t>(position), record.end(), [](auto byte) {
+            return byte == 0;
+          })) {
         context.budget.addWork(remaining);
 
         break;
@@ -262,6 +268,7 @@ IndexData readIndex(Context &context, std::size_t recordIndex) {
   context.record(checkedAdd(recordIndex, checkedAdd(recordCount, stringCount)));
 
   const auto tags = readTags(context, record, headerLength);
+
   IndexData result;
 
   readStrings(context, result, checkedAdd(recordIndex, checkedAdd(recordCount, 1)), stringCount, encoding);

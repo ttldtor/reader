@@ -1,3 +1,6 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
 #include "internal.hpp"
 
 #include <array>
@@ -102,6 +105,7 @@ Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits) {
     throw ReaderError(ErrorCode::INVALID_DOCUMENT, "FB2 root must be FictionBook");
 
   Document document;
+
   const auto metadata = child(child(root, "description"), "title-info");
 
   document.title = nodeText(child(metadata, "book-title"));
@@ -146,6 +150,7 @@ Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits) {
 
     if (localName(body.name()) == "body" && (name.empty() || name == "main")) {
       mainBody = body;
+
       break;
     }
   }
@@ -154,6 +159,7 @@ Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits) {
     throw ReaderError(ErrorCode::INVALID_DOCUMENT, "FB2 has no main body");
 
   BlockWriter writer(document, limits);
+
   const auto resolve = [&](std::string_view uri) {
     if (uri.empty() || uri.front() != '#')
       throw ReaderError(ErrorCode::INVALID_IMAGE, "FB2 image must reference an embedded binary");
