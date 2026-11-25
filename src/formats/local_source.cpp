@@ -33,11 +33,21 @@ bool inside(const std::filesystem::path &root, const std::filesystem::path &path
   return entry != path.end();
 }
 
-std::size_t retainedBytes(const Document &document, std::size_t maximum) {
+void alternative(Block &block, const ImageBlock &image) {
+  Paragraph paragraph;
+  Span span;
+
+  span.text = image.alternative;
+  paragraph.spans.push_back(std::move(span));
+  block = std::move(paragraph);
+}
+} // namespace
+
+std::size_t documentTextBytes(const Document &document, std::size_t maximum) {
   std::size_t used{};
   auto charge = [&](std::string_view text) {
     if (text.size() > maximum - used)
-      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Local document text exceeds the expanded-content limit");
+      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Document text exceeds the expanded-content limit");
 
     used += text.size();
   };
@@ -73,16 +83,6 @@ std::size_t retainedBytes(const Document &document, std::size_t maximum) {
 
   return used;
 }
-
-void alternative(Block &block, const ImageBlock &image) {
-  Paragraph paragraph;
-  Span span;
-
-  span.text = image.alternative;
-  paragraph.spans.push_back(std::move(span));
-  block = std::move(paragraph);
-}
-} // namespace
 
 LocalSource::LocalSource(const std::filesystem::path &source, const Limits &limits) : limits(limits) {
   std::error_code error;
@@ -227,7 +227,7 @@ void LocalSource::resolveImages(Document &document) {
   }
 
   // Admit the complete final text/identifier model before reading any payload.
-  reserveContent(retainedBytes(document, limits.maxExpandedBytes));
+  reserveContent(documentTextBytes(document, limits.maxExpandedBytes));
 
   for (const auto &image : pending) {
     auto bytes = read(image.path, std::min(limits.maxImageBytes, limits.maxFileBytes));

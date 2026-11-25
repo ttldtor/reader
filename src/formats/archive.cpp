@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "internal.hpp"
+#include "zip_archive.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -77,128 +78,7 @@ void appendNavigation(pugi::xml_node node, Document &document, std::string_view 
     appendNavigation(candidate, document, base, limits, depth + 1);
 }
 
-class Archive {
-public:
-  Archive(Bytes input, const Limits &limits) : input(std::move(input)), limits(limits) {
-    if (!mz_zip_reader_init_mem(&zip, this->input.data(), this->input.size(), 0)) {
-      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid ZIP container");
-    }
-
-    try {
-      std::size_t total{};
-
-      for (mz_uint index = 0; index < mz_zip_reader_get_num_files(&zip); ++index) {
-        mz_zip_archive_file_stat stat{};
-
-        if (!mz_zip_reader_file_stat(&zip, index, &stat))
-          throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid ZIP directory entry");
-        if (mz_zip_reader_is_file_encrypted(&zip, index))
-          throw ReaderError(ErrorCode::UNSUPPORTED_DRM, "Encrypted ZIP content is unsupported");
-
-        requireSize(static_cast<std::size_t>(stat.m_uncomp_size), limits.maxExpandedBytes - total,
-                    "Expanded ZIP content");
-        total += static_cast<std::size_t>(stat.m_uncomp_size);
-
-        if (mz_zip_reader_is_file_a_directory(&zip, index))
-          continue;
-
-        const auto size = mz_zip_reader_get_filename(&zip, index, nullptr, 0);
-
-        requireSize(size, limits.maxExpandedBytes, "ZIP entry name");
-
-        std::string name(size, '\0');
-
-        if (size == 0 || mz_zip_reader_get_filename(&zip, index, name.data(), size) != size)
-          throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid ZIP entry name");
-        name.pop_back();
-
-        // Archive member names are literal, not percent-encoded URI references.
-        if (name.empty() || name.front() == '/' || name.find('\\') != std::string::npos ||
-            name.find(':') != std::string::npos || name.find('\0') != std::string::npos) {
-          throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Unsafe ZIP entry name");
-        }
-
-        std::string escapedName;
-
-        for (const auto ch : name) {
-          if (ch == '%')
-            escapedName += "%25";
-          else if (ch == '#')
-            escapedName += "%23";
-          else if (ch == '?')
-            escapedName += "%3F";
-          else
-            escapedName += ch;
-        }
-
-        const auto canonical = resolvePath({}, escapedName);
-
-        if (canonical != name || !entries.emplace(name, index).second)
-          throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Ambiguous or unsafe ZIP entry name");
-      }
-    } catch (...) {
-      mz_zip_reader_end(&zip);
-      throw;
-    }
-  }
-
-  ~Archive() {
-    mz_zip_reader_end(&zip);
-  }
-
-  Archive(const Archive &) = delete;
-  Archive &operator=(const Archive &) = delete;
-
-  bool contains(std::string_view name) const {
-    return entries.contains(std::string(name));
-  }
-
-  Bytes read(std::string_view name, std::size_t cap) {
-    const auto found = entries.find(std::string(name));
-
-    if (found == entries.end())
-      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "ZIP member is missing: " + std::string(name));
-
-    mz_zip_archive_file_stat stat{};
-
-    if (!mz_zip_reader_file_stat(&zip, found->second, &stat))
-      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid ZIP member");
-
-    requireSize(static_cast<std::size_t>(stat.m_uncomp_size), cap, "ZIP member");
-
-    Bytes result(static_cast<std::size_t>(stat.m_uncomp_size));
-
-    if (!mz_zip_reader_extract_to_mem(&zip, found->second, result.data(), result.size(), 0))
-      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "ZIP decompression or CRC verification failed");
-
-    return result;
-  }
-
-  std::vector<std::string> fb2Names() const {
-    std::vector<std::string> result;
-
-    for (const auto &[name, index] : entries) {
-      std::string lower = name;
-
-      std::ranges::transform(lower, lower.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-      });
-
-      if (lower.ends_with(".fb2"))
-        result.push_back(name);
-    }
-
-    return result;
-  }
-
-private:
-  Bytes input;
-  const Limits &limits;
-  mz_zip_archive zip{};
-  std::map<std::string, mz_uint> entries;
-};
-
-Document loadEpub(Archive &archive, const Limits &limits) {
+Document loadEpub(ZipArchive &archive, const Limits &limits) {
   if (archive.contains("META-INF/encryption.xml")) {
     const auto encryption = archive.read("META-INF/encryption.xml", limits.maxExpandedBytes);
 
@@ -445,12 +325,20 @@ Document loadEpub(Archive &archive, const Limits &limits) {
 } // namespace
 
 Document loadArchive(Bytes bytes, BookFormat format, const Limits &limits) {
-  Archive archive(std::move(bytes), limits);
+  ZipArchive archive(std::move(bytes), limits);
 
   if (format == BookFormat::EPUB)
     return loadEpub(archive, limits);
 
-  const auto names = archive.fb2Names();
+  auto names = archive.names();
+
+  std::erase_if(names, [](std::string name) {
+    std::ranges::transform(name, name.begin(), [](unsigned char ch) {
+      return static_cast<char>(std::tolower(ch));
+    });
+
+    return !name.ends_with(".fb2");
+  });
 
   if (names.size() != 1)
     throw ReaderError(ErrorCode::INVALID_DOCUMENT, "FB2.ZIP must contain exactly one FB2 document");

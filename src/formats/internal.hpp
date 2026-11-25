@@ -43,10 +43,14 @@ void appendNcx(pugi::xml_node navMap, Document &document, std::string_view base,
 void resolveBookLinks(Document &document);
 void retainResolvedContents(Document &document);
 std::string inferMediaType(std::string_view name);
+std::size_t documentTextBytes(const Document &document, std::size_t maximum);
 
+// Synchronous builder: document and limits outlive it. The three-argument
+// overload opts into retained output and paragraph-byte admission before growth.
 class BlockWriter {
 public:
   BlockWriter(Document &document, const Limits &limits);
+  BlockWriter(Document &document, const Limits &limits, std::size_t maxParagraphBytes);
   void text(std::string_view text, const Span &style);
   void flush();
   void preserveWhitespace();
@@ -59,11 +63,18 @@ public:
   std::string generatedTarget();
 
 private:
+  void reserveOutput(std::size_t bytes);
+  void reserveText(std::size_t bytes);
+
   Document &document;
   const Limits &limits;
   Paragraph current;
   bool pendingSpace{};
   std::size_t codeGroups{};
+  bool boundedOutput{};
+  std::size_t maxParagraphBytes{};
+  std::size_t paragraphBytes{};
+  std::size_t outputBytes{};
 };
 
 void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &image, Span style = {}, unsigned depth = 0,
@@ -80,5 +91,6 @@ Document loadStandaloneMarkup(const std::filesystem::path &path, std::span<const
                               const LoadOptions &options, const Limits &limits);
 Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits);
 Document loadArchive(Bytes bytes, BookFormat format, const Limits &limits);
+Document loadOfficeBook(Bytes bytes, BookFormat format, const Limits &limits);
 Document loadMobi(std::span<const std::uint8_t> bytes, const Limits &limits);
 } // namespace reader::formats

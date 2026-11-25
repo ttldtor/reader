@@ -27,7 +27,8 @@ enum class BookFormat {
   TEXT,     ///< Standalone decoded plain text.
   MARKDOWN, ///< Standalone native Markdown.
   HTML,     ///< Standalone tolerant HTML.
-  XHTML     ///< Standalone XML-parsed XHTML.
+  XHTML,    ///< Standalone XML-parsed XHTML.
+  DOCX      ///< Native WordprocessingML package.
 };
 
 /** @brief Explicit decoding policy for standalone text sources. */
@@ -187,7 +188,7 @@ struct Limits {
   std::size_t maxStyleMatchSteps{4 * 1024 * 1024}; ///< Cumulative CSS parser/matcher work per document.
   std::size_t maxStyleSheets{64}; ///< Maximum stylesheet inputs per document and unique cached book sheets.
   std::size_t maxTextParagraphBytes{
-    1024 * 1024}; ///< Decoded bytes per TXT/Markdown paragraph; renderer/search bounds are separate.
+    1024 * 1024}; ///< Decoded bytes per plain/Markdown/Office paragraph; renderer/search bounds are separate.
 };
 
 /** @param path Supported local book or standalone text document. @param limits Resource caps.

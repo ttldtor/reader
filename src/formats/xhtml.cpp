@@ -274,9 +274,9 @@ void prepareTree(pugi::xml_node node, DecodeBudget &budget, XmlNamespaces &names
 }
 } // namespace
 
-std::size_t parseXhtml(pugi::xml_document &document, std::span<const std::uint8_t> bytes, const Limits &limits,
-                       XmlNamespaces &namespaces) {
-  requireSize(bytes.size(), limits.maxExpandedBytes, "XHTML source");
+std::size_t parseXmlContent(pugi::xml_document &document, std::span<const std::uint8_t> bytes, const Limits &limits,
+                            XmlNamespaces &namespaces) {
+  requireSize(bytes.size(), limits.maxExpandedBytes, "XML source");
 
   // Preserve whitespace-only source nodes, especially between inline elements
   // and inside PRE. Decode references ourselves once; CDATA remains literal.
@@ -289,7 +289,7 @@ std::size_t parseXhtml(pugi::xml_document &document, std::span<const std::uint8_
       throw std::bad_alloc{};
     }
 
-    throw ReaderError(ErrorCode::INVALID_DOCUMENT, std::string("Invalid EPUB XHTML: ") + parsed.description());
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, std::string("Invalid XML content: ") + parsed.description());
   }
 
   validateEncodedCharacters(bytes, parsed.encoding);
@@ -303,12 +303,19 @@ std::size_t parseXhtml(pugi::xml_document &document, std::span<const std::uint8_
   }
 
   if (roots != 1) {
-    invalidXhtml("EPUB XHTML must have exactly one document element");
+    invalidXhtml("XML content must have exactly one document element");
   }
 
   DecodeBudget budget{0, limits.maxExpandedBytes};
 
   prepareTree(document, budget, namespaces, 0);
+
+  return budget.used;
+}
+
+std::size_t parseXhtml(pugi::xml_document &document, std::span<const std::uint8_t> bytes, const Limits &limits,
+                       XmlNamespaces &namespaces) {
+  const auto decodedBytes = parseXmlContent(document, bytes, limits, namespaces);
 
   const auto element = document.document_element();
   const auto uri = namespaces.resolve(element, element.name());
@@ -331,6 +338,6 @@ std::size_t parseXhtml(pugi::xml_document &document, std::span<const std::uint8_
     invalidXhtml("EPUB XHTML must have exactly one XHTML body element");
   }
 
-  return budget.used;
+  return decodedBytes;
 }
 } // namespace reader::formats

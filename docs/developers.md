@@ -122,3 +122,19 @@ names, explicit legacy HTML decoding, fragment-only navigation and aggregate
 source/CSS/image exact-fit limits. Existing container tests cover the default-off
 navigation option. `samples/format-original.html` and `.xhtml` are original local
 examples using the existing `format-picture.png` raster.
+
+`reader.office_package` checks stable XML ownership, namespace rebinding, ZIP
+path/duplicate/CRC guards, exact and one-byte-short resource limits, admission
+before image payload failure, and opt-in writer bounds. `reader.docx` exercises
+original OPC packages including custom main-part paths, Strict namespaces,
+style inheritance, notes/bookmarks, drawings, lists/tables and malformed inputs.
+No Office installation or converter is used by these tests. Original fixtures
+are produced in memory with the existing miniz test dependency.
+
+`python tools/generate_office_samples.py --help` documents the original Office
+sample generator. `--output-dir DIR` defaults to this checkout's `samples`;
+`--format docx` or `all` creates `format-original.docx`, replacing that generated
+file atomically. It reads only the existing original `format-picture.png` and
+uses Python's standard ZIP/XML helpers; it performs no download/conversion/UI or
+reading-state work. Exit0 means generated/help,1 input/write failure,2 usage error.
+`reader.cli` verifies help without file creation and inspects the generated DOCX.

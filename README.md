@@ -2,7 +2,7 @@
 
 [Русский](README.ru.md)
 
-Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, CBZ comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, DOCX, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, CBZ comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
 
 MOBI6 and KF8 use the independent native C++23 [MOBI core](libs/mobi/README.md). The core can be built and consumed without Reader; it does not use an external converter.
 
@@ -214,3 +214,34 @@ remain alternatives. Only `#fragment` links in this document are interactive;
 links to other files or web pages remain visible and inactive. A `<base>` element
 does not change the resource root. Text, CSS and encoded images share the
 expanded-content budget. Resource errors remain explicit.
+
+## DOCX
+
+Open an unencrypted `.docx` directly. Reader discovers the main WordprocessingML
+part from package relationships, preserves core title/author metadata, then reads its body with the existing native ZIP
+and XML libraries. Word or .NET is not required. Transitional and Strict namespace
+URIs are recognized; same-named elements from unrelated namespaces do not acquire
+Word semantics. See [Microsoft's document structure](https://learn.microsoft.com/en-us/office/open-xml/word/structure-of-a-wordprocessingml-document).
+
+The reading subset includes paragraphs/runs, bold/italic/underline, paragraph
+alignment, bounded basic style inheritance, heading contents, bookmarks/internal
+links, referenced footnotes/endnotes with return links, and embedded PNG/JPEG/GIF/
+BMP illustrations. Lists and tables use readable terminal fallbacks. Authored code
+styles preserve code whitespace; a monospace font alone does not turn prose into
+a code block. Normal prose is reflowed, tabs become spaces and hard line breaks
+become ordinary paragraph boundaries.
+
+This is reflowed reading rather than Word pagination. Fonts, exact list numbering
+formats, floating drawings, arbitrary fields, OLE/macros, external resources and
+vector graphics are not reproduced or executed. Cached field results remain text;
+deleted revisions and instruction text are omitted. Remote links stay inactive.
+Unsupported raster/vector alternatives preserve available descriptions. Existing
+syntax highlighting, SIXEL, search and reading positions use the normal Reader
+model. Missing parts, invalid references, unsafe paths, CRC/encryption failures and
+configured limits report errors. `--encoding` does not override package XML rules.
+
+Developer sample tool: `python tools/generate_office_samples.py --help`.
+`--output-dir` defaults to `samples`; `--format docx`/`all` replaces the original
+generated DOCX only. No Office/runtime converter or network is used. Exit codes:
+0 success/help,1 input/write error,2 invalid arguments. Open
+`samples/format-original.docx` to try images, code, contents and a footnote.

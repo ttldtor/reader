@@ -78,6 +78,20 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     htm.write_bytes("<p>Привет</p>".encode("cp1251"))
     check(run("--inspect", "--encoding", "windows-1251", htm).returncode == 0, "HTML explicit decoding")
     check(run("--inspect", htm).returncode == 3, "HTML must not guess legacy encoding")
+    generator_output = root / "generator-help-must-not-create"
+    generated_help = subprocess.run([sys.executable, str(samples.parent / "tools/generate_office_samples.py"),
+                                    "--output-dir", str(generator_output), "--help"],
+                                   capture_output=True, timeout=20)
+    check(generated_help.returncode == 0 and b"--format" in generated_help.stdout,
+          "Office sample generator help failed without data")
+    check(not generator_output.exists(), "Office sample generator help wrote files")
+    docx_result = run("--inspect", "--state-dir", state, samples / "format-original.docx")
+    docx_text = docx_result.stdout.decode("utf-8")
+    check(docx_result.returncode == 0 and "Format: DOCX" in docx_text and "Images: 1" in docx_text,
+          f"DOCX original sample inspection failed: {docx_result.stderr!r}")
+    check("Code language: python" in docx_text or "Code language: Python" in docx_text,
+          "DOCX title metadata did not reach automatic code highlighting")
+    check(not state.exists(), "DOCX inspection created state")
     plain = root / "текст.TXT"
     plain.write_bytes("First line.\r\nSecond line.\r\n\r\nВторой абзац.\r\n".encode("utf-8"))
     for mode, count in (("reflow", 2), ("literal", 4)):

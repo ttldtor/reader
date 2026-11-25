@@ -884,6 +884,31 @@ void retainResolvedContents(Document &document) {
 BlockWriter::BlockWriter(Document &document, const Limits &limits) : document(document), limits(limits) {
 }
 
+BlockWriter::BlockWriter(Document &document, const Limits &limits, std::size_t maxParagraphBytes)
+    : document(document), limits(limits), boundedOutput(true), maxParagraphBytes(maxParagraphBytes) {
+}
+
+void BlockWriter::reserveOutput(std::size_t bytes) {
+  if (!boundedOutput)
+    return;
+
+  if (bytes > limits.maxExpandedBytes - outputBytes)
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Document output exceeds the expanded-content limit");
+
+  outputBytes += bytes;
+}
+
+void BlockWriter::reserveText(std::size_t bytes) {
+  if (!boundedOutput)
+    return;
+
+  if (bytes > maxParagraphBytes - paragraphBytes)
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Paragraph exceeds the configured text byte limit");
+
+  reserveOutput(bytes);
+  paragraphBytes += bytes;
+}
+
 void BlockWriter::text(std::string_view text, const Span &style) {
   for (const auto ch : text) {
     if (!current.preformatted && whitespace(ch)) {
@@ -892,10 +917,13 @@ void BlockWriter::text(std::string_view text, const Span &style) {
       continue;
     }
 
+    reserveText(pendingSpace ? 2 : 1);
+
     if (current.spans.empty() || current.spans.back().bold != style.bold ||
         current.spans.back().italic != style.italic || current.spans.back().underline != style.underline ||
         current.spans.back().link != style.link || current.spans.back().code != style.code ||
         current.spans.back().authoredToken != style.authoredToken || current.spans.back().token != style.token) {
+      reserveOutput(style.link.size());
       current.spans.push_back(
         {{}, style.bold, style.italic, style.underline, style.link, style.code, style.authoredToken, style.token});
     }
@@ -925,12 +953,18 @@ void BlockWriter::flush() {
 
   current = {};
   pendingSpace = false;
+  paragraphBytes = 0;
 }
 
 void BlockWriter::image(std::string resource, std::string alternative) {
   flush();
   if (document.blocks.size() >= limits.maxBlocks)
     throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Document blocks exceed the configured limit");
+  if (boundedOutput && alternative.size() > maxParagraphBytes)
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Image alternative exceeds the paragraph byte limit");
+
+  reserveOutput(resource.size());
+  reserveOutput(alternative.size());
   document.blocks.emplace_back(ImageBlock{std::move(resource), std::move(alternative)});
 }
 
@@ -952,7 +986,8 @@ void BlockWriter::codeRegion(std::size_t group, bool candidate, std::string_view
   current.codeGroup = group;
   current.codeCandidate = candidate;
 
-  if (!language.empty()) {
+  if (!language.empty() && current.codeLanguage != language) {
+    reserveOutput(language.size());
     current.codeLanguage = language;
   }
 }
@@ -970,6 +1005,7 @@ void BlockWriter::anchor(std::string target) {
     return;
   if (document.anchors.size() >= limits.maxBlocks)
     throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Anchors exceed the configured limit");
+  reserveOutput(target.size());
   document.anchors.emplace(std::move(target), document.blocks.size());
 }
 
@@ -980,6 +1016,8 @@ void BlockWriter::contents(std::string title, std::string target, unsigned depth
     throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Contents entries exceed the configured limit");
 
   anchor(target);
+  reserveOutput(title.size());
+  reserveOutput(target.size());
   document.contents.push_back({std::move(title), std::move(target), depth});
 }
 

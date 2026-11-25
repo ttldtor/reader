@@ -70,7 +70,8 @@ add_library(reader_formats STATIC
   src/formats/common.cpp src/formats/fb2.cpp src/formats/archive.cpp
   src/formats/load.cpp src/formats/mobi.cpp src/formats/xhtml.cpp src/formats/xhtml_entities.c
   src/formats/code_styles.cpp src/formats/code_regions.cpp src/formats/markup_styles.cpp src/formats/plain_text.cpp
-  src/formats/markdown.cpp src/formats/local_source.cpp src/formats/standalone_markup.cpp)
+  src/formats/markdown.cpp src/formats/local_source.cpp src/formats/standalone_markup.cpp
+  src/formats/office_package.cpp src/formats/docx.cpp)
 reader_options(reader_formats)
 target_link_libraries(reader_formats PRIVATE pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_md4c)
 
@@ -82,6 +83,17 @@ reader_options(reader_terminal)
 target_link_libraries(reader_terminal PUBLIC portals::core)
 
 if(READER_BUILD_TESTS)
+  add_executable(reader_docx_tests tests/docx_tests.cpp)
+  reader_options(reader_docx_tests)
+  target_link_libraries(reader_docx_tests PRIVATE reader_formats miniz pugixml::pugixml)
+  add_test(NAME reader.docx COMMAND reader_docx_tests)
+  set_tests_properties(reader.docx PROPERTIES TIMEOUT 30)
+  add_executable(reader_office_package_tests tests/office_package_tests.cpp)
+  reader_options(reader_office_package_tests)
+  target_include_directories(reader_office_package_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")
+  target_link_libraries(reader_office_package_tests PRIVATE reader_formats miniz pugixml::pugixml lexbor_static)
+  add_test(NAME reader.office_package COMMAND reader_office_package_tests)
+  set_tests_properties(reader.office_package PROPERTIES TIMEOUT 30)
   add_executable(reader_local_document_tests tests/local_document_tests.cpp)
   reader_options(reader_local_document_tests)
   target_link_libraries(reader_local_document_tests PRIVATE reader_formats reader_images)

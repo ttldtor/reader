@@ -10,6 +10,7 @@ Reader opens local books by supported extension. It performs no network fetches,
 | `.md` / `.markdown` | Native MD4C 0.6.0; decoded UTF-8, emphasis, code fences with language, lists/tasks, readable table rows and relative raster images. | Heading contents/fragment aliases; footnotes with return links. | Raw HTML is literal; remote images use alt text, external/cross-document links are inactive. No browser/CSS or full GitHub-slug promise. |
 | `.html` / `.htm` | Tolerant native HTML, shared semantic/code extraction, bounded local raster/CSS. Strict shared text decoder with explicit encoding override. | Headings as contents; same-document fragments/notes. | No meta-charset sniffing, browser/scripts/fonts/remote resources or cross-document navigation. `<base>` is ignored. |
 | `.xhtml` | Namespace-aware native XML using the existing XHTML parser and its encoding/BOM rules. | Same heading/fragment semantics. | Malformed XML fails without HTML fallback; `--encoding` does not override XML encoding. Local asset policy matches HTML. |
+| `.docx` | Native ZIP/WordprocessingML body/runs/styles, alignment and embedded raster images. | Heading contents, bookmarks, referenced footnotes/endnotes and return links. | Bounded basic inheritance; readable list/table fallback. No Word page/font fidelity, OLE/macros/external resources/vector rendering. Package XML encoding rules apply. |
 | `.fb2` | Namespace-aware XML; paragraphs, titles, emphasis, alignment attributes and base64 embedded images. | Section/title hierarchy; `id` anchors and internal `a` links. The first unnamed or `main` body precedes named `notes` bodies. | Missing embedded images fail with a descriptive error. Other named bodies are not treated as the main reading stream. |
 | `.fb2.zip` / `.zip` | One FB2 member, read in memory through standalone miniz. | Same document semantics as FB2. | Exactly one `.fb2` member is required. Encrypted archives, unsafe/ambiguous member names and failed CRC checks are rejected. |
 | `.epub` | Package/container metadata and linear spine order; XHTML parsed as XML with pugixml; actual HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | Only the bounded code/whitespace CSS subset below is interpreted; scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
@@ -269,3 +270,22 @@ content reserve the larger content bound; final owning block/link/anchor/content
 strings and generated image identifiers are admitted before any encoded image
 read. Distinct CSS and raster payloads add to that bound. This is not a process
 memory cap or full XML/HTML/CSS conformance claim. Images remain lazily decoded.
+
+## DOCX packages
+
+[WordprocessingML structure](https://learn.microsoft.com/en-us/office/open-xml/word/structure-of-a-wordprocessingml-document)
+and [style inheritance](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.basedon)
+provide the source mapping. Package relationships select the main part rather than
+a hard-coded filename; its declared content type must identify a DOCX document.
+Styles, numbering and note parts are bounded and namespace-aware. Style cycles,
+missing critical parts/references and root/path errors fail explicitly. Supported
+MCE fallbacks are selected once; unrelated foreign markup is not body prose.
+
+Each prepared XML part owns its tree and cached namespace bindings; views never
+escape the loader. Raw/decoded XML content is charged once per distinct member.
+The opt-in bounded BlockWriter admits paragraph bytes and retained text/link/
+anchor/contents metadata before growing. Final model strings and generated image
+IDs are admitted before encoded raster reads; image content is decoded lazily by
+the existing view. ZIP declared expansion, read CRC, members, nesting, paragraph,
+model and raster bounds remain separate logical caps, not a process RSS cap.
+Existing two-argument writers retain their prior behavior.

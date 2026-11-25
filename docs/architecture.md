@@ -159,3 +159,17 @@ payload reads until the completed final text model is admitted. `fragmentLinksOn
 is set only for standalone documents; container defaults and cross-member
 navigation remain intact. HTML decoding policy participates in its state profile;
 XHTML follows the XML declaration and BOM instead of a text-option override.
+
+DOCX uses the shared owning ZipArchive and OfficePackage context. Generic XML
+preparation reuses the same scalar/entity/namespace checks as XHTML; the XHTML
+wrapper retains its additional html/body constraints. OfficeXml is a stable,
+nonmovable owner; moving unique_ptr handles does not move its DOM or invalidate
+namespace views. Prepared DOM values remain immutable during extraction.
+
+The DOCX adapter retains part owners while relationship/style nodes are borrowed.
+Its style graph resolves with explicit UNRESOLVED/RESOLVING/READY states and cycle
+checks. It emits owning paragraphs/anchors and defers image part names. OfficePackage
+resolves final identifiers and admits the complete model before reading raster
+payloads. No ZIP/XML handle or borrowed node becomes part of the returned Document.
+The bounded three-argument BlockWriter is used for Office import; existing callers
+keep the original two-argument behavior.
