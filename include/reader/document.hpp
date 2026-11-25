@@ -51,10 +51,13 @@ enum class CodeToken {
   ATTRIBUTE,
   PROMPT,
   OUTPUT,
-  ERROR
+  ERROR,
+  DIFF_ADDED,   ///< Added source lines in a diff.
+  DIFF_REMOVED, ///< Removed source lines in a diff.
+  DIFF_HEADER   ///< Diff file and hunk headers.
 };
 /** @brief Evidence used to select a code language. */
-enum class CodeLanguageSource { NONE, AUTHOR, OVERRIDE, HEADING, CONTENT, FAMILY };
+enum class CodeLanguageSource { NONE, AUTHOR, OVERRIDE, HEADING, CONTENT, FAMILY, BOOK_TITLE };
 /** @brief One owning UTF-8 inline text run. */
 struct Span {
   std::string text; ///< Logical UTF-8; terminal controls are sanitized before display.

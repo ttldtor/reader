@@ -148,6 +148,17 @@ std::string codeLanguage(MarkupNode node, std::string_view name, bool inheritedL
       }
     }
 
+    constexpr std::string_view CODE_SUFFIX = "_code";
+
+    if (allowBareLanguage && item.ends_with(CODE_SUFFIX)) {
+      const auto language = item.substr(0, item.size() - CODE_SUFFIX.size());
+
+      if (!language.empty() && language.size() <= MAX_CODE_LANGUAGE_BYTES &&
+          !canonicalCodeLanguage(language).empty()) {
+        return std::string(language);
+      }
+    }
+
     if (item.size() <= MAX_CODE_LANGUAGE_BYTES && allowBareLanguage && !canonicalCodeLanguage(item).empty()) {
       return std::string(item);
     }

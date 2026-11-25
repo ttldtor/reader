@@ -1,6 +1,7 @@
 #include "lexer_document.hpp"
 #include "reader/syntax.hpp"
 #include "registry.hpp"
+#include "transcript.hpp"
 #include <ILexer.h>
 
 #include <Lexilla.h>
@@ -22,6 +23,7 @@ constexpr int LEXER_OUT_OF_MEMORY = 2;
 constexpr std::size_t STYLE_COUNT = 256;
 constexpr std::size_t MAX_HEADING_BYTES = 512;
 constexpr std::size_t MAX_CAPTION_BYTES = 160;
+constexpr std::size_t MAX_TITLE_BYTES = 512;
 
 struct ReleaseLexer {
   void operator()(Scintilla::ILexer5 *lexer) const {
@@ -113,6 +115,103 @@ CodeToken legacyLispToken(int style) noexcept {
   }
 }
 
+CodeToken diffToken(int style) noexcept {
+  switch (style) {
+  case SCE_DIFF_ADDED:
+  case SCE_DIFF_PATCH_ADD:
+    return CodeToken::DIFF_ADDED;
+  case SCE_DIFF_DELETED:
+  case SCE_DIFF_PATCH_DELETE:
+  case SCE_DIFF_REMOVED_PATCH_ADD:
+  case SCE_DIFF_REMOVED_PATCH_DELETE:
+    return CodeToken::DIFF_REMOVED;
+  case SCE_DIFF_HEADER:
+  case SCE_DIFF_POSITION:
+  case SCE_DIFF_COMMAND:
+  case SCE_DIFF_CHANGED:
+    return CodeToken::DIFF_HEADER;
+  case SCE_DIFF_COMMENT:
+    return CodeToken::COMMENT;
+  default:
+    return CodeToken::TEXT;
+  }
+}
+
+void maskLexerBytes(std::string &text, std::size_t begin, std::size_t end) {
+  for (auto index = begin; index < end; ++index) {
+    if (text[index] != '\r' && text[index] != '\n') {
+      text[index] = ' ';
+    }
+  }
+}
+
+std::vector<CodeToken> prepareTranscript(std::string_view text, const LanguageRecord &language,
+                                         std::string &lexerText) {
+  using syntax::PromptKind;
+
+  const auto kind = syntax::transcriptKind(text);
+  const bool python = language.name == "python" && kind == PromptKind::PYTHON;
+  const bool console =
+    (language.name == "console" || language.name == "bash" || language.name == "batch" ||
+     language.name == "powershell") &&
+    (kind == PromptKind::WINDOWS || kind == PromptKind::POWERSHELL || kind == PromptKind::SHELL);
+  const bool diff = language.name == "diff";
+
+  if (!python && !console && !diff) {
+    return {};
+  }
+
+  std::vector<CodeToken> overlay(text.size(), CodeToken::NONE);
+
+  const auto mark = [&](std::size_t begin, std::size_t end, CodeToken role) {
+    std::fill(overlay.begin() + static_cast<std::ptrdiff_t>(begin),
+              overlay.begin() + static_cast<std::ptrdiff_t>(end), role);
+  };
+
+  for (std::size_t offset = 0; offset < text.size();) {
+    const auto newline = text.find('\n', offset);
+    const auto end = newline == std::string_view::npos ? text.size() : newline;
+    const auto line = text.substr(offset, end - offset);
+    const auto prompt = syntax::linePrompt(line);
+    const bool input = python ? prompt.kind == PromptKind::PYTHON || prompt.kind == PromptKind::CONTINUATION
+                       : console
+                         ? prompt.kind == kind
+                         : prompt.kind == PromptKind::WINDOWS || prompt.kind == PromptKind::POWERSHELL ||
+                             prompt.kind == PromptKind::SHELL;
+
+    if (input) {
+      maskLexerBytes(lexerText, offset, offset + prompt.code);
+      mark(offset + prompt.begin, offset + prompt.end, CodeToken::PROMPT);
+
+      if (prompt.calloutEnd != prompt.calloutBegin) {
+        mark(offset + prompt.calloutBegin, offset + prompt.calloutEnd, CodeToken::NUMBER);
+      }
+
+      if (!python) {
+        auto commandEnd = prompt.code;
+
+        while (commandEnd < line.size() && !syntax::promptSpace(line[commandEnd]) &&
+               line[commandEnd] != ';' && line[commandEnd] != '|' && line[commandEnd] != '&') {
+          ++commandEnd;
+        }
+
+        mark(offset + prompt.code, offset + commandEnd, CodeToken::FUNCTION);
+      }
+    } else if (!diff) {
+      maskLexerBytes(lexerText, offset, end);
+      mark(offset, end, CodeToken::OUTPUT);
+    }
+
+    if (newline == std::string_view::npos) {
+      break;
+    }
+
+    offset = newline + 1;
+  }
+
+  return overlay;
+}
+
 std::vector<CodeToken> lexicalTokens(std::string_view text, const LanguageRecord &language) {
   std::vector<CodeToken> tokens(text.size(), CodeToken::TEXT);
 
@@ -155,6 +254,7 @@ std::vector<CodeToken> lexicalTokens(std::string_view text, const LanguageRecord
   // terminator and advance past EOF without a final line separator. Provide
   // a private terminal LF and retain styles only for the original byte prefix.
   std::string lexerText(text);
+  const auto overlay = prepareTranscript(text, language, lexerText);
 
   if (lexerText.back() != '\n' && lexerText.back() != '\r') {
     lexerText += '\n';
@@ -182,15 +282,17 @@ std::vector<CodeToken> lexicalTokens(std::string_view text, const LanguageRecord
 
     const bool legacyLisp = language.lexer == "lisp" && (!tags || !*tags) && (!name || !*name);
 
-    roles[index] = legacyLisp ? legacyLispToken(static_cast<int>(index))
-                              : syntax::semanticToken(tags ? tags : "", name ? name : "");
+    roles[index] = language.lexer == "diff" ? diffToken(static_cast<int>(index))
+                   : legacyLisp             ? legacyLispToken(static_cast<int>(index))
+                                            : syntax::semanticToken(tags ? tags : "", name ? name : "");
   }
 
   const auto &styles = bridge.styles();
 
   for (std::size_t index = 0; index < text.size();) {
     const auto width = syntax::characterWidth(text, index);
-    const auto role = roles[styles[index]];
+    const auto role =
+      !overlay.empty() && overlay[index] != CodeToken::NONE ? overlay[index] : roles[styles[index]];
 
     std::fill_n(tokens.begin() + static_cast<std::ptrdiff_t>(index), width, role);
     index += width;
@@ -259,7 +361,8 @@ Region collectRegion(const Document &document, std::size_t first, const SyntaxOp
   return region;
 }
 
-Selection selectLanguage(const Region &region, std::string_view heading, const SyntaxOptions &options) {
+Selection selectLanguage(const Region &region, std::string_view heading, const SyntaxOptions &options,
+                         const LanguageRecord *bookContext) {
   if (!region.authorLanguage.empty()) {
     const auto *language = syntax::findLanguage(region.authorLanguage);
 
@@ -274,7 +377,8 @@ Selection selectLanguage(const Region &region, std::string_view heading, const S
     return {};
   }
 
-  return syntax::detectLanguage(region.text.substr(0, options.maxProbeBytes), heading, region.candidate);
+  return syntax::detectLanguage(region.text.substr(0, options.maxProbeBytes), heading, region.candidate,
+                                bookContext);
 }
 
 struct StyledParagraph {
@@ -395,6 +499,7 @@ void highlightCode(Document &document, const SyntaxOptions &options) {
   }
 
   std::string heading;
+  const auto bookContext = syntax::bookLanguage(std::string_view(document.title).substr(0, MAX_TITLE_BYTES));
   auto remainingRuns = options.maxTokenRuns;
   auto remainingBytes = options.maxAnnotationBytes;
 
@@ -435,7 +540,7 @@ void highlightCode(Document &document, const SyntaxOptions &options) {
 
     normalizeCodeSpaces(region.text);
 
-    const auto selection = selectLanguage(region, heading, options);
+    const auto selection = selectLanguage(region, heading, options, bookContext);
 
     if (!selection.language) {
       continue;

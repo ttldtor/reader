@@ -1,4 +1,5 @@
 #include "registry.hpp"
+#include "transcript.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -149,10 +150,10 @@ const LanguageRecord *captionLanguage(std::string_view caption) noexcept {
 }
 
 bool ambiguousHeadingWord(std::string_view name) noexcept {
-  constexpr std::string_view WORDS[] = {"make", "basic",   "text", "txt", "null", "none",
-                                        "node", "console", "go",   "as",  "lot",  "gap"};
+  constexpr std::string_view WORDS[] = {"make",    "basic", "text", "txt", "null", "none",    "node",
+                                        "console", "go",    "as",   "lot", "gap",  "registry"};
 
-  return std::ranges::find(WORDS, name) != std::end(WORDS);
+  return std::ranges::any_of(WORDS, [&](std::string_view word) { return equalName(name, word); });
 }
 
 bool parenthesizedCode(std::string_view text) noexcept {
@@ -257,6 +258,239 @@ std::size_t codeLines(std::string_view text) noexcept {
   return count;
 }
 
+const LanguageRecord *formatLanguage(std::string_view text) noexcept {
+  const auto transcript = transcriptKind(text);
+
+  if (transcript == PromptKind::PYTHON) {
+    return findLanguage("python");
+  }
+
+  if (unifiedDiff(text)) {
+    return findLanguage("diff");
+  }
+
+  if (transcript == PromptKind::WINDOWS) {
+    return findLanguage("batch");
+  }
+
+  if (transcript == PromptKind::POWERSHELL) {
+    return findLanguage("powershell");
+  }
+
+  if (transcript == PromptKind::SHELL) {
+    return findLanguage("console");
+  }
+
+  const auto stripped = trim(text);
+  const auto firstEnd = stripped.find('\n');
+  const auto first = trim(stripped.substr(0, firstEnd));
+
+  if (first.starts_with('[') && first.ends_with(']') && first.find('=') == std::string_view::npos &&
+      stripped.find('=') != std::string_view::npos) {
+    return findLanguage("ini");
+  }
+
+  if (((startsFold(first, "apiversion:") || startsFold(first, "kind:")) && contains(text, "apiversion:") &&
+       contains(text, "kind:")) ||
+      (stripped.starts_with("---\n") && text.find(": ") != std::string_view::npos)) {
+    return findLanguage("yaml");
+  }
+
+  const auto brace = stripped.find('{');
+
+  if (brace != std::string_view::npos) {
+    const auto selector = trim(stripped.substr(0, brace));
+    bool styledSelector = selector.starts_with('.') || selector.starts_with('#') ||
+                          selector.starts_with(':') || selector.starts_with('*');
+    constexpr std::string_view HTML_SELECTORS[] = {"html", "body", "p",  "div", "span",  "a",  "h1",
+                                                   "h2",   "h3",   "ul", "li",  "table", "td", "nav"};
+
+    for (const auto name : HTML_SELECTORS) {
+      styledSelector =
+        styledSelector || (selector.starts_with(name) && word(selector.substr(0, name.size() + 1), name));
+    }
+
+    const auto colon = stripped.find(':', brace + 1);
+
+    if (styledSelector && selector.find_first_of("=(") == std::string_view::npos &&
+        colon != std::string_view::npos && stripped.find(';', colon + 1) != std::string_view::npos &&
+        stripped.find('}', colon + 1) != std::string_view::npos) {
+      return findLanguage("css");
+    }
+  }
+
+  if (stripped.starts_with('<') &&
+      (text.find("</") != std::string_view::npos || text.find("/>") != std::string_view::npos)) {
+    return findLanguage(stripped.starts_with("<?xml") ? "xml" : "html");
+  }
+
+  return nullptr;
+}
+
+bool callOrAssignment(std::string_view text) noexcept {
+  while (!text.empty()) {
+    const auto newline = text.find('\n');
+    const auto line = trim(text.substr(0, newline));
+    std::size_t name{};
+
+    while (name < line.size() && (identifier(line[name]) || line[name] == '.')) {
+      ++name;
+    }
+
+    if (name != 0 && name < line.size()) {
+      const auto suffix = trim(line.substr(name));
+
+      if (suffix.starts_with('(') || (suffix.starts_with('=') && !suffix.starts_with("=="))) {
+        return true;
+      }
+    }
+
+    if (newline == std::string_view::npos) {
+      break;
+    }
+
+    text.remove_prefix(newline + 1);
+  }
+
+  return false;
+}
+
+bool zigBuiltin(std::string_view text) noexcept {
+  const bool publicFunction = contains(text, "pub fn ");
+  bool quoted{};
+  char delimiter{};
+  std::size_t blockDepth{};
+
+  for (std::size_t index = 0; index < text.size(); ++index) {
+    const char ch = text[index];
+    const auto suffix = text.substr(index);
+
+    if (blockDepth != 0) {
+      if (suffix.starts_with("/*")) {
+        ++blockDepth;
+        ++index;
+      } else if (suffix.starts_with("*/")) {
+        --blockDepth;
+        ++index;
+      }
+
+      continue;
+    }
+
+    if (quoted) {
+      if (ch == '\\') {
+        index += index + 1 < text.size();
+      } else if (ch == delimiter) {
+        quoted = false;
+      }
+
+      continue;
+    }
+
+    if (suffix.starts_with("//")) {
+      const auto newline = text.find('\n', index + 2);
+
+      if (newline == std::string_view::npos) {
+        return false;
+      }
+
+      index = newline;
+
+      continue;
+    }
+
+    if (suffix.starts_with("/*")) {
+      blockDepth = 1;
+      ++index;
+
+      continue;
+    }
+
+    if (ch == '\'' || ch == '"') {
+      quoted = true;
+      delimiter = ch;
+
+      continue;
+    }
+
+    if (ch != '@' || index + 1 == text.size() || !identifier(text[index + 1])) {
+      continue;
+    }
+
+    auto end = index + 1;
+
+    while (end < text.size() && identifier(text[end])) {
+      ++end;
+    }
+
+    const auto name = text.substr(index + 1, end - index - 1);
+    auto arguments = end;
+
+    while (arguments < text.size() && static_cast<unsigned char>(text[arguments]) <= ' ') {
+      ++arguments;
+    }
+
+    if (arguments < text.size() && text[arguments] == '(' && (name == "import" || publicFunction)) {
+      return true;
+    }
+
+    index = arguments - 1;
+  }
+
+  return false;
+}
+
+bool assemblySource(std::string_view text) noexcept {
+  constexpr std::string_view INSTRUCTIONS[] = {"mov", "lea",  "add", "sub", "cmp",  "xor", "and",
+                                               "or",  "test", "shl", "shr", "imul", "idiv"};
+  constexpr std::string_view DECLARATIONS[] = {"equ",  "sbyte", "sword", "sdword", "sqword",
+                                               "byte", "word",  "dword", "qword",  "db",
+                                               "dw",   "dd",    "dq",    "real4",  "real8"};
+
+  while (!text.empty()) {
+    const auto newline = text.find('\n');
+    const auto rawLine = trim(text.substr(0, newline));
+    const auto line = trim(rawLine.substr(0, rawLine.find(';')));
+    const auto firstSpace = line.find_first_of(" \t");
+    const auto first = line.substr(0, firstSpace);
+    const auto rest =
+      firstSpace == std::string_view::npos ? std::string_view{} : trim(line.substr(firstSpace));
+    const auto matches = [](std::string_view token, const auto &names) {
+      return std::ranges::any_of(names, [&](std::string_view name) { return equalName(token, name); });
+    };
+
+    if ((matches(first, INSTRUCTIONS) && rest.find(',') != std::string_view::npos) ||
+        (equalName(first, "ret") && rest.empty()) ||
+        ((equalName(first, ".data") || equalName(first, ".code") || equalName(first, ".const")) &&
+         rest.empty())) {
+      return true;
+    }
+
+    const auto secondSpace = rest.find_first_of(" \t");
+
+    if (!first.empty() &&
+        first.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$") ==
+          std::string_view::npos &&
+        secondSpace != std::string_view::npos && matches(rest.substr(0, secondSpace), DECLARATIONS)) {
+      const auto value = trim(rest.substr(secondSpace));
+
+      if (!value.empty() &&
+          (value.front() == '?' || value.front() == '\'' || value.front() == '"' || value.front() == '-' ||
+           value.front() == '+' || (value.front() >= '0' && value.front() <= '9'))) {
+        return true;
+      }
+    }
+
+    if (newline == std::string_view::npos) {
+      break;
+    }
+
+    text.remove_prefix(newline + 1);
+  }
+
+  return false;
+}
+
 const LanguageRecord *distinctiveLanguage(std::string_view text) noexcept {
   if (contains(text, "with ada.")) {
     return findLanguage("ada");
@@ -282,7 +516,7 @@ const LanguageRecord *distinctiveLanguage(std::string_view text) noexcept {
     return findLanguage("fsharp");
   }
 
-  if (contains(text, "@import(") || (contains(text, "pub fn ") && text.find('@') != std::string_view::npos)) {
+  if (zigBuiltin(text)) {
     return findLanguage("zig");
   }
 
@@ -622,9 +856,83 @@ const LanguageRecord *findLanguage(std::string_view name) noexcept {
   return nullptr;
 }
 
-bool isCodeCaption(std::string_view text) noexcept { return captionLanguage(text) != nullptr; }
+bool isCodeCaption(std::string_view text) noexcept {
+  const auto *language = captionLanguage(text);
 
-Selection detectLanguage(std::string_view text, std::string_view heading, bool candidate) {
+  if (!language) {
+    return false;
+  }
+
+  text = trim(text);
+  constexpr std::string_view MARKERS[] = {"language:", "code in ", "example in ", "examples in "};
+
+  for (const auto marker : MARKERS) {
+    if (startsFold(text, marker)) {
+      return true;
+    }
+  }
+
+  if (text.ends_with(':')) {
+    text.remove_suffix(1);
+    text = trim(text);
+  }
+
+  // A plain paragraph is weaker evidence than an actual heading or an explicit
+  // language label. Single-letter variables and words such as Console/null
+  // must not become persistent language context for later source regions.
+  return language->name.size() >= 3 && language->name != "plain" && !ambiguousHeadingWord(text) &&
+         !ambiguousHeadingWord(language->name);
+}
+
+const LanguageRecord *bookLanguage(std::string_view title) noexcept {
+  const LanguageRecord *selected{};
+  bool ambiguous{};
+  const auto consider = [&](const LanguageRecord *language) {
+    if (language && selected && selected != language) {
+      ambiguous = true;
+    } else if (language) {
+      selected = language;
+    }
+  };
+
+  for (const auto &language : LANGUAGE_RECORDS) {
+    if (language.name.size() >= 3 && !language.name.ends_with("-like") && language.name != "plain" &&
+        !ambiguousHeadingWord(language.name) && word(title, language.name)) {
+      consider(&language);
+    }
+  }
+
+  for (const auto &alias : LANGUAGE_ALIASES) {
+    if ((alias.name.size() >= 3 || alias.name == "c#" || alias.name == "f#") &&
+        !ambiguousHeadingWord(alias.name) && word(title, alias.name)) {
+      consider(findLanguage(alias.canonical));
+    }
+  }
+
+  if (contains(title, "c language") || contains(title, "c programming") ||
+      contains(title, "programming in c ")) {
+    consider(findLanguage("c"));
+  }
+
+  if (contains(title, "programming in d") || contains(title, "d programming") ||
+      contains(title, "d language")) {
+    consider(findLanguage("d"));
+  }
+
+  if (contains(title, "go language") || contains(title, "go programming") ||
+      contains(title, "programming in go")) {
+    consider(findLanguage("go"));
+  }
+
+  return ambiguous ? nullptr : selected;
+}
+
+Selection detectLanguage(std::string_view text, std::string_view heading, bool candidate,
+                         const LanguageRecord *bookContext) {
+  if (const auto format = formatLanguage(text)) {
+    return {format, CodeLanguageSource::CONTENT, true};
+  }
+
   const auto shapedLines = codeLines(text);
   const auto distinctive = distinctiveLanguage(text);
   const bool singleDeclaration =
@@ -639,7 +947,11 @@ Selection detectLanguage(std::string_view text, std::string_view heading, bool c
   const bool strong =
     ((shapedLines >= 2 || (distinctive && shapedLines >= 1)) && punctuationEvidence) || singleDeclaration;
 
-  if (candidate && !strong) {
+  const bool contextualCode =
+    bookContext && ((punctuationEvidence && (shapedLines != 0 || callOrAssignment(text))) ||
+                    (bookContext->name == "asm" && assemblySource(text)));
+
+  if (candidate && !strong && !contextualCode) {
     return {};
   }
 
@@ -653,6 +965,10 @@ Selection detectLanguage(std::string_view text, std::string_view heading, bool c
 
   if (parenthesizedCode(text)) {
     return {findLanguage("lisp-like"), CodeLanguageSource::FAMILY, true};
+  }
+
+  if (bookContext && (strong || contextualCode)) {
+    return {bookContext, CodeLanguageSource::BOOK_TITLE, true};
   }
 
   if (auto keywords = keywordLanguage(text); keywords.language) {
@@ -735,6 +1051,12 @@ CodeToken authoredCodeToken(std::string_view classes) noexcept {
 
     if (name.starts_with("hljs-")) {
       name.remove_prefix(5);
+    }
+
+    const auto separator = name.find('_');
+
+    if (separator != std::string_view::npos && syntax::findLanguage(name.substr(0, separator))) {
+      name.remove_prefix(separator + 1);
     }
 
     if (name == "c" || name == "c1" || name == "c2" || name == "ch" || name == "cm" || name == "cs" ||

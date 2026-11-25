@@ -105,7 +105,11 @@ EPUB XHTML is parsed as XML, so empty tags retain their boundaries. Actual HTML 
 ## Code highlighting
 
 Reader uses author language/token markup first, then heading and content
-heuristics within code regions. Ambiguous input can use a family or remain plain.
+heuristics within code regions. An unambiguous book title supplies weak context
+for short source fragments; recognizable console, REPL and diff structure takes
+precedence over that context. Python transcripts distinguish input, prompts and
+output. Unified diffs distinguish added/removed lines and headers. Ambiguous
+input can use a family or remain plain.
 The catalogue includes languages, formats and lexer modes; its size does not
 promise accurate recognition of every fragment. Try the authored
 `samples/format-syntax.epub` fixture:

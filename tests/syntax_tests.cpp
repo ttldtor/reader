@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 #ifdef _MSC_VER
 #include <crtdbg.h>
@@ -120,6 +121,270 @@ void ebookCodeSpaces() {
     check(hasToken(document, CodeToken::STRING, "small"), "Ebook spaced string missing");
     check(hasToken(document, CodeToken::COMMENT, "note"), "Ebook spaced comment missing");
   }
+}
+
+void bookLanguageContext() {
+  auto constants = code("MINUTES = 60\nSECONDS = MINUTES * 60\n");
+
+  constants.title = "Learning Python";
+  highlightCode(constants);
+  check(first(constants).syntaxLanguage == "python" &&
+          first(constants).languageSource == CodeLanguageSource::BOOK_TITLE,
+        "A single book-language hint did not resolve ambiguous source");
+  check(hasToken(constants, CodeToken::NUMBER, "60"), "Title-selected Python did not tokenize source");
+
+  for (const auto source : {"print('Hello')\nname = input()\nprint(name)\n",
+                            "for color in ['red', 'blue']:\n    print(color)\n"}) {
+    auto document = code(source);
+
+    document.title = "A Python Guide";
+    highlightCode(document);
+    check(first(document).syntaxLanguage == "python" && hasToken(document, CodeToken::STRING),
+          "Python calls or loops without def/import were left plain");
+  }
+
+  for (const auto &[title, expected, source] : std::vector<std::tuple<std::string, std::string, std::string>>{
+         {"Command-Line Rust", "rust", "let answer = build(42);\n"},
+         {"Large-Scale C++", "cpp", "auto answer = build(42);\n"},
+         {"Concurrency in C#", "csharp", "var answer = Build(42);\n"},
+         {"Programming in D", "d", "auto answer = build(42);\n"},
+         {"The Art of Assembly", "asm", "mov rax, 42\n"},
+         {"A Ruby Guide", "ruby", "answer = build(42)\n"}}) {
+    auto document = code(source);
+
+    document.title = title;
+    highlightCode(document);
+    check(first(document).syntaxLanguage == expected, "Book context is not generic across languages");
+  }
+
+  auto mixed = code("draw(item)\n");
+
+  mixed.title = "Python and Rust Examples";
+  highlightCode(mixed);
+  check(first(mixed).syntaxLanguage != "python" && first(mixed).syntaxLanguage != "rust",
+        "A multi-language title forced a single weak default");
+
+  auto prose = code("This example explains how to use the application.\nNo source code follows.\n");
+
+  prose.title = "Learning Python";
+  highlightCode(prose);
+  check(first(prose).syntaxLanguage == "plain", "Title alone turned output/prose into Python");
+  auto candidate = code("A friendly note for readers.", {}, true);
+
+  candidate.title = "Learning Python";
+  highlightCode(candidate);
+  check(first(candidate).syntaxLanguage.empty(), "Book context promoted a prose candidate");
+  auto anonymous = code("draw(item)\n");
+
+  highlightCode(anonymous);
+  check(first(anonymous).syntaxLanguage == "plain", "Anonymous ambiguous source was overclaimed");
+
+  for (const auto &[source, expected] :
+       std::vector<std::pair<std::string, std::string>>{{"[settings]\nwidth = 80\n", "ini"},
+                                                        {"apiVersion: v1\nkind: Pod\n", "yaml"},
+                                                        {"use std::io;\nfn main() {}\n", "rust"}}) {
+    auto document = code(source);
+
+    document.title = "Learning Python";
+    highlightCode(document);
+    check(first(document).syntaxLanguage == expected, "Book title overrode stronger block evidence");
+  }
+
+  auto css = code("body {\n  color: red;\n  font-size: 14px;\n}\n");
+
+  css.title = "JavaScript Examples";
+  highlightCode(css);
+  check(first(css).syntaxLanguage == "css", "Book title overrode a CSS selector/property block");
+
+  auto local = code("let value = 42;\n");
+  Paragraph heading;
+
+  heading.heading = 2;
+  heading.spans.push_back(span("Rust"));
+  local.title = "Learning Python";
+  local.blocks.insert(local.blocks.begin(), heading);
+  highlightCode(local);
+  check(std::get<Paragraph>(local.blocks.back()).syntaxLanguage == "rust",
+        "A book title overrode an explicit local language heading");
+
+  auto markup = code("<p>Hello</p>\n");
+
+  markup.title = "JavaScript Examples";
+  highlightCode(markup);
+  check(first(markup).syntaxLanguage == "html" || first(markup).syntaxLanguage == "xml" ||
+          first(markup).syntaxLanguage == "markup",
+        "Book title overrode a markup block");
+  auto authored = code("print('hello')\n", "ruby");
+
+  authored.title = "Learning Python";
+  highlightCode(authored);
+  check(first(authored).syntaxLanguage == "ruby" &&
+          first(authored).languageSource == CodeLanguageSource::AUTHOR,
+        "Book context overrode author metadata");
+  auto unknown = code(">>> print('hello')\nhello\n", "publisher-opaque");
+
+  unknown.title = "Learning Python";
+  highlightCode(unknown);
+  check(first(unknown).syntaxLanguage == "plain" &&
+          first(unknown).languageSource == CodeLanguageSource::AUTHOR,
+        "Transcript/title inference overrode unknown author metadata");
+  auto independent = code("WIDTH = 42\n");
+
+  independent.title = "Ruby Examples";
+  highlightCode(independent);
+  check(first(independent).syntaxLanguage == "ruby", "Context leaked from a previous Python document");
+  independent.title = "Unlabelled Examples";
+  highlightCode(independent);
+  check(first(independent).syntaxLanguage == "plain", "A changed title retained stale language context");
+
+  SyntaxOptions overrideLanguage;
+
+  overrideLanguage.language = "ruby";
+  highlightCode(constants, overrideLanguage);
+  check(first(constants).syntaxLanguage == "ruby", "Book context overrode the user fallback");
+}
+
+void corpusDerivedLanguageEvidence() {
+  auto rust = code("pub fn build() -> Result<()> { let email = \"a@example.org\"; Ok(()) }\n");
+
+  rust.title = "Command-Line Rust";
+  highlightCode(rust);
+  check(first(rust).syntaxLanguage == "rust" && hasToken(rust, CodeToken::KEYWORD, "fn"),
+        "An email address in Rust was misread as a Zig builtin");
+  auto zig = code("const std = @import(\"std\");\npub fn main() void {}\n");
+
+  highlightCode(zig);
+  check(first(zig).syntaxLanguage == "zig", "A real Zig builtin lost its distinctive evidence");
+
+  for (const auto source : {"mov rax, 42\nret\n", "storage equ 256\nvalue sdword -1\n"}) {
+    auto assembly = code(source);
+
+    assembly.title = "The Art of Assembly";
+    highlightCode(assembly);
+    check(first(assembly).syntaxLanguage == "asm" && hasToken(assembly, CodeToken::NUMBER),
+          "Assembly instructions/directives lacked title-compatible source evidence");
+
+    if (std::string_view(source).starts_with("mov")) {
+      check(hasToken(assembly, CodeToken::KEYWORD, "mov"), "Assembly instruction role was lost");
+    }
+  }
+}
+
+void conservativeLanguageCaptions() {
+  for (const auto caption : {"R", "r-", "null", "NULL", "Console", "Registry"}) {
+    auto document = code("WIDTH = 42\n");
+    Paragraph preceding;
+
+    document.title = "C# Reference";
+    preceding.spans.push_back(span(caption));
+    document.blocks.insert(document.blocks.begin(), preceding);
+    highlightCode(document);
+    check(std::get<Paragraph>(document.blocks.back()).syntaxLanguage == "csharp",
+          "An unmarked variable/English caption poisoned the remaining book context");
+  }
+
+  for (const auto caption : {"Language: R", "Code in R"}) {
+    auto document = code("value <- 42\n");
+    Paragraph preceding;
+
+    document.title = "C# Reference";
+    preceding.spans.push_back(span(caption));
+    document.blocks.insert(document.blocks.begin(), preceding);
+    highlightCode(document);
+    check(std::get<Paragraph>(document.blocks.back()).syntaxLanguage == "r",
+          "An explicit single-letter language caption was ignored");
+  }
+
+  auto cpp = code("#include <iostream>\nint main() { std::cout << 42; }\n");
+  Paragraph section;
+
+  cpp.title = "Large-Scale C++";
+  section.heading = 4;
+  section.spans.push_back(span("1.2.5 The Singleton Registry Example"));
+  cpp.blocks.insert(cpp.blocks.begin(), section);
+  highlightCode(cpp);
+  check(std::get<Paragraph>(cpp.blocks.back()).syntaxLanguage == "cpp",
+        "An ordinary registry section heading overrode genuine C++ source");
+
+  auto explicitRegistry =
+    code("Windows Registry Editor Version 5.00\n[HKEY_CURRENT_USER\\Software]\n\"value\"=dword:00000001\n");
+
+  explicitRegistry.title = "Large-Scale C++";
+  section.spans.front().text = "Language: Registry";
+  explicitRegistry.blocks.insert(explicitRegistry.blocks.begin(), section);
+  highlightCode(explicitRegistry);
+  check(std::get<Paragraph>(explicitRegistry.blocks.back()).syntaxLanguage == "registry",
+        "An explicit registry language label was ignored");
+
+  auto actualHeading = code("value <- 42\n");
+  Paragraph heading;
+
+  actualHeading.title = "C# Reference";
+  heading.heading = 2;
+  heading.spans.push_back(span("R"));
+  actualHeading.blocks.insert(actualHeading.blocks.begin(), heading);
+  highlightCode(actualHeading);
+  check(std::get<Paragraph>(actualHeading.blocks.back()).syntaxLanguage == "r",
+        "An actual language heading lost its existing precedence");
+}
+
+void transcriptAndDiffPresentation() {
+  for (const auto source :
+       {">>> for value in range(2):\n...     print(value)\n...\n0\n1\n",
+        ">>> print('import java.util.*')\nimport java.util.*\n",
+        ">>> for value in range(2):\r\n...     print(value)\r\n...\r\n0\r\n1",
+        "9 >>> values = {str(n) for n in range(3)}\n>>> values\n{'0', '1', '2'}\n--snip--\n"}) {
+    auto document = code(source);
+    const auto original = text(document);
+
+    highlightCode(document);
+    check(first(document).syntaxLanguage == "python", "Python transcript was not recognized");
+    check(text(document) == original, "Transcript preparation changed source bytes");
+    check(hasToken(document, CodeToken::PROMPT, ">>>") && hasToken(document, CodeToken::OUTPUT),
+          "Transcript prompt/output boundaries did not survive projection");
+    check(hasToken(document, CodeToken::KEYWORD) || hasToken(document, CodeToken::STRING),
+          "Transcript input lost Python lexical roles");
+
+    SyntaxOptions author;
+
+    author.mode = SyntaxMode::AUTHOR;
+    highlightCode(document, author);
+    check(!hasToken(document, CodeToken::PROMPT) && !hasToken(document, CodeToken::OUTPUT),
+          "AUTHOR inferred transcript roles");
+    highlightCode(document);
+    SyntaxOptions off;
+
+    off.mode = SyntaxMode::OFF;
+    highlightCode(document, off);
+    check(first(document).syntaxLanguage.empty() && !hasToken(document, CodeToken::PROMPT),
+          "OFF retained transcript inference");
+  }
+
+  auto literal =
+    code("message = \"\"\"header\n>>> not a session\n... literal text\n\"\"\"\nprint(message)\n", "python");
+
+  highlightCode(literal);
+  check(hasToken(literal, CodeToken::STRING, ">>>") && !hasToken(literal, CodeToken::PROMPT) &&
+          !hasToken(literal, CodeToken::OUTPUT),
+        "Prompt text inside a Python literal became a transcript");
+  auto command = code("C:\\Temp>python -m black --diff sample.py\n");
+
+  command.title = "Learning Python";
+  highlightCode(command);
+  check(first(command).syntaxLanguage == "batch" && hasToken(command, CodeToken::PROMPT) &&
+          hasToken(command, CodeToken::FUNCTION, "python"),
+        "A Windows console command was confused with the book language");
+  const std::string diff = "C:\\Temp>python -m black --diff sample.py\n--- sample.py\n+++ sample.py\n"
+                           "@@ -1 +1 @@\n-old = 1\n+new = 2\n";
+  auto mixed = code(diff);
+
+  mixed.title = "Learning Python";
+  highlightCode(mixed);
+  check(first(mixed).syntaxLanguage == "diff", "Mixed console/diff block was not recognized");
+  check(text(mixed) == diff && hasToken(mixed, CodeToken::PROMPT) &&
+          hasToken(mixed, CodeToken::DIFF_HEADER, "---") &&
+          hasToken(mixed, CodeToken::DIFF_REMOVED, "-old") && hasToken(mixed, CodeToken::DIFF_ADDED, "+new"),
+        "Diff headers, additions, removals or source preservation failed");
 }
 
 void concurrentInitialization() {
@@ -630,6 +895,10 @@ int main() {
     concurrentInitialization();
     adapterBoundaries();
     catalogue();
+    bookLanguageContext();
+    conservativeLanguageCaptions();
+    corpusDerivedLanguageEvidence();
+    transcriptAndDiffPresentation();
     lispPresentation();
     ebookCodeSpaces();
     authorTokens();

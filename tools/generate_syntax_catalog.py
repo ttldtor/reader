@@ -130,6 +130,8 @@ def generate(lexilla, scite):
                     'f#': 'fsharp', 'f-sharp': 'fsharp', 'jscript': 'javascript',
                     'ecmascript': 'javascript', 'node': 'javascript', 'nodejs': 'javascript',
                     'ts': 'typescript', 'py3': 'python', 'python3': 'python',
+                    'pycon': 'python', 'python-console': 'python', 'python-repl': 'python',
+                    'doscon': 'batch',
                     'shell': 'bash', 'sh': 'bash', 'shell-session': 'console',
                     'shellsession': 'console', 'shell session': 'console',
                     'shellscript': 'bash', 'ps': 'powershell', 'ps1': 'powershell',

@@ -50,7 +50,14 @@ than unconditional code blocks. Contiguous paragraphs can share one source regio
 when HTML line breaks caused separate document blocks.
 
 `highlightCode` resets effective annotations, selects bounded author/override/
-heading/content evidence, and invokes a headless static Lexilla lexer. Synthetic
+heading/content evidence, and invokes a headless static Lexilla lexer. Weak book
+language context is computed once from a bounded title and borrows immutable
+registry storage only during this synchronous operation. It is not global
+mutable document state. Recognized transcripts use one same-byte-length private
+lexer buffer: prompt/output bytes are masked there, then semantic overlays are
+projected onto the original text. This adds neither source characters nor
+per-line lexer invocations. Existing region, annotation-byte and run limits
+also bound transcript processing. Synthetic
 line separators may provide lexer context across source blocks; they are never
 inserted into the book. Byte styles are projected back onto the original owning
 spans. Authored token roles take precedence. Layout keeps roles through grapheme

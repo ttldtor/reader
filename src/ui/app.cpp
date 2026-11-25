@@ -67,8 +67,10 @@ std::optional<RgbColor> syntaxForeground(CodeToken token) {
     return RgbColor{129, 161, 193};
   case CodeToken::FUNCTION:
   case CodeToken::ATTRIBUTE:
+  case CodeToken::DIFF_HEADER:
     return RgbColor{136, 192, 208};
   case CodeToken::STRING:
+  case CodeToken::DIFF_ADDED:
     return RgbColor{163, 190, 140};
   case CodeToken::NUMBER:
     return RgbColor{208, 135, 112};
@@ -79,6 +81,7 @@ std::optional<RgbColor> syntaxForeground(CodeToken token) {
   case CodeToken::PROMPT:
     return RgbColor{143, 188, 187};
   case CodeToken::ERROR:
+  case CodeToken::DIFF_REMOVED:
     return RgbColor{191, 97, 106};
   case CodeToken::TEXT:
   case CodeToken::OPERATOR:

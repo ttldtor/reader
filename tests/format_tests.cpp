@@ -268,6 +268,50 @@ void xhtmlSemantics(const std::filesystem::path &samples) {
   check(authoredKeyword, "Expected authored XHTML keyword missing");
 }
 
+void publisherLanguageHints(const std::filesystem::path &samples) {
+  auto document = reader::loadBook(samples / "format-syntax.epub");
+  bool language{}, keyword{}, string{}, comment{}, prose{};
+
+  for (const auto &block : document.blocks) {
+    const auto *paragraph = std::get_if<reader::Paragraph>(&block);
+
+    if (!paragraph) {
+      continue;
+    }
+
+    language = language || paragraph->codeLanguage == "d";
+
+    for (const auto &span : paragraph->spans) {
+      if (paragraph->codeLanguage == "d") {
+        keyword = keyword || (span.text == "int" && span.authoredToken == reader::CodeToken::KEYWORD);
+        string = string || (span.text == "\"hello\"" && span.authoredToken == reader::CodeToken::STRING);
+        comment = comment || span.authoredToken == reader::CodeToken::COMMENT;
+      }
+
+      if (span.text.find("ordinary_d_label") != std::string::npos) {
+        check(!span.code && span.authoredToken == reader::CodeToken::NONE,
+              "Publisher token classes styled ordinary prose");
+        prose = true;
+      }
+    }
+  }
+
+  check(language && keyword && string && comment && prose,
+        "Registered-language publisher metadata was not preserved");
+  reader::highlightCode(document);
+  bool authorPriority{};
+
+  for (const auto &block : document.blocks) {
+    if (const auto *paragraph = std::get_if<reader::Paragraph>(&block)) {
+      authorPriority =
+        authorPriority || (paragraph->codeLanguage == "d" && paragraph->syntaxLanguage == "d" &&
+                           paragraph->languageSource == reader::CodeLanguageSource::AUTHOR);
+    }
+  }
+
+  check(authorPriority, "Publisher language metadata lost author priority");
+}
+
 void legacyTeletype(const std::filesystem::path &samples) {
   for (const auto *name : {"format-tt.epub"}) {
     const auto document = reader::loadBook(samples / name);
@@ -671,6 +715,7 @@ int main(int argc, char **argv) {
     checkPicture(unicodeFb2);
 
     xhtmlSemantics(samples);
+    publisherLanguageHints(samples);
     xhtmlExpansionBudget(samples);
 
     nativeMobi(samples);

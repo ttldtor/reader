@@ -54,7 +54,12 @@ reconstruction; an invalid declaration does not fall back to flat HTML.
 `data-language`, `data-lang`, `language-*`/`lang-*` classes) and supported author
 token classes such as Pygments and highlight.js roles. Where a region has no
 author language, `--code-language ID` supplies a fallback; otherwise bounded
-heading/content evidence selects a language or a conservative family. Unknown
+heading/content evidence selects a language or a conservative family. A single
+language in the book title is weaker context for plausible source fragments; it
+does not turn ordinary prose into code. Recognizable transcript/format structure
+takes precedence over title context. Ordinary short captions such as `r-` or `null`, and incidental words such as
+`registry` in a section heading, do not establish a persistent language context, while actual headings and
+explicit labels such as `Language: R` remain usable. Unknown
 and ambiguous input can remain plain. Catalogue size includes lexer modes,
 formats and fallback families; it is not a guarantee of accurate identification
 of every short fragment. List the exact built-in identifiers with
@@ -67,6 +72,20 @@ An inline `tt` in prose does not turn its enclosing paragraph into code. This
 permits legacy multi-line listings with incomplete font boundaries to be
 recognized while keeping nearby prose separate. It cannot recover every
 publisher's missing block boundary.
+
+Recognized Python REPL transcripts distinguish `>>>`/`...` prompts, source input
+and output, including numeric publisher callouts. Input is lexed as Python;
+output is kept separate so its contents cannot select another language or start
+a source string/comment. Ordinary Python strings containing prompt-like text are
+not transcripts. Windows command prompts use a command profile rather than the
+book language; mixed commands and unified diffs retain prompt roles while diff
+headers, additions and removals receive separate roles. These rules do not claim
+to recognize every interactive shell dialect.
+
+Supported publisher conventions also include registered language prefixes such
+as `d_code`, `d_keyword`, `d_string` and `d_comment`. Language and token prefixes
+apply within existing code regions; a similarly named class in ordinary prose
+does not create a code block. General publisher CSS remains unsupported.
 
 `--syntax author` uses supported source-token annotations without language
 inference. `--syntax off` disables syntax token colors; existing emphasis,

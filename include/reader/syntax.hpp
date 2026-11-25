@@ -7,7 +7,10 @@
 namespace reader {
 /** @brief Source-token-only, heuristic-enabled, or disabled code presentation. */
 enum class SyntaxMode { AUTO, AUTHOR, OFF };
-/** @brief Bounded code-highlighting controls, independent of whitespace/layout policy. */
+/** @brief Bounded code-highlighting controls, independent of whitespace/layout policy.
+ * AUTO uses strong block evidence and a weak unambiguous book-title context for
+ * code-shaped regions. Transcript overlays never alter published source bytes.
+ */
 struct SyntaxOptions {
   SyntaxMode mode{SyntaxMode::AUTO}; ///< Author metadata first; infer missing languages by default.
   std::string language; ///< Optional language override for regions without an author language hint.

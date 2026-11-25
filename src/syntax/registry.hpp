@@ -17,6 +17,8 @@ struct Selection {
 
 const LanguageRecord *findLanguage(std::string_view name) noexcept;
 bool isCodeCaption(std::string_view text) noexcept;
-Selection detectLanguage(std::string_view text, std::string_view heading, bool candidate);
+const LanguageRecord *bookLanguage(std::string_view title) noexcept;
+Selection detectLanguage(std::string_view text, std::string_view heading, bool candidate,
+                         const LanguageRecord *bookContext = nullptr);
 CodeToken semanticToken(std::string_view tags, std::string_view name) noexcept;
 } // namespace reader::syntax
