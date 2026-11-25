@@ -103,6 +103,16 @@ and copied link bytes also have a 32 MiB aggregate charge; this excludes the
 original book, allocator overhead and total process RSS. These are configurable
 `SyntaxOptions` API bounds, not file-format limits. Code language and effective token annotations own their data.
 
+Internal fragment navigation first checks the exact authored ID, then performs
+one percent-decoding pass against the completed book-local anchor map. Literal
+or incomplete percent escapes remain literal; IDs themselves are never decoded.
+This preserves anchors such as `ix_arithmetic.%` and distinguishes `%41` from
+`A` when both IDs exist. A decoded control-character fragment without an exact
+safe ID match becomes inactive while its visible text remains. Local file paths
+retain strict percent-escape, control-character and archive-containment checks.
+See the [URL percent-decoding algorithm](https://url.spec.whatwg.org/#percent-decode)
+and [HTML fragment lookup](https://html.spec.whatwg.org/multipage/browsing-the-web.html#find-a-potential-indicated-element).
+
 Malformed optional MOBI6 `filepos` links preserve their visible text. An unusable
 position is removed; a single authored `href` can supply a fallback. Ambiguous
 legacy duplicates are inactive. Resource indices, structural navigation,

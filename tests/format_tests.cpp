@@ -268,6 +268,44 @@ void xhtmlSemantics(const std::filesystem::path &samples) {
   check(authoredKeyword, "Expected authored XHTML keyword missing");
 }
 
+void percentFragmentNavigation(const std::filesystem::path &samples) {
+  for (const auto name : {"format-percent-nav.epub", "format-percent-ncx.epub"}) {
+    const auto document = reader::loadBook(samples / name);
+
+    checkLink(document, "Raw percent link", "Literal percent target.");
+    checkLink(document, "Malformed mixed link", "Malformed mixed target.");
+    checkLink(document, "Raw hex link", "Literal hex target.");
+    checkLink(document, "Encoded literal hex link", "Literal hex target.");
+    checkLink(document, "Unicode link", "Unicode target.");
+    checkLink(document, "Encoded space link", "Space target.");
+    checkLink(document, "Single decode link", "Single decode target.");
+    checkLink(document, "Outside spine note", "Outside spine note target.");
+    checkLink(document, "Literal control spelling link", "Literal control spelling target.");
+    checkContents(document, 0, "Encoded contents", "Space target.", 0);
+    checkContents(document, 1, "Literal contents", "Literal hex target.", 0);
+    bool unusable{}, orphan{};
+
+    for (const auto &block : document.blocks) {
+      if (const auto *paragraph = std::get_if<reader::Paragraph>(&block)) {
+        for (const auto &span : paragraph->spans) {
+          if (span.text.find("Orphan encoded link") != std::string::npos) {
+            check(span.link == "text.xhtml#missing%41" && !document.anchors.contains(span.link),
+                  "An unresolved encoded fragment was decoded speculatively");
+            orphan = true;
+          }
+
+          if (span.text.find("Unusable control link") != std::string::npos) {
+            check(span.link.empty(), "A decoded control fragment retained an active link");
+            unusable = true;
+          }
+        }
+      }
+    }
+
+    check(unusable && orphan, "Unusable or orphan fragment link lost its visible text");
+  }
+}
+
 void publisherLanguageHints(const std::filesystem::path &samples) {
   auto document = reader::loadBook(samples / "format-syntax.epub");
   bool language{}, keyword{}, string{}, comment{}, prose{};
@@ -716,6 +754,7 @@ int main(int argc, char **argv) {
 
     xhtmlSemantics(samples);
     publisherLanguageHints(samples);
+    percentFragmentNavigation(samples);
     xhtmlExpansionBudget(samples);
 
     nativeMobi(samples);
@@ -729,6 +768,8 @@ int main(int argc, char **argv) {
 
     expectError(samples / "format-drm.epub", reader::ErrorCode::UNSUPPORTED_DRM);
     expectError(samples / "format-traversal.epub", reader::ErrorCode::INVALID_DOCUMENT);
+    expectError(samples / "format-percent-unsafe.epub", reader::ErrorCode::INVALID_DOCUMENT);
+    expectError(samples / "format-percent-path-unsafe.epub", reader::ErrorCode::INVALID_DOCUMENT);
     expectError(samples / "format-remote.epub", reader::ErrorCode::INVALID_DOCUMENT);
 
     reader::Limits limits;

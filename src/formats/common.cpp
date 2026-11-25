@@ -599,37 +599,17 @@ std::string internalTarget(std::string_view base, std::string_view uri) {
     return target;
 
   const auto fragment = uri.substr(hash + 1);
-  std::string decoded;
 
-  for (std::size_t index = 0; index < fragment.size(); ++index) {
-    unsigned char value = fragment[index];
-
-    if (value == '%') {
-      const auto hex = [](char ch) -> int {
-        if (ch >= '0' && ch <= '9')
-          return ch - '0';
-        if (ch >= 'a' && ch <= 'f')
-          return ch - 'a' + 10;
-        if (ch >= 'A' && ch <= 'F')
-          return ch - 'A' + 10;
-        return -1;
-      };
-
-      if (index + 2 >= fragment.size() || hex(fragment[index + 1]) < 0 || hex(fragment[index + 2]) < 0) {
-        throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid fragment percent escape");
-      }
-
-      value = static_cast<unsigned char>(hex(fragment[index + 1]) * 16 + hex(fragment[index + 2]));
-      index += 2;
-    }
-
-    if (value < 32 || value == 127)
-      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Control character in link target");
-    decoded += static_cast<char>(value);
+  if (std::ranges::any_of(fragment, [](unsigned char ch) { return ch < 32 || ch == 127; })) {
+    return {};
   }
 
-  if (!decoded.empty())
-    target += "#" + decoded;
+  // Preserve the URI spelling until every target document has supplied its IDs.
+  // HTML navigation checks an exact authored ID before percent-decoding.
+  if (!fragment.empty()) {
+    target += "#";
+    target += fragment;
+  }
 
   return target;
 }
@@ -661,8 +641,81 @@ void appendNcx(pugi::xml_node navMap, Document &document, std::string_view base,
   }
 }
 
+namespace {
+void resolveFragmentTarget(std::string &target, const Document &document) {
+  if (target.empty() || document.anchors.contains(target)) {
+    return;
+  }
+
+  const auto hash = target.find('#');
+
+  if (hash == std::string::npos || target.find('%', hash) == std::string::npos) {
+    return;
+  }
+
+  const std::string_view fragment(target.data() + hash + 1, target.size() - hash - 1);
+  std::string decoded;
+  const auto hex = [](char ch) -> int {
+    if (ch >= '0' && ch <= '9') {
+      return ch - '0';
+    }
+
+    if (ch >= 'a' && ch <= 'f') {
+      return ch - 'a' + 10;
+    }
+
+    if (ch >= 'A' && ch <= 'F') {
+      return ch - 'A' + 10;
+    }
+
+    return -1;
+  };
+
+  decoded.reserve(fragment.size());
+
+  for (std::size_t index = 0; index < fragment.size(); ++index) {
+    auto value = static_cast<unsigned char>(fragment[index]);
+
+    // Invalid percent escapes remain literal, as in URL percent-decoding.
+    if (value == '%' && index + 2 < fragment.size() && hex(fragment[index + 1]) >= 0 &&
+        hex(fragment[index + 2]) >= 0) {
+      value = static_cast<unsigned char>(hex(fragment[index + 1]) * 16 + hex(fragment[index + 2]));
+      index += 2;
+    }
+
+    if (value < 32 || value == 127) {
+      target.clear();
+
+      return;
+    }
+
+    decoded += static_cast<char>(value);
+  }
+
+  auto candidate = target.substr(0, hash + 1) + decoded;
+
+  if (document.anchors.contains(candidate)) {
+    target = std::move(candidate);
+  }
+}
+} // namespace
+
+void resolveBookLinks(Document &document) {
+  for (auto &block : document.blocks) {
+    if (auto *paragraph = std::get_if<Paragraph>(&block)) {
+      for (auto &span : paragraph->spans) {
+        resolveFragmentTarget(span.link, document);
+      }
+    }
+  }
+}
+
 void retainResolvedContents(Document &document) {
   std::erase_if(document.anchors, [&](const auto &item) { return item.second >= document.blocks.size(); });
+  for (auto &entry : document.contents) {
+    resolveFragmentTarget(entry.target, document);
+  }
+
   std::erase_if(document.contents,
                 [&](const auto &entry) { return !document.anchors.contains(entry.target); });
 }

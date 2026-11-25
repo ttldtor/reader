@@ -21,6 +21,8 @@ std::string internalTarget(std::string_view base, std::string_view uri);
 std::string targetDocumentPath(std::string_view target);
 void appendNcx(pugi::xml_node navMap, Document &document, std::string_view base, const Limits &limits,
                unsigned depth = 0);
+// Resolve URI fragments against complete owning anchors; never decodes an ID itself.
+void resolveBookLinks(Document &document);
 void retainResolvedContents(Document &document);
 std::string inferMediaType(std::string_view name);
 

@@ -35,6 +35,8 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits) {
   else
     document = formats::loadArchive(std::move(bytes), format, limits);
 
+  formats::resolveBookLinks(document);
+
   document.source = path;
   document.format = format;
 
