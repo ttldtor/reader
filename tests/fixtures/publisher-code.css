@@ -1,0 +1,9 @@
+.literal { white-space:pre; } p.literal { white-space:normal; }
+#css-code { white-space:pre-wrap; }
+.inherited { white-space:pre; } .normal { white-space:normal; }
+#mono { font-family:monospace; } .hover:hover { white-space:pre; }
+#priority { white-space:pre!important; } #semantic-pre { white-space:normal!important; }
+P.case { white-space:pre; }
+body { font-family:Times New Roman,serif; } code { font-family:Courier, Courier New, monospace; }
+
+.mono-wrapper { font-family:monospace; }

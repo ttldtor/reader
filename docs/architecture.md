@@ -49,6 +49,21 @@ region identities. Legacy multi-line TT-first paragraphs are candidates rather
 than unconditional code blocks. Contiguous paragraphs can share one source region
 when HTML line breaks caused separate document blocks.
 
+Before extracting a parsed markup body, Reader prepares optional CSS using the
+pinned Lexbor tokenizer/parser. Only supported selectors and values are copied
+into an owning temporary engine; it does not route XHTML through HTML parsing.
+The complete style map is prepared before output, so CSS budget failure discards
+that map rather than leaving a partially styled document. Maps borrow DOM node
+identities only while their original parser document remains alive. CSS cache
+reads share the EPUB expansion budget and retain no network or font loader.
+
+A separate bounded Ruby pass can validate complete neighboring paragraph ranges
+when the book title provides unambiguous language context. It records borrowed
+node identities and owning group numbers; it neither changes the DOM nor emits
+writer output. Extraction then preserves original code whitespace. Grouping
+never fabricates author language metadata. Both prepared maps die before the
+DOM and the returned `Document` owns all resulting text/navigation.
+
 `highlightCode` resets effective annotations, selects bounded author/override/
 heading/content evidence, and invokes a headless static Lexilla lexer. Weak book
 language context is computed once from a bounded title and borrows immutable

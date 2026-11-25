@@ -110,6 +110,10 @@ for short source fragments; recognizable console, REPL and diff structure takes
 precedence over that context. Python transcripts distinguish input, prompts and
 output. Unified diffs distinguish added/removed lines and headers. Ambiguous
 input can use a family or remain plain.
+Reader also recognizes a bounded publisher CSS subset for block whitespace and
+monospace source hints. A monospace font alone does not identify code. In Ruby
+books, complete balanced definitions spread across ordinary paragraphs can form
+conservative code regions; unsupported fragments may remain plain.
 The catalogue includes languages, formats and lexer modes; its size does not
 promise accurate recognition of every fragment. Try the authored
 `samples/format-syntax.epub` fixture:

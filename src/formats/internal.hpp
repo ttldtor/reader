@@ -1,5 +1,6 @@
 #pragma once
 
+#include "code_styles.hpp"
 #include "reader/document.hpp"
 #include <functional>
 #include <pugixml.hpp>
@@ -8,6 +9,19 @@
 namespace reader::formats {
 using Bytes = std::vector<std::uint8_t>;
 using ResolveImage = std::function<std::string(std::string_view)>;
+using ResolveStylesheet = std::function<std::string(std::string_view)>;
+
+// All callbacks and limits are used synchronously; no DOM or callback escapes.
+struct MarkupOptions {
+  CodeStyleLimits styles;
+  std::size_t maxStyleSheets{64};
+  std::size_t maxStyledNodes{500000};
+  ResolveStylesheet stylesheet;
+  bool inferRubyParagraphs{};
+  std::string_view bookLanguage; // Immutable static registry storage, not a document view.
+};
+
+MarkupOptions markupOptions(const Document &document, const Limits &limits);
 
 void requireSize(std::size_t size, std::size_t limit, std::string_view what);
 Bytes readFile(const std::filesystem::path &path, const Limits &limits);
@@ -31,6 +45,7 @@ public:
   BlockWriter(Document &document, const Limits &limits);
   void text(std::string_view text, const Span &style);
   void flush();
+  void preserveWhitespace();
   void image(std::string resource, std::string alternative);
   void paragraph(unsigned heading, std::optional<Alignment> alignment, bool preformatted = false);
   void codeRegion(std::size_t group, bool candidate, std::string_view language);
@@ -51,13 +66,13 @@ void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &ima
                unsigned depth = 0, unsigned inheritedHeading = 0, unsigned sectionDepth = 0,
                bool includeContents = true);
 void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const ResolveImage &image,
-                std::string_view base = {});
+                std::string_view base = {}, const MarkupOptions &options = {});
 // chargeDecoded is a required synchronous callback, borrowed only for this call.
 // It reserves decoded-content bytes exactly once before writer/image callbacks;
 // any exception propagates and no callback or parsed-DOM reference is retained.
 void appendXhtml(std::span<const std::uint8_t> bytes, BlockWriter &writer, const ResolveImage &image,
                  std::string_view base, const Limits &limits,
-                 const std::function<void(std::size_t)> &chargeDecoded);
+                 const std::function<void(std::size_t)> &chargeDecoded, const MarkupOptions &options = {});
 Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits);
 Document loadArchive(Bytes bytes, BookFormat format, const Limits &limits);
 Document loadMobi(std::span<const std::uint8_t> bytes, const Limits &limits);

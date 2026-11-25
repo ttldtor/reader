@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 void check(bool condition, const char *message) {
@@ -266,6 +267,100 @@ void xhtmlSemantics(const std::filesystem::path &samples) {
   }
 
   check(authoredKeyword, "Expected authored XHTML keyword missing");
+}
+
+void publisherCodePresentation(const std::filesystem::path &samples) {
+  for (const auto mode : {"xhtml", "html"}) {
+    const auto filename = std::string("format-publisher-") + mode + ".epub";
+    auto document = reader::loadBook(samples / filename);
+    const auto paragraph = [&](std::string_view id) -> const reader::Paragraph & {
+      const auto found = document.anchors.find(std::string("text.") + mode + "#" + std::string(id));
+
+      check(found != document.anchors.end(), "Publisher source anchor was lost");
+
+      return std::get<reader::Paragraph>(document.blocks.at(found->second));
+    };
+    const auto content = [](const reader::Paragraph &paragraph) {
+      std::string text;
+
+      for (const auto &span : paragraph.spans) {
+        text += span.text;
+      }
+
+      return text;
+    };
+
+    check(paragraph("css-code").preformatted &&
+            content(paragraph("css-code")) == "  value = 42\n    puts value",
+          "External CSS failed to preserve source indentation and line feeds");
+    check(paragraph("mono-code").preformatted && paragraph("mono-code").codeCandidate &&
+            paragraph("mono-code").codeLanguage.empty(),
+          "Monospace code evidence did not preserve source without fabricating author language");
+    check(paragraph("inline-source").preformatted && paragraph("inline-attr").preformatted &&
+            paragraph("priority").preformatted && !paragraph("priority-inline").preformatted,
+          "Publisher stylesheet/inline/important cascade failed");
+    const auto prefix = std::string("text.") + mode + "#";
+
+    check(document.anchors.at(prefix + "inherited") == document.anchors.at(prefix + "inline-source") + 1,
+          "A CSS container fabricated an empty source paragraph before its block child");
+    check(paragraph("inherited").preformatted && !paragraph("reset").preformatted &&
+            paragraph("reset").codeGroup == 0,
+          "Block whitespace inheritance/reset lost paragraph boundaries");
+    check(paragraph("semantic-pre").preformatted && paragraph("styled-heading").heading == 2,
+          "CSS normal or pre text erased semantic PRE/heading metadata");
+    check(paragraph("case").preformatted == (std::string_view(mode) == "html"),
+          "HTML and XHTML type-selector case policy was confused");
+
+    for (const auto id : {"mono", "unsupported", "print-only", "disabled-only", "not-css", "before-ruby",
+                          "after-ruby", "truncated", "not-code"}) {
+      check(!paragraph(id).preformatted && paragraph(id).codeGroup == 0,
+            "Publisher font, unsupported CSS or Ruby prose became code");
+    }
+
+    for (const auto &[first, last] :
+         std::vector<std::pair<std::string_view, std::string_view>>{{"ruby-start", "ruby-end"},
+                                                                    {"ruby-class", "ruby-class-end"},
+                                                                    {"ruby-module", "ruby-module-end"}}) {
+      check(paragraph(first).codeGroup != 0 && paragraph(first).preformatted &&
+              paragraph(first).codeCandidate && paragraph(first).codeLanguage.empty() &&
+              paragraph(first).codeGroup == paragraph(last).codeGroup,
+            "Balanced publisher Ruby paragraphs did not form one conservative region");
+    }
+
+    check(content(paragraph("ruby-yield")) == "  yield", "Ruby source indentation was not preserved");
+    checkLink(document, "After example", "После примера");
+    const auto originalText = textOf(document);
+
+    reader::highlightCode(document);
+    check(textOf(document) == originalText && paragraph("ruby-start").syntaxLanguage == "ruby",
+          "Publisher extraction/inference changed source or failed Ruby highlighting");
+
+    for (const auto budget : {std::size_t{0}, std::size_t{1}}) {
+      reader::Limits bounded;
+
+      bounded.maxStyleMatchSteps = budget;
+
+      const auto fallback = reader::loadBook(samples / filename, bounded);
+      const auto block = fallback.anchors.at(std::string("text.") + mode + "#css-code");
+      const auto semantic = fallback.anchors.at(std::string("text.") + mode + "#semantic-pre");
+
+      check(!std::get<reader::Paragraph>(fallback.blocks.at(block)).preformatted &&
+              std::get<reader::Paragraph>(fallback.blocks.at(semantic)).preformatted,
+            "CSS work exhaustion did not fall back before publishing styles");
+    }
+
+    reader::Limits disabled;
+
+    disabled.maxStyleBytes = 0;
+
+    const auto noStyles = reader::loadBook(samples / filename, disabled);
+    const auto cssBlock = noStyles.anchors.at(std::string("text.") + mode + "#css-code");
+    const auto preBlock = noStyles.anchors.at(std::string("text.") + mode + "#semantic-pre");
+
+    check(!std::get<reader::Paragraph>(noStyles.blocks.at(cssBlock)).preformatted &&
+            std::get<reader::Paragraph>(noStyles.blocks.at(preBlock)).preformatted,
+          "Disabling optional CSS did not retain semantic markup");
+  }
 }
 
 void percentFragmentNavigation(const std::filesystem::path &samples) {
@@ -755,6 +850,7 @@ int main(int argc, char **argv) {
     xhtmlSemantics(samples);
     publisherLanguageHints(samples);
     percentFragmentNavigation(samples);
+    publisherCodePresentation(samples);
     xhtmlExpansionBudget(samples);
 
     nativeMobi(samples);

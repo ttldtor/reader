@@ -114,6 +114,13 @@ public:
 
   bool operator==(const MarkupNode &other) const { return html == other.html && xml == other.xml; }
 
+  bool isHtml() const noexcept { return html != nullptr; }
+
+  // Identity borrows this node's DOM and is valid only while that DOM is retained.
+  const void *identity() const noexcept {
+    return html ? static_cast<const void *>(html) : static_cast<const void *>(xml.internal_object());
+  }
+
   bool isText() const {
     return html ? html->type == LXB_DOM_NODE_TYPE_TEXT
                 : xml.type() == pugi::node_pcdata || xml.type() == pugi::node_cdata;
@@ -212,6 +219,25 @@ public:
     }
 
     return {};
+  }
+
+  bool hasAttribute(std::string_view name) const {
+    if (!isElement()) {
+      return false;
+    }
+
+    if (html) {
+      return lxb_dom_element_has_attribute(lxb_dom_interface_element(html),
+                                           reinterpret_cast<const lxb_char_t *>(name.data()), name.size());
+    }
+
+    for (auto item : xml.attributes()) {
+      if (std::string_view(item.name()) == name) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   std::string textContent() const {

@@ -93,7 +93,7 @@ Document loadMobi(std::span<const std::uint8_t> bytes, const Limits &limits) {
     const auto markup =
       std::span(reinterpret_cast<const std::uint8_t *>(section.html.data()), section.html.size());
 
-    appendHtml(markup, writer, image, section.id);
+    appendHtml(markup, writer, image, section.id, markupOptions(document, limits));
   }
 
   auto headingContents = std::move(document.contents);

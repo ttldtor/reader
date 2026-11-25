@@ -1,5 +1,8 @@
+#include "../syntax/registry.hpp"
+#include "code_regions.hpp"
 #include "internal.hpp"
 #include "markup_node.hpp"
+#include "markup_styles.hpp"
 #include "reader/syntax.hpp"
 #include "xhtml.hpp"
 
@@ -14,6 +17,8 @@ namespace reader::formats {
 namespace {
 constexpr unsigned MAX_NESTING = 256;
 constexpr std::size_t MAX_CODE_LANGUAGE_BYTES = 128;
+constexpr std::size_t MAX_MONOSPACE_PROBE_BYTES = 16 * 1024;
+constexpr std::size_t MAX_MONOSPACE_SOURCE_BYTES = 4 * 1024 * 1024;
 
 bool whitespace(char value) {
   return value == ' ' || value == '\t' || value == '\r' || value == '\n' || value == '\f';
@@ -82,7 +87,36 @@ struct CodeRegion {
   std::size_t group{};
   bool candidate{};
   std::string language;
+  bool preserveWhitespace{};
+  bool fromStyles{};
 };
+
+struct MarkupPresentation {
+  bool semanticPreformatted{};
+  StyleWhiteSpace whiteSpace{StyleWhiteSpace::NORMAL};
+  bool monospace{};
+};
+
+struct PreparedMarkup {
+  PreparedStyles styles;
+  InferredCodeRegions inferred;
+  const syntax::LanguageRecord *language{};
+  std::size_t remainingSourceBytes{MAX_MONOSPACE_SOURCE_BYTES};
+};
+
+PreparedMarkup prepareMarkup(MarkupNode root, MarkupNode body, BlockWriter &writer,
+                             const MarkupOptions &options) {
+  PreparedMarkup prepared;
+
+  prepared.styles = prepareMarkupStyles(root, body, options);
+  prepared.language = syntax::findLanguage(options.bookLanguage);
+
+  if (options.inferRubyParagraphs) {
+    prepared.inferred = inferRubyParagraphRegions(body, writer);
+  }
+
+  return prepared;
+}
 
 std::string_view htmlName(MarkupNode node) { return node.name(); }
 
@@ -260,16 +294,82 @@ bool multilineTeletype(MarkupNode node) {
   return false;
 }
 
+bool codeProbeText(MarkupNode node, std::string &text, std::size_t cap, unsigned depth = 0) {
+  if (depth > MAX_NESTING) {
+    return false;
+  }
+
+  if (node.isText()) {
+    if (node.text().size() > cap - text.size()) {
+      return false;
+    }
+
+    text += node.text();
+
+    return true;
+  }
+
+  if (!node.isSemanticElement()) {
+    return false;
+  }
+
+  const auto name = node.name();
+
+  if (name == "img" || name == "image" || (name == "a" && !node.attribute("href").empty()) ||
+      (depth != 0 && (blockTag(name) || name == "pre"))) {
+    return false;
+  }
+
+  if (name == "br") {
+    if (text.size() == cap) {
+      return false;
+    }
+
+    text += '\n';
+  }
+
+  for (auto child = node.firstChild(); child; child = child.nextSibling()) {
+    if (!codeProbeText(child, text, cap, depth + 1)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+bool monospaceCode(MarkupNode node, PreparedMarkup &prepared) {
+  if (prepared.remainingSourceBytes == 0) {
+    return false;
+  }
+
+  const auto cap = std::min(MAX_MONOSPACE_PROBE_BYTES, prepared.remainingSourceBytes);
+  std::string probe;
+  const bool complete = codeProbeText(node, probe, cap);
+
+  prepared.remainingSourceBytes -= complete ? probe.size() : std::min(cap, probe.size() + 1);
+
+  if (!complete || probe.empty()) {
+    return false;
+  }
+
+  const auto selected = syntax::detectLanguage(probe, {}, true, prepared.language);
+
+  return selected.strong && selected.language && selected.language->name != "plain";
+}
+
 void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &image, Span style,
-                    unsigned depth, std::string_view base, bool preformatted = false,
-                    CodeRegion region = {}) {
+                    unsigned depth, std::string_view base, PreparedMarkup &prepared,
+                    MarkupPresentation presentation = {}, CodeRegion region = {}) {
   requireSize(depth, MAX_NESTING, "HTML nesting");
 
   if (node.isText()) {
     const auto text = node.text();
+    const bool preserve = presentation.semanticPreformatted || region.preserveWhitespace ||
+                          presentation.whiteSpace != StyleWhiteSpace::NORMAL;
 
-    if (preformatted && !text.empty())
-      writer.paragraph(0, {}, true);
+    if (preserve && !text.empty()) {
+      writer.preserveWhitespace();
+    }
 
     writer.codeRegion(region.group, region.candidate, region.language);
     writer.text(text, style);
@@ -283,7 +383,39 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
     return;
   }
 
+  const bool insideSemanticPre = presentation.semanticPreformatted;
+  const auto specified = prepared.styles.find(node.identity());
+
+  if (specified != prepared.styles.end() && specified->second.monospace) {
+    presentation.monospace = *specified->second.monospace;
+  }
+
+  const bool whitespaceContainer = name == "body" || name == "pre" || blockTag(name);
+
+  if (whitespaceContainer) {
+    const auto found = prepared.styles.find(node.identity());
+
+    if (found != prepared.styles.end() && found->second.whiteSpace) {
+      presentation.whiteSpace = *found->second.whiteSpace;
+
+      if (presentation.whiteSpace == StyleWhiteSpace::NORMAL && region.fromStyles &&
+          !presentation.semanticPreformatted) {
+        region = {};
+      }
+    }
+  }
+
+  presentation.semanticPreformatted = presentation.semanticPreformatted || name == "pre";
+
   if (node.isSemanticElement()) {
+    const auto inferred = prepared.inferred.find(node.identity());
+
+    if (region.group == 0 && inferred != prepared.inferred.end()) {
+      region.group = inferred->second;
+      region.candidate = true;
+      region.preserveWhitespace = true;
+    }
+
     auto language = codeLanguage(node, name, !region.language.empty());
 
     if (!language.empty()) {
@@ -299,24 +431,33 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
                           htmlAttribute(node, "data-type") == "programlisting"));
     const bool candidate = name == "p" && (multilineTeletype(node) || onlyCodeChildren(node));
 
-    if (region.group == 0 && (explicitBlock || candidate)) {
+    const bool styledPre = blockContainer && presentation.whiteSpace != StyleWhiteSpace::NORMAL;
+    const bool confirmedMonospace =
+      region.group == 0 && blockContainer && presentation.monospace && monospaceCode(node, prepared);
+
+    if (region.group == 0 && (explicitBlock || candidate || styledPre || confirmedMonospace)) {
       region.group = writer.nextCodeGroup();
       region.candidate = !explicitBlock;
+      region.fromStyles = (styledPre || confirmedMonospace) && !explicitBlock && !candidate;
+      region.preserveWhitespace = confirmedMonospace;
     }
   }
 
   if (name == "img" || name == "image")
     writer.flush();
 
-  const bool startsBlock = !preformatted && (blockTag(name) || name == "pre");
+  const bool preserve = presentation.semanticPreformatted || region.preserveWhitespace ||
+                        presentation.whiteSpace != StyleWhiteSpace::NORMAL;
+  const bool startsBlock = !insideSemanticPre && (blockTag(name) || name == "pre");
 
   if (startsBlock) {
     writer.flush();
-    writer.paragraph(headingLevel(name), alignment(htmlAttribute(node, "align")), name == "pre");
+    // CSS containers may contain only child blocks; do not invent a blank row.
+    // Literal text enables whitespace preservation when it is actually emitted.
+    writer.paragraph(headingLevel(name), alignment(htmlAttribute(node, "align")),
+                     name == "pre" || region.preserveWhitespace);
     writer.codeRegion(region.group, region.candidate, region.language);
   }
-
-  preformatted = preformatted || name == "pre";
 
   if (node.isSemanticElement()) {
     auto id = htmlAttribute(node, "id");
@@ -354,8 +495,8 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
 
     writer.image(image(uri), htmlAttribute(node, "alt"));
   } else if (name == "br") {
-    if (preformatted) {
-      writer.paragraph(0, {}, true);
+    if (preserve) {
+      writer.preserveWhitespace();
       writer.codeRegion(region.group, region.candidate, region.language);
       writer.text("\n", style);
     } else {
@@ -372,7 +513,7 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
     }
 
     for (auto child = node.firstChild(); child; child = child.nextSibling()) {
-      appendHtmlNode(child, writer, image, nextStyle, depth + 1, base, preformatted, region);
+      appendHtmlNode(child, writer, image, nextStyle, depth + 1, base, prepared, presentation, region);
     }
   }
 
@@ -777,6 +918,8 @@ void BlockWriter::image(std::string resource, std::string alternative) {
   document.blocks.emplace_back(ImageBlock{std::move(resource), std::move(alternative)});
 }
 
+void BlockWriter::preserveWhitespace() { current.preformatted = true; }
+
 void BlockWriter::paragraph(unsigned heading, std::optional<Alignment> alignment, bool preformatted) {
   current.heading = heading;
   current.alignment = alignment;
@@ -896,7 +1039,7 @@ void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &ima
 }
 
 void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const ResolveImage &image,
-                std::string_view base) {
+                std::string_view base, const MarkupOptions &options) {
   using HtmlDocument = std::unique_ptr<lxb_html_document_t, decltype(&lxb_html_document_destroy)>;
   HtmlDocument document(lxb_html_document_create(), lxb_html_document_destroy);
 
@@ -916,14 +1059,18 @@ void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const R
   if (!body)
     throw ReaderError(ErrorCode::INVALID_DOCUMENT, "HTML content has no body");
 
+  const MarkupNode bodyNode(lxb_dom_interface_node(body));
+  const MarkupNode root(lxb_dom_interface_node(lxb_dom_document_element(&document->dom_document)));
+  auto prepared = prepareMarkup(root, bodyNode, writer, options);
+
   writer.anchor(canonicalPath(base));
-  appendHtmlNode(MarkupNode(lxb_dom_interface_node(body)), writer, image, {}, 0, base);
+  appendHtmlNode(bodyNode, writer, image, {}, 0, base, prepared);
   writer.flush();
 }
 
 void appendXhtml(std::span<const std::uint8_t> bytes, BlockWriter &writer, const ResolveImage &image,
                  std::string_view base, const Limits &limits,
-                 const std::function<void(std::size_t)> &chargeDecoded) {
+                 const std::function<void(std::size_t)> &chargeDecoded, const MarkupOptions &options) {
   pugi::xml_document document;
   XmlNamespaces namespaces;
   const auto decodedBytes = parseXhtml(document, bytes, limits, namespaces);
@@ -941,8 +1088,10 @@ void appendXhtml(std::span<const std::uint8_t> bytes, BlockWriter &writer, const
     }
   }
 
+  auto prepared = prepareMarkup(root, body, writer, options);
+
   writer.anchor(canonicalPath(base));
-  appendHtmlNode(body, writer, image, {}, 0, base);
+  appendHtmlNode(body, writer, image, {}, 0, base, prepared);
   writer.flush();
 }
 

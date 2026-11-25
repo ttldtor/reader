@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Publisher examples</title><link rel="stylesheet" href="styles/code.css"/><link rel="stylesheet" disabled="disabled" href="styles/disabled.css"/><style>.inline-source{white-space:pre-wrap} #priority-inline{white-space:pre!important}</style><style media="print">#print-only{white-space:pre}</style><style type="text/plain">#not-css{white-space:pre}</style></head><body>
+<h2 id="styled-heading" style="white-space:pre">Stylesheet heading</h2>
+<p id="css-code" class="literal">  value = 42
+    puts value</p>
+<p id="inline-source" class="inline-source">  alpha   beta
+    gamma</p>
+<div class="inherited"><p id="inherited">  inherited   layout
+  next</p><p id="reset" class="normal">  ordinary   text  </p></div>
+<p id="inline-attr" class="literal" style="white-space:pre">  attribute   spacing</p>
+<p id="priority" style="white-space:normal">  important   spacing</p>
+<p id="priority-inline" style="white-space:normal!important">  inline   priority</p>
+<pre id="semantic-pre">  semantic    pre
+    remains</pre>
+<div class="mono-wrapper"><p id="mono-code">#include &lt;iostream&gt;
+int main() { std::cout &lt;&lt; 42; }</p></div>
+<p id="mono">Ordinary monospace prose remains ordinary.</p>
+<p id="unsupported" class="hover">  ordinary   pseudo</p>
+<p id="print-only">  ordinary   print</p><p id="disabled-only">  ordinary   disabled</p><p id="not-css">  ordinary   other</p>
+<p id="case" class="case">  case   spacing</p>
+<p id="before-ruby">Перед примером идёт обычная проза (со скобками).</p>
+<p id="ruby-start">def repeat(condition)</p><p id="ruby-yield">  yield</p><p>  retry if not condition</p><p id="ruby-end">end</p>
+<p id="after-ruby">После примера остаётся обычный текст.</p>
+<p id="ruby-class">class Friend</p><p>  @@myname = "end"</p><p>  def hello(name)</p><p>    puts name # end in a comment</p><p>  end</p><p id="ruby-class-end">end</p>
+<p id="ruby-module">module Math</p><p>  RAD2DEG = 360.0 / (2.0 * PI)</p><p id="ruby-module-end">end</p>
+<p id="truncated">def incomplete(value)</p><p id="not-code">Это пояснение, а не продолжение определения.</p>
+<p><a href="#after-ruby">After example</a></p>
+</body></html>

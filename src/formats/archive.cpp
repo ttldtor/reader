@@ -244,6 +244,8 @@ Document loadEpub(Archive &archive, const Limits &limits) {
   BlockWriter writer(document, limits);
   std::size_t expandedBytes{};
   std::set<std::string> loaded;
+  std::map<std::string, std::string> stylesheets;
+  std::size_t styleBytes{};
   const auto appendDocument = [&](const Item &item) {
     if (item.media != "application/xhtml+xml" && item.media != "text/html")
       throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT, "EPUB reading item is not HTML");
@@ -274,6 +276,54 @@ Document loadEpub(Archive &archive, const Limits &limits) {
       return path;
     };
 
+    auto options = markupOptions(document, limits);
+
+    options.stylesheet = [&](std::string_view uri) -> std::string {
+      const auto uriPath = uri.substr(0, uri.find_first_of("?#"));
+
+      if (uriPath.empty() || uriPath.starts_with("//") || uriPath.find(':') != std::string_view::npos) {
+        return {};
+      }
+
+      const auto path = resolvePath(item.path, uri);
+      const auto cached = stylesheets.find(path);
+
+      if (cached != stylesheets.end()) {
+        return cached->second;
+      }
+
+      const bool declared = std::ranges::any_of(manifest, [&](const auto &entry) {
+        return entry.second.path == path && entry.second.media == "text/css";
+      });
+
+      if (!declared || !archive.contains(path) || stylesheets.size() == limits.maxStyleSheets) {
+        return {};
+      }
+
+      Bytes bytes;
+
+      try {
+        bytes = archive.read(
+          path, std::min(limits.maxStyleBytes - styleBytes, limits.maxExpandedBytes - expandedBytes));
+      } catch (const ReaderError &error) {
+        if (error.code != ErrorCode::LIMIT_EXCEEDED) {
+          throw;
+        }
+
+        // Optional CSS cannot exhaust the book's remaining content allowance.
+        return {};
+      }
+
+      expandedBytes += bytes.size();
+      styleBytes += bytes.size();
+
+      std::string text(bytes.begin(), bytes.end());
+
+      stylesheets.emplace(path, text);
+
+      return text;
+    };
+
     if (item.media == "application/xhtml+xml") {
       auto contentLimits = limits;
 
@@ -288,9 +338,9 @@ Document loadEpub(Archive &archive, const Limits &limits) {
         }
       };
 
-      appendXhtml(content, writer, image, item.path, contentLimits, chargeDecoded);
+      appendXhtml(content, writer, image, item.path, contentLimits, chargeDecoded, options);
     } else {
-      appendHtml(content, writer, image, item.path);
+      appendHtml(content, writer, image, item.path, options);
     }
     loaded.insert(item.path);
   };

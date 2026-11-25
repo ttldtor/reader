@@ -117,6 +117,12 @@ struct Limits {
   std::size_t maxImagePixels{16 * 1024 * 1024};    ///< Maximum decoded image pixels.
   std::size_t maxBlocks{500000};                   ///< Maximum logical blocks.
   std::size_t maxLayoutRows{1000000};              ///< Maximum retained terminal rows.
+  std::size_t maxStyleBytes{4 * 1024 *
+                            1024};        ///< Cumulative CSS bytes per parsed document; zero disables CSS.
+  std::size_t maxStyleRules{4096};        ///< CSS blocks/selector alternatives per document.
+  std::size_t maxStyleSelectorBytes{512}; ///< Maximum CSS selector/prelude byte length.
+  std::size_t maxStyleMatchSteps{4 * 1024 * 1024}; ///< Cumulative CSS parser/matcher work per document.
+  std::size_t maxStyleSheets{64}; ///< Maximum stylesheet inputs per document and unique cached book sheets.
 };
 /** @param path Local FB2, FB2.ZIP, EPUB or unencrypted MOBI/AZW/AZW3. @param limits Resource caps.
  * @return Fully owning book, or throws ReaderError/std::bad_alloc; no partial book is returned.

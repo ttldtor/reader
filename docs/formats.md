@@ -8,7 +8,7 @@ Reader opens local books by supported extension. It performs no network fetches,
 | --- | --- | --- | --- |
 | `.fb2` | Namespace-aware XML; paragraphs, titles, emphasis, alignment attributes and base64 embedded images. | Section/title hierarchy; `id` anchors and internal `a` links. The first unnamed or `main` body precedes named `notes` bodies. | Missing embedded images fail with a descriptive error. Other named bodies are not treated as the main reading stream. |
 | `.fb2.zip` / `.zip` | One FB2 member, read in memory through standalone miniz. | Same document semantics as FB2. | Exactly one `.fb2` member is required. Encrypted archives, unsafe/ambiguous member names and failed CRC checks are rejected. |
-| `.epub` | Package/container metadata and linear spine order; XHTML parsed as XML with pugixml; actual HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | General CSS, scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
+| `.epub` | Package/container metadata and linear spine order; XHTML parsed as XML with pugixml; actual HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | Only the bounded code/whitespace CSS subset below is interpreted; scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
 | `.mobi` / `.azw` / `.azw3` | Unencrypted MOBI6 and KF8; UTF-8/Windows-1252 text; uncompressed, PalmDOC and HUFF/CDIC records; encoded images. | MOBI6 filepos/ID links and NCX; KF8 SKEL/FRAG sections, Kindle position links, NCX and guide. Canonical section/fragment anchors; headings provide a fallback. | Combined MOBI6/KF8 selects KF8. DRM, KFX, custom font rendering and general CSS are unsupported. |
 
 CBZ archives and image folders use a separate fixed-page path. They index PNG, JPG/JPEG, GIF and BMP members/files, sort digit runs naturally and decode only explicitly requested pages. Nested folder traversal rejects symlinks/reparse points; archive member traversal, encrypted pages, duplicate case-folded names, corrupt data and CRC failures are rejected. No archive member is extracted to disk. Names are compared with ASCII case folding; Unicode normalization is not implemented. GIF decoding displays one static image, not animation. CBR, CB7, PDF and DjVu are not implemented.
@@ -87,6 +87,36 @@ as `d_code`, `d_keyword`, `d_string` and `d_comment`. Language and token prefixe
 apply within existing code regions; a similarly named class in ordinary prose
 does not create a code block. General publisher CSS remains unsupported.
 
+Publisher code extraction also recognizes a deliberately small CSS subset. EPUB
+loads referenced manifest `text/css` members and embedded styles, while HTML/MOBI
+can use embedded styles and `style` attributes. No network resources, imported
+stylesheets or fonts are fetched. Simple type, ID and class compounds, comma
+lists, specificity, source order and `!important` are supported. Type names are
+ASCII-insensitive in HTML and exact in XHTML; class/ID names remain exact.
+Unsupported selectors (including combinators, pseudo/attribute/namespace forms)
+and at-rules are ignored as complete selectors/rules, not broadened. Disabled,
+alternate, non-CSS and unsupported-media sheets are skipped.
+
+`white-space: normal`, `pre` and `pre-wrap` apply to block contexts and inherit
+through the shared traversal. Inline-element whitespace overrides are not
+represented. Semantic `pre` always preserves its source, and CSS cannot erase
+heading metadata. A generic monospace family is a weak inherited hint: a block
+also needs bounded, strong source evidence before becoming a code candidate.
+Monospace confirmation scans at most 16 KiB per block and 4 MiB of source per
+parsed document. Custom fonts are not rendered. Ordinary monospace prose stays prose. Malformed
+or over-budget optional CSS falls back to semantic markup; allocation failures
+and archive-path/CRC failures remain errors. Unavailable optional sheets can be
+ignored. CSS work is evaluated before publishing styled paragraphs.
+
+For an unambiguous Ruby book title, completed `class`, `module` and `def` ranges
+in neighboring source paragraphs may form code candidates before whitespace is
+collapsed. Prose, headings, images and links interrupt inference. Quoted/comment
+`end` tokens do not close definitions. The heuristic preserves source bytes and
+indentation rather than repairing code. It has finite range/work bounds (16 KiB,
+96 paragraphs and 256 logical lines per range; 4 MiB probe work and 128K node
+visits per parsed document), and unsupported Ruby grammar can remain plain. It
+does not certify every unmarked example or normalize confusable identifiers.
+
 `--syntax author` uses supported source-token annotations without language
 inference. `--syntax off` disables syntax token colors; existing emphasis,
 inline code contrast and preformatted whitespace still apply. Highlighting
@@ -146,6 +176,18 @@ The `Limits` API contains explicit limits; these are application limits rather t
 | Decoded image pixels | 16,777,216 |
 | Logical blocks | 500,000 |
 | Layout rows | 1,000,000 |
+| CSS input per parsed document; unique cached stylesheet bytes per book | 4 MiB |
+| CSS rules/selector alternatives per document | 4,096 |
+| One CSS selector/prelude | 512 bytes |
+| CSS parser/matcher work per document | 4,194,304 steps |
+| Stylesheet inputs per document; unique cached book sheets | 64 |
+
+A zero style-specific limit disables optional CSS without disabling semantic
+markup or Ruby paragraph inference. Style limits are configurable `Limits` API
+fields, not CLI parameters. CSS node maps are also capped by `maxBlocks`.
+Stylesheet reads consume the existing aggregate expansion allowance; cached
+external sheet bytes are charged once, while inline CSS is already charged with
+its source document. Style caches and parser scratch are not a process-RSS cap.
 
 ZIP directory sizes are checked before member decompression. Image dimensions are checked before full raster decoding. FB2 decoded resources and repeated EPUB content visits consume the expanded-content budget. Anchor and contents counts are also bounded. Deep XML/HTML/navigation traversal is limited to 256 levels.
 
