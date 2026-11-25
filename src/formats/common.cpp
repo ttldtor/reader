@@ -107,6 +107,7 @@ struct PreparedMarkup {
   InferredCodeRegions inferred;
   const syntax::LanguageRecord *language{};
   std::size_t remainingSourceBytes{MAX_MONOSPACE_SOURCE_BYTES};
+  bool fragmentLinksOnly{};
 };
 
 PreparedMarkup prepareMarkup(MarkupNode root, MarkupNode body, BlockWriter &writer, const MarkupOptions &options) {
@@ -114,6 +115,7 @@ PreparedMarkup prepareMarkup(MarkupNode root, MarkupNode body, BlockWriter &writ
 
   prepared.styles = prepareMarkupStyles(root, body, options);
   prepared.language = syntax::findLanguage(options.bookLanguage);
+  prepared.fragmentLinksOnly = options.fragmentLinksOnly;
 
   if (options.inferRubyParagraphs) {
     prepared.inferred = inferRubyParagraphRegions(body, writer);
@@ -491,7 +493,7 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
       const auto href = htmlAttribute(node, "href");
 
       style.underline = style.underline || !href.empty();
-      style.link = internalTarget(base, href);
+      style.link = !prepared.fragmentLinksOnly || href.starts_with('#') ? internalTarget(base, href) : std::string{};
     }
   }
 

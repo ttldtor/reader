@@ -8,6 +8,8 @@ Reader opens local books by supported extension. It performs no network fetches,
 | --- | --- | --- | --- |
 | `.txt` / `.text` | Strict UTF-8 or BOM UTF-16 by default; explicit UTF-16LE/BE, Windows-1251/1252. Reflow paragraphs or literal line/space/tab preservation. | No inferred contents or links; normal reading, search and per-policy bookmarks. | No encoding heuristic or replacement of malformed text. Undefined legacy bytes and NUL input fail. Decoded expansion, blocks and `maxTextParagraphBytes` (default 1 MiB) are bounded; independent renderer/search limits remain. |
 | `.md` / `.markdown` | Native MD4C 0.6.0; decoded UTF-8, emphasis, code fences with language, lists/tasks, readable table rows and relative raster images. | Heading contents/fragment aliases; footnotes with return links. | Raw HTML is literal; remote images use alt text, external/cross-document links are inactive. No browser/CSS or full GitHub-slug promise. |
+| `.html` / `.htm` | Tolerant native HTML, shared semantic/code extraction, bounded local raster/CSS. Strict shared text decoder with explicit encoding override. | Headings as contents; same-document fragments/notes. | No meta-charset sniffing, browser/scripts/fonts/remote resources or cross-document navigation. `<base>` is ignored. |
+| `.xhtml` | Namespace-aware native XML using the existing XHTML parser and its encoding/BOM rules. | Same heading/fragment semantics. | Malformed XML fails without HTML fallback; `--encoding` does not override XML encoding. Local asset policy matches HTML. |
 | `.fb2` | Namespace-aware XML; paragraphs, titles, emphasis, alignment attributes and base64 embedded images. | Section/title hierarchy; `id` anchors and internal `a` links. The first unnamed or `main` body precedes named `notes` bodies. | Missing embedded images fail with a descriptive error. Other named bodies are not treated as the main reading stream. |
 | `.fb2.zip` / `.zip` | One FB2 member, read in memory through standalone miniz. | Same document semantics as FB2. | Exactly one `.fb2` member is required. Encrypted archives, unsafe/ambiguous member names and failed CRC checks are rejected. |
 | `.epub` | Package/container metadata and linear spine order; XHTML parsed as XML with pugixml; actual HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | Only the bounded code/whitespace CSS subset below is interpreted; scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
@@ -249,3 +251,21 @@ Canonical resource paths must remain below the source document directory; no
 network, scripts, font loading or external viewer is involved. Missing resources
 and containment/size failures propagate instead of silently discarding integrity
 errors. Encoded resources are owning and raster decoding remains lazy.
+
+## Standalone HTML/XHTML
+
+The file extension selects actual HTML versus XML parsing. HTML bytes are decoded
+with the shared strict decoder and optional `--encoding`; meta charset sniffing
+is not implemented. XHTML retains its XML encoding rules. The shared semantic
+walker borrows its DOM synchronously and returns owning strings/resources.
+The new fragment-only navigation option defaults off for existing container
+loaders, preserving their cross-member navigation rules.
+
+Local CSS is loaded synchronously during preparation, within both style and
+expanded-content caps. Optional unsupported CSS can fall back to semantic markup;
+missing/unsafe/oversized referenced files remain errors outside the optional-CSS
+catch. Disabling CSS explicitly performs no stylesheet I/O. Raw source and decoded
+content reserve the larger content bound; final owning block/link/anchor/contents
+strings and generated image identifiers are admitted before any encoded image
+read. Distinct CSS and raster payloads add to that bound. This is not a process
+memory cap or full XML/HTML/CSS conformance claim. Images remain lazily decoded.

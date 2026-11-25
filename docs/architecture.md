@@ -151,3 +151,11 @@ only after returning from the C parser. Deferred image URIs are resolved by
 for remote alternatives preserves source indices and anchors. The local context
 canonicalizes paths, caches repeated payloads and charges aggregate asset bytes.
 Markdown state profiles depend on encoding, independently of TXT paragraph mode.
+
+Standalone HTML/XHTML reuse the existing Lexbor/XML parsing and semantic walker.
+`loadStandaloneMarkup` owns the local resource context, callbacks and writer for
+one synchronous load. CSS callbacks cannot escape it. Image URI callbacks defer
+payload reads until the completed final text model is admitted. `fragmentLinksOnly`
+is set only for standalone documents; container defaults and cross-member
+navigation remain intact. HTML decoding policy participates in its state profile;
+XHTML follows the XML declaration and BOM instead of a text-option override.

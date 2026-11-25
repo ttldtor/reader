@@ -24,8 +24,10 @@ enum class BookFormat {
   CBZ,
   IMAGE_FOLDER,
   MOBI,
-  TEXT,    ///< Standalone decoded plain text.
-  MARKDOWN ///< Standalone native Markdown.
+  TEXT,     ///< Standalone decoded plain text.
+  MARKDOWN, ///< Standalone native Markdown.
+  HTML,     ///< Standalone tolerant HTML.
+  XHTML     ///< Standalone XML-parsed XHTML.
 };
 
 /** @brief Explicit decoding policy for standalone text sources. */
@@ -46,7 +48,7 @@ enum class TextMode {
 
 /** @brief Decoding and layout choices for standalone textual sources. */
 struct LoadOptions {
-  TextEncoding textEncoding{TextEncoding::AUTO}; ///< No heuristic legacy-encoding detection.
+  TextEncoding textEncoding{TextEncoding::AUTO}; ///< TXT/Markdown/HTML; XHTML uses its XML encoding.
   TextMode textMode{TextMode::REFLOW};           ///< Applies only to plain text files.
 };
 

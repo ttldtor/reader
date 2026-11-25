@@ -114,3 +114,11 @@ The CTest-owned `tests/cli_tests.py` helper receives the built executable and sa
 URI/symlink containment, exact aggregate bounds and the existing SIXEL encoder.
 The MD4C archive pin/hash is recorded beside the other FetchContent dependencies;
 only its native parser source is compiled. Keep `licenses/md4c-LICENSE.md` intact.
+
+Standalone HTML/XHTML regressions are part of `reader.local_documents` and
+`reader.cli`: actual format dispatch, namespace/entity and empty-element rules,
+tolerant HTML versus malformed XML, local CSS/no style leak, Unicode/escaped asset
+names, explicit legacy HTML decoding, fragment-only navigation and aggregate
+source/CSS/image exact-fit limits. Existing container tests cover the default-off
+navigation option. `samples/format-original.html` and `.xhtml` are original local
+examples using the existing `format-picture.png` raster.

@@ -22,6 +22,7 @@ struct MarkupOptions {
   ResolveStylesheet stylesheet;
   bool inferRubyParagraphs{};
   std::string_view bookLanguage; // Immutable static registry storage, not a document view.
+  bool fragmentLinksOnly{};
 };
 
 MarkupOptions markupOptions(const Document &document, const Limits &limits);
@@ -75,6 +76,8 @@ void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const R
 void appendXhtml(std::span<const std::uint8_t> bytes, BlockWriter &writer, const ResolveImage &image,
                  std::string_view base, const Limits &limits, const std::function<void(std::size_t)> &chargeDecoded,
                  const MarkupOptions &options = {});
+Document loadStandaloneMarkup(const std::filesystem::path &path, std::span<const std::uint8_t> bytes, BookFormat format,
+                              const LoadOptions &options, const Limits &limits);
 Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits);
 Document loadArchive(Bytes bytes, BookFormat format, const Limits &limits);
 Document loadMobi(std::span<const std::uint8_t> bytes, const Limits &limits);

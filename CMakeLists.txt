@@ -70,7 +70,7 @@ add_library(reader_formats STATIC
   src/formats/common.cpp src/formats/fb2.cpp src/formats/archive.cpp
   src/formats/load.cpp src/formats/mobi.cpp src/formats/xhtml.cpp src/formats/xhtml_entities.c
   src/formats/code_styles.cpp src/formats/code_regions.cpp src/formats/markup_styles.cpp src/formats/plain_text.cpp
-  src/formats/markdown.cpp src/formats/local_source.cpp)
+  src/formats/markdown.cpp src/formats/local_source.cpp src/formats/standalone_markup.cpp)
 reader_options(reader_formats)
 target_link_libraries(reader_formats PRIVATE pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_md4c)
 

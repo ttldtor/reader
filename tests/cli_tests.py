@@ -68,6 +68,16 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     check("Code language: Python" in md_text or "Code language: python" in md_text,
           f"Markdown fence language not passed to highlighter: {md_text}")
     check(not state.exists(), "Markdown inspection created reading state")
+    for suffix, name in (("html", "HTML"), ("xhtml", "XHTML")):
+        markup_result = run("--inspect", "--state-dir", state, samples / ("format-original." + suffix))
+        markup_text = markup_result.stdout.decode("utf-8")
+        check(markup_result.returncode == 0 and ("Format: " + name) in markup_text and "Images: 1" in markup_text,
+              f"Standalone {name} inspection failed: {markup_result.stderr!r}")
+        check(not state.exists(), "Standalone markup inspection created state")
+    htm = root / "legacy.HTM"
+    htm.write_bytes("<p>Привет</p>".encode("cp1251"))
+    check(run("--inspect", "--encoding", "windows-1251", htm).returncode == 0, "HTML explicit decoding")
+    check(run("--inspect", htm).returncode == 3, "HTML must not guess legacy encoding")
     plain = root / "текст.TXT"
     plain.write_bytes("First line.\r\nSecond line.\r\n\r\nВторой абзац.\r\n".encode("utf-8"))
     for mode, count in (("reflow", 2), ("literal", 4)):

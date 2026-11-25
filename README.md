@@ -2,7 +2,7 @@
 
 [Русский](README.ru.md)
 
-Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, CBZ comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, CBZ comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
 
 MOBI6 and KF8 use the independent native C++23 [MOBI core](libs/mobi/README.md). The core can be built and consumed without Reader; it does not use an external converter.
 
@@ -191,3 +191,26 @@ symlinks escaping that directory report errors. SVG/vector rendering and links t
 other documents are outside this format. Raw HTML is displayed literally.
 Heading fragment aliases use ASCII lowercase and preserve Unicode bytes; no full
 GitHub slug compatibility is claimed. See [format limits](docs/formats.md).
+
+## Local HTML and XHTML
+
+Open `.html`, `.htm` or `.xhtml` directly, for example
+`reader samples/format-original.xhtml`. HTML uses the tolerant Lexbor parser;
+XHTML uses the existing namespace-aware XML path. Malformed XHTML reports an
+error and is never retried as HTML. The existing menus, contents, notes, search,
+positions, alignment, code highlighting and SIXEL path are shared with e-books.
+
+`--encoding` also controls standalone HTML (BOM or strict UTF-8 by default;
+`--encoding windows-1251` for an explicitly selected legacy file). HTML meta
+charset declarations are not used for encoding detection. XHTML keeps its XML
+encoding declarations/BOM rules; `--encoding` does not override them. HTML
+bookmarks have an encoding-specific profile.
+
+Relative raster and linked CSS files must stay inside the canonical document
+directory. Only the existing bounded whitespace/monospace/code CSS subset is
+interpreted. Scripts, fonts, CSS imports, remote resources and browser layout are
+not executed or fetched. Images use the existing lazy raster decoder; vectors
+remain alternatives. Only `#fragment` links in this document are interactive;
+links to other files or web pages remain visible and inactive. A `<base>` element
+does not change the resource root. Text, CSS and encoded images share the
+expanded-content budget. Resource errors remain explicit.
