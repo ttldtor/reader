@@ -5,7 +5,8 @@
 Run: python tests/reader_ui_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY.
 Creates original fixtures and VT/text/color/JSON evidence in a new directory;
 starts and closes only owned hidden children, without user reading state or GUI.
---conpty-dll optionally selects an existing Windows runtime. Python3 and a built Reader are required.
+--scenario selects commands, contents or all (default). --conpty-dll optionally
+selects an existing Windows runtime. Python3 and a built Reader are required.
 Exit: 0 pass/help, 1 assertion/runtime/I/O failure, 2 invalid arguments.
 Color observations reconstruct VT cells; they are not physical terminal screenshots.
 """
@@ -253,9 +254,87 @@ def commands(args, evidence, plain, toc):
         s.send(b'\x0f\x01' + str(toc).encode('utf-8') + b'\r')
         s.wait(lambda t: 'READING CHAPTER 00' in t, 'open-contents-book')
         s.send(b'\x1bOS')
-        s.wait(lambda t: '| contents' in t and 'Follow link' in t, 'follow-visible-without-inline-links')
+        s.wait(lambda t: '| contents' in t, 'contents-without-inline-links')
+        if 'Commands / Tab focus' in s.text():
+            require('Follow link' in s.text(), 'Visible commands omit applicable contents activation')
         s.send(b'\x1b[B\r')
         s.wait(lambda t: 'READING CHAPTER 01' in t and (reading_row(t) or 0) > 1, 'contents-activate-without-inline-links')
+        checks += s.checks
+    return checks
+
+
+def contents(args, evidence, toc, plain):
+    from native_smoke import require, reading_row
+    checks = []
+    def selected(text, count=35):
+        matches = [re.search(r'(\d+)/' + str(count) + r' \| Enter read', line[:35]) for line in text.splitlines()]
+        return next((int(match[1]) for match in matches if match), None)
+
+    with Session(args, evidence, 'contents-responsive', toc, 160, 36) as s:
+        s.wait(lambda t: 'READING CHAPTER 00' in t, 'wide-initial')
+        s.send(b'\x1bOS')
+        s.wait(lambda t: any('CHAPTER 01' in row[:35] for row in t.splitlines()) and 'READING CHAPTER 00' in t, 'wide-contents')
+        text = s.text()
+        entry = next(line for line in text.splitlines() if 'CHAPTER 01' in line)
+        body = next(line for line in text.splitlines() if 'READING CHAPTER 00' in line)
+        require(entry.index('CHAPTER 01') < body.index('READING CHAPTER 00'), 'Contents did not appear to the left of reading')
+        s.send(b'\x1bOQ')
+        s.wait(lambda t: 'Open book' in t and 'READING CHAPTER 00' in t, 'contents-to-commands')
+        s.send(b'\x1bOS')
+        s.wait(lambda t: selected(t) == 1 and 'READING CHAPTER 00' in t, 'commands-to-contents')
+        s.send(b'\x1b')
+        s.idle()
+        s.send(b'\x1b[B')
+        s.wait(lambda t: (reading_row(t) or 0) > 1 and selected(t) == 1, 'escape-returns-book-focus')
+        s.send(b'\x1b[H')
+        s.wait(lambda t: reading_row(t) == 1, 'book-home-with-sidebar')
+        s.send(b'\x1bOS\x1b[6~')
+        s.wait(lambda t: (selected(t) or 0) > 1 and reading_row(t) == 1, 'contents-page-down')
+        s.send(b'\x1b[5~')
+        s.wait(lambda t: selected(t) == 1 and reading_row(t) == 1, 'contents-page-up')
+        s.send(b'\x1b[<65;5;5M')
+        s.wait(lambda t: selected(t) == 4 and reading_row(t) == 1, 'contents-wheel-down')
+        s.send(b'\x1b[<64;5;5M')
+        s.wait(lambda t: selected(t) == 1 and reading_row(t) == 1, 'contents-wheel-up')
+        s.send(b'\x1b[B\r')
+        s.wait(lambda t: 'READING CHAPTER 01' in t and (reading_row(t) or 0) > 1, 'contents-jump')
+        s.send(b'\x1b[1;3D')
+        s.wait(lambda t: 'READING CHAPTER 00' in t, 'contents-back')
+        s.send(b'\x1bOS')
+        s.resize(48, 20)
+        s.wait(lambda t: 'CHAPTER 01' in t and 'READING CHAPTER' not in t, 'narrow-contents')
+        s.resize(160, 36)
+        s.wait(lambda t: any('CHAPTER 01' in row[:35] for row in t.splitlines()) and 'READING CHAPTER 00' in t, 'wide-restored')
+        s.send(b'\x1b[H')
+        s.wait(lambda t: any('CHAPTER 02' in row[:35] for row in t.splitlines()), 'contents-home')
+        lines = s.text().splitlines()
+        mouse_row = next(index for index, row in enumerate(lines) if 'CHAPTER 02' in row[:35])
+        mouse_column = lines[mouse_row].index('CHAPTER 02') + 2
+        s.send(f'\x1b[<0;{mouse_column + 1};{mouse_row + 1}M\x1b[<0;{mouse_column + 1};{mouse_row + 1}m'.encode())
+        s.wait(lambda t: 'READING CHAPTER 02' in t and (reading_row(t) or 0) > 1, 'contents-mouse-jump')
+        s.send(b'\x1b[1;3D')
+        s.wait(lambda t: 'READING CHAPTER 00' in t, 'mouse-jump-back')
+        s.send(b'\x1bOS\x1b[F')
+        s.wait(lambda t: any('CHAPTER 34' in row[:35] for row in t.splitlines()), 'contents-end-selected')
+        s.send(b'\r')
+        s.wait(lambda t: 'READING CHAPTER 34' in t, 'contents-end-jump')
+        s.send(b'\x0f\x01' + str(plain).encode('utf-8') + b'\r')
+        s.wait(lambda t: 'TEXT START' in t and 'CHAPTER 01' not in t and 'READING CHAPTER' not in t, 'replace-book')
+        checks += s.checks
+    comic = Path(__file__).resolve().parents[1] / 'samples/comic-demo.cbz'
+    with Session(args, evidence, 'contents-comic', comic, 160, 36) as s:
+        s.wait(lambda t: 'page 1/3' in t, 'comic-contents-initial')
+        s.send(b'\x1bOS')
+        s.wait(lambda t: selected(t, 3) == 1 and 'page 1/3' in t, 'comic-wide-contents')
+        s.send(b'\x1b[B\r')
+        s.wait(lambda t: 'page 2/3' in t and selected(t, 3) == 2, 'comic-contents-jump')
+        s.send(b'\x1b[1;3D')
+        s.wait(lambda t: 'page 1/3' in t and selected(t, 3) == 2, 'comic-contents-back')
+        s.send(b'\x1bOS')
+        s.resize(48, 20)
+        s.wait(lambda t: '| contents' in t, 'comic-narrow-contents')
+        s.send(b'\x1b')
+        s.wait(lambda t: '| contents' not in t and 'page 1/3' in t, 'comic-narrow-escape')
         checks += s.checks
     return checks
 
@@ -265,16 +344,21 @@ def main():
     parser.add_argument('--exe', type=Path, required=True, help='Built native Reader executable.')
     parser.add_argument('--evidence-dir', type=Path, required=True, help='New directory for fixtures and VT/text/color/JSON results; must not exist.')
     parser.add_argument('--conpty-dll', type=Path, help='Windows only: existing ConPTY runtime; omitted uses system runtime.')
+    parser.add_argument('--scenario', choices=['commands', 'contents', 'all'], default='all', help='Interaction group to check; default all.')
     args = parser.parse_args()
     try:
         evidence = args.evidence_dir.resolve()
         evidence.mkdir(parents=True, exist_ok=False)
         plain, toc = fixtures(evidence)
-        checks = commands(args, evidence, plain, toc)
+        checks = []
+        if args.scenario in ('commands', 'all'):
+            checks += commands(args, evidence, plain, toc)
+        if args.scenario in ('contents', 'all'):
+            checks += contents(args, evidence, toc, plain)
         (evidence / 'summary.json').write_text(json.dumps({'passed': True, 'checks': checks, 'physical_pixels_verified': False}, indent=2) + '\n')
         print(f'Passed {len(checks)} Reader UI observations.')
     except Exception as error:
-        print(error, file=sys.stderr)
+        print(f'{type(error).__name__}: {error}', file=sys.stderr)
         return 1
     return 0
 

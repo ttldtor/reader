@@ -90,7 +90,7 @@ To open another book, press `Ctrl+O` to focus the path field, paste or type a pa
 | `PageUp`, `PageDown` | Scroll the focused document or command catalog by a page. |
 | `Home`, `End` | Go to the beginning or end of the document. |
 | `F2` | Toggle the command catalog. |
-| `F4` | Show the book's contents. |
+| `F4` | Open or focus contents; alongside reading from 120 columns and 18 rows. |
 | `F5` | Change paragraph alignment. |
 | `F6`, `Shift+F6` | Select the next or previous internal link. |
 | `Enter` | Follow the selected link or activate the focused control. |
@@ -101,6 +101,14 @@ To open another book, press `Ctrl+O` to focus the path field, paste or type a pa
 On Windows, state is stored under `%LOCALAPPDATA%\Reader\positions`. A saved position belongs to the canonical book path and is restored only when file size and modification time still match. State includes a source-block position and reading preferences. `--no-state` avoids these reads and writes.
 
 EPUB XHTML is parsed as XML, so empty tags retain their boundaries. Actual HTML uses the tolerant HTML path. See [XHTML input rules](docs/formats.md) for namespace, entity and validation limits.
+
+At 120 or more columns and 18 or more rows, `F4` opens contents in the left
+35-column sidebar while the book remains visible. The sidebar replaces the
+command catalog. Arrow/page keys, `Home`/`End`, the mouse wheel and clicks browse
+entries; `Enter` opens a section and returns focus to reading, keeping wide
+contents visible. `F4` focuses the open contents again; `F2` switches to Commands.
+In a smaller window contents use the reading area. Resizing preserves the
+selected entry and reading/history position; `Escape` returns to reading.
 
 ## Code highlighting
 

@@ -27,6 +27,7 @@ namespace {
 using namespace portals;
 constexpr int PAGE_OVERLAP = 2;
 constexpr int FOOTER_ROWS = 2;
+constexpr unsigned MAX_CONTENTS_DEPTH = 12;
 constexpr std::size_t COMMAND_CAPTION_COLUMNS = 14;
 constexpr std::size_t MAX_HISTORY = 128;
 constexpr std::size_t MAX_TILE_CACHE = 8 * 1024 * 1024;
@@ -219,6 +220,7 @@ public:
     layout = {};
     offset = 0;
     contents = false;
+    contentsSidebar = false;
     tocIndex = 0;
     history.clear();
     selectedLink.clear();
@@ -248,6 +250,26 @@ public:
     return comic ? comic->pages().size() : document->contents.size();
   }
 
+  bool fullPageContents() const {
+    return contents && !contentsSidebar;
+  }
+
+  void moveContents(long long amount) {
+    notice.clear();
+
+    if (contentsCount() == 0) {
+      return;
+    }
+
+    tocIndex = static_cast<std::size_t>(
+      std::clamp<long long>(static_cast<long long>(tocIndex) + amount, 0, static_cast<long long>(contentsCount() - 1)));
+  }
+
+  void dismissContents() {
+    notice.clear();
+    contents = contents && contentsSidebar;
+  }
+
   bool serviceComic() {
     return pages && pages->service();
   }
@@ -275,7 +297,7 @@ public:
   void panComic(int horizontal, int vertical) {
     notice.clear();
 
-    if (!comic || contents)
+    if (!comic || fullPageContents())
       return;
 
     const auto maximumX = std::max(0, comicScaled.width - comicViewport.width);
@@ -380,14 +402,8 @@ public:
   void move(long long amount) {
     notice.clear();
 
-    if (contents) {
-      if (contentsCount() == 0)
-        return;
-
-      const auto next = std::clamp<long long>(static_cast<long long>(tocIndex) + amount, 0,
-                                              static_cast<long long>(contentsCount()) - 1);
-
-      tocIndex = static_cast<std::size_t>(next);
+    if (fullPageContents()) {
+      moveContents(amount);
     } else if (comic) {
       const auto maximum = std::max(0, comicScaled.height - comicViewport.height);
 
@@ -415,7 +431,7 @@ public:
   void edge(bool end) {
     notice.clear();
 
-    if (contents)
+    if (fullPageContents())
       tocIndex = end && contentsCount() != 0 ? contentsCount() - 1 : 0;
     else if (comic) {
       comicPageBy(end ? static_cast<long long>(comic->pages().size()) : -static_cast<long long>(comic->pages().size()));
@@ -438,7 +454,7 @@ public:
     if (history.size() == MAX_HISTORY)
       history.erase(history.begin());
     history.push_back(layout.anchor(offset));
-    contents = false;
+    contents = contents && contentsSidebar;
     offset = layout.restore({found->second, 0});
     clamp();
     selectedLink.clear();
@@ -449,7 +465,7 @@ public:
   void back() {
     notice.clear();
 
-    if (contents) {
+    if (fullPageContents()) {
       contents = false;
 
       return;
@@ -463,7 +479,7 @@ public:
       history.pop_back();
       comicPageBy(static_cast<long long>(target.block) - static_cast<long long>(comicPage));
       pendingComicFraction = target.fraction;
-      contents = false;
+      contents = contents && contentsSidebar;
 
       return;
     }
@@ -474,25 +490,38 @@ public:
     unsaved = true;
   }
 
-  void activate() {
+  void activateContents() {
     notice.clear();
 
-    if (comic && contents) {
-      if (history.size() == MAX_HISTORY)
+    if (tocIndex >= contentsCount()) {
+      return;
+    }
+
+    if (comic) {
+      if (history.size() == MAX_HISTORY) {
         history.erase(history.begin());
+      }
 
       const auto maximum = std::max(0, comicScaled.height - comicViewport.height);
 
       history.push_back({comicPage, maximum ? static_cast<double>(comicView.offsetY) / maximum : 0});
       comicPageBy(static_cast<long long>(tocIndex) - static_cast<long long>(comicPage));
-      contents = false;
+      contents = contents && contentsSidebar;
 
       return;
     }
-    if (contents && !document->contents.empty())
-      jump(document->contents[tocIndex].target);
-    else if (!selectedLink.empty())
+
+    jump(document->contents[tocIndex].target);
+  }
+
+  void activate() {
+    notice.clear();
+
+    if (fullPageContents()) {
+      activateContents();
+    } else if (!selectedLink.empty()) {
       jump(selectedLink);
+    }
   }
 
   void cycleAlignment() {
@@ -556,7 +585,7 @@ public:
   std::size_t offset{}, pageRows{1}, tocIndex{};
   std::uint64_t bookGeneration{}, presentation{};
   CellSize terminalSize;
-  bool contents{}, dirty{true}, unsaved{};
+  bool contents{}, contentsSidebar{}, dirty{true}, unsaved{};
   bool hasText{}, hasIllustrations{}, hasInternalLinks{};
   std::optional<Anchor> pendingAnchor;
   std::vector<Anchor> history;
@@ -671,13 +700,13 @@ public:
       }
       model_->comicCell = cell;
       model_->layout.options.columns = comicWidth;
-      if (model_->contents)
+      if (model_->fullPageContents())
         prepareComicContents(localOrigin.x + 1, height, comicWidth);
       else
         prepareComic(localOrigin.x + 1, height, comicWidth, cell);
       addText(localOrigin, model_->presentation % 2 ? ">" : ":", background_, 1);
 
-      const auto mode = model_->contents ? "contents" : "comic";
+      const auto mode = model_->fullPageContents() ? "contents" : "comic";
       const auto footer = model_->notice.empty() ? std::format("page {}/{} | {} {}% | {}", model_->comicPage + 1,
                                                                model_->comic->pages().size(),
                                                                model_->comicView.fit == PageFit::PAGE    ? "fit-page"
@@ -693,7 +722,7 @@ public:
     model_->ensureLayout(width, cell, policy);
     model_->clamp();
     const int left = localOrigin.x + std::max(0, (size.width - model_->layout.options.columns) / 2);
-    if (model_->contents)
+    if (model_->fullPageContents())
       prepareContents(left, height);
     else
       prepareBook(left, height, cell);
@@ -701,7 +730,7 @@ public:
     const auto footer =
       model_->notice.empty()
         ? std::format("row {}/{} | {} | {}", model_->offset + 1, model_->layout.rows.size(),
-                      alignmentName(model_->preference.alignment), model_->contents ? "contents" : "reading")
+                      alignmentName(model_->preference.alignment), model_->fullPageContents() ? "contents" : "reading")
         : model_->notice;
     // A reserved visible cell changes once per prepared frame, including image-only scrolls.
     // FrameWriter skips empty cell diffs, so raster delivery must not depend on status text.
@@ -776,12 +805,20 @@ public:
         model_->edge(true);
 
         return true;
+      case Action::CANCEL:
+        if (model_->contents) {
+          model_->dismissContents();
+
+          return true;
+        }
+
+        return false;
       case Action::ACTIVATE:
         model_->activate();
 
         return true;
       case Action::MOVE_LEFT:
-        if (model_->comic && !action->modifiers.alt && !model_->contents) {
+        if (model_->comic && !action->modifiers.alt && !model_->fullPageContents()) {
           if (model_->comicScaled.width > model_->comicViewport.width)
             model_->panComic(-model_->comicCell.width, 0);
           else
@@ -797,7 +834,7 @@ public:
 
         return false;
       case Action::MOVE_RIGHT:
-        if (model_->comic && !model_->contents) {
+        if (model_->comic && !model_->fullPageContents()) {
           if (model_->comicScaled.width > model_->comicViewport.width)
             model_->panComic(model_->comicCell.width, 0);
           else
@@ -819,7 +856,7 @@ public:
         std::max<std::size_t>(1, model_->pageRows > PAGE_OVERLAP ? model_->pageRows - PAGE_OVERLAP : 1));
 
       if (key->key == InputKey::PAGE_DOWN) {
-        if (model_->comic && !model_->contents)
+        if (model_->comic && !model_->fullPageContents())
           model_->comicPageBy(1);
         else
           model_->move(page);
@@ -827,7 +864,7 @@ public:
         return true;
       }
       if (key->key == InputKey::PAGE_UP) {
-        if (model_->comic && !model_->contents)
+        if (model_->comic && !model_->fullPageContents())
           model_->comicPageBy(-1);
         else
           model_->move(-page);
@@ -868,7 +905,7 @@ public:
       }
       if (mouse->action == MouseAction::PRESS && mouse->button == MouseButton::LEFT) {
         const CellPoint local{mouse->column - geometry_.surface.origin().x, mouse->row - geometry_.surface.origin().y};
-        if (model_->contents && readingClip_.contains({mouse->column, mouse->row})) {
+        if (model_->fullPageContents() && readingClip_.contains({mouse->column, mouse->row})) {
           const auto first = model_->tocIndex / model_->pageRows * model_->pageRows;
           const auto index = first + static_cast<std::size_t>(std::max(0, local.y - contentTop_));
 
@@ -928,7 +965,7 @@ private:
     const auto &entries = model_->document->contents;
 
     if (entries.empty()) {
-      addText({left, contentTop_}, "No contents available. F4 returns to reading.", background_,
+      addText({left, contentTop_}, "No contents available. Esc returns to reading.", background_,
               model_->layout.options.columns);
 
       return;
@@ -944,8 +981,8 @@ private:
         style = computedStyle() ? computedStyle()->selected : background_;
         style.bold = true;
       }
-      const auto indent =
-        std::min<int>(static_cast<int>(std::min<unsigned>(entry.depth, 12)) * 2, model_->layout.options.columns / 2);
+      const auto indent = std::min<int>(static_cast<int>(std::min(entry.depth, MAX_CONTENTS_DEPTH)) * 2,
+                                        model_->layout.options.columns / 2);
 
       addText({left, y + contentTop_}, std::string(static_cast<std::size_t>(indent), ' ') + entry.title, style,
               model_->layout.options.columns);
@@ -1264,30 +1301,277 @@ private:
   int contentTop_{1};
 };
 
+enum class ContentsInput {
+  IGNORED,
+  CHANGED,
+  RETURN_TO_BOOK
+};
+
+// Only the visible viewport is retained; a large contents list creates no actions.
+class ContentsPane final : public SizedWidget {
+public:
+  explicit ContentsPane(std::shared_ptr<ReadingModel> model)
+      : SizedWidget(DEFAULT_VIEWPORT_POLICY), model_(std::move(model)) {
+  }
+
+  std::expected<CellSize, TreeError> measure(CellSize available) override {
+    return available.normalized();
+  }
+
+  std::expected<void, TreeError> arrange(CellRect area) override {
+    bounds_ = rect({}, area.size());
+
+    return {};
+  }
+
+  void prepare(const NodeGeometry &geometry, WidthPolicy policy) {
+    runs_.clear();
+    selected_ = {};
+    visible_ = geometry.valid ? geometry.surface.intersection(geometry.clip) : CellRect{};
+    background_ = computedStyle() ? computedStyle()->normal : paperStyle();
+    selectedStyle_ = computedStyle() ? computedStyle()->selected : background_;
+    selectedStyle_.bold = true;
+
+    if (generation_ != model_->bookGeneration) {
+      generation_ = model_->bookGeneration;
+      first_ = 0;
+      wheel_ = 0;
+    }
+
+    if (visible_.empty()) {
+      rows_ = 0;
+
+      return;
+    }
+
+    const auto size = visible_.size();
+    const auto count = model_->contentsCount();
+    const CellPoint origin{visible_.origin().x - geometry.surface.origin().x,
+                           visible_.origin().y - geometry.surface.origin().y};
+    const auto add = [&](CellPoint point, std::string_view bytes, CellStyle style, int columns) {
+      if (columns <= 0) {
+        return;
+      }
+
+      auto text = GraphemeText::from(sanitizeText(bytes), policy);
+
+      if (!text) {
+        throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid contents text.");
+      }
+
+      const auto prefix = text->clipPrefix(columns);
+      auto clipped = GraphemeText::from(text->bytes().substr(0, prefix.byte_end), policy);
+
+      if (!clipped) {
+        throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid clipped contents text.");
+      }
+
+      runs_.push_back({point, std::move(*clipped), style});
+    };
+
+    rows_ = static_cast<std::size_t>(std::max(0, size.height - 1));
+
+    if (count != 0) {
+      model_->tocIndex = std::min(model_->tocIndex, count - 1);
+
+      if (model_->tocIndex < first_) {
+        first_ = model_->tocIndex;
+      } else if (rows_ != 0 && model_->tocIndex - first_ >= rows_) {
+        first_ = model_->tocIndex - rows_ + 1;
+      }
+
+      first_ = std::min(first_, count > rows_ ? count - rows_ : 0);
+    } else {
+      first_ = 0;
+    }
+
+    for (std::size_t row = 0; row < rows_ && first_ + row < count; ++row) {
+      const auto index = first_ + row;
+      std::string comicTitle;
+      std::string_view title;
+      unsigned depth{};
+
+      if (model_->comic) {
+        comicTitle = std::format("{} {}", index + 1, model_->comic->pages()[index].id);
+        title = comicTitle;
+      } else {
+        const auto &entry = model_->document->contents[index];
+
+        title = entry.title;
+        depth = entry.depth;
+      }
+
+      const auto indent = std::min(static_cast<int>(std::min(depth, MAX_CONTENTS_DEPTH)) * 2, size.width / 2);
+      const CellPoint point{origin.x + indent, origin.y + static_cast<int>(row)};
+      const bool selected = index == model_->tocIndex;
+
+      if (selected) {
+        selected_ = rect({origin.x, point.y}, {size.width, 1});
+      }
+
+      add(point, title, selected ? selectedStyle_ : background_, size.width - indent);
+    }
+
+    auto footerStyle = background_;
+
+    footerStyle.foreground = RgbColor{136, 192, 208};
+    add({origin.x, origin.y + size.height - 1},
+        std::format("{}/{} | Enter read", count ? model_->tocIndex + 1 : 0, count), footerStyle, size.width);
+  }
+
+  std::expected<void, TreeError> paint(PaintContext &context) override {
+    const RenderCommand background = FillCommand{bounds_, bounds_, background_};
+
+    if (auto result = context.submit(std::span(&background, 1)); !result) {
+      return result;
+    }
+
+    if (!selected_.empty()) {
+      const RenderCommand selected = FillCommand{selected_, bounds_, selectedStyle_};
+
+      if (auto result = context.submit(std::span(&selected, 1)); !result) {
+        return result;
+      }
+    }
+
+    for (const auto &run : runs_) {
+      const RenderCommand text = TextCommand{run.origin, run.text, bounds_, run.style};
+
+      if (auto result = context.submit(std::span(&text, 1)); !result) {
+        return result;
+      }
+    }
+
+    return {};
+  }
+
+  ContentsInput event(const RoutedEvent &event) {
+    // Prepared coordinates/rows belong to exactly one owning book generation.
+    if (generation_ != model_->bookGeneration || !model_->contents || !model_->contentsSidebar) {
+      return ContentsInput::IGNORED;
+    }
+
+    if (const auto *action = std::get_if<ActionEvent>(&event)) {
+      if (action->keyAction == KeyAction::RELEASE) {
+        return ContentsInput::IGNORED;
+      }
+
+      switch (action->action) {
+      case Action::MOVE_UP:
+        model_->moveContents(-1);
+
+        return ContentsInput::CHANGED;
+      case Action::MOVE_DOWN:
+        model_->moveContents(1);
+
+        return ContentsInput::CHANGED;
+      case Action::MOVE_HOME:
+        model_->tocIndex = 0;
+
+        return ContentsInput::CHANGED;
+      case Action::MOVE_END:
+        model_->tocIndex = model_->contentsCount() ? model_->contentsCount() - 1 : 0;
+
+        return ContentsInput::CHANGED;
+      case Action::ACTIVATE:
+        model_->activateContents();
+
+        return ContentsInput::RETURN_TO_BOOK;
+      case Action::CANCEL:
+        model_->dismissContents();
+
+        return ContentsInput::RETURN_TO_BOOK;
+      default:
+        return ContentsInput::IGNORED;
+      }
+    }
+
+    if (const auto *key = std::get_if<KeyEvent>(&event);
+        key && key->action != KeyAction::RELEASE && !key->modifiers.alt && !key->modifiers.control) {
+      if (key->key == InputKey::PAGE_UP || key->key == InputKey::PAGE_DOWN) {
+        const auto page = static_cast<long long>(std::max<std::size_t>(1, rows_));
+
+        model_->moveContents(key->key == InputKey::PAGE_UP ? -page : page);
+
+        return ContentsInput::CHANGED;
+      }
+    }
+
+    if (const auto *mouse = std::get_if<MouseInputEvent>(&event);
+        mouse && visible_.contains({mouse->column, mouse->row})) {
+      if (mouse->action == MouseAction::SCROLL &&
+          (mouse->button == MouseButton::WHEEL_UP || mouse->button == MouseButton::WHEEL_DOWN)) {
+        wheel_ += (mouse->button == MouseButton::WHEEL_UP ? -1 : 1) * mouse->wheelDelta * 3;
+
+        const auto limit = static_cast<double>(model_->contentsCount());
+        const auto amount = static_cast<long long>(std::clamp(wheel_, -limit, limit));
+
+        wheel_ -= static_cast<double>(amount);
+        model_->moveContents(amount);
+
+        return ContentsInput::CHANGED;
+      }
+
+      if (mouse->action == MouseAction::PRESS && mouse->button == MouseButton::LEFT) {
+        const auto row = static_cast<std::size_t>(mouse->row - visible_.origin().y);
+
+        if (row < rows_ && first_ + row < model_->contentsCount()) {
+          model_->tocIndex = first_ + row;
+          model_->activateContents();
+
+          return ContentsInput::RETURN_TO_BOOK;
+        }
+      }
+    }
+
+    return ContentsInput::IGNORED;
+  }
+
+private:
+  std::shared_ptr<ReadingModel> model_;
+  CellRect bounds_, visible_, selected_;
+  CellStyle background_{paperStyle()}, selectedStyle_{paperStyle()};
+  std::vector<PaintRun> runs_;
+  std::size_t first_{}, rows_{};
+  std::uint64_t generation_{};
+  double wheel_{};
+};
+
 // One command catalog serves a desktop sidebar and a full-width compact view.
 class ReaderChrome {
 public:
+  explicit ReaderChrome(std::shared_ptr<ReadingModel> model) : model_(std::move(model)) {
+  }
+
   ui::Ref<Border> readingFrame;
+  ui::Ref<Column> commandContainer;
+  ui::Ref<Border> contentsFrame;
+  ui::Ref<ContentsPane> contentsPane;
   ui::Ref<ScrollArea> commandScroll;
   ui::Ref<Menu> menu;
   ui::Ref<ReaderPane> pane;
   std::vector<ui::ActionRef> menuActions;
   bool sidebar{true};
   bool compactCommands{};
+  bool returnToBook{};
 
   void layout(Application &app, CellSize size) {
+    const bool wasFullPageContents = model_->fullPageContents();
+    const auto focused = app.router().focused();
+    const bool contentsHadFocus = focused && *focused == contentsPane.node();
+    const bool bookHadFocus = focused && *focused == pane.node();
+    const bool menuHadFocus = focused && app.tree().contains(commandScroll.node(), *focused).value_or(false);
+
     viewport_ = size;
     wide_ = size.width >= SIDEBAR_MIN_COLUMNS && size.height >= SIDEBAR_MIN_ROWS;
+    model_->contentsSidebar = model_->contents && size.width >= CONTENTS_MIN_COLUMNS && size.height >= SIDEBAR_MIN_ROWS;
 
-    const bool showCommands = wide_ ? sidebar : compactCommands;
+    const bool showContents = model_->contentsSidebar;
+    const bool showCommands = !showContents && (wide_ ? sidebar : compactCommands);
     const bool showReading = wide_ || !compactCommands;
-    bool menuHadFocus = false;
 
-    if (const auto focused = app.router().focused(); focused) {
-      menuHadFocus = app.tree().contains(commandScroll.node(), *focused).value_or(false);
-    }
-
-    check(app.tree().setVisible(commandScroll.node(), showCommands));
+    check(app.tree().setVisible(commandContainer.node(), showCommands));
+    check(app.tree().setVisible(contentsFrame.node(), showContents));
     check(app.tree().setVisible(readingFrame.node(), showReading));
 
     SizePolicy policy = DEFAULT_VIEWPORT_POLICY;
@@ -1296,12 +1580,13 @@ public:
       policy.width = {.preferred = SIDEBAR_COLUMNS, .maximum = SIDEBAR_COLUMNS, .mode = SizeMode::FIXED};
     }
 
-    check(setSizePolicy(app.tree(), commandScroll.node(), policy));
+    check(setSizePolicy(app.tree(), commandContainer.node(), policy));
+    check(setSizePolicy(app.tree(), contentsFrame.node(), policy));
 
-    if (!showCommands && menuHadFocus) {
-      if (!pane.focus()) {
-        throw ReaderError(ErrorCode::IO_ERROR, "Could not return focus to reading.");
-      }
+    if (showContents && (menuHadFocus || (wasFullPageContents && bookHadFocus))) {
+      checkFocus(contentsPane.focus());
+    } else if ((!showContents && contentsHadFocus) || (!showCommands && menuHadFocus)) {
+      checkFocus(pane.focus());
     }
 
     commandsVisible_ = showCommands;
@@ -1312,20 +1597,44 @@ public:
     layout(app, viewport_);
   }
 
+  void showContents(Application &app) {
+    if (model_->contentsCount() == 0) {
+      return;
+    }
+
+    model_->notice.clear();
+    model_->contents = true;
+    compactCommands = false;
+    sidebar = true;
+    layout(app, viewport_);
+    checkFocus(model_->contentsSidebar ? contentsPane.focus() : pane.focus());
+  }
+
   void toggle(Application &app) {
-    if (wide_) {
+    if (model_->contents) {
+      model_->contents = false;
+      sidebar = true;
+      compactCommands = !wide_;
+    } else if (wide_) {
       sidebar = !sidebar;
     } else {
       compactCommands = !compactCommands;
     }
 
     layout(app, viewport_);
+    checkFocus(commandsVisible_ ? menu.focus() : pane.focus());
+  }
 
-    const auto result = commandsVisible_ ? menu.focus() : pane.focus();
-
-    if (!result) {
-      throw ReaderError(ErrorCode::IO_ERROR, "Could not focus Reader commands.");
+  void serviceInput(Application &app) {
+    if (!returnToBook) {
+      return;
     }
+
+    // Routed custom-widget callbacks only publish intent. Focus/visibility
+    // mutations run after dispatch, outside the widget's tree borrow.
+    returnToBook = false;
+    read(app);
+    checkFocus(pane.focus());
   }
 
   std::expected<void, TreeError> revealSelection(Application &app, const LayoutSnapshot &snapshot) {
@@ -1403,6 +1712,7 @@ public:
 
 private:
   static constexpr int SIDEBAR_MIN_COLUMNS = 100;
+  static constexpr int CONTENTS_MIN_COLUMNS = 120;
   static constexpr int SIDEBAR_MIN_ROWS = 18;
   static constexpr int SIDEBAR_COLUMNS = 35;
 
@@ -1412,6 +1722,13 @@ private:
     }
   }
 
+  static void checkFocus(std::expected<void, ManagedError> result) {
+    if (!result) {
+      throw ReaderError(ErrorCode::IO_ERROR, "Could not focus Reader navigation.");
+    }
+  }
+
+  std::shared_ptr<ReadingModel> model_;
   CellSize viewport_;
   bool wide_{};
   bool commandsVisible_{};
@@ -1493,7 +1810,7 @@ public:
       visible_ = true;
     }
 
-    model_->contents = false;
+    model_->contents = model_->contents && model_->contentsSidebar;
     chrome_->read(*app_);
     check(app_->tree().setVisible(bar.node(), true));
 
@@ -1627,7 +1944,7 @@ private:
         match.rowId().value <= model_->document->blocks.size()) {
       model_->searchMatch = std::move(match);
       model_->pendingSearchJump = true;
-      model_->contents = false;
+      model_->contents = model_->contents && model_->contentsSidebar;
       model_->selectedLink.clear();
       model_->notice.clear();
     }
@@ -1685,10 +2002,10 @@ public:
   std::expected<void, TreeError> prepare(Application &app, CellSize size) override {
     // Action updates may invalidate presenters; perform them before any tree borrow
     // or managed preparation, and only when presentation actually changes.
-    synchronizeCommands_();
     ++model_->presentation;
     model_->terminalSize = size;
     chrome_->layout(app, size);
+    synchronizeCommands_();
 
     return managed_.prepare(app, size);
   }
@@ -1745,6 +2062,22 @@ public:
 
     search_->validate();
 
+    const auto contentsGeometry = snapshot.geometry(chrome_->contentsPane.node());
+
+    if (!contentsGeometry) {
+      return std::unexpected(contentsGeometry.error());
+    }
+
+    if (contentsGeometry->visible) {
+      if (auto result = app.tree().edit(chrome_->contentsPane.node(),
+                                        [&](ContentsPane &contents) {
+                                          contents.prepare(contentsGeometry->geometry, app.widthPolicy());
+                                        });
+          !result) {
+        return result;
+      }
+    }
+
     const auto geometry = snapshot.geometry(pane_.node());
 
     if (!geometry)
@@ -1761,6 +2094,8 @@ public:
   }
 
   std::expected<void, TreeError> afterDispatch(Application &app) override {
+    chrome_->serviceInput(app);
+
     if (model_->serviceComic()) {
       if (auto changed = app.tree().invalidate(pane_.node(), Invalidation::PAINT); !changed)
         return changed;
@@ -1801,7 +2136,7 @@ int runReader(const ReaderOptions &options) {
   auto pool = std::move(*poolResult);
   auto model = std::make_shared<ReadingModel>(options);
   auto terminal = openReaderTerminal({.cell = options.cell});
-  auto chrome = std::make_shared<ReaderChrome>();
+  auto chrome = std::make_shared<ReaderChrome>(model);
   auto search = std::make_shared<BookSearch>(model, chrome);
 
   ui::Ref<ReaderPane> pane = chrome->pane;
@@ -1864,9 +2199,7 @@ int runReader(const ReaderOptions &options) {
   auto read =
     actions.action("read", ui::Action{{.caption = commandCaption("Read book"), .shortcut = "F2"}, toggleCommands});
   auto contents = actions.action("contents", ui::Action{{.caption = commandCaption("Contents"), .shortcut = "F4"}, [&] {
-                                                          model->notice.clear();
-                                                          model->contents = !model->contents;
-                                                          focusPane();
+                                                          chrome->showContents(*application);
                                                           refresh();
                                                         }});
 
@@ -1936,7 +2269,7 @@ int runReader(const ReaderOptions &options) {
 
   auto previousPage = actions.action(
     "previous-page", ui::Action{{.caption = commandCaption("Previous page"), .shortcut = "PgUp"}, [&] {
-                                  if (model->comic && !model->contents) {
+                                  if (model->comic && !model->fullPageContents()) {
                                     model->comicPageBy(-1);
                                     focusPane();
                                     refresh();
@@ -1949,7 +2282,7 @@ int runReader(const ReaderOptions &options) {
 
   auto nextPage = actions.action(
     "next-page", ui::Action{{.caption = commandCaption("Next page"), .shortcut = "PgDn"}, [&] {
-                              if (model->comic && !model->contents) {
+                              if (model->comic && !model->fullPageContents()) {
                                 model->comicPageBy(1);
                                 focusPane();
                                 refresh();
@@ -2047,7 +2380,7 @@ int runReader(const ReaderOptions &options) {
     update(nextLink, model->hasInternalLinks);
     update(previousLink, model->hasInternalLinks);
     update(follow, model->hasInternalLinks || model->contents, !model->selectedLink.empty() || model->contents);
-    update(back, true, !model->history.empty() || model->contents);
+    update(back, true, !model->history.empty() || model->fullPageContents());
     update(fit, comic);
     update(zoomIn, comic);
     update(zoomOut, comic);
@@ -2066,10 +2399,34 @@ int runReader(const ReaderOptions &options) {
                ui::button(commands).fitWidth()),
       ui::findBar(search->bar, search->source(), BookSearchProjection{}, "", search->configuration()).visible(false),
       ui::hbox(
-        ui::scrollArea(chrome->commandScroll,
-          ui::menu(chrome->menu, chrome->menuActions).flexX(1),
-          {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
-          .flexX(1).flexY(1).framed("rounded", "Commands / Tab focus"),
+        ui::vbox(chrome->commandContainer,
+          ui::scrollArea(chrome->commandScroll,
+            ui::menu(chrome->menu, chrome->menuActions).flexX(1),
+            {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
+            .flexX(1).flexY(1).framed("rounded", "Commands / Tab focus"))
+          .flexX(1).flexY(1),
+        ui::custom<ContentsPane>(chrome->contentsPane, model)
+          .onEvent([&](ContentsPane &view, const RoutedEvent &event) -> std::expected<EventReply, TreeError> {
+            const auto result = view.event(event);
+
+            if (result == ContentsInput::IGNORED) {
+              return EventReply::IGNORED;
+            }
+
+            if (result == ContentsInput::RETURN_TO_BOOK) {
+              chrome->returnToBook = true;
+            }
+
+            model->notice.clear();
+
+            if (auto changed = application->tree().invalidate(chrome->contentsPane.node(), Invalidation::PAINT); !changed) {
+              return std::unexpected(changed.error());
+            }
+
+            refresh();
+
+            return EventReply::HANDLED;
+          }).flexX(1).flexY(1).framed(chrome->contentsFrame, "rounded", "Contents / F4 focus").visible(false),
         ui::custom<ReaderPane>(pane, model)
           .onEvent([&](ReaderPane &view, const RoutedEvent &event) -> std::expected<EventReply, TreeError> {
             if (!view.event(event)) {
