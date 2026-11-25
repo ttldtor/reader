@@ -55,3 +55,12 @@ FetchContent_Declare(scintilla
   SOURCE_SUBDIR reader-no-cmake-subdirectory)
 
 FetchContent_MakeAvailable(lexilla scintilla)
+
+# Native parser only; no md2html executable or browser dependency.
+FetchContent_Declare(md4c
+  URL https://codeload.github.com/mity/md4c/tar.gz/7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4
+  URL_HASH SHA256=924d9a5443b7fa44a341feb027ae7bfd5db7696278920b17474799dce06ed959
+  SOURCE_SUBDIR reader-no-cmake-subdirectory)
+FetchContent_MakeAvailable(md4c)
+add_library(reader_md4c STATIC "${md4c_SOURCE_DIR}/src/md4c.c")
+target_include_directories(reader_md4c PUBLIC "${md4c_SOURCE_DIR}/src")

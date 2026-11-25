@@ -13,6 +13,7 @@ Original Reader code is Copyright (c) 2026 ttldtor and licensed under BSL-1.0; t
 | Portals | `8725111acba89d37e973028e47f3bf760a52caa7` | Boost Software License 1.0, [LICENSE.txt](https://github.com/ttldtor/portals/blob/8725111acba89d37e973028e47f3bf760a52caa7/LICENSE.txt) | `licenses/portals-LICENSE.txt` |
 | pugixml | `ee86beb30e4973f5feffe3ce63bfa4fbadf72f38` | MIT, [LICENSE.md](https://github.com/zeux/pugixml/blob/ee86beb30e4973f5feffe3ce63bfa4fbadf72f38/LICENSE.md) | `licenses/pugixml-LICENSE.md` |
 | Lexbor | `e142a9b495064cd718cf442ffe23b51ea089d9d6` | Apache 2.0, [LICENSE](https://github.com/lexbor/lexbor/blob/e142a9b495064cd718cf442ffe23b51ea089d9d6/LICENSE) and [NOTICE](https://github.com/lexbor/lexbor/blob/e142a9b495064cd718cf442ffe23b51ea089d9d6/NOTICE) | `licenses/lexbor-LICENSE`, `licenses/lexbor-NOTICE` |
+| MD4C | `7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4` (0.6.0) | MIT, [LICENSE.md](https://github.com/mity/md4c/blob/7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4/LICENSE.md) | `licenses/md4c-LICENSE.md` |
 | miniz | `3.1.2` | MIT, [LICENSE](https://github.com/richgel999/miniz/blob/3.1.2/LICENSE) | `licenses/miniz-LICENSE` |
 | stb_image | `6b5799bae8a1fe3792691ef4b72ae26434c3e799` | MIT or public-domain alternative; Reader uses the MIT option. [LICENSE](https://github.com/nothings/stb/blob/6b5799bae8a1fe3792691ef4b72ae26434c3e799/LICENSE) | `licenses/stb-LICENSE` |
 

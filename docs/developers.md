@@ -108,3 +108,9 @@ Keep local test evidence and machine-specific helper scripts outside user-facing
 
 The CTest-owned `tests/cli_tests.py` helper receives the built executable and sample directory from CMake. It returns nonzero for process-contract failures. Tests never use a user's actual reading-state directory.
 
+
+`reader.markdown` covers native Markdown callbacks, ownership and limits;
+`reader.local_documents` exercises actual loading, local/remote image policy,
+URI/symlink containment, exact aggregate bounds and the existing SIXEL encoder.
+The MD4C archive pin/hash is recorded beside the other FetchContent dependencies;
+only its native parser source is compiled. Keep `licenses/md4c-LICENSE.md` intact.

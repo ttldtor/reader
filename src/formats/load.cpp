@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "internal.hpp"
+#include "local_source.hpp"
+#include "markdown.hpp"
 #include "plain_text.hpp"
 
 #include <algorithm>
@@ -27,13 +29,16 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
     format = BookFormat::EPUB;
   else if (extension == ".zip")
     format = BookFormat::FB2_ZIP;
+  else if (extension == ".md" || extension == ".markdown")
+    format = BookFormat::MARKDOWN;
   else if (extension == ".txt" || extension == ".text")
     format = BookFormat::TEXT;
   else if (extension == ".mobi" || extension == ".azw" || extension == ".azw3")
     format = BookFormat::MOBI;
   else
-    throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT,
-                      "Supported local book extensions: .fb2, .fb2.zip, .epub, .mobi, .azw, .azw3, .txt, .text");
+    throw ReaderError(
+      ErrorCode::UNSUPPORTED_FORMAT,
+      "Supported local book extensions: .fb2, .fb2.zip, .epub, .mobi, .azw, .azw3, .txt, .text, .md, .markdown");
 
   Document document;
 
@@ -43,7 +48,16 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
     document = formats::loadFb2(bytes, limits);
   else if (format == BookFormat::MOBI)
     document = formats::loadMobi(bytes, limits);
-  else if (format == BookFormat::TEXT)
+  else if (format == BookFormat::MARKDOWN) {
+    const auto text = formats::decodeText(bytes, options.textEncoding, limits);
+
+    document = formats::loadMarkdown(text, limits);
+
+    formats::LocalSource local(path, limits);
+
+    local.reserveContent(text.size());
+    local.resolveImages(document);
+  } else if (format == BookFormat::TEXT)
     document = formats::loadText(bytes, options, limits);
   else
     document = formats::loadArchive(std::move(bytes), format, limits);
@@ -78,6 +92,8 @@ std::string_view formatName(BookFormat format) noexcept {
     return "MOBI";
   case BookFormat::TEXT:
     return "TXT";
+  case BookFormat::MARKDOWN:
+    return "Markdown";
   }
 
   return "Unknown";

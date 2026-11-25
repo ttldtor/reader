@@ -142,3 +142,12 @@ POSIX modes and file descriptor flags are restored on normal exit and handled se
 `ReaderError` carries an owning message and a stable failure category: I/O, invalid document, unsupported format, unsupported DRM, resource limit or invalid image. Allocation failure remains `std::bad_alloc`. Resource limits constrain inputs and retained/expanded content, not total process RSS or all temporary allocations made by dependencies. The UI and CLI translate failures into a user-visible diagnostic and an exit status.
 
 See [format contracts](formats.md), [developer checks](developers.md), and the public declarations in `include/reader` for the concrete interfaces.
+
+Standalone Markdown is decoded by the shared strict text decoder and parsed with
+pinned native MD4C callbacks. The adapter owns styles, code language labels,
+heading aliases, note links and all output text. Callback failures are rethrown
+only after returning from the C parser. Deferred image URIs are resolved by
+`LocalSource` after the complete text budget has been admitted; block replacement
+for remote alternatives preserves source indices and anchors. The local context
+canonicalizes paths, caches repeated payloads and charges aggregate asset bytes.
+Markdown state profiles depend on encoding, independently of TXT paragraph mode.

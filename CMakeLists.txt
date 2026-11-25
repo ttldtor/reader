@@ -69,9 +69,10 @@ add_subdirectory(libs/mobi)
 add_library(reader_formats STATIC
   src/formats/common.cpp src/formats/fb2.cpp src/formats/archive.cpp
   src/formats/load.cpp src/formats/mobi.cpp src/formats/xhtml.cpp src/formats/xhtml_entities.c
-  src/formats/code_styles.cpp src/formats/code_regions.cpp src/formats/markup_styles.cpp src/formats/plain_text.cpp)
+  src/formats/code_styles.cpp src/formats/code_regions.cpp src/formats/markup_styles.cpp src/formats/plain_text.cpp
+  src/formats/markdown.cpp src/formats/local_source.cpp)
 reader_options(reader_formats)
-target_link_libraries(reader_formats PRIVATE pugixml::pugixml lexbor_static miniz mobi::core reader_syntax)
+target_link_libraries(reader_formats PRIVATE pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_md4c)
 
 add_library(reader_terminal STATIC src/ui/terminal.cpp)
 if(UNIX)
@@ -81,6 +82,18 @@ reader_options(reader_terminal)
 target_link_libraries(reader_terminal PUBLIC portals::core)
 
 if(READER_BUILD_TESTS)
+  add_executable(reader_local_document_tests tests/local_document_tests.cpp)
+  reader_options(reader_local_document_tests)
+  target_link_libraries(reader_local_document_tests PRIVATE reader_formats reader_images)
+  target_compile_definitions(reader_local_document_tests PRIVATE READER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+  add_test(NAME reader.local_documents COMMAND reader_local_document_tests)
+  set_tests_properties(reader.local_documents PROPERTIES TIMEOUT 30)
+  add_executable(reader_markdown_tests tests/markdown_tests.cpp)
+  reader_options(reader_markdown_tests)
+  target_include_directories(reader_markdown_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")
+  target_link_libraries(reader_markdown_tests PRIVATE reader_formats pugixml::pugixml)
+  add_test(NAME reader.markdown COMMAND reader_markdown_tests)
+  set_tests_properties(reader.markdown PROPERTIES TIMEOUT 30)
   add_executable(reader_text_tests tests/text_tests.cpp)
   reader_options(reader_text_tests)
   target_include_directories(reader_text_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")
@@ -180,6 +193,7 @@ if(READER_BUILD_DOCS)
       "${PROJECT_SOURCE_DIR}/libs/mobi/licenses/foliate-js-LICENSE.txt"
       "${PROJECT_BINARY_DIR}/docs/html/licenses/foliate-js-LICENSE.txt"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${PROJECT_SOURCE_DIR}/licenses/md4c-LICENSE.md"
       "${PROJECT_SOURCE_DIR}/licenses/lexilla-LICENSE.txt"
       "${PROJECT_SOURCE_DIR}/licenses/scintilla-LICENSE.txt"
       "${PROJECT_SOURCE_DIR}/licenses/scite-LICENSE.txt"

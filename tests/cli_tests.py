@@ -61,6 +61,13 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
                  ("--page-mib", "129", "book.cbz"), ("a.fb2", "b.fb2")):
         result = run(*args)
         check(result.returncode == 2, f"invalid arguments: {args}: {result.returncode}")
+    md_result = run("--inspect", "--state-dir", state, samples / "format-original.md")
+    md_text = md_result.stdout.decode("utf-8")
+    check(md_result.returncode == 0 and "Format: Markdown" in md_text and "Images: 1" in md_text,
+          f"Markdown/image inspection failed: {md_result.stderr!r}")
+    check("Code language: Python" in md_text or "Code language: python" in md_text,
+          f"Markdown fence language not passed to highlighter: {md_text}")
+    check(not state.exists(), "Markdown inspection created reading state")
     plain = root / "текст.TXT"
     plain.write_bytes("First line.\r\nSecond line.\r\n\r\nВторой абзац.\r\n".encode("utf-8"))
     for mode, count in (("reflow", 2), ("literal", 4)):

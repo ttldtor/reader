@@ -2,7 +2,7 @@
 
 [Русский](README.ru.md)
 
-Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, CBZ comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, CBZ comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
 
 MOBI6 and KF8 use the independent native C++23 [MOBI core](libs/mobi/README.md). The core can be built and consumed without Reader; it does not use an external converter.
 
@@ -173,3 +173,21 @@ The default `--text-mode reflow` joins neighboring nonblank lines into paragraph
 ```
 
 These options apply to plain text opened during the session; existing e-book containers keep their own encoding rules. Text files have no inferred heading hierarchy or hyperlinks.
+
+## Markdown
+
+Open `.md` or `.markdown` directly, for example `reader samples/format-original.md`.
+MD4C 0.6.0 parses headings, emphasis, inline/fenced/indented code, lists, task
+markers, tables (readable row text) and footnotes into the same owning book model.
+Fence language labels feed native syntax highlighting. Headings supply contents;
+fragment links and footnote links use ordinary Reader navigation and Back.
+`--encoding` also applies to Markdown; `--text-mode` applies only to TXT.
+Markdown bookmarks have an encoding-specific profile.
+
+Raster images must be relative files inside the canonical document directory.
+Repeated references share encoded data. Remote images remain alternative text;
+no network request occurs. Missing local files, malformed/escaping paths and
+symlinks escaping that directory report errors. SVG/vector rendering and links to
+other documents are outside this format. Raw HTML is displayed literally.
+Heading fragment aliases use ASCII lowercase and preserve Unicode bytes; no full
+GitHub slug compatibility is claimed. See [format limits](docs/formats.md).

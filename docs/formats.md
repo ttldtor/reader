@@ -7,6 +7,7 @@ Reader opens local books by supported extension. It performs no network fetches,
 | Container | Text and pictures | Contents and internal links | Boundaries |
 | --- | --- | --- | --- |
 | `.txt` / `.text` | Strict UTF-8 or BOM UTF-16 by default; explicit UTF-16LE/BE, Windows-1251/1252. Reflow paragraphs or literal line/space/tab preservation. | No inferred contents or links; normal reading, search and per-policy bookmarks. | No encoding heuristic or replacement of malformed text. Undefined legacy bytes and NUL input fail. Decoded expansion, blocks and `maxTextParagraphBytes` (default 1 MiB) are bounded; independent renderer/search limits remain. |
+| `.md` / `.markdown` | Native MD4C 0.6.0; decoded UTF-8, emphasis, code fences with language, lists/tasks, readable table rows and relative raster images. | Heading contents/fragment aliases; footnotes with return links. | Raw HTML is literal; remote images use alt text, external/cross-document links are inactive. No browser/CSS or full GitHub-slug promise. |
 | `.fb2` | Namespace-aware XML; paragraphs, titles, emphasis, alignment attributes and base64 embedded images. | Section/title hierarchy; `id` anchors and internal `a` links. The first unnamed or `main` body precedes named `notes` bodies. | Missing embedded images fail with a descriptive error. Other named bodies are not treated as the main reading stream. |
 | `.fb2.zip` / `.zip` | One FB2 member, read in memory through standalone miniz. | Same document semantics as FB2. | Exactly one `.fb2` member is required. Encrypted archives, unsafe/ambiguous member names and failed CRC checks are rejected. |
 | `.epub` | Package/container metadata and linear spine order; XHTML parsed as XML with pugixml; actual HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | Only the bounded code/whitespace CSS subset below is interpreted; scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
@@ -232,3 +233,19 @@ they are not bundled with Reader or copied into committed test fixtures.
 
 Those focused checks do not establish fidelity for every book or terminal. Terminal rendering, focus, interactive scrolling and restoration require their own verification described in the [developer guide](developers.md).
 
+
+## Standalone Markdown resources
+
+MD4C is a pinned native C dependency under MIT. Its callbacks are translated to
+owning model values; C++ exceptions are caught before returning through the C
+callback boundary. No parser-owned view escapes loading. Entity references are
+decoded once. A code fence language is authored evidence, not a guessed language.
+
+The local resource context reserves the larger of decoded source bytes and
+retained model string bytes before reading images, then adds each distinct encoded
+raster and local stylesheet payload. `maxExpandedBytes` is a logical-content cap,
+not an RSS cap. Source, block, nesting, paragraph and image limits remain separate.
+Canonical resource paths must remain below the source document directory; no
+network, scripts, font loading or external viewer is involved. Missing resources
+and containment/size failures propagate instead of silently discarding integrity
+errors. Encoded resources are owning and raster decoding remains lazy.

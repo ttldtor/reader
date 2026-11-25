@@ -526,7 +526,9 @@ private:
   PositionStore positionStoreFor(const Document &book) const {
     auto directory = store_->directory();
 
-    if (book.format == BookFormat::TEXT) {
+    if (book.format == BookFormat::MARKDOWN) {
+      directory /= "markdown-v1-" + std::to_string(static_cast<unsigned>(options_.load.textEncoding));
+    } else if (book.format == BookFormat::TEXT) {
       // Block identities depend on decoding and paragraph policy. Keep their
       // bookmarks separate instead of restoring an incompatible source layout.
       directory /= std::format("text-v1-{}-{}", static_cast<unsigned>(options_.load.textEncoding),

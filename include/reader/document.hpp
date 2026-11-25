@@ -24,7 +24,8 @@ enum class BookFormat {
   CBZ,
   IMAGE_FOLDER,
   MOBI,
-  TEXT ///< Standalone decoded plain text.
+  TEXT,    ///< Standalone decoded plain text.
+  MARKDOWN ///< Standalone native Markdown.
 };
 
 /** @brief Explicit decoding policy for standalone text sources. */
@@ -187,7 +188,7 @@ struct Limits {
     1024 * 1024}; ///< Decoded bytes per TXT/Markdown paragraph; renderer/search bounds are separate.
 };
 
-/** @param path Local FB2, FB2.ZIP, EPUB or unencrypted MOBI/AZW/AZW3. @param limits Resource caps.
+/** @param path Supported local book or standalone text document. @param limits Resource caps.
  * @return Fully owning book, or throws ReaderError/std::bad_alloc; no partial book is returned.
  */
 Document loadBook(const std::filesystem::path &path, const Limits &limits = {});
