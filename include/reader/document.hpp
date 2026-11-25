@@ -23,8 +23,32 @@ enum class BookFormat {
   EPUB,
   CBZ,
   IMAGE_FOLDER,
-  MOBI
+  MOBI,
+  TEXT ///< Standalone decoded plain text.
 };
+
+/** @brief Explicit decoding policy for standalone text sources. */
+enum class TextEncoding {
+  AUTO,         ///< BOM-selected UTF-8/UTF-16, otherwise strict UTF-8.
+  UTF8,         ///< Strict UTF-8, optionally with its matching BOM.
+  UTF16_LE,     ///< UTF-16 little-endian; an optional BOM must agree.
+  UTF16_BE,     ///< UTF-16 big-endian; an optional BOM must agree.
+  WINDOWS_1251, ///< Explicit Windows Cyrillic; undefined bytes are errors.
+  WINDOWS_1252  ///< Explicit Windows Western; undefined bytes are errors.
+};
+
+/** @brief Paragraph construction for plain text files. */
+enum class TextMode {
+  REFLOW, ///< Join adjacent nonblank source lines into a paragraph.
+  LITERAL ///< Preserve each logical line, spaces and tabs; final LF is a terminator.
+};
+
+/** @brief Decoding and layout choices for standalone textual sources. */
+struct LoadOptions {
+  TextEncoding textEncoding{TextEncoding::AUTO}; ///< No heuristic legacy-encoding detection.
+  TextMode textMode{TextMode::REFLOW};           ///< Applies only to plain text files.
+};
+
 /** @brief Paragraph alignment in terminal cells. */
 enum class Alignment {
   LEFT,
@@ -32,6 +56,7 @@ enum class Alignment {
   RIGHT,
   JUSTIFY
 };
+
 /** @brief Observable application failure category. */
 enum class ErrorCode {
   IO_ERROR,
@@ -51,6 +76,7 @@ public:
 
   ErrorCode code; ///< Category independent of the message text.
 };
+
 /** @brief Theme-independent lexical roles; NONE means no syntax annotation. */
 enum class CodeToken {
   NONE,
@@ -74,6 +100,7 @@ enum class CodeToken {
   DIFF_REMOVED, ///< Removed source lines in a diff.
   DIFF_HEADER   ///< Diff file and hunk headers.
 };
+
 /** @brief Evidence used to select a code language. */
 enum class CodeLanguageSource {
   NONE,
@@ -156,12 +183,19 @@ struct Limits {
   std::size_t maxStyleSelectorBytes{512};          ///< Maximum CSS selector/prelude byte length.
   std::size_t maxStyleMatchSteps{4 * 1024 * 1024}; ///< Cumulative CSS parser/matcher work per document.
   std::size_t maxStyleSheets{64}; ///< Maximum stylesheet inputs per document and unique cached book sheets.
+  std::size_t maxTextParagraphBytes{
+    1024 * 1024}; ///< Decoded bytes per TXT/Markdown paragraph; renderer/search bounds are separate.
 };
 
 /** @param path Local FB2, FB2.ZIP, EPUB or unencrypted MOBI/AZW/AZW3. @param limits Resource caps.
  * @return Fully owning book, or throws ReaderError/std::bad_alloc; no partial book is returned.
  */
 Document loadBook(const std::filesystem::path &path, const Limits &limits = {});
+/** @param path Local input book. @param limits Independent resource caps.
+ * @param options Explicit standalone text decoding/paragraph policy; container formats retain their own rules.
+ * @return Fully owning book or ReaderError/std::bad_alloc, without a partial published document.
+ */
+Document loadBook(const std::filesystem::path &path, const Limits &limits, const LoadOptions &options);
 /** @param format Container identity. @return Stable display name. */
 std::string_view formatName(BookFormat format) noexcept;
 } // namespace reader

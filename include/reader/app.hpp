@@ -19,6 +19,7 @@ struct ReaderOptions {
   std::size_t pageMiB{32};              ///< Maximum encoded bytes for one comic page in MiB.
   bool state{true};                     ///< Persist per-book logical positions.
   std::filesystem::path stateDirectory; ///< Empty selects the per-user default.
+  LoadOptions load;                     ///< Standalone text decoding/paragraph policy for this session.
 };
 
 /** @param options Validated local book/session preferences. @return Zero after orderly shutdown.

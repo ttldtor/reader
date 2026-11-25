@@ -69,7 +69,7 @@ add_subdirectory(libs/mobi)
 add_library(reader_formats STATIC
   src/formats/common.cpp src/formats/fb2.cpp src/formats/archive.cpp
   src/formats/load.cpp src/formats/mobi.cpp src/formats/xhtml.cpp src/formats/xhtml_entities.c
-  src/formats/code_styles.cpp src/formats/code_regions.cpp src/formats/markup_styles.cpp)
+  src/formats/code_styles.cpp src/formats/code_regions.cpp src/formats/markup_styles.cpp src/formats/plain_text.cpp)
 reader_options(reader_formats)
 target_link_libraries(reader_formats PRIVATE pugixml::pugixml lexbor_static miniz mobi::core reader_syntax)
 
@@ -81,6 +81,12 @@ reader_options(reader_terminal)
 target_link_libraries(reader_terminal PUBLIC portals::core)
 
 if(READER_BUILD_TESTS)
+  add_executable(reader_text_tests tests/text_tests.cpp)
+  reader_options(reader_text_tests)
+  target_include_directories(reader_text_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")
+  target_link_libraries(reader_text_tests PRIVATE reader_formats)
+  add_test(NAME reader.text COMMAND reader_text_tests)
+  set_tests_properties(reader.text PROPERTIES TIMEOUT 30)
   add_executable(reader_format_tests tests/format_tests.cpp)
   reader_options(reader_format_tests)
   target_link_libraries(reader_format_tests PRIVATE reader_formats)
@@ -153,6 +159,9 @@ if(READER_BUILD_TESTS)
     add_test(NAME reader.search_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/search_smoke.py" --help)
     set_tests_properties(reader.search_smoke_help PROPERTIES TIMEOUT 10)
+    add_test(NAME reader.text_smoke_help COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/text_smoke.py" --help)
+    set_tests_properties(reader.text_smoke_help PROPERTIES TIMEOUT 10)
   endif()
 endif()
 if(READER_BUILD_DOCS)

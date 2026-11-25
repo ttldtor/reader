@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     help_text = help_result.stdout.decode("utf-8")
     for text in ("Usage:", "--inspect", "--cell-size", "--columns", "--alignment",
                  "--no-images", "--state-dir", "--no-state", "--cache-mib", "--page-mib",
-                 "--syntax", "--code-language", "--list-code-languages", "Exit codes:"):
+                 "--syntax", "--code-language", "--list-code-languages", "--encoding", "--text-mode", "Exit codes:"):
         check(text in help_text, f"help missing {text}")
     check(not state.exists(), "help created state")
     catalog = run("--state-dir", state, "--list-code-languages")
@@ -54,11 +54,40 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
                  ("--cell-size", "1X2", "book.fb2"), ("--alignment", "middle", "book.fb2"),
                  ("--state-dir",), ("--syntax", "wrong", "book.fb2"),
                  ("--code-language", "definitely-not-a-language", "book.fb2"),
+                 ("--encoding",), ("--encoding", "unknown", "book.txt"),
+                 ("--text-mode",), ("--text-mode", "unknown", "book.txt"),
                  ("--cache-mib", "15", "book.cbz"),
                  ("--cache-mib", "1025", "book.cbz"), ("--page-mib", "0", "book.cbz"),
                  ("--page-mib", "129", "book.cbz"), ("a.fb2", "b.fb2")):
         result = run(*args)
         check(result.returncode == 2, f"invalid arguments: {args}: {result.returncode}")
+    plain = root / "текст.TXT"
+    plain.write_bytes("First line.\r\nSecond line.\r\n\r\nВторой абзац.\r\n".encode("utf-8"))
+    for mode, count in (("reflow", 2), ("literal", 4)):
+        result = run("--inspect", "--no-state", "--text-mode", mode, plain)
+        check(result.returncode == 0, f"plain text {mode}: {result.stderr!r}")
+        check(b"Format: TXT" in result.stdout and f"Paragraphs: {count}" in result.stdout.decode("utf-8").splitlines(),
+              f"plain paragraph policy {mode}: {result.stdout!r}")
+    legacy_text = "Привет, Ёж! № 42 €"
+    for name, encoding, bom, flag in (("utf8", "utf-8", b"\xef\xbb\xbf", "auto"),
+                                      ("le", "utf-16le", b"\xff\xfe", "auto"),
+                                      ("be", "utf-16be", b"\xfe\xff", "auto"),
+                                      ("explicit-le", "utf-16le", b"", "utf-16le"),
+                                      ("cp1251", "cp1251", b"", "windows-1251")):
+        encoded = root / (name + ".text")
+        encoded.write_bytes(bom + legacy_text.encode(encoding))
+        result = run("--inspect", "--encoding", flag, encoded)
+        check(result.returncode == 0 and b"Format: TXT" in result.stdout,
+              f"text encoding {flag}: {result.stderr!r}")
+    western = root / "cp1252.txt"
+    western.write_bytes("café €".encode("cp1252"))
+    check(run("--inspect", "--encoding", "windows-1252", western).returncode == 0, "explicit CP1252")
+    for payload in (b"\xc0\xaf", b"\xff\xfe\x41", b"binary\x00text", b"\xed\xa0\x80"):
+        plain.write_bytes(payload)
+        check(run("--inspect", plain).returncode == 3, "malformed plain text accepted")
+    plain.write_bytes("Привет".encode("cp1251"))
+    check(run("--inspect", plain).returncode == 3, "auto guessed a legacy encoding")
+    check(not state.exists(), "text inspect created state")
     for name in ("format-original.fb2", "format-original.fb2.zip", "format-original.epub",
                  "format-кириллица.fb2", "format-original.mobi", "format-palmdoc.mobi",
                  "format-cp1252.mobi", "format-kf8.azw3", "format-native-kf8.azw3"):

@@ -61,6 +61,10 @@ void printHelp() {
                "Options:\n"
                "  --help             Show this help without opening files or a terminal session.\n"
                "  --inspect          Print document and navigation counts without opening the UI.\n"
+               "  --encoding NAME    TXT encoding: auto (BOM or strict UTF-8), utf-8, utf-16le,\n"
+               "                     utf-16be, windows-1251 or windows-1252 (default: auto).\n"
+               "  --text-mode MODE   TXT paragraphs: reflow or literal (default: reflow).\n"
+               "                     Literal preserves lines/indentation; invalid text is rejected.\n"
                "  --syntax MODE      auto, author or off (default: auto).\n"
                "  --code-language ID Fallback language/family when author metadata is absent.\n"
                "                     Default: infer from headings and code.\n"
@@ -75,7 +79,7 @@ void printHelp() {
                "  --state-dir DIR    Store per-book positions in DIR (default: per-user state directory).\n"
                "  --no-state         Disable reading and writing saved positions.\n"
                "  --                 End options; allows a BOOK name beginning with '-'.\n\n"
-               "BOOK is a local FB2, FB2.ZIP, EPUB, MOBI/AZW/AZW3, CBZ file or an image directory; DRM is "
+               "BOOK is a local TXT/TEXT, FB2, FB2.ZIP, EPUB, MOBI/AZW/AZW3, CBZ file or image directory; DRM is "
                "unsupported.\n"
                "Inspection reads BOOK but does not use state or start the UI. Interactive reading\n"
                "may create the state directory and update a position when state is enabled.\n"
@@ -128,6 +132,46 @@ reader::SyntaxMode parseSyntax(std::string_view value) {
     return reader::SyntaxMode::OFF;
 
   throw std::invalid_argument("Syntax mode must be auto, author or off");
+}
+
+reader::TextEncoding parseTextEncoding(std::string_view value) {
+  if (value == "auto") {
+    return reader::TextEncoding::AUTO;
+  }
+
+  if (value == "utf-8") {
+    return reader::TextEncoding::UTF8;
+  }
+
+  if (value == "utf-16le") {
+    return reader::TextEncoding::UTF16_LE;
+  }
+
+  if (value == "utf-16be") {
+    return reader::TextEncoding::UTF16_BE;
+  }
+
+  if (value == "windows-1251") {
+    return reader::TextEncoding::WINDOWS_1251;
+  }
+
+  if (value == "windows-1252") {
+    return reader::TextEncoding::WINDOWS_1252;
+  }
+
+  throw std::invalid_argument("Encoding must be auto, utf-8, utf-16le, utf-16be, windows-1251 or windows-1252");
+}
+
+reader::TextMode parseTextMode(std::string_view value) {
+  if (value == "reflow") {
+    return reader::TextMode::REFLOW;
+  }
+
+  if (value == "literal") {
+    return reader::TextMode::LITERAL;
+  }
+
+  throw std::invalid_argument("Text mode must be reflow or literal");
 }
 
 void inspect(const reader::Document &document) {
@@ -207,13 +251,18 @@ int run(int argc, NativeChar **argv) {
       options.state = false;
     } else if (!endOptions &&
                (arg == "--cell-size" || arg == "--columns" || arg == "--alignment" || arg == "--state-dir" ||
-                arg == "--cache-mib" || arg == "--page-mib" || arg == "--syntax" || arg == "--code-language")) {
+                arg == "--cache-mib" || arg == "--page-mib" || arg == "--syntax" || arg == "--code-language" ||
+                arg == "--encoding" || arg == "--text-mode")) {
       if (++index >= argc)
         throw std::invalid_argument("Option requires a value: " + arg);
       NativeString value = argv[index];
       if (value.empty())
         throw std::invalid_argument("Option value must not be empty: " + arg);
-      if (arg == "--syntax")
+      if (arg == "--encoding") {
+        options.load.textEncoding = parseTextEncoding(utf8(value));
+      } else if (arg == "--text-mode") {
+        options.load.textMode = parseTextMode(utf8(value));
+      } else if (arg == "--syntax")
         options.syntax.mode = parseSyntax(utf8(value));
       else if (arg == "--code-language") {
         const auto name = reader::canonicalCodeLanguage(utf8(value));
@@ -257,7 +306,7 @@ int run(int argc, NativeChar **argv) {
         std::cout << "Format: " << (source->kind() == reader::ComicKind::CBZ ? "CBZ" : "Image folder") << '\n'
                   << "Pages: " << source->pages().size() << '\n';
       } else {
-        auto document = reader::loadBook(options.book);
+        auto document = reader::loadBook(options.book, {}, options.load);
 
         reader::highlightCode(document, options.syntax);
         inspect(document);

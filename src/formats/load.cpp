@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "internal.hpp"
+#include "plain_text.hpp"
 
 #include <algorithm>
 #include <cctype>
 
 namespace reader {
 Document loadBook(const std::filesystem::path &path, const Limits &limits) {
+  return loadBook(path, limits, {});
+}
+
+Document loadBook(const std::filesystem::path &path, const Limits &limits, const LoadOptions &options) {
   auto extension = path.extension().string();
 
   std::ranges::transform(extension, extension.begin(), [](unsigned char ch) {
@@ -22,11 +27,13 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits) {
     format = BookFormat::EPUB;
   else if (extension == ".zip")
     format = BookFormat::FB2_ZIP;
+  else if (extension == ".txt" || extension == ".text")
+    format = BookFormat::TEXT;
   else if (extension == ".mobi" || extension == ".azw" || extension == ".azw3")
     format = BookFormat::MOBI;
   else
     throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT,
-                      "Supported local book extensions: .fb2, .fb2.zip, .epub, .mobi, .azw, .azw3");
+                      "Supported local book extensions: .fb2, .fb2.zip, .epub, .mobi, .azw, .azw3, .txt, .text");
 
   Document document;
 
@@ -36,6 +43,8 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits) {
     document = formats::loadFb2(bytes, limits);
   else if (format == BookFormat::MOBI)
     document = formats::loadMobi(bytes, limits);
+  else if (format == BookFormat::TEXT)
+    document = formats::loadText(bytes, options, limits);
   else
     document = formats::loadArchive(std::move(bytes), format, limits);
 
@@ -67,6 +76,8 @@ std::string_view formatName(BookFormat format) noexcept {
     return "Image folder";
   case BookFormat::MOBI:
     return "MOBI";
+  case BookFormat::TEXT:
+    return "TXT";
   }
 
   return "Unknown";

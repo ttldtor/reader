@@ -103,6 +103,12 @@ A byte-charged LRU stores up to three explicitly requested ready pages. Eviction
 
 The application owns a single-worker `BackgroundPool` outside the UI scene and lends it to both the Portals runner and `PageModel`. Normal stop and exception unwinding retire the model while its tree is alive. The host then stops and joins the pool; pool destruction also outlives terminal/scene cleanup. Worker captures own source/cache/request data and never borrow widgets or the UI controller. Cooperative cancellation does not promise interruption of a blocked OS read.
 
+## Standalone plain text
+
+The format dispatcher keeps the original two-argument `loadBook` API and adds explicit `LoadOptions` for text decoding and paragraph policy. `decodeText` owns the validated UTF-8 result, normalizes CRLF/lone CR, checks Unicode scalars/surrogate pairs and charges output before appending. Legacy encodings are explicit; undefined mappings and NUL fail instead of repairing a malformed book. TXT construction respects block and retained paragraph bounds; no source view escapes loading.
+
+Reflow joins adjacent nonblank lines; literal mode preserves individual logical lines, indentation, tabs and empty lines, without a phantom final row after a line terminator. Encoding/paragraph choices belong to the session. TXT positions use separate store profiles for those choices, keeping the existing XML state format and other e-book/comic state behavior unchanged. Changing the declared decoding or paragraph policy therefore cannot restore an incompatible TXT block index.
+
 ## Book text search
 
 Reader uses the pinned Portals model-backed `FindBar`, with the same application-owned background pool as comic pages. No book I/O or text scan runs from painting. An immutable `ModelSnapshot<BookSearchRow>` owns a `shared_ptr<const Document>` and bounded paragraph descriptors. Each row derives its owning canonical text on demand through a thread-safe cache; source reads only borrow already-owned descriptors. Projection and snapshot destruction are safe on the final worker or UI owner thread. A pin may keep a replaced book alive until cancelled work retires.

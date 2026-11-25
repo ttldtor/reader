@@ -2,7 +2,7 @@
 
 [Русский](README.ru.md)
 
-Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, CBZ comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, CBZ comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
 
 MOBI6 and KF8 use the independent native C++23 [MOBI core](libs/mobi/README.md). The core can be built and consumed without Reader; it does not use an external converter.
 
@@ -161,3 +161,15 @@ Search is literal and case-sensitive within each paragraph. It preserves whole g
 ## License
 
 Reader's original code is distributed under the [Boost Software License 1.0](LICENSE.txt), with short SPDX source notices. Adapted MOBI implementation portions retain their MIT terms and attribution; generated syntax data and dependencies retain their own notices. See [third-party notices](THIRD_PARTY_NOTICES.md) and [MOBI source provenance](libs/mobi/NOTICE.md).
+
+## Plain text
+
+Open `.txt` or `.text` with the normal Reader command. `--encoding auto` accepts a UTF-8/UTF-16 BOM or otherwise requires valid UTF-8. Old encodings must be selected explicitly with `--encoding windows-1251` or `windows-1252`; undefined bytes, malformed Unicode and NUL-containing binary input are rejected. Explicit `utf-8`, `utf-16le` and `utf-16be` are also available.
+
+The default `--text-mode reflow` joins neighboring nonblank lines into paragraphs. Use `--text-mode literal` to keep source lines, empty lines, spaces and tabs. A final line terminator does not invent another empty line. Bookmarks are separate for each text decoding/paragraph policy, so changing mode does not restore an incompatible block number.
+
+```powershell
+& 'C:\w\Reader\build\windows-release\reader.exe' --encoding windows-1251 --text-mode literal 'X:\books\notes.txt'
+```
+
+These options apply to plain text opened during the session; existing e-book containers keep their own encoding rules. Text files have no inferred heading hierarchy or hyperlinks.

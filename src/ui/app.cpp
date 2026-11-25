@@ -145,14 +145,14 @@ public:
       next->title = nextComic->title();
       next->format = nextComic->kind() == ComicKind::CBZ ? BookFormat::CBZ : BookFormat::IMAGE_FOLDER;
     } else {
-      next = std::make_shared<Document>(loadBook(path));
+      next = std::make_shared<Document>(loadBook(path, {}, options_.load));
       highlightCode(*next, options_.syntax);
     }
     std::optional<ReadingPosition> restored;
     std::string warning;
     if (options_.state) {
       try {
-        restored = store_->load(next->source);
+        restored = positionStoreFor(*next).load(next->source);
       } catch (const ReaderError &error) {
         warning = error.what();
       }
@@ -495,7 +495,7 @@ public:
       value.pageView = {};
     }
     try {
-      store_->save(document->source, value);
+      positionStoreFor(*document).save(document->source, value);
       unsaved = false;
     } catch (const ReaderError &error) {
       notice = std::string("Position not saved: ") + error.what();
@@ -523,6 +523,19 @@ public:
   bool pendingSearchJump{};
 
 private:
+  PositionStore positionStoreFor(const Document &book) const {
+    auto directory = store_->directory();
+
+    if (book.format == BookFormat::TEXT) {
+      // Block identities depend on decoding and paragraph policy. Keep their
+      // bookmarks separate instead of restoring an incompatible source layout.
+      directory /= std::format("text-v1-{}-{}", static_cast<unsigned>(options_.load.textEncoding),
+                               static_cast<unsigned>(options_.load.textMode));
+    }
+
+    return PositionStore(std::move(directory));
+  }
+
   PageModelOptions pageOptions() const {
     PageModelOptions settings;
     settings.maxDecodedBytes = options_.pageCacheMiB * 1024 * 1024;
