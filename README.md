@@ -145,11 +145,13 @@ See [format details and inference bounds](docs/formats.md#code-presentation).
 .\build\windows-release\reader.exe .\samples\comic-demo
 ```
 
-CBZ archives and image folders open as fixed raster pages, sorted naturally (`01`, `02`, `10`). Reader indexes names and sizes first, then reads and decodes the requested page on a Portals worker. It keeps up to three ready pages within the configured RGB byte budget; it does not load the whole comic or prefetch adjacent pages. Opening/indexing is synchronous, so a very large directory can delay opening.
+CBZ/ZIP archives, CBR/RAR archives and image folders open as fixed raster pages, sorted naturally (`01`, `02`, `10`). Reader indexes names and sizes first, then reads and decodes the requested page on a Portals worker. It keeps up to three ready pages within the configured RGB byte budget; it does not load the whole comic or prefetch adjacent pages. Opening/indexing is synchronous, so a very large directory can delay opening.
 
 `PageUp`/`PageDown` select pages. `Up`/`Down` and the wheel pan a tall page, then change page at an edge. `Left`/`Right` pan a wide page, otherwise select pages. `F8` toggles fit-page/fit-width and resets zoom; `+`/`-` in the reading pane or `Ctrl+Up`/`Ctrl+Down` change zoom from 25% to 800%. `F4` opens the page list; `Enter` selects a page and `Alt+Left` returns. `Home`/`End` select the first/last page. Image zoom is bounded by image/viewport limits; excessive sizes report an error.
 
-Saved comic state contains a stable page name, fit, zoom and pan. Restoration also checks a page-manifest fingerprint; renamed/replaced pages invalidate stale state. Version-1 text bookmarks remain readable. `--no-images` shows a placeholder while preserving navigation. The included sample images are original small fixtures. CBR, CB7 and PDF are not supported yet.
+Saved comic state contains a stable page name, fit, zoom and pan. Restoration also checks a page-manifest fingerprint; renamed/replaced pages invalidate stale state. Version-1 text bookmarks remain readable. `--no-images` shows a placeholder while preserving navigation. The included sample images are original small fixtures. RAR4 solid archives, split volumes and encrypted archives are unsupported. RAR5 solid pages may need predecessor decoding. CB7 and PDF are not supported yet.
+
+Archive signatures and package contents take precedence over filename extensions: a RAR named `.cbz` opens as CBR, and an EPUB with images remains a book. See [detection and RAR limits](docs/formats.md#container-detection-and-rar-comics).
 
 ## Further reading
 

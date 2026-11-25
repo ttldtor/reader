@@ -232,6 +232,33 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
         inspected = run("--inspect", "--state-dir", state, comic)
         check(inspected.returncode == 0 and "Pages: 3" in inspected.stdout.decode("utf-8"), "Comic index-only inspection")
         check(not state.exists(), "Comic inspect created state")
+    # Signature/package markers take precedence over misleading suffixes. Text
+    # and Markdown remain extension-selected when no strong signature exists.
+    for suffix in ("fb2", "epub", "mobi", "rtf", "docx", "odt"):
+        renamed = root / "renamed.cbz"
+        shutil.copyfile(samples / ("format-original." + suffix), renamed)
+        detected = run("--inspect", "--no-state", renamed)
+        expected = "FB2" if suffix == "fb2" else suffix.upper()
+        check(detected.returncode == 0 and ("Format: " + expected) in detected.stdout.decode("utf-8"),
+              f"Renamed {suffix} was not identified from contents: {detected.stderr!r}")
+    moved_docx = root / "moved-main-part.dat"
+    with zipfile.ZipFile(samples / "format-original.docx") as source, zipfile.ZipFile(moved_docx, "w") as target:
+        for member in source.infolist():
+            name = member.filename.replace("word/document.xml", "word/body.xml").replace("word/_rels/document.xml.rels", "word/_rels/body.xml.rels")
+            data = source.read(member)
+            if member.filename in ("[Content_Types].xml", "_rels/.rels"):
+                data = data.replace(b"word/document.xml", b"word/body.xml")
+            target.writestr(name, data)
+    moved = run("--inspect", "--no-state", moved_docx)
+    check(moved.returncode == 0 and b"Format: DOCX" in moved.stdout, f"Relocated DOCX main part failed: {moved.stderr!r}")
+
+    for suffix in ("cbr", "rar", "dat", "epub"):
+        renamed = root / ("renamed." + suffix)
+        shutil.copyfile(samples / "comic-demo.cbz", renamed)
+        detected = run("--inspect", "--no-state", renamed)
+        check(detected.returncode == 0 and b"Format: CBZ" in detected.stdout and b"Pages: 3" in detected.stdout,
+              f"Renamed ZIP comic failed: {suffix}: {detected.stderr!r}")
+
     book = root / "книга.fb2"
     shutil.copyfile(samples / "format-original.fb2", book)
     check(run("--inspect", book).returncode == 0, "Unicode book path")

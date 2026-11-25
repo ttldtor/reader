@@ -1,6 +1,6 @@
 # Formats and limits
 
-Reader opens local books by supported extension. It performs no network fetches, archive extraction to disk or external ebook conversion. Container success does not imply browser-level rendering fidelity.
+Reader recognizes strong file signatures and ZIP package markers before using an extension hint for ambiguous text formats. It performs no network fetches, archive extraction to disk or external ebook conversion. Container success does not imply browser-level rendering fidelity.
 
 ## Support matrix
 
@@ -16,7 +16,7 @@ Reader opens local books by supported extension. It performs no network fetches,
 | `.epub` | Package/container metadata and linear spine order; XHTML parsed as XML with pugixml; actual HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | Only the bounded code/whitespace CSS subset below is interpreted; scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
 | `.mobi` / `.azw` / `.azw3` | Unencrypted MOBI6 and KF8; UTF-8/Windows-1252 text; uncompressed, PalmDOC and HUFF/CDIC records; encoded images. | MOBI6 filepos/ID links and NCX; KF8 SKEL/FRAG sections, Kindle position links, NCX and guide. Canonical section/fragment anchors; headings provide a fallback. | Combined MOBI6/KF8 selects KF8. DRM, KFX, custom font rendering and general CSS are unsupported. |
 
-CBZ archives and image folders use a separate fixed-page path. They index PNG, JPG/JPEG, GIF and BMP members/files, sort digit runs naturally and decode only explicitly requested pages. Nested folder traversal rejects symlinks/reparse points; archive member traversal, encrypted pages, duplicate case-folded names, corrupt data and CRC failures are rejected. No archive member is extracted to disk. Names are compared with ASCII case folding; Unicode normalization is not implemented. GIF decoding displays one static image, not animation. CBR, CB7, PDF and DjVu are not implemented.
+CBZ/ZIP and CBR/RAR archives and image folders use a separate fixed-page path. They index PNG, JPG/JPEG, GIF and BMP members/files, sort digit runs naturally and decode only explicitly requested pages. Nested folder traversal rejects symlinks/reparse points; archive member traversal, encrypted pages, duplicate case-folded names, corrupt data and CRC failures are rejected. No archive member is extracted to disk. Names are compared with ASCII case folding; Unicode normalization is not implemented. GIF decoding displays one static image, not animation. CB7, PDF and DjVu are not implemented.
 
 The text-book layout is monospaced rather than fixed-page. Font files, arbitrary CSS, floating illustrations, scripted content and publisher typography are not reproduced. Semantic bold/italic and supported paragraph alignment survive extraction. A real hyperlink (`a` with `href`) remains underlined; an anchor with only `id`, or an empty `href`, does not gain underline. Authored underline is preserved. Document alignment attributes override the reader's default where available.
 
@@ -397,3 +397,33 @@ paragraph. LayoutOptions::maxParagraphSpacingRows caps each spacing request
 These are reflow approximations, not reproduction of physical page typography.
 Images, floating objects, tabular page columns and page decorations do not acquire
 paragraph insets through this adapter.
+
+## Container detection and RAR comics
+
+RAR4/RAR5 signatures select CBR independently of the filename. ZIP directories
+are inspected with bounded metadata: EPUB container/MIME markers, DOCX package
+markers or Word main-part MIME type, ODT MIME and FB2 members take precedence
+over raster-page members. A ZIP containing supported raster pages otherwise
+selects CBZ. Thus RAR renamed to `.cbz`, ZIP renamed to `.cbr`, and a renamed
+EPUB/DOCX/ODT still select the corresponding loader. Strong FB2 XML, RTF and
+MOBI signatures also override extension hints. TXT/Markdown and markup without
+a strong signature keep their existing extension and encoding policies. A
+filename cannot enable an unsupported archive codec or bypass validation.
+
+RAR uses native BSD libarchive 3.8.11 without extraction to disk. Indexing owns
+only names, sizes and archive descriptors; a page read owns a fresh decoder and
+returns only that page's encoded bytes. RAR5 solid archives may require decoding
+and discarding predecessors, so late-page/random reads can be slower. RAR4 solid
+archives, encrypted headers/pages, split volumes and archive links/redirections
+are unsupported and report explicit errors. Self-extracting executables are not
+recognized by scanning for embedded signatures. CRC/payload errors may appear
+when the corresponding page is read rather than during metadata indexing.
+
+`ComicLimits` bounds entries, index metadata, archive/page size, individual RAR
+headers (default 2 MiB), dictionary admission (default 256 MiB) and input plus
+decoded/discarded work per operation (default 1 GiB). Compressed RAR4 conservatively
+requires the worst-case 256 MiB dictionary admission; RAR5 dictionary fields are
+checked against the configured limit and the reader's supported 64 MiB maximum.
+These logical/dictionary limits are not a hard process RSS cap. Cancellation is
+checked between bounded operations; it cannot interrupt a blocked OS read or an
+individual internal decoder block. Ordinary ZIP and folder behavior is retained.

@@ -5,11 +5,41 @@
 #include "local_source.hpp"
 #include "markdown.hpp"
 #include "plain_text.hpp"
+#include "source_probe.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <optional>
+#include <string_view>
+#include <utility>
 
 namespace reader {
+namespace {
+std::optional<BookFormat> extensionFormat(std::string_view extension) {
+  constexpr std::pair<std::string_view, BookFormat> EXTENSION_FORMATS[]{
+    {".fb2", BookFormat::FB2},     {".epub", BookFormat::EPUB},         {".zip", BookFormat::FB2_ZIP},
+    {".rtf", BookFormat::RTF},     {".odt", BookFormat::ODT},           {".docx", BookFormat::DOCX},
+    {".html", BookFormat::HTML},   {".htm", BookFormat::HTML},          {".xhtml", BookFormat::XHTML},
+    {".md", BookFormat::MARKDOWN}, {".markdown", BookFormat::MARKDOWN}, {".txt", BookFormat::TEXT},
+    {".text", BookFormat::TEXT},   {".mobi", BookFormat::MOBI},         {".azw", BookFormat::MOBI},
+    {".azw3", BookFormat::MOBI}};
+
+  for (const auto &[suffix, format] : EXTENSION_FORMATS) {
+    if (extension == suffix) {
+      return format;
+    }
+  }
+
+  return {};
+}
+
+[[noreturn]] void unsupportedBook() {
+  throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT,
+                    "Supported local book extensions: .fb2, .fb2.zip, .epub, .mobi, .azw, .azw3, .txt, .text, "
+                    ".md, .markdown, .html, .htm, .xhtml, .docx, .odt, .rtf");
+}
+} // namespace
+
 Document loadBook(const std::filesystem::path &path, const Limits &limits) {
   return loadBook(path, limits, {});
 }
@@ -21,34 +51,54 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
     return static_cast<char>(std::tolower(ch));
   });
 
-  BookFormat format;
+  const auto hint = extensionFormat(extension);
 
-  if (extension == ".fb2")
-    format = BookFormat::FB2;
-  else if (extension == ".epub")
+  // Admit source size before the probe reads a directory or inflates a marker.
+  std::error_code sourceError;
+  const auto sourceBytes = std::filesystem::file_size(path, sourceError);
+  if (sourceError) {
+    if (!hint) {
+      unsupportedBook();
+    }
+
+    throw ReaderError(ErrorCode::IO_ERROR, "Cannot inspect book source size");
+  }
+  if (sourceBytes > limits.maxFileBytes) {
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Book file exceeds the configured byte limit");
+  }
+
+  BookFormat format;
+  const auto detected =
+    formats::detectSource(path, formats::PROBE_MAX_ENTRIES, formats::PROBE_MAX_INDEX_BYTES, limits.maxExpandedBytes);
+
+  if (detected == formats::SourceFormat::EPUB)
     format = BookFormat::EPUB;
-  else if (extension == ".zip")
-    format = BookFormat::FB2_ZIP;
-  else if (extension == ".rtf")
-    format = BookFormat::RTF;
-  else if (extension == ".odt")
-    format = BookFormat::ODT;
-  else if (extension == ".docx")
+  else if (detected == formats::SourceFormat::DOCX)
     format = BookFormat::DOCX;
-  else if (extension == ".html" || extension == ".htm")
-    format = BookFormat::HTML;
-  else if (extension == ".xhtml")
-    format = BookFormat::XHTML;
-  else if (extension == ".md" || extension == ".markdown")
-    format = BookFormat::MARKDOWN;
-  else if (extension == ".txt" || extension == ".text")
-    format = BookFormat::TEXT;
-  else if (extension == ".mobi" || extension == ".azw" || extension == ".azw3")
+  else if (detected == formats::SourceFormat::ODT)
+    format = BookFormat::ODT;
+  else if (detected == formats::SourceFormat::FB2_ZIP)
+    format = BookFormat::FB2_ZIP;
+  else if (detected == formats::SourceFormat::FB2)
+    format = BookFormat::FB2;
+  else if (detected == formats::SourceFormat::RTF)
+    format = BookFormat::RTF;
+  else if (detected == formats::SourceFormat::MOBI)
     format = BookFormat::MOBI;
+  else if (detected == formats::SourceFormat::ZIP_PACKAGE) {
+    // An inconclusive OPC marker must not bypass the declared DOCX validator
+    // or turn an invalid/macro-enabled document into an image-only comic.
+    if (hint && *hint == BookFormat::DOCX) {
+      format = BookFormat::DOCX;
+    } else {
+      throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT, "Unsupported ZIP document package");
+    }
+  } else if (detected == formats::SourceFormat::ZIP_COMIC || detected == formats::SourceFormat::RAR_COMIC)
+    throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT, "Raster-page archives must be opened as comic sources");
+  else if (hint)
+    format = *hint;
   else
-    throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT,
-                      "Supported local book extensions: .fb2, .fb2.zip, .epub, .mobi, .azw, .azw3, .txt, .text, "
-                      ".md, .markdown, .html, .htm, .xhtml, .docx, .odt, .rtf");
+    unsupportedBook();
 
   Document document;
 
@@ -102,6 +152,8 @@ std::string_view formatName(BookFormat format) noexcept {
     return "EPUB";
   case BookFormat::CBZ:
     return "CBZ";
+  case BookFormat::CBR:
+    return "CBR";
   case BookFormat::IMAGE_FOLDER:
     return "Image folder";
   case BookFormat::MOBI:

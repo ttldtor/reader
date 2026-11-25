@@ -14,6 +14,7 @@ Original Reader code is Copyright (c) 2026 ttldtor and licensed under BSL-1.0; t
 | pugixml | `ee86beb30e4973f5feffe3ce63bfa4fbadf72f38` | MIT, [LICENSE.md](https://github.com/zeux/pugixml/blob/ee86beb30e4973f5feffe3ce63bfa4fbadf72f38/LICENSE.md) | `licenses/pugixml-LICENSE.md` |
 | Lexbor | `e142a9b495064cd718cf442ffe23b51ea089d9d6` | Apache 2.0, [LICENSE](https://github.com/lexbor/lexbor/blob/e142a9b495064cd718cf442ffe23b51ea089d9d6/LICENSE) and [NOTICE](https://github.com/lexbor/lexbor/blob/e142a9b495064cd718cf442ffe23b51ea089d9d6/NOTICE) | `licenses/lexbor-LICENSE`, `licenses/lexbor-NOTICE` |
 | MD4C | `7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4` (0.6.0) | MIT, [LICENSE.md](https://github.com/mity/md4c/blob/7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4/LICENSE.md) | `licenses/md4c-LICENSE.md` |
+| libarchive | `v3.8.11` | BSD-2-Clause, retained BSD-3-Clause/public-domain portions; BLAKE2 uses its CC0 alternative. [COPYING](https://github.com/libarchive/libarchive/blob/v3.8.11/COPYING) | `licenses/libarchive-COPYING.txt`, `licenses/libarchive-NOTICES.txt` |
 | miniz | `3.1.2` | MIT, [LICENSE](https://github.com/richgel999/miniz/blob/3.1.2/LICENSE) | `licenses/miniz-LICENSE` |
 | stb_image | `6b5799bae8a1fe3792691ef4b72ae26434c3e799` | MIT or public-domain alternative; Reader uses the MIT option. [LICENSE](https://github.com/nothings/stb/blob/6b5799bae8a1fe3792691ef4b72ae26434c3e799/LICENSE) | `licenses/stb-LICENSE` |
 
@@ -70,3 +71,20 @@ Use the exact files from the pinned Portals source tree. In particular, copying 
 The Portals archive also contains optional/test/example components: zlib (`vendor/zlib/LICENSE`, zlib license), doctest (`vendor/doctest/LICENSE.txt`, MIT), and doxygen-awesome (`vendor/doxygen-awesome/LICENSE`, MIT). If these source directories or artifacts built from them are redistributed, preserve those complete license files too. Reader's native dependency configuration disables Portals examples, tests and documentation. The Portals WASM gallery has additional web-package notices in `examples/wasm_gallery/LICENSES.txt`; it is not part of Reader's native application.
 
 The stb archive includes PngSuite test images with their own `tests/pngsuite/PngSuite.LICENSE`. Reader's original format fixtures do not reuse those images. Keep separate sample/fixture terms if redistributing upstream dependency samples.
+
+## Native RAR decoding
+
+libarchive is linked statically for RAR4/RAR5 page reads; Reader enables only
+its RAR readers at runtime. ZIP containers still use miniz. CMake disables
+external codecs, crypto backends, iconv, XML/regex providers, command-line tools,
+tests and installation in the dependency. No system unrar/7-Zip program is run
+by Reader. In particular GPL/AGPL/LGPL decoder dependencies are not selected.
+The upstream project summary and per-file notices above must accompany binary
+redistribution. This selection does not alter Reader's BSL-1.0 license.
+
+The RAR regression tests embed a 677-byte compressed solid-RAR5 fixture derived
+from the pinned libarchive test corpus. Its source hash, limited filename/header
+changes and complete BSD-2-Clause notice are retained beside the bytes in
+`tests/comic_tests.cpp`; the compressed payload is unchanged. It exercises archive
+reads, not image decoding. Reader's original pages and the user's real comic are
+checked separately.

@@ -30,7 +30,8 @@ enum class BookFormat {
   XHTML,    ///< Standalone XML-parsed XHTML.
   DOCX,     ///< Native WordprocessingML package.
   ODT,      ///< Native OpenDocument text package.
-  RTF       ///< Native Rich Text Format stream.
+  RTF,      ///< Native Rich Text Format stream.
+  CBR       ///< RAR4/RAR5 raster-page archive, recognized by contents.
 };
 
 /** @brief Explicit decoding policy for standalone text sources. */

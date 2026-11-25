@@ -1,0 +1,2 @@
+# Keep the retained upstream notices unchanged on Windows checkouts.
+licenses/libarchive-*.txt text eol=lf whitespace=-blank-at-eol,-blank-at-eof

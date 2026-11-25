@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "reader/comic.hpp"
+#include "rar_archive.hpp"
+#include "source_probe.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -438,6 +440,7 @@ struct Location {
   std::uint32_t crc{};
   fs::path file;
   Stamp fileStamp;
+  std::size_t rarIndex{};
 };
 
 struct Entry {
@@ -455,13 +458,17 @@ public:
       : path_(std::move(path)), title_(utf8(path_.filename())), kind_(kind), limits_(limits) {
     std::vector<Entry> entries;
 
-    if (kind == ComicKind::CBZ) {
+    if (kind != ComicKind::DIRECTORY) {
       archiveStamp_ = stamp(path_);
 
       if (archiveStamp_.bytes > limits_.maxArchiveBytes)
         fail(ErrorCode::LIMIT_EXCEEDED, "Comic archive exceeds the configured file limit");
 
-      indexArchive(entries);
+      if (kind == ComicKind::CBR) {
+        indexRar(entries);
+      } else {
+        indexArchive(entries);
+      }
     } else {
       indexFolder(entries);
     }
@@ -539,6 +546,20 @@ public:
         return bytes;
       }
 
+      if (kind_ == ComicKind::CBR) {
+        if (stamp(path_) != archiveStamp_) {
+          fail(ErrorCode::IO_ERROR, "Comic archive changed since indexing");
+        }
+
+        auto bytes = formats::readRarPage(path_, location.rarIndex, page.id, page.encodedBytes, limits_, stop);
+
+        if (stamp(path_) != archiveStamp_) {
+          fail(ErrorCode::IO_ERROR, "Comic archive changed during page read");
+        }
+
+        return bytes;
+      }
+
       return readFolderPage(index, stop);
     } catch (const fs::filesystem_error &) {
       fail(ErrorCode::IO_ERROR, "Cannot read comic page filesystem metadata");
@@ -546,6 +567,42 @@ public:
   }
 
 private:
+  void indexRar(std::vector<Entry> &entries) {
+    auto archive = formats::inspectRar(path_, limits_);
+    std::size_t metadata = archive.metadataBytes;
+    std::set<std::string> identities;
+
+    for (std::size_t index = 0; index < archive.members.size(); ++index) {
+      auto &member = archive.members[index];
+
+      charge(metadata, INDEX_ENTRY_CHARGE, limits_.maxIndexBytes);
+      charge(metadata, member.name.size(), limits_.maxIndexBytes);
+      charge(metadata, member.name.size(), limits_.maxIndexBytes);
+      charge(metadata, member.name.size(), limits_.maxIndexBytes);
+
+      const auto id = memberId(std::move(member.name), member.directory);
+
+      if (!identities.insert(folded(id)).second) {
+        fail(ErrorCode::INVALID_DOCUMENT, "Comic archive contains duplicate or case-ambiguous member names");
+      }
+
+      if (member.directory || !pageSuffix(id)) {
+        continue;
+      }
+
+      if (member.bytes == 0 || member.bytes > limits_.maxPageBytes ||
+          member.bytes > std::numeric_limits<std::size_t>::max()) {
+        fail(ErrorCode::LIMIT_EXCEEDED, "Comic page exceeds the configured encoded byte limit");
+      }
+
+      entries.push_back({{id, member.bytes}, {0, member.crc, {}, {}, index}});
+    }
+
+    if (stamp(path_) != archiveStamp_) {
+      fail(ErrorCode::IO_ERROR, "Comic archive changed during indexing");
+    }
+  }
+
   void indexArchive(std::vector<Entry> &entries) {
     ZipReader zip(path_, archiveStamp_, limits_);
 
@@ -709,10 +766,21 @@ private:
 
 bool isComicPath(const fs::path &path) {
   try {
-    if (fs::is_directory(path))
+    if (fs::is_directory(path)) {
       return true;
+    }
 
-    return folded(utf8(path.extension())) == ".cbz";
+    const auto extension = folded(utf8(path.extension()));
+    const bool comicExtension = extension == ".cbz" || extension == ".cbr" || extension == ".rar";
+
+    if (!fs::exists(path)) {
+      return comicExtension;
+    }
+
+    const auto format = formats::detectSource(path);
+
+    return format == formats::SourceFormat::ZIP_COMIC || format == formats::SourceFormat::RAR_COMIC ||
+           (format == formats::SourceFormat::UNKNOWN && comicExtension);
   } catch (const fs::filesystem_error &) {
     fail(ErrorCode::IO_ERROR, "Cannot inspect comic source path");
   }
@@ -720,19 +788,37 @@ bool isComicPath(const fs::path &path) {
 
 std::shared_ptr<const ComicSource> openComic(const fs::path &path, ComicLimits limits) {
   if (limits.maxPages == 0 || limits.maxPageBytes == 0 || limits.maxIndexBytes == 0 || limits.maxArchiveBytes == 0 ||
+      limits.maxRarDictionaryBytes == 0 || limits.maxRarWorkBytes == 0 || limits.maxRarHeaderBytes == 0 ||
       limits.maxPages > std::numeric_limits<std::size_t>::max() / INDEX_ENTRY_CHARGE) {
     fail(ErrorCode::LIMIT_EXCEEDED, "Comic source limits must be positive and representable");
   }
 
   try {
-    if (reparse(path))
+    if (reparse(path)) {
       fail(ErrorCode::INVALID_DOCUMENT, "Comic source may not be a reparse point or symbolic link");
+    }
 
     const auto canonical = fs::canonical(path);
-    const auto kind = fs::is_directory(canonical) ? ComicKind::DIRECTORY : ComicKind::CBZ;
+    auto kind = ComicKind::DIRECTORY;
 
-    if (kind == ComicKind::CBZ && folded(utf8(path.extension())) != ".cbz")
-      fail(ErrorCode::UNSUPPORTED_FORMAT, "Expected a CBZ archive or image folder");
+    if (!fs::is_directory(canonical)) {
+      if (stamp(canonical).bytes > limits.maxArchiveBytes) {
+        fail(ErrorCode::LIMIT_EXCEEDED, "Comic archive exceeds the configured file limit");
+      }
+
+      const auto format = formats::detectSource(canonical, limits.maxPages, limits.maxIndexBytes);
+      const auto extension = folded(utf8(path.extension()));
+
+      if (format == formats::SourceFormat::RAR_COMIC ||
+          (format == formats::SourceFormat::UNKNOWN && (extension == ".rar" || extension == ".cbr"))) {
+        kind = ComicKind::CBR;
+      } else if (format == formats::SourceFormat::ZIP_COMIC ||
+                 (format == formats::SourceFormat::UNKNOWN && extension == ".cbz")) {
+        kind = ComicKind::CBZ;
+      } else {
+        fail(ErrorCode::UNSUPPORTED_FORMAT, "Expected a ZIP/RAR comic archive or image folder");
+      }
+    }
 
     return std::make_shared<IndexedComic>(canonical, kind, limits);
   } catch (const fs::filesystem_error &) {

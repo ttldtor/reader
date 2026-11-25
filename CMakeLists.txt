@@ -135,9 +135,23 @@ endif()
 add_library(reader_positions STATIC src/position.cpp)
 reader_options(reader_positions)
 target_link_libraries(reader_positions PUBLIC reader_layout PRIVATE pugixml::pugixml)
-add_library(reader_comics STATIC src/formats/comic.cpp)
+add_library(reader_probe STATIC src/formats/source_probe.cpp)
+reader_options(reader_probe)
+target_link_libraries(reader_probe PRIVATE miniz)
+target_link_libraries(reader_formats PRIVATE reader_probe)
+if(READER_BUILD_TESTS)
+  add_executable(reader_probe_tests tests/source_probe_tests.cpp)
+  reader_options(reader_probe_tests)
+  target_include_directories(reader_probe_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")
+  target_link_libraries(reader_probe_tests PRIVATE reader_formats reader_probe miniz)
+  add_test(NAME reader.source_detection COMMAND reader_probe_tests "${PROJECT_SOURCE_DIR}/samples")
+  set_tests_properties(reader.source_detection PROPERTIES TIMEOUT 30)
+endif()
+
+
+add_library(reader_comics STATIC src/formats/comic.cpp src/formats/rar_archive.cpp)
 reader_options(reader_comics)
-target_link_libraries(reader_comics PRIVATE miniz)
+target_link_libraries(reader_comics PRIVATE miniz reader_probe archive_static)
 add_library(reader_pages STATIC src/render/page_model.cpp)
 reader_options(reader_pages)
 target_link_libraries(reader_pages PUBLIC reader_comics reader_images portals::core)
@@ -218,6 +232,8 @@ if(READER_BUILD_DOCS)
       "${PROJECT_SOURCE_DIR}/libs/mobi/licenses/foliate-js-LICENSE.txt"
       "${PROJECT_BINARY_DIR}/docs/html/licenses/foliate-js-LICENSE.txt"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${PROJECT_SOURCE_DIR}/licenses/libarchive-COPYING.txt"
+      "${PROJECT_SOURCE_DIR}/licenses/libarchive-NOTICES.txt"
       "${PROJECT_SOURCE_DIR}/licenses/md4c-LICENSE.md"
       "${PROJECT_SOURCE_DIR}/licenses/lexilla-LICENSE.txt"
       "${PROJECT_SOURCE_DIR}/licenses/scintilla-LICENSE.txt"

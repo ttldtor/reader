@@ -64,3 +64,17 @@ FetchContent_Declare(md4c
 FetchContent_MakeAvailable(md4c)
 add_library(reader_md4c STATIC "${md4c_SOURCE_DIR}/src/md4c.c")
 target_include_directories(reader_md4c PUBLIC "${md4c_SOURCE_DIR}/src")
+
+# BSD-licensed native RAR/RAR5 readers. Do not autodetect external codecs or crypto:
+# in particular LZO, Nettle, libxml2 and iconv must not enter Reader's link graph.
+foreach(option_name IN ITEMS WERROR MBEDTLS NETTLE OPENSSL MD LIBB2 LZ4 LZO LZMA ZSTD ZLIB BZip2
+    LIBXML2 BSDXML EXPAT WIN32_XMLLITE PCREPOSIX PCRE2POSIX LIBGCC CNG TAR CPIO CAT UNZIP
+    XATTR ACL ICONV TEST COVERAGE INSTALL CLANG_TIDY)
+  set(ENABLE_${option_name} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(POSIX_REGEX_LIB "NONE" CACHE STRING "" FORCE)
+FetchContent_Declare(libarchive
+  URL https://codeload.github.com/libarchive/libarchive/tar.gz/refs/tags/v3.8.11
+  URL_HASH SHA256=6e9560b2e0659ff688c5efb7717a68bb06b28ef65a69addcd6c424eaf9c319b1)
+FetchContent_MakeAvailable(libarchive)
+target_compile_definitions(archive_static INTERFACE LIBARCHIVE_STATIC)
