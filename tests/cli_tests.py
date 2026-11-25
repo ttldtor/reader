@@ -99,6 +99,13 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     check("Code language: python" in odt_text or "Code language: Python" in odt_text,
           "ODT title metadata did not reach automatic code highlighting")
     check(not state.exists(), "ODT inspection created state")
+    rtf_result = run("--inspect", "--state-dir", state, samples / "format-original.rtf")
+    rtf_text = rtf_result.stdout.decode("utf-8")
+    check(rtf_result.returncode == 0 and "Format: RTF" in rtf_text and "Images: 1" in rtf_text,
+          f"RTF original sample inspection failed: {rtf_result.stderr!r}")
+    check("Code language: python" in rtf_text or "Code language: Python" in rtf_text,
+          "RTF title metadata did not reach automatic code highlighting")
+    check(not state.exists(), "RTF inspection created state")
     plain = root / "текст.TXT"
     plain.write_bytes("First line.\r\nSecond line.\r\n\r\nВторой абзац.\r\n".encode("utf-8"))
     for mode, count in (("reflow", 2), ("literal", 4)):

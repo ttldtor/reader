@@ -71,7 +71,7 @@ add_library(reader_formats STATIC
   src/formats/load.cpp src/formats/mobi.cpp src/formats/xhtml.cpp src/formats/xhtml_entities.c
   src/formats/code_styles.cpp src/formats/code_regions.cpp src/formats/markup_styles.cpp src/formats/plain_text.cpp
   src/formats/markdown.cpp src/formats/local_source.cpp src/formats/standalone_markup.cpp
-  src/formats/office_package.cpp src/formats/docx.cpp src/formats/odt.cpp)
+  src/formats/office_package.cpp src/formats/docx.cpp src/formats/odt.cpp src/formats/rtf.cpp)
 reader_options(reader_formats)
 target_link_libraries(reader_formats PRIVATE pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_md4c)
 
@@ -83,6 +83,11 @@ reader_options(reader_terminal)
 target_link_libraries(reader_terminal PUBLIC portals::core)
 
 if(READER_BUILD_TESTS)
+  add_executable(reader_rtf_tests tests/rtf_tests.cpp)
+  reader_options(reader_rtf_tests)
+  target_link_libraries(reader_rtf_tests PRIVATE reader_formats)
+  add_test(NAME reader.rtf COMMAND reader_rtf_tests)
+  set_tests_properties(reader.rtf PROPERTIES TIMEOUT 30)
   add_executable(reader_odt_tests tests/odt_tests.cpp)
   reader_options(reader_odt_tests)
   target_link_libraries(reader_odt_tests PRIVATE reader_formats miniz pugixml::pugixml)

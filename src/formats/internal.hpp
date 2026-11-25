@@ -92,5 +92,6 @@ Document loadStandaloneMarkup(const std::filesystem::path &path, std::span<const
 Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits);
 Document loadArchive(Bytes bytes, BookFormat format, const Limits &limits);
 Document loadOfficeBook(Bytes bytes, BookFormat format, const Limits &limits);
+Document loadRtf(std::span<const std::uint8_t> bytes, const Limits &limits);
 Document loadMobi(std::span<const std::uint8_t> bytes, const Limits &limits);
 } // namespace reader::formats

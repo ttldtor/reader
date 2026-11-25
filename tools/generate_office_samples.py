@@ -3,7 +3,7 @@
 
 """Create original Reader office-format samples without an Office installation.
 
-Writes format-original.docx and .odt to --output-dir (default: this checkout's samples).
+Writes format-original.docx and .odt/.rtf to --output-dir (default: this checkout's samples).
 Existing generated sample files are replaced atomically. Reads the original
 samples/format-picture.png only; no network, UI, converter or reading state.
 Exit codes: 0 created samples/help, 1 input/write error, 2 invalid arguments.
@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import io
 import os
+import struct
 from pathlib import Path
 import tempfile
 from xml.sax.saxutils import escape
@@ -154,6 +155,44 @@ def make_odt() -> bytes:
                           'meta.xml': meta.encode('utf-8'), 'META-INF/manifest.xml': manifest.encode('utf-8'),
                           'Pictures/picture.png': (ROOT / 'samples/format-picture.png').read_bytes()})
 
+
+def rtf_text(text: str) -> str:
+    result = []
+    for character in text:
+        value = ord(character)
+        if character in '\\{}':
+            result.append('\\' + character)
+        elif value < 128:
+            result.append(character)
+        else:
+            encoded = character.encode('utf-16-le')
+            for offset in range(0, len(encoded), 2):
+                unit = int.from_bytes(encoded[offset:offset + 2], 'little')
+                result.append('\\u' + str(unit if unit < 32768 else unit - 65536) + '?')
+    return ''.join(result)
+
+
+def make_rtf() -> bytes:
+    picture = (ROOT / 'samples/format-picture.png').read_bytes()
+    width, height = struct.unpack('>II', picture[16:24])
+    body = r'{\pard\s1 OPENING RTF\par}'
+    body += r'{\pard ' + rtf_text('Original Reader text: café, Привет and 界.') + r'\par}'
+    body += r'{\pict\pngblip\picw' + str(width) + r'\pich' + str(height) + '\n'
+    encoded = picture.hex()
+    body += '\n'.join(encoded[offset:offset + 96] for offset in range(0, len(encoded), 96)) + '}'
+    body += r'{\pard{\field{\*\fldinst HYPERLINK \\l "destination"}{\fldrslt Jump to target}}. A note'
+    body += r'{\footnote Original footnote text.\par}\par}'
+    body += r'{\pard\s3 Code example\par}'
+    body += r'{\pard\s2 for number in range(3):\line     print(number)\par}'
+    for index in range(45):
+        body += r'{\pard Ordinary paragraph ' + str(index) + r'. Original sample text.\par}'
+    body += r'{\pard\s3{\*\bkmkstart destination}Destination{\*\bkmkend destination}\par}'
+    body += r'{\pard TARGET needle\par}{\pard ' + rtf_text(COPYRIGHT) + r'\par}'
+    styles = r'{\stylesheet{\s0 Normal;}{\s1\outlinelevel0 Heading 1;}{\s2 Code;}{\s3\outlinelevel1 Heading 2;}}'
+    info = r'{\info{\title Reader RTF Python demonstration}{\author ttldtor}}'
+    return (r'{\rtf1\ansi\ansicpg1252\uc1\deff0{\fonttbl{\f0\fmodern\fcharset0 Consolas;}}' +
+            styles + info + body + '}').encode('ascii')
+
 def write_sample(directory: Path, name: str, data: bytes) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -170,10 +209,10 @@ def write_sample(directory: Path, name: str, data: bytes) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument('--output-dir', type=Path, default=ROOT / 'samples', help='Directory for generated sample files.')
-    parser.add_argument('--format', choices=['all', 'docx', 'odt'], default='all', help='Sample format to generate.')
+    parser.add_argument('--format', choices=['all', 'docx', 'odt', 'rtf'], default='all', help='Sample format to generate.')
     args = parser.parse_args()
     try:
-        formats = {'docx': make_docx, 'odt': make_odt}
+        formats = {'docx': make_docx, 'odt': make_odt, 'rtf': make_rtf}
         for name, generate in formats.items():
             if args.format in ('all', name):
                 write_sample(args.output_dir, 'format-original.' + name, generate())

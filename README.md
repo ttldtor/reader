@@ -2,7 +2,7 @@
 
 [Русский](README.ru.md)
 
-Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, DOCX, ODT, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, CBZ comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, CBZ comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
 
 MOBI6 and KF8 use the independent native C++23 [MOBI core](libs/mobi/README.md). The core can be built and consumed without Reader; it does not use an external converter.
 
@@ -242,7 +242,7 @@ configured limits report errors. `--encoding` does not override package XML rule
 
 Developer sample tool: `python tools/generate_office_samples.py --help`.
 `--output-dir` defaults to `samples`; `--format docx`, `odt`/`all` replaces the original
-generated DOCX/ODT samples only. No Office/runtime converter or network is used. Exit codes:
+generated DOCX/ODT/RTF samples only. No Office/runtime converter or network is used. Exit codes:
 0 success/help,1 input/write error,2 invalid arguments. Open
 `samples/format-original.docx` to try images, code, contents and a footnote.
 
@@ -259,3 +259,26 @@ spaces use nonbreaking spaces in prose; authored code keeps literal spaces.
 Ordinary tabs become spaces. OLE, scripts, external images, complex drawing
 geometry, headers/footers and tracked-change layout are not rendered. Encrypted
 packages fail explicitly. Try samples/format-original.odt.
+
+## RTF
+
+Open local .rtf files directly. The native parser reads paragraphs, basic
+bold/italic/underline, alignment, heading contents, authored code styles,
+internal bookmark links and footnotes, readable list/table fallbacks, and PNG/JPEG pictures through
+SIXEL. It uses no Word, LibreOffice or external conversion process.
+
+Unicode RTF escapes and surrogate pairs are supported. Windows-1251 and
+Windows-1252 byte text are supported; another active code page fails explicitly
+when non-ASCII byte text needs decoding. An unsupported list-marker glyph alone
+uses a generic bullet; that exception never changes ordinary body decoding.
+Unicode escapes and their skipped
+fallback bytes do not require that legacy decoder. Font-table charset selection
+matters; an unsupported charset is not silently treated as Windows-1252.
+
+Reader reflows text rather than reproducing office pages. Complex fields, OLE,
+scripts, page furniture and annotations do not execute or become body prose.
+Vector/DIB picture alternatives and complex layout are outside this subset.
+Try samples/format-original.rtf. The sample generator accepts --format rtf;
+all now generates the original DOCX, ODT and RTF files.
+
+RTF nesting is limited to 64 groups, including the root; deeper input fails with a limit error.

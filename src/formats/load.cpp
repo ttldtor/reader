@@ -29,6 +29,8 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
     format = BookFormat::EPUB;
   else if (extension == ".zip")
     format = BookFormat::FB2_ZIP;
+  else if (extension == ".rtf")
+    format = BookFormat::RTF;
   else if (extension == ".odt")
     format = BookFormat::ODT;
   else if (extension == ".docx")
@@ -46,7 +48,7 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
   else
     throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT,
                       "Supported local book extensions: .fb2, .fb2.zip, .epub, .mobi, .azw, .azw3, .txt, .text, "
-                      ".md, .markdown, .html, .htm, .xhtml, .docx, .odt");
+                      ".md, .markdown, .html, .htm, .xhtml, .docx, .odt, .rtf");
 
   Document document;
 
@@ -54,6 +56,8 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
 
   if (format == BookFormat::FB2)
     document = formats::loadFb2(bytes, limits);
+  else if (format == BookFormat::RTF)
+    document = formats::loadRtf(bytes, limits);
   else if (format == BookFormat::MOBI)
     document = formats::loadMobi(bytes, limits);
   else if (format == BookFormat::DOCX || format == BookFormat::ODT)
@@ -110,6 +114,8 @@ std::string_view formatName(BookFormat format) noexcept {
     return "HTML";
   case BookFormat::XHTML:
     return "XHTML";
+  case BookFormat::RTF:
+    return "RTF";
   case BookFormat::ODT:
     return "ODT";
   case BookFormat::DOCX:

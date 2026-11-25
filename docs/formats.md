@@ -312,3 +312,41 @@ XML nodes; cached identity uses node equality, not hash values alone. The visit
 cap uses maxBlocks and byte-work cap uses maxExpandedBytes. Ignored nodes and
 attribute names/values count too, so repetition cannot multiply a large ignored
 subtree or string lookup without consuming the work bounds.
+
+## RTF streams
+
+The [Microsoft RTF 1.9.1 specification](https://officeprotocoldoc.z19.web.core.windows.net/files/Archive_References/%5BMSFT-RTF%5D.pdf)
+defines group/control syntax, Unicode fallback, fields and picture destinations.
+The native reader implements a bounded reading subset; it does not incorporate
+the specification's sample implementation. Group state is scoped, numeric
+parameters and binary lengths are checked, ignored destinations remain opaque,
+and the Unicode alternative of upr/ud is selected once.
+
+Signed Unicode code units are paired before UTF-8 emission. The scoped uc count
+skips logical fallback tokens, including hex/control/binary forms; brace
+delimiters are handled by the group parser. Font charset affects byte decoding.
+Windows-1251/1252 are supported; unsupported active non-ASCII byte code pages
+fail instead of guessing. Header metadata, font/style tables and field
+instructions are not ordinary body text. Internal HYPERLINK results remain
+navigable; external instructions do not execute or fetch resources.
+
+PNG/JPEG picture data is admitted separately from text. Hex/binary payloads are
+validated before allocating their owning encoded resources; nested picture
+metadata is not payload. Final text/model identifiers are admitted before image
+reads/decoding, and pixels stay lazy in the existing ImageStore. Raw input and
+retained model content use the larger bound, with encoded raster payloads added
+to the expanded-content ledger. These are logical limits, not an RSS cap.
+Unsupported vector/DIB pictures retain an alternative, and compatibility picture
+pairs do not duplicate a supported primary image. Word page geometry, arbitrary
+fields, OLE, scripts and external data access are outside this reading subset.
+
+An unsupported legacy font glyph in listtext/pntext is replaced by a generic
+bullet after scoped marker capture. Supported ASCII/Unicode markers are retained;
+the exception does not enable an unsupported code page for ordinary text.
+Hidden/deleted content suppresses nontext picture/note side effects as well as
+text; ordinary nested formatting groups can explicitly restore visible text.
+
+RTF group nesting is limited to 64, including the root. The grammar index rejects
+deeper input before semantic recursion. This conservative bound is verified on
+the ordinary Windows executable stack, including MSVC Debug; supporting arbitrary
+depth by increasing the application stack is not part of the contract.

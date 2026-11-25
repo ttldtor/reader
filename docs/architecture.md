@@ -180,3 +180,9 @@ then returns an owning Document. Semantic note and bookmark navigation uses the
 same renderer/search/state path as other text formats; no office process is
 started. The bounded mimetype member joins the per-part text ledger before
 final raster admission.
+
+RTF is a native stream adapter rather than an XML/ZIP adapter. Its scoped parser
+borrows input synchronously and returns the same owning Document model. Deferred
+picture ranges borrow only until loading finishes; final resources own encoded
+bytes. Paragraphs, code regions, headings, internal links and note backreferences
+then follow the existing layout, search, navigation and state code paths.

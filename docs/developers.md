@@ -133,14 +133,21 @@ are produced in memory with the existing miniz test dependency.
 
 `python tools/generate_office_samples.py --help` documents the original Office
 sample generator. `--output-dir DIR` defaults to this checkout's `samples`;
-`--format docx`, `odt` or `all` selects `format-original.docx`/`.odt`, replacing that generated
+`--format docx`, `odt`, `rtf` or `all` selects the original .docx/.odt/.rtf samples, replacing that generated
 file atomically. It reads only the existing original `format-picture.png` and
 uses Python's standard ZIP/XML helpers; it performs no download/conversion/UI or
 reading-state work. Exit0 means generated/help,1 input/write failure,2 usage error.
-`reader.cli` verifies help without file creation and inspects the generated DOCX/ODT.
+`reader.cli` verifies help without file creation and inspects the generated DOCX/ODT/RTF.
 
 The reader.odt test exercises original ODF packages, namespace aliases, styles
 and inheritance cycles, explicit whitespace counts, lists/tables, notes/bookmarks,
 deferred pictures and malformed/resource limits. The sample generator writes
 ODT mimetype first and uncompressed; only known generated outputs are replaced.
 No office installation or converter is required.
+
+The reader.rtf test uses original text/binary fixtures and exercises Unicode
+fallback/surrogates, code pages and font selection, scoped formatting,
+bookmarks/notes, hex/binary rasters, ignored destinations and malformed/limit
+cases. No office application or external converter is used. The developer sample
+generator also accepts --format rtf, and all writes all three office samples.
+--help still runs before image reads or output creation; exit codes remain0/1/2.

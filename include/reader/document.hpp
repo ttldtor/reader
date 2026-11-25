@@ -29,7 +29,8 @@ enum class BookFormat {
   HTML,     ///< Standalone tolerant HTML.
   XHTML,    ///< Standalone XML-parsed XHTML.
   DOCX,     ///< Native WordprocessingML package.
-  ODT       ///< Native OpenDocument text package.
+  ODT,      ///< Native OpenDocument text package.
+  RTF       ///< Native Rich Text Format stream.
 };
 
 /** @brief Explicit decoding policy for standalone text sources. */
