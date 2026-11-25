@@ -29,6 +29,8 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
     format = BookFormat::EPUB;
   else if (extension == ".zip")
     format = BookFormat::FB2_ZIP;
+  else if (extension == ".odt")
+    format = BookFormat::ODT;
   else if (extension == ".docx")
     format = BookFormat::DOCX;
   else if (extension == ".html" || extension == ".htm")
@@ -44,7 +46,7 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
   else
     throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT,
                       "Supported local book extensions: .fb2, .fb2.zip, .epub, .mobi, .azw, .azw3, .txt, .text, "
-                      ".md, .markdown, .html, .htm, .xhtml, .docx");
+                      ".md, .markdown, .html, .htm, .xhtml, .docx, .odt");
 
   Document document;
 
@@ -54,7 +56,7 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
     document = formats::loadFb2(bytes, limits);
   else if (format == BookFormat::MOBI)
     document = formats::loadMobi(bytes, limits);
-  else if (format == BookFormat::DOCX)
+  else if (format == BookFormat::DOCX || format == BookFormat::ODT)
     document = formats::loadOfficeBook(std::move(bytes), format, limits);
   else if (format == BookFormat::HTML || format == BookFormat::XHTML)
     document = formats::loadStandaloneMarkup(path, bytes, format, options, limits);
@@ -108,6 +110,8 @@ std::string_view formatName(BookFormat format) noexcept {
     return "HTML";
   case BookFormat::XHTML:
     return "XHTML";
+  case BookFormat::ODT:
+    return "ODT";
   case BookFormat::DOCX:
     return "DOCX";
   }

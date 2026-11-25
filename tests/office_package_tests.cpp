@@ -221,6 +221,44 @@ void namesAndBounds() {
     ErrorCode::INVALID_DOCUMENT);
 }
 
+void packageMediaType() {
+  Limits limits;
+
+  constexpr std::string_view TYPE = "application/test";
+
+  limits.maxExpandedBytes = TYPE.size();
+
+  OfficePackage package(zip({{"mimetype", std::string(TYPE)}}), limits);
+
+  package.expectMimeType(TYPE);
+  package.expectMimeType(TYPE);
+
+  Document document;
+
+  package.finish(document);
+
+  try {
+    package.expectMimeType(TYPE);
+    check(false, "Media type read after final admission");
+  } catch (const std::logic_error &) {
+  }
+
+  rejects(
+    [] {
+      OfficePackage wrong(zip({{"mimetype", "bad"}}), {});
+      wrong.expectMimeType("type");
+    },
+    ErrorCode::INVALID_DOCUMENT);
+  rejects(
+    [] {
+      Limits small;
+      small.maxExpandedBytes = 3;
+      OfficePackage limited(zip({{"mimetype", "type"}}), small);
+      limited.expectMimeType("type");
+    },
+    ErrorCode::LIMIT_EXCEEDED);
+}
+
 void writerBounds() {
   Limits limits;
 
@@ -269,6 +307,7 @@ int main() {
     xmlOwnership();
     namesAndBounds();
     writerBounds();
+    packageMediaType();
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
 

@@ -3,7 +3,7 @@
 
 """Create original Reader office-format samples without an Office installation.
 
-Writes format-original.docx to --output-dir (default: this checkout's samples).
+Writes format-original.docx and .odt to --output-dir (default: this checkout's samples).
 Existing generated sample files are replaced atomically. Reads the original
 samples/format-picture.png only; no network, UI, converter or reading state.
 Exit codes: 0 created samples/help, 1 input/write error, 2 invalid arguments.
@@ -32,7 +32,7 @@ def archive_bytes(members: dict[str, bytes]) -> bytes:
     with zipfile.ZipFile(result, 'w') as archive:
         for name, data in members.items():
             info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
-            info.compress_type = zipfile.ZIP_DEFLATED
+            info.compress_type = zipfile.ZIP_STORED if name == 'mimetype' else zipfile.ZIP_DEFLATED
             info.create_system = 0
             archive.writestr(info, data)
 
@@ -110,6 +110,50 @@ xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Reader DOCX Python demonst
     return archive_bytes(members)
 
 
+
+def make_odt() -> bytes:
+    ns = {
+        'office': 'urn:oasis:names:tc:opendocument:xmlns:office:1.0',
+        'text': 'urn:oasis:names:tc:opendocument:xmlns:text:1.0',
+        'style': 'urn:oasis:names:tc:opendocument:xmlns:style:1.0',
+        'draw': 'urn:oasis:names:tc:opendocument:xmlns:drawing:1.0',
+        'fo': 'urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0',
+        'svg': 'urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0',
+        'xlink': 'http://www.w3.org/1999/xlink',
+        'dc': 'http://purl.org/dc/elements/1.1/',
+    }
+    namespaces = ' '.join('xmlns:' + key + '="' + value + '"' for key, value in ns.items())
+    body = '<text:h text:outline-level="1">OPENING ODT</text:h>'
+    body += '<text:p>Original Reader text: café, Привет and 界.</text:p>'
+    body += '<text:p><draw:frame draw:name="Original pixels" svg:width="2cm" svg:height="1cm">'
+    body += '<draw:image xlink:href="Pictures/picture.png" xlink:type="simple"/></draw:frame></text:p>'
+    body += '<text:p><text:a xlink:href="#destination">Jump to target</text:a>. A note'
+    body += '<text:note text:id="note1" text:note-class="footnote"><text:note-citation>1</text:note-citation>'
+    body += '<text:note-body><text:p>Original footnote text.</text:p></text:note-body></text:note></text:p>'
+    body += '<text:h text:outline-level="2">Code example</text:h>'
+    body += '<text:p text:style-name="Code">for number in range(3):<text:line-break/>'
+    body += '<text:s text:c="4"/>print(number)</text:p>'
+    for index in range(45):
+        body += '<text:p>Ordinary paragraph ' + str(index) + '. Original sample text.</text:p>'
+    body += '<text:h text:outline-level="2"><text:bookmark text:name="destination"/>Destination</text:h>'
+    body += '<text:p>TARGET needle</text:p><text:p>' + COPYRIGHT + '</text:p>'
+    styles = '<style:style style:name="Code" style:family="paragraph"/>'
+    content = '<office:document-content ' + namespaces + ' office:version="1.3">'
+    content += '<office:automatic-styles>' + styles + '</office:automatic-styles>'
+    content += '<office:body><office:text>' + body + '</office:text></office:body></office:document-content>'
+    meta = '<office:document-meta ' + namespaces + ' office:version="1.3"><office:meta>'
+    meta += '<dc:title>Reader ODT Python demonstration</dc:title><dc:creator>ttldtor</dc:creator>'
+    meta += '</office:meta></office:document-meta>'
+    mime = 'application/vnd.oasis.opendocument.text'
+    manifest = '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">'
+    for name, media in [('/', mime), ('content.xml', 'text/xml'), ('meta.xml', 'text/xml'),
+                        ('Pictures/picture.png', 'image/png')]:
+        manifest += '<manifest:file-entry manifest:full-path="' + name + '" manifest:media-type="' + media + '"/>'
+    manifest += '</manifest:manifest>'
+    return archive_bytes({'mimetype': mime.encode(), 'content.xml': content.encode('utf-8'),
+                          'meta.xml': meta.encode('utf-8'), 'META-INF/manifest.xml': manifest.encode('utf-8'),
+                          'Pictures/picture.png': (ROOT / 'samples/format-picture.png').read_bytes()})
+
 def write_sample(directory: Path, name: str, data: bytes) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -126,13 +170,16 @@ def write_sample(directory: Path, name: str, data: bytes) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument('--output-dir', type=Path, default=ROOT / 'samples', help='Directory for generated sample files.')
-    parser.add_argument('--format', choices=['all', 'docx'], default='all', help='Sample format to generate.')
+    parser.add_argument('--format', choices=['all', 'docx', 'odt'], default='all', help='Sample format to generate.')
     args = parser.parse_args()
     try:
-        write_sample(args.output_dir, 'format-original.docx', make_docx())
+        formats = {'docx': make_docx, 'odt': make_odt}
+        for name, generate in formats.items():
+            if args.format in ('all', name):
+                write_sample(args.output_dir, 'format-original.' + name, generate())
     except (OSError, ValueError) as error:
         parser.exit(1, str(error) + '\n')
-    print('Created format-original.docx in ' + str(args.output_dir))
+    print('Created ' + args.format + ' sample(s) in ' + str(args.output_dir))
     return 0
 
 

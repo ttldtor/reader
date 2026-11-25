@@ -47,6 +47,28 @@ bool OfficePackage::contains(std::string_view part) const {
   return archive.contains(part);
 }
 
+void OfficePackage::expectMimeType(std::string_view expected) {
+  if (sealed)
+    throw std::logic_error("Office media type cannot be loaded after resource admission");
+
+  constexpr std::string_view PART = "mimetype";
+  const auto old = textParts.find(std::string(PART));
+  const auto previous = old == textParts.end() ? 0 : old->second;
+
+  if (old == textParts.end())
+    requireSize(textParts.size() + 1, limits.maxBlocks, "Office text parts");
+
+  const auto available = limits.maxExpandedBytes - (textBytes - previous);
+  const auto bytes = archive.read(PART, std::min(expected.size(), available));
+  const std::string_view actual(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+
+  if (actual != expected)
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Unexpected Office package media type");
+
+  textParts.insert_or_assign(std::string(PART), bytes.size());
+  textBytes = textBytes - previous + bytes.size();
+}
+
 std::unique_ptr<OfficeXml> OfficePackage::readXml(std::string_view part) {
   if (sealed)
     throw std::logic_error("Office XML cannot be loaded after final resource admission");
@@ -159,6 +181,8 @@ Document loadOfficeBook(Bytes bytes, BookFormat format, const Limits &limits) {
 
   if (format == BookFormat::DOCX)
     document = loadDocx(package, limits);
+  else if (format == BookFormat::ODT)
+    document = loadOdt(package, limits);
   else
     throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT, "Unsupported Office book format");
 

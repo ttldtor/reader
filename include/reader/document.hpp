@@ -28,7 +28,8 @@ enum class BookFormat {
   MARKDOWN, ///< Standalone native Markdown.
   HTML,     ///< Standalone tolerant HTML.
   XHTML,    ///< Standalone XML-parsed XHTML.
-  DOCX      ///< Native WordprocessingML package.
+  DOCX,     ///< Native WordprocessingML package.
+  ODT       ///< Native OpenDocument text package.
 };
 
 /** @brief Explicit decoding policy for standalone text sources. */

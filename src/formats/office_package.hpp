@@ -41,6 +41,11 @@ class OfficePackage {
 public:
   OfficePackage(Bytes bytes, const Limits &limits);
   bool contains(std::string_view part) const;
+  /** @param expected Exact UTF-8 package media type required in the mimetype member.
+   * Admits its bytes once; throws for missing, mismatched or oversized content.
+   * Must precede finish(); no external data is fetched.
+   */
+  void expectMimeType(std::string_view expected);
   /** @param part Literal canonical member name, not a URI.
    * @return Stable owning XML part; repeated reads count the source once.
    * Throws ReaderError for missing/invalid/oversized content; never fetches external data.

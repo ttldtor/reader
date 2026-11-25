@@ -92,6 +92,13 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     check("Code language: python" in docx_text or "Code language: Python" in docx_text,
           "DOCX title metadata did not reach automatic code highlighting")
     check(not state.exists(), "DOCX inspection created state")
+    odt_result = run("--inspect", "--state-dir", state, samples / "format-original.odt")
+    odt_text = odt_result.stdout.decode("utf-8")
+    check(odt_result.returncode == 0 and "Format: ODT" in odt_text and "Images: 1" in odt_text,
+          f"ODT original sample inspection failed: {odt_result.stderr!r}")
+    check("Code language: python" in odt_text or "Code language: Python" in odt_text,
+          "ODT title metadata did not reach automatic code highlighting")
+    check(not state.exists(), "ODT inspection created state")
     plain = root / "текст.TXT"
     plain.write_bytes("First line.\r\nSecond line.\r\n\r\nВторой абзац.\r\n".encode("utf-8"))
     for mode, count in (("reflow", 2), ("literal", 4)):

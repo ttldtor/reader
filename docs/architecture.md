@@ -173,3 +173,10 @@ resolves final identifiers and admits the complete model before reading raster
 payloads. No ZIP/XML handle or borrowed node becomes part of the returned Document.
 The bounded three-argument BlockWriter is used for Office import; existing callers
 keep the original two-argument behavior.
+
+The ODT adapter shares the OfficePackage lifetime and admission boundary. It
+resolves ODF namespace URIs, keeps content/style/meta owners during traversal,
+then returns an owning Document. Semantic note and bookmark navigation uses the
+same renderer/search/state path as other text formats; no office process is
+started. The bounded mimetype member joins the per-part text ledger before
+final raster admission.

@@ -2,7 +2,7 @@
 
 [Русский](README.ru.md)
 
-Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, DOCX, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, CBZ comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, DOCX, ODT, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, CBZ comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
 
 MOBI6 and KF8 use the independent native C++23 [MOBI core](libs/mobi/README.md). The core can be built and consumed without Reader; it does not use an external converter.
 
@@ -241,7 +241,21 @@ model. Missing parts, invalid references, unsafe paths, CRC/encryption failures 
 configured limits report errors. `--encoding` does not override package XML rules.
 
 Developer sample tool: `python tools/generate_office_samples.py --help`.
-`--output-dir` defaults to `samples`; `--format docx`/`all` replaces the original
-generated DOCX only. No Office/runtime converter or network is used. Exit codes:
+`--output-dir` defaults to `samples`; `--format docx`, `odt`/`all` replaces the original
+generated DOCX/ODT samples only. No Office/runtime converter or network is used. Exit codes:
 0 success/help,1 input/write error,2 invalid arguments. Open
 `samples/format-original.docx` to try images, code, contents and a footnote.
+
+## ODT
+
+Open unencrypted .odt packages directly, without LibreOffice or a converter.
+The native reader preserves title/author metadata, paragraphs, basic character
+styles and alignment, headings/contents, lists, readable table rows, bookmarks,
+internal links, footnotes/endnotes and packaged raster pictures through SIXEL.
+Authored Code/Source/Preformatted styles use the existing automatic highlighter.
+
+This is reflowed reading, not page-perfect office layout. Explicit text:s
+spaces use nonbreaking spaces in prose; authored code keeps literal spaces.
+Ordinary tabs become spaces. OLE, scripts, external images, complex drawing
+geometry, headers/footers and tracked-change layout are not rendered. Encrypted
+packages fail explicitly. Try samples/format-original.odt.

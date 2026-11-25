@@ -289,3 +289,26 @@ IDs are admitted before encoded raster reads; image content is decoded lazily by
 the existing view. ZIP declared expansion, read CRC, members, nesting, paragraph,
 model and raster bounds remain separate logical caps, not a process RSS cap.
 Existing two-argument writers retain their prior behavior.
+
+## ODT packages
+
+[OpenDocument 1.3 text schema](https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part3-schema/OpenDocument-v1.3-os-part3-schema.html)
+defines the namespace-based content mapping. The mimetype member must identify
+application/vnd.oasis.opendocument.text; the package manifest is checked before
+body extraction and encrypted members are rejected. content.xml is required;
+styles and metadata parts are optional. Namespace aliases are accepted while
+foreign lookalikes are ignored. Style inheritance is bounded and cycle-checked.
+
+ODT uses the same owning XML/package admission and deferred raster loading as
+DOCX. The adapter preserves readable text structure rather than office page
+geometry. Explicit ODF spaces become NBSP in prose and literal spaces in authored
+code; zero text:c emits nothing, and an omitted count means one. Embedded
+objects, scripts, external images, page furniture and complex drawings do not
+execute or become body prose. Unsupported image types retain descriptive text.
+
+Repeated ODT row/cell traversal has independent cumulative visit and byte-work
+admission before dispatch/lookup. Per-node costs are cached against stable owning
+XML nodes; cached identity uses node equality, not hash values alone. The visit
+cap uses maxBlocks and byte-work cap uses maxExpandedBytes. Ignored nodes and
+attribute names/values count too, so repetition cannot multiply a large ignored
+subtree or string lookup without consuming the work bounds.
