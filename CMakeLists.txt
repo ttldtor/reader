@@ -197,6 +197,9 @@ if(READER_BUILD_TESTS)
     add_test(NAME reader.text_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/text_smoke.py" --help)
     set_tests_properties(reader.text_smoke_help PROPERTIES TIMEOUT 10)
+    add_test(NAME reader.ui_smoke_help COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/reader_ui_smoke.py" --help)
+    set_tests_properties(reader.ui_smoke_help PROPERTIES TIMEOUT 10)
   endif()
 endif()
 if(READER_BUILD_DOCS)

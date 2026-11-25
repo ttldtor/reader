@@ -26,6 +26,8 @@ namespace reader {
 namespace {
 using namespace portals;
 constexpr int PAGE_OVERLAP = 2;
+constexpr int FOOTER_ROWS = 2;
+constexpr std::size_t COMMAND_CAPTION_COLUMNS = 14;
 constexpr std::size_t MAX_HISTORY = 128;
 constexpr std::size_t MAX_TILE_CACHE = 8 * 1024 * 1024;
 
@@ -148,6 +150,22 @@ public:
       next = std::make_shared<Document>(loadBook(path, {}, options_.load));
       highlightCode(*next, options_.syntax);
     }
+
+    bool nextText{};
+    bool nextIllustrations{};
+    bool nextLinks{};
+
+    for (const auto &block : next->blocks) {
+      if (const auto *paragraph = std::get_if<Paragraph>(&block)) {
+        for (const auto &span : paragraph->spans) {
+          nextText = nextText || span.text.find_first_not_of(" \t\r\n") != std::string::npos;
+          nextLinks = nextLinks || (!span.link.empty() && next->anchors.contains(span.link));
+        }
+      } else {
+        nextIllustrations = true;
+      }
+    }
+
     std::optional<ReadingPosition> restored;
     std::string warning;
     if (options_.state) {
@@ -184,6 +202,9 @@ public:
     comicScaled = {};
     comicViewport = {};
     document = std::move(next);
+    hasText = nextText;
+    hasIllustrations = nextIllustrations || static_cast<bool>(comic);
+    hasInternalLinks = nextLinks;
     images = std::move(nextImages);
     preference = restored.value_or(ReadingPosition{});
     if (options_.columns)
@@ -232,6 +253,8 @@ public:
   }
 
   void comicPageBy(long long delta) {
+    notice.clear();
+
     if (!comic)
       return;
 
@@ -246,11 +269,12 @@ public:
     comicView.offsetX = comicView.offsetY = 0;
     comicScaled = {};
     pendingComicFraction.reset();
-    notice.clear();
     unsaved = true;
   }
 
   void panComic(int horizontal, int vertical) {
+    notice.clear();
+
     if (!comic || contents)
       return;
 
@@ -267,10 +291,11 @@ public:
 
   void zoomComic(int direction) {
     if (!comic) {
-      notice = "Zoom is available for comic pages.";
-
       return;
     }
+
+    notice.clear();
+
     const auto previous = comicView.zoomPercent;
 
     comicView.zoomPercent = std::clamp(previous + direction * 25, 25, 800);
@@ -289,10 +314,10 @@ public:
 
   void fitComic() {
     if (!comic) {
-      notice = "Page fitting is available for comics.";
-
       return;
     }
+
+    notice.clear();
     comicView.fit = comicView.fit == PageFit::PAGE ? PageFit::WIDTH : PageFit::PAGE;
     comicView.zoomPercent = 100;
     comicView.offsetX = comicView.offsetY = 0;
@@ -353,6 +378,8 @@ public:
   }
 
   void move(long long amount) {
+    notice.clear();
+
     if (contents) {
       if (contentsCount() == 0)
         return;
@@ -386,6 +413,8 @@ public:
   }
 
   void edge(bool end) {
+    notice.clear();
+
     if (contents)
       tocIndex = end && contentsCount() != 0 ? contentsCount() - 1 : 0;
     else if (comic) {
@@ -418,14 +447,14 @@ public:
   }
 
   void back() {
+    notice.clear();
+
     if (contents) {
       contents = false;
 
       return;
     }
     if (history.empty()) {
-      notice = "No previous reading position.";
-
       return;
     }
     if (comic) {
@@ -446,6 +475,8 @@ public:
   }
 
   void activate() {
+    notice.clear();
+
     if (comic && contents) {
       if (history.size() == MAX_HISTORY)
         history.erase(history.begin());
@@ -465,11 +496,21 @@ public:
   }
 
   void cycleAlignment() {
+    if (!hasText) {
+      return;
+    }
+
+    notice.clear();
     preference.alignment = static_cast<Alignment>((static_cast<int>(preference.alignment) + 1) % 4);
     dirty = unsaved = true;
   }
 
   void toggleImages() {
+    if (!hasIllustrations) {
+      return;
+    }
+
+    notice.clear();
     preference.images = !preference.images;
     dirty = unsaved = true;
   }
@@ -516,6 +557,7 @@ public:
   std::uint64_t bookGeneration{}, presentation{};
   CellSize terminalSize;
   bool contents{}, dirty{true}, unsaved{};
+  bool hasText{}, hasIllustrations{}, hasInternalLinks{};
   std::optional<Anchor> pendingAnchor;
   std::vector<Anchor> history;
   std::string selectedLink, notice;
@@ -586,6 +628,7 @@ public:
     runs_.clear();
     fills_.clear();
     links_.clear();
+    readingClip_ = {};
     raster_ = std::make_shared<RasterFrame>();
     background_ = computedStyle() ? computedStyle()->normal : paperStyle();
     raster_->background = background_;
@@ -604,14 +647,20 @@ public:
 
     const CellPoint localOrigin{origin.x - geometry.surface.origin().x, origin.y - geometry.surface.origin().y};
     contentTop_ = localOrigin.y + 1;
-    if (size.width < 2 || size.height < 3) {
+    if (size.width < 2 || size.height < 1 + FOOTER_ROWS + 1) {
       addText(localOrigin, model_->presentation % 2 ? ">" : ":", background_, 1);
+
+      if (size.height > FOOTER_ROWS) {
+        prepareFooter(localOrigin, size, model_->notice);
+      }
 
       return;
     }
     // A wide grapheme needs two cells even when the usual side padding cannot fit.
     const int width = std::max(2, size.width - 2);
-    const int height = std::max(0, size.height - 2);
+    const int height = std::max(0, size.height - 1 - FOOTER_ROWS);
+
+    readingClip_ = rect({origin.x, origin.y + 1}, {size.width, height});
     model_->pageRows = static_cast<std::size_t>(std::max(1, height));
     if (model_->comic) {
       const int comicWidth = size.width - 2;
@@ -637,7 +686,7 @@ public:
                                                                model_->comicView.zoomPercent, mode)
                                                  : model_->notice;
 
-      addText({localOrigin.x, localOrigin.y + size.height - 1}, footer, background_, size.width);
+      prepareFooter(localOrigin, size, footer);
 
       return;
     }
@@ -657,8 +706,7 @@ public:
     // A reserved visible cell changes once per prepared frame, including image-only scrolls.
     // FrameWriter skips empty cell diffs, so raster delivery must not depend on status text.
     addText(localOrigin, model_->presentation % 2 ? ">" : ":", background_, 1);
-    if (size.height > 1)
-      addText({localOrigin.x, localOrigin.y + size.height - 1}, footer, background_, size.width);
+    prepareFooter(localOrigin, size, footer);
   }
 
   std::expected<void, TreeError> paint(PaintContext &context) override {
@@ -691,8 +739,11 @@ public:
     for (const auto &link : links_)
       if (std::find(targets.begin(), targets.end(), link.target) == targets.end())
         targets.push_back(link.target);
+
+    model_->notice.clear();
+
     if (targets.empty()) {
-      model_->notice = "No internal links on this page.";
+      model_->selectedLink.clear();
 
       return;
     }
@@ -817,7 +868,7 @@ public:
       }
       if (mouse->action == MouseAction::PRESS && mouse->button == MouseButton::LEFT) {
         const CellPoint local{mouse->column - geometry_.surface.origin().x, mouse->row - geometry_.surface.origin().y};
-        if (model_->contents) {
+        if (model_->contents && readingClip_.contains({mouse->column, mouse->row})) {
           const auto first = model_->tocIndex / model_->pageRows * model_->pageRows;
           const auto index = first + static_cast<std::size_t>(std::max(0, local.y - contentTop_));
 
@@ -842,6 +893,21 @@ public:
   }
 
 private:
+  void prepareFooter(CellPoint origin, CellSize size, std::string_view text) {
+    auto style = paperStyle();
+    auto separator = style;
+
+    style.background = RgbColor{59, 66, 82};
+    style.foreground = model_->notice.empty() ? RgbColor{216, 222, 233} : RgbColor{235, 203, 139};
+    separator.foreground = RgbColor{76, 86, 106};
+
+    const auto row = origin.y + size.height - 1;
+
+    fills_.push_back({rect({origin.x, row}, {size.width, 1}), style});
+    addText({origin.x, row - 1}, std::string(static_cast<std::size_t>(size.width), '-'), separator, size.width);
+    addText({origin.x + 1, row}, text, style, size.width - 2);
+  }
+
   void addText(CellPoint point, std::string_view bytes, CellStyle style, int columns) {
     if (columns <= 0 || bytes.empty())
       return;
@@ -997,7 +1063,7 @@ private:
 
           const auto area =
             rect(absolute, {(crop.width + cell.width - 1) / cell.width, (crop.height + cell.height - 1) / cell.height})
-              .intersection(geometry_.clip);
+              .intersection(readingClip_);
 
           if (!area.empty())
             raster_->images.push_back(
@@ -1134,7 +1200,7 @@ private:
       rect({geometry_.surface.origin().x + local.x, geometry_.surface.origin().y + local.y},
            {(image.size.width + cell.width - 1) / cell.width, (height + cell.height - 1) / cell.height});
 
-    const auto clipped = area.intersection(geometry_.clip);
+    const auto clipped = area.intersection(readingClip_);
 
     if (clipped.empty())
       return;
@@ -1183,6 +1249,7 @@ private:
 
   std::shared_ptr<ReadingModel> model_;
   CellRect bounds_;
+  CellRect readingClip_;
   NodeGeometry geometry_;
   WidthPolicy policy_;
   CellStyle background_{paperStyle()};
@@ -1204,6 +1271,7 @@ public:
   ui::Ref<ScrollArea> commandScroll;
   ui::Ref<Menu> menu;
   ui::Ref<ReaderPane> pane;
+  std::vector<ui::ActionRef> menuActions;
   bool sidebar{true};
   bool compactCommands{};
 
@@ -1288,6 +1356,24 @@ public:
       return result;
     }
 
+    // Native Menu exposes the original action index. Hidden entries occupy no
+    // rows, so scroll geometry must use the corresponding visible ordinal.
+    if (selected) {
+      std::size_t ordinal{};
+
+      for (std::size_t index = 0; index < *selected; ++index) {
+        const auto metadata = menuActions.at(index).snapshot();
+
+        if (!metadata) {
+          return std::unexpected(metadata.error());
+        }
+
+        ordinal += (*metadata)->visible;
+      }
+
+      selected = ordinal;
+    }
+
     if (!selected || height == 0 || (selected == lastSelected_ && height == lastHeight_)) {
       return {};
     }
@@ -1318,7 +1404,7 @@ public:
 private:
   static constexpr int SIDEBAR_MIN_COLUMNS = 100;
   static constexpr int SIDEBAR_MIN_ROWS = 18;
-  static constexpr int SIDEBAR_COLUMNS = 32;
+  static constexpr int SIDEBAR_COLUMNS = 35;
 
   static void check(std::expected<void, TreeError> result) {
     if (!result) {
@@ -1383,12 +1469,11 @@ public:
   }
 
   void show() {
-    if (model_->comic) {
-      model_->notice = "Text search is unavailable for image-only books.";
-      refresh();
-
+    if (!model_->hasText) {
       return;
     }
+
+    model_->notice.clear();
 
     try {
       if (generation_ != model_->bookGeneration) {
@@ -1555,6 +1640,7 @@ private:
     visible_ = false;
     model_->searchMatch = {};
     model_->pendingSearchJump = false;
+    model_->notice.clear();
 
     if (!bar.clear()) {
       throw ReaderError(ErrorCode::IO_ERROR, "Could not clear book search.");
@@ -1590,12 +1676,16 @@ private:
 class ReaderScene final : public ApplicationScene {
 public:
   ReaderScene(ManagedScene &managed, ui::Ref<ReaderPane> pane, std::shared_ptr<ReadingModel> model,
-              MixedTerminal &terminal, std::shared_ptr<ReaderChrome> chrome, std::shared_ptr<BookSearch> search)
+              MixedTerminal &terminal, std::shared_ptr<ReaderChrome> chrome, std::shared_ptr<BookSearch> search,
+              std::function<void()> synchronizeCommands)
       : managed_(managed), pane_(std::move(pane)), model_(std::move(model)), terminal_(terminal),
-        chrome_(std::move(chrome)), search_(std::move(search)) {
+        chrome_(std::move(chrome)), search_(std::move(search)), synchronizeCommands_(std::move(synchronizeCommands)) {
   }
 
   std::expected<void, TreeError> prepare(Application &app, CellSize size) override {
+    // Action updates may invalidate presenters; perform them before any tree borrow
+    // or managed preparation, and only when presentation actually changes.
+    synchronizeCommands_();
     ++model_->presentation;
     model_->terminalSize = size;
     chrome_->layout(app, size);
@@ -1608,7 +1698,26 @@ public:
       return true;
     }
 
-    return managed_.input(app, event);
+    const auto dispatched = managed_.input(app, event);
+
+    if (!dispatched) {
+      return dispatched;
+    }
+
+    // Preserve managed admission: Application must still route an unhandled
+    // Escape to the focused editor after the reading notice is cleared.
+    if (const auto *key = std::get_if<KeyEvent>(&event);
+        key && key->action != KeyAction::RELEASE && key->key == InputKey::ESCAPE && !model_->notice.empty()) {
+      model_->notice.clear();
+
+      if (const auto result = app.tree().invalidate(pane_.node(), Invalidation::PAINT); !result) {
+        return std::unexpected(result.error());
+      }
+
+      return dispatched;
+    }
+
+    return dispatched;
   }
 
   bool usesPreparedLayout() const noexcept override {
@@ -1679,6 +1788,7 @@ private:
   MixedTerminal &terminal_;
   std::shared_ptr<ReaderChrome> chrome_;
   std::shared_ptr<BookSearch> search_;
+  std::function<void()> synchronizeCommands_;
 };
 } // namespace
 
@@ -1727,8 +1837,17 @@ int runReader(const ReaderOptions &options) {
     refresh();
   };
 
+  const auto commandCaption = [](std::string_view caption) {
+    // The small English command catalog uses ASCII, so bytes equal cell columns.
+    std::string padded(caption);
+
+    padded.resize(std::max(padded.size(), COMMAND_CAPTION_COLUMNS), ' ');
+
+    return padded;
+  };
+
   auto open =
-    actions.action("open", ui::Action{{.caption = "Open book", .shortcut = "Ctrl+O"}, [&] {
+    actions.action("open", ui::Action{{.caption = commandCaption("Open book"), .shortcut = "Ctrl+O"}, [&] {
                                         chrome->read(*application);
 
                                         if (!path.focus()) {
@@ -1742,24 +1861,27 @@ int runReader(const ReaderOptions &options) {
   };
 
   auto commands = actions.action("commands", ui::Action{{.caption = "Commands", .shortcut = "F2"}, toggleCommands});
-  auto read = actions.action("read", ui::Action{{.caption = "Read book", .shortcut = "F2"}, toggleCommands});
-  auto contents = actions.action("contents", ui::Action{{.caption = "Contents", .shortcut = "F4"}, [&] {
+  auto read =
+    actions.action("read", ui::Action{{.caption = commandCaption("Read book"), .shortcut = "F2"}, toggleCommands});
+  auto contents = actions.action("contents", ui::Action{{.caption = commandCaption("Contents"), .shortcut = "F4"}, [&] {
+                                                          model->notice.clear();
                                                           model->contents = !model->contents;
                                                           focusPane();
                                                           refresh();
                                                         }});
 
-  auto align = actions.action("alignment", ui::Action{{.caption = "Alignment", .shortcut = "F5"}, [&] {
+  auto align = actions.action("alignment", ui::Action{{.caption = commandCaption("Alignment"), .shortcut = "F5"}, [&] {
                                                         model->cycleAlignment();
                                                         focusPane();
                                                         refresh();
                                                       }});
 
-  auto images = actions.action("images", ui::Action{{.caption = "Images on/off", .shortcut = "F7"}, [&] {
-                                                      model->toggleImages();
-                                                      focusPane();
-                                                      refresh();
-                                                    }});
+  auto images =
+    actions.action("images", ui::Action{{.caption = commandCaption("Images on/off"), .shortcut = "F7"}, [&] {
+                                          model->toggleImages();
+                                          focusPane();
+                                          refresh();
+                                        }});
 
   auto link = [&](bool reverse) {
     if (auto result = application->tree().edit(pane.node(),
@@ -1774,22 +1896,24 @@ int runReader(const ReaderOptions &options) {
     refresh();
   };
 
-  auto nextLink = actions.action("next-link", ui::Action{{.caption = "Next link", .shortcut = "F6"}, [&] {
-                                                           link(false);
-                                                         }});
+  auto nextLink =
+    actions.action("next-link", ui::Action{{.caption = commandCaption("Next link"), .shortcut = "F6"}, [&] {
+                                             link(false);
+                                           }});
 
-  auto previousLink =
-    actions.action("previous-link", ui::Action{{.caption = "Previous link", .shortcut = "Shift+F6"}, [&] {
-                                                 link(true);
-                                               }});
+  auto previousLink = actions.action(
+    "previous-link", ui::Action{{.caption = commandCaption("Previous link"), .shortcut = "Shift+F6"}, [&] {
+                                  link(true);
+                                }});
 
-  auto follow = actions.action("follow", ui::Action{{.caption = "Follow link", .shortcut = "Enter"}, [&] {
-                                                      model->activate();
-                                                      focusPane();
-                                                      refresh();
-                                                    }});
+  auto follow =
+    actions.action("follow", ui::Action{{.caption = commandCaption("Follow link"), .shortcut = "Enter"}, [&] {
+                                          model->activate();
+                                          focusPane();
+                                          refresh();
+                                        }});
 
-  auto back = actions.action("back", ui::Action{{.caption = "Back", .shortcut = "Alt+Left"}, [&] {
+  auto back = actions.action("back", ui::Action{{.caption = commandCaption("Back"), .shortcut = "Alt+Left"}, [&] {
                                                   model->back();
                                                   focusPane();
                                                   refresh();
@@ -1801,16 +1925,17 @@ int runReader(const ReaderOptions &options) {
     refresh();
   };
 
-  auto up = actions.action("up", ui::Action{{.caption = "Scroll up", .shortcut = "Up / wheel"}, [&] {
+  auto up = actions.action("up", ui::Action{{.caption = commandCaption("Scroll up"), .shortcut = "Up / wheel"}, [&] {
                                               move(-1);
                                             }});
 
-  auto down = actions.action("down", ui::Action{{.caption = "Scroll down", .shortcut = "Down / wheel"}, [&] {
-                                                  move(1);
-                                                }});
+  auto down =
+    actions.action("down", ui::Action{{.caption = commandCaption("Scroll down"), .shortcut = "Down / wheel"}, [&] {
+                                        move(1);
+                                      }});
 
   auto previousPage = actions.action(
-    "previous-page", ui::Action{{.caption = "Previous page", .shortcut = "PgUp"}, [&] {
+    "previous-page", ui::Action{{.caption = commandCaption("Previous page"), .shortcut = "PgUp"}, [&] {
                                   if (model->comic && !model->contents) {
                                     model->comicPageBy(-1);
                                     focusPane();
@@ -1823,7 +1948,7 @@ int runReader(const ReaderOptions &options) {
                                 }});
 
   auto nextPage = actions.action(
-    "next-page", ui::Action{{.caption = "Next page", .shortcut = "PgDn"}, [&] {
+    "next-page", ui::Action{{.caption = commandCaption("Next page"), .shortcut = "PgDn"}, [&] {
                               if (model->comic && !model->contents) {
                                 model->comicPageBy(1);
                                 focusPane();
@@ -1835,52 +1960,101 @@ int runReader(const ReaderOptions &options) {
                                 1, model->pageRows > PAGE_OVERLAP ? model->pageRows - PAGE_OVERLAP : 1)));
                             }});
 
-  auto beginning = actions.action("beginning", ui::Action{{.caption = "Beginning", .shortcut = "Home"}, [&] {
-                                                            model->edge(false);
-                                                            focusPane();
-                                                            refresh();
-                                                          }});
+  auto beginning =
+    actions.action("beginning", ui::Action{{.caption = commandCaption("Beginning"), .shortcut = "Home"}, [&] {
+                                             model->edge(false);
+                                             focusPane();
+                                             refresh();
+                                           }});
 
-  auto ending = actions.action("ending", ui::Action{{.caption = "End", .shortcut = "End"}, [&] {
+  auto ending = actions.action("ending", ui::Action{{.caption = commandCaption("End"), .shortcut = "End"}, [&] {
                                                       model->edge(true);
                                                       focusPane();
                                                       refresh();
                                                     }});
 
-  auto fit = actions.action("page-fit", ui::Action{{.caption = "Fit page/width", .shortcut = "F8"}, [&] {
-                                                     model->fitComic();
-                                                     focusPane();
-                                                     refresh();
-                                                   }});
+  auto fit =
+    actions.action("page-fit", ui::Action{{.caption = commandCaption("Fit page/width"), .shortcut = "F8"}, [&] {
+                                            model->fitComic();
+                                            focusPane();
+                                            refresh();
+                                          }});
 
-  auto zoomIn = actions.action("zoom-in", ui::Action{{.caption = "Zoom in", .shortcut = "Ctrl+Up"}, [&] {
-                                                       model->zoomComic(1);
-                                                       focusPane();
-                                                       refresh();
-                                                     }});
+  auto zoomIn =
+    actions.action("zoom-in", ui::Action{{.caption = commandCaption("Zoom in"), .shortcut = "Ctrl+Up"}, [&] {
+                                           model->zoomComic(1);
+                                           focusPane();
+                                           refresh();
+                                         }});
 
-  auto zoomOut = actions.action("zoom-out", ui::Action{{.caption = "Zoom out", .shortcut = "Ctrl+Down"}, [&] {
-                                                         model->zoomComic(-1);
-                                                         focusPane();
-                                                         refresh();
-                                                       }});
+  auto zoomOut =
+    actions.action("zoom-out", ui::Action{{.caption = commandCaption("Zoom out"), .shortcut = "Ctrl+Down"}, [&] {
+                                            model->zoomComic(-1);
+                                            focusPane();
+                                            refresh();
+                                          }});
 
-  auto quit = actions.action("quit", ui::Action{{.caption = "Quit", .shortcut = "F10"}, [&] {
+  auto quit = actions.action("quit", ui::Action{{.caption = commandCaption("Quit"), .shortcut = "F10"}, [&] {
                                                   application->requestStop();
                                                 }});
 
-  auto find = actions.action("find", ui::Action{{.caption = "Find text", .shortcut = "Ctrl+F"}, [search] {
-                                                  search->show();
-                                                }});
+  auto find =
+    actions.action("find", ui::Action{{.caption = commandCaption("Find text"), .shortcut = "Ctrl+F"}, [search] {
+                                        search->show();
+                                      }});
 
-  auto findNext = actions.action("find-next", ui::Action{{.caption = "Next match", .shortcut = "F3"}, [search] {
-                                                           search->navigate(false);
-                                                         }});
+  auto findNext =
+    actions.action("find-next", ui::Action{{.caption = commandCaption("Next match"), .shortcut = "F3"}, [search] {
+                                             search->navigate(false);
+                                           }});
 
-  auto findPrevious =
-    actions.action("find-previous", ui::Action{{.caption = "Previous match", .shortcut = "Shift+F3"}, [search] {
-                                                 search->navigate(true);
-                                               }});
+  auto findPrevious = actions.action(
+    "find-previous", ui::Action{{.caption = commandCaption("Previous match"), .shortcut = "Shift+F3"}, [search] {
+                                  search->navigate(true);
+                                }});
+
+  chrome->menuActions = {read,      open,         contents, find,   findNext, findPrevious, align,        images,
+                         nextLink,  previousLink, follow,   back,   up,       down,         previousPage, nextPage,
+                         beginning, ending,       fit,      zoomIn, zoomOut,  quit};
+
+  auto synchronizeCommands = [&] {
+    const auto update = [](const ui::ActionRef &action, bool visible, bool enabled = true) {
+      const auto snapshot = action.snapshot();
+
+      if (!snapshot) {
+        throw ReaderError(ErrorCode::IO_ERROR, "Could not read Reader command state.");
+      }
+
+      if ((*snapshot)->visible == visible && (*snapshot)->enabled == enabled) {
+        return;
+      }
+
+      auto metadata = **snapshot;
+
+      metadata.visible = visible;
+      metadata.enabled = enabled;
+
+      if (!action.set(std::move(metadata)).result()) {
+        throw ReaderError(ErrorCode::IO_ERROR, "Could not update Reader commands.");
+      }
+    };
+
+    const bool comic = static_cast<bool>(model->comic);
+
+    update(contents, model->contentsCount() != 0);
+    update(align, model->hasText);
+    update(images, model->hasIllustrations);
+    update(nextLink, model->hasInternalLinks);
+    update(previousLink, model->hasInternalLinks);
+    update(follow, model->hasInternalLinks || model->contents, !model->selectedLink.empty() || model->contents);
+    update(back, true, !model->history.empty() || model->contents);
+    update(fit, comic);
+    update(zoomIn, comic);
+    update(zoomOut, comic);
+    update(find, model->hasText);
+    update(findNext, model->hasText);
+    update(findPrevious, model->hasText);
+  };
 
   auto scene = ui::scene([&](ManagedScene &managedScene, Application &app) {
     application = &app;
@@ -1893,8 +2067,7 @@ int runReader(const ReaderOptions &options) {
       ui::findBar(search->bar, search->source(), BookSearchProjection{}, "", search->configuration()).visible(false),
       ui::hbox(
         ui::scrollArea(chrome->commandScroll,
-          ui::menu(chrome->menu, {read, open, contents, find, findNext, findPrevious, align, images, nextLink, previousLink,
-                                follow, back, up, down, previousPage, nextPage, beginning, ending, fit, zoomIn, zoomOut, quit}).flexX(1),
+          ui::menu(chrome->menu, chrome->menuActions).flexX(1),
           {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
           .flexX(1).flexY(1).framed("rounded", "Commands / Tab focus"),
         ui::custom<ReaderPane>(pane, model)
@@ -1962,7 +2135,7 @@ int runReader(const ReaderOptions &options) {
   chrome->layout(*application, *size);
   focusPane();
 
-  ReaderScene prepared(managed->get(), pane, model, *terminal, chrome, search);
+  ReaderScene prepared(managed->get(), pane, model, *terminal, chrome, search, synchronizeCommands);
 
   const auto result = application->run(prepared, *terminal);
 
