@@ -299,6 +299,148 @@ void quotedFieldArguments(Fixtures &fixtures) {
   });
 }
 
+std::string authoredBookmark(std::string_view name) {
+  return "{\\*\\bkmkstart " + std::string(name) + "}{\\*\\bkmkend " + std::string(name) + "}";
+}
+
+std::string exportedField(std::string_view base, std::string_view target, std::string_view label) {
+  return "{\\field{\\*\\fldinst HYPERLINK \"" + std::string(base) + "\" \\\\l \"" + std::string(target) +
+         "\"}{\\fldrslt " + std::string(label) + "}}";
+}
+
+std::string visibleLink(const Document &document, std::string_view label) {
+  for (const auto &block : document.blocks) {
+    if (const auto *paragraph = std::get_if<Paragraph>(&block)) {
+      for (const auto &span : paragraph->spans) {
+        if (span.text == label) {
+          return span.link;
+        }
+      }
+    }
+  }
+
+  throw std::runtime_error("Missing original RTF field result: " + std::string(label));
+}
+
+void reciprocalExportedNotes(Fixtures &fixtures) {
+  constexpr std::string_view ORIGIN = "https://example.invalid/book/read";
+  const auto graph = authoredBookmark("r1") + exportedField(ORIGIN, "n1#n1", "forward") + "\\par" +
+                     authoredBookmark("r2") + exportedField(ORIGIN, "n2#n2", "unpaired") + "\\par" +
+                     authoredBookmark("n1") + authoredBookmark("alias") + exportedField(ORIGIN, "r1#r1", "return") +
+                     "\\par" + exportedField(ORIGIN, "n1#alias", "alias") + "\\par" +
+                     exportedField(ORIGIN, "n1#r1", "separate") + "\\par" +
+                     exportedField("https://other.invalid/book/read", "n1#n1", "other") + "\\par" +
+                     exportedField(ORIGIN, "n1", "ordinary") + "\\par" + authoredBookmark("n2") + "NOTE2\\par" +
+                     authoredBookmark("n%25") + exportedField(ORIGIN, "n%25#n%25", "percent") + "\\par" +
+                     authoredBookmark("literal#literal") + authoredBookmark("literal") +
+                     exportedField(ORIGIN, "literal#literal", "literal-external") + "\\par" +
+                     R"({\field{\*\fldinst HYPERLINK \\l "literal#literal"}{\fldrslt literal-local}})";
+  auto source = rtf(graph);
+  const auto document = loadBook(fixtures.write(source));
+
+  source.assign(source.size(), 'x');
+  source.clear();
+  source.shrink_to_fit();
+  check(visibleLink(document, "forward") == "#n1" && visibleLink(document, "return") == "#r1" &&
+          visibleLink(document, "unpaired") == "#n2",
+        "Reciprocal authored sections identify one exported origin, including its one-way final note");
+  check(visibleLink(document, "alias") == "#alias" && visibleLink(document, "percent") == "#n%25",
+        "Coincident aliases and raw percent identities remain owning local targets");
+  check(visibleLink(document, "separate").empty() && visibleLink(document, "other").empty() &&
+          visibleLink(document, "ordinary").empty() && visibleLink(document, "literal-external").empty() &&
+          visibleLink(document, "literal-local") == "#literal#literal",
+        "Distinct aliases, other origins, ordinary external targets and literal compound IDs are not rewritten");
+
+  for (const auto &block : document.blocks) {
+    if (const auto *paragraph = std::get_if<Paragraph>(&block)) {
+      for (const auto &span : paragraph->spans) {
+        check(span.link.empty() ||
+                (document.anchors.contains(span.link) && document.anchors.at(span.link) < document.blocks.size()),
+              "Every restored exported link resolves to a retained authored block");
+      }
+    }
+  }
+
+  const auto oneWay = loadBook(fixtures.write(rtf(authoredBookmark("r1") + exportedField(ORIGIN, "n1#n1", "one-way") +
+                                                  "\\par" + authoredBookmark("n1") + "NOTE")));
+  const auto self = loadBook(fixtures.write(rtf(authoredBookmark("n1") + exportedField(ORIGIN, "n1#n1", "self"))));
+  const auto crossed = loadBook(
+    fixtures.write(rtf(authoredBookmark("r1") + exportedField(ORIGIN, "n1#n1", "crossed-forward") + "\\par" +
+                       authoredBookmark("n1") + exportedField("https://other.invalid/", "r1#r1", "crossed-return"))));
+
+  check(visibleLink(oneWay, "one-way").empty() && visibleLink(self, "self").empty() &&
+          visibleLink(crossed, "crossed-forward").empty() && visibleLink(crossed, "crossed-return").empty(),
+        "A matching anchor, a self edge or reciprocity across different origins cannot prove local export identity");
+
+  const auto hidden =
+    loadBook(fixtures.write(rtf(authoredBookmark("r1") + "SOURCE {\\v " + exportedField(ORIGIN, "n1#n1", "hidden") +
+                                "}\\par" + authoredBookmark("n1") + exportedField(ORIGIN, "r1#r1", "visible-back"))));
+
+  check(hidden.anchors.at("#r1") != hidden.anchors.at("#n1") && visibleLink(hidden, "visible-back").empty(),
+        "A hidden exported field cannot establish reciprocal origin between distinct retained blocks");
+
+  const auto nested = loadBook(fixtures.write(
+    rtf(authoredBookmark("r1") +
+        exportedField(ORIGIN, "n1#n1", "outer-before" + exportedField(ORIGIN, "n2#n2", "inner") + "outer-after") +
+        "\\par" + authoredBookmark("n1") + exportedField(ORIGIN, "r1#r1", "back-one") + "\\par" +
+        authoredBookmark("n2") + exportedField(ORIGIN, "r1#r1", "back-two"))));
+
+  check(visibleLink(nested, "outer-before") == "#n1" && visibleLink(nested, "outer-after") == "#n1" &&
+          visibleLink(nested, "inner") == "#n2",
+        "Nested exported candidate growth cannot invalidate the outer owning field link");
+
+  constexpr std::size_t REPEATED_NOTE_LINKS = 2000;
+  std::string repeated = authoredBookmark("source");
+
+  for (std::size_t index = 0; index < REPEATED_NOTE_LINKS; ++index) {
+    repeated += exportedField(ORIGIN, "note#note", "ref");
+  }
+
+  repeated += "\\par" + authoredBookmark("note") + exportedField(ORIGIN, "source#source", "back");
+
+  const auto many = loadBook(fixtures.write(rtf(repeated)));
+  std::size_t restored{};
+
+  for (const auto &block : many.blocks) {
+    if (const auto *paragraph = std::get_if<Paragraph>(&block)) {
+      for (const auto &span : paragraph->spans) {
+        restored += span.link == "#note";
+      }
+    }
+  }
+
+  check(restored == REPEATED_NOTE_LINKS && visibleLink(many, "back") == "#source",
+        "Repeated exported note edges use the same indexed reciprocal origin");
+
+  Limits limits;
+  std::size_t low{};
+  std::size_t high = 4096;
+
+  while (low + 1 < high) {
+    const auto middle = low + (high - low) / 2;
+
+    limits.maxRtfWorkEvents = middle;
+
+    try {
+      loadBook(fixtures.write(rtf(graph)), limits);
+      high = middle;
+    } catch (const ReaderError &error) {
+      check(error.code == ErrorCode::LIMIT_EXCEEDED, "Exported graph work probe must only hit its work cap");
+      low = middle;
+    }
+  }
+
+  limits.maxRtfWorkEvents = high;
+  check(visibleLink(loadBook(fixtures.write(rtf(graph)), limits), "forward") == "#n1",
+        "Exact exported graph work admission includes resolution passes");
+  --limits.maxRtfWorkEvents;
+  rejects(
+    [&] {
+      loadBook(fixtures.write(rtf(graph)), limits);
+    },
+    ErrorCode::LIMIT_EXCEEDED);
+}
+
 // Encoded ownership/budget fixture; pixel decoder qualification uses real producer images.
 std::string encodedPayload() {
   constexpr std::size_t PAYLOAD_BYTES = 128;
@@ -554,6 +696,7 @@ int main() {
     legacyCodepages(fixtures);
     fieldsBookmarksAndNotes(fixtures);
     quotedFieldArguments(fixtures);
+    reciprocalExportedNotes(fixtures);
     picturesAndBudgets(fixtures);
     hiddenDestinationsAndListMarkers(fixtures);
     readableTables(fixtures);

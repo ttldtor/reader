@@ -130,6 +130,15 @@ struct Context {
   std::string_view link;
 };
 
+struct ExportedLink {
+  std::string base;
+  std::string target;
+  std::string marker;
+  std::optional<std::size_t> sourceBlock;
+  std::optional<std::size_t> targetBlock;
+  std::size_t origin{};
+};
+
 struct Note {
   std::size_t group{};
   State state;
@@ -210,6 +219,8 @@ public:
       document.blocks.emplace_back(Paragraph{});
     }
 
+    resolveExportedLinks();
+
     // RTF bookmark strings are literal identities, not URI fragments.
 
     for (const auto &block : document.blocks) {
@@ -238,6 +249,8 @@ private:
   std::unordered_map<std::int32_t, Style> characterStyles;
   std::unordered_set<std::string> bookmarks;
   std::vector<Note> notes;
+  std::vector<ExportedLink> exportedLinks;
+  std::unordered_map<std::string, std::size_t> exportedMarkers;
   std::vector<Picture> pictures;
   std::size_t work{};
   std::size_t auxiliaryBytes{};
@@ -1159,9 +1172,8 @@ private:
       }
     }
 
-    // A bookmark switch on an external URL still belongs to that URL. Raw
-    // RTF bookmark names are not URI fragments and must not be percent-decoded.
-    if (!base.empty() || bookmark.empty()) {
+    // Raw RTF bookmark names are not URI fragments and must not be decoded.
+    if (bookmark.empty()) {
       return {};
     }
 
@@ -1181,7 +1193,190 @@ private:
       target += bookmark[index];
     }
 
-    return target;
+    if (base.empty()) {
+      return target;
+    }
+
+    const auto separator = target.find('#', 1);
+
+    if ((!base.starts_with("http://") && !base.starts_with("https://")) || separator == std::string::npos ||
+        separator == 1 || separator + 1 == target.size() || target.find('#', separator + 1) != std::string::npos) {
+      return {};
+    }
+
+    count(exportedLinks.size(), "Too many RTF exported hyperlinks");
+    chargeAuxiliary(base.size());
+
+    ExportedLink candidate;
+
+    candidate.base = base;
+    candidate.target = std::move(target);
+    candidate.marker = "reader:rtf:export:" + std::to_string(exportedLinks.size());
+    chargeAuxiliary(candidate.marker.size());
+    chargeAuxiliary(candidate.marker.size());
+    exportedMarkers.emplace(candidate.marker, exportedLinks.size());
+    exportedLinks.push_back(std::move(candidate));
+
+    return exportedLinks.back().marker;
+  }
+
+  void resolveExportedLinks() {
+    if (exportedLinks.empty()) {
+      return;
+    }
+
+    std::vector<std::size_t> sections;
+
+    sections.reserve(bookmarks.size());
+
+    for (const auto &bookmark : bookmarks) {
+      event();
+      sections.push_back(document.anchors.at(bookmark));
+    }
+
+    std::ranges::sort(sections);
+    sections.erase(std::unique(sections.begin(), sections.end()), sections.end());
+
+    for (std::size_t index = 0; index < document.blocks.size(); ++index) {
+      event();
+
+      const auto *paragraph = std::get_if<Paragraph>(&document.blocks[index]);
+
+      if (!paragraph) {
+        continue;
+      }
+
+      for (const auto &span : paragraph->spans) {
+        event();
+
+        const auto marker = exportedMarkers.find(span.link);
+
+        if (marker == exportedMarkers.end()) {
+          continue;
+        }
+
+        auto &candidate = exportedLinks[marker->second];
+        const auto section = std::upper_bound(sections.begin(), sections.end(), index);
+
+        if (!candidate.sourceBlock && section != sections.begin()) {
+          candidate.sourceBlock = *std::prev(section);
+        }
+      }
+    }
+
+    // A reciprocal graph can identify an exported origin without a source URL.
+    // Only coincident authored compound aliases participate; this is deliberately
+    // narrower than resolving arbitrary external hyperlinks against local IDs.
+    struct Edge {
+      std::size_t origin;
+      std::size_t source;
+      std::size_t target;
+
+      bool operator==(const Edge &) const = default;
+    };
+
+    struct EdgeHash {
+      std::size_t operator()(const Edge &edge) const {
+        auto value = std::hash<std::size_t>{}(edge.origin);
+
+        value ^= std::hash<std::size_t>{}(edge.source) + (value << 6) + (value >> 2);
+        value ^= std::hash<std::size_t>{}(edge.target) + (value << 6) + (value >> 2);
+
+        return value;
+      }
+    };
+
+    std::unordered_map<std::string_view, std::size_t> origins;
+    std::unordered_set<Edge, EdgeHash> edges;
+    std::unordered_set<std::size_t> inferredOrigins;
+
+    for (auto &candidate : exportedLinks) {
+      event();
+
+      if (bookmarks.contains(candidate.target)) {
+        continue;
+      }
+
+      const auto separator = candidate.target.find('#', 1);
+      const auto first = std::string_view(candidate.target).substr(0, separator);
+      const auto second = std::string_view(candidate.target).substr(separator);
+
+      chargeAuxiliary(first.size());
+      chargeAuxiliary(second.size());
+
+      const std::string secondKey(second);
+      const auto left = document.anchors.find(std::string(first));
+      const auto right = document.anchors.find(secondKey);
+
+      if (left == document.anchors.end() || right == document.anchors.end() || !bookmarks.contains(left->first) ||
+          !bookmarks.contains(right->first) || left->second != right->second) {
+        continue;
+      }
+
+      candidate.targetBlock = right->second;
+
+      const auto origin = origins.try_emplace(candidate.base, origins.size()).first;
+
+      candidate.origin = origin->second;
+
+      if (candidate.sourceBlock && *candidate.sourceBlock != *candidate.targetBlock) {
+        edges.insert({candidate.origin, *candidate.sourceBlock, *candidate.targetBlock});
+      }
+    }
+
+    for (const auto &edge : edges) {
+      event();
+
+      if (edges.contains({edge.origin, edge.target, edge.source})) {
+        inferredOrigins.insert(edge.origin);
+      }
+    }
+
+    auto modelBytes = documentTextBytes(document, limits.maxExpandedBytes);
+
+    for (auto &block : document.blocks) {
+      event();
+
+      auto *paragraph = std::get_if<Paragraph>(&block);
+
+      if (!paragraph) {
+        continue;
+      }
+
+      for (auto &span : paragraph->spans) {
+        event();
+
+        const auto marker = exportedMarkers.find(span.link);
+
+        if (marker == exportedMarkers.end()) {
+          continue;
+        }
+
+        const auto &candidate = exportedLinks[marker->second];
+
+        if (candidate.targetBlock && inferredOrigins.contains(candidate.origin)) {
+          const auto target = std::string_view(candidate.target).substr(candidate.target.find('#', 1));
+
+          if (target.size() > span.link.size()) {
+            const auto growth = target.size() - span.link.size();
+
+            if (growth > limits.maxExpandedBytes - modelBytes) {
+              throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "RTF resolved links exceed the expanded-content limit");
+            }
+
+            modelBytes += growth;
+          } else {
+            modelBytes -= span.link.size() - target.size();
+          }
+
+          chargeAuxiliary(target.size());
+          span.link = target;
+        } else {
+          modelBytes -= span.link.size();
+          span.link.clear();
+        }
+      }
+    }
   }
 
   void field(const Group &group, State state, Context context, unsigned depth) {

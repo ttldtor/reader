@@ -361,5 +361,17 @@ remain independent; changing the work budget does not relax those guards.
 Quoted RTF HYPERLINK arguments recognize escaped quotation marks and escaped
 backslashes in the decoded field instruction. Only those field-string escapes
 are removed from the local bookmark argument; percent/hash/Unicode identities
-remain literal. Tooltip/target switches cannot turn an external base into a
+remain literal. Tooltip/target switches alone cannot turn an external base into a
 local link. Unterminated quoted instructions remain invalid.
+
+Some exported RTF books retain absolute web addresses for notes already present
+in the local document, with a compound bookmark argument such as `note#note`.
+Reader can recover this specific export pattern without network access. Both
+halves must name authored bookmarks at the same local block; an existing literal
+compound bookmark prevents reinterpretation. A reciprocal pair between distinct
+authored bookmark sections must use the same exact HTTP(S) base before that base
+is inferred as local. Only qualifying compound links of that base are restored,
+including one-way notes; ordinary external targets, other bases and ambiguous
+aliases remain inactive. This is an export-repair heuristic, not a general URL
+identity test. Raw bookmark names are not percent-decoded. A hidden field cannot
+establish reciprocity, and generated contents anchors are not origin evidence.
