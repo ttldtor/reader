@@ -404,6 +404,48 @@ void readableTables(Fixtures &fixtures) {
         "RTF tables retain row boundaries and readable cell separators");
 }
 
+void independentWorkBudget(Fixtures &fixtures) {
+  const Limits defaults;
+  const auto repetitions = defaults.maxBlocks / 2 + 1;
+  std::string source = R"({\rtf1 )";
+
+  // Both parsing passes exceed the former block-derived work limit while
+  // retaining only one paragraph and one indexed group.
+  for (std::size_t index = 0; index < repetitions; ++index) {
+    source += R"(\b0)";
+  }
+
+  source += " ok}";
+
+  const auto book = fixtures.write(source);
+
+  check(blockText(loadBook(book), 0) == "ok", "Large control stream fits the default independent work budget");
+
+  Limits limits;
+
+  limits.maxBlocks = 1;
+
+  check(blockText(loadBook(fixtures.write(rtf(R"(\b0 ok)")), limits), 0) == "ok",
+        "Stored block limit does not count parser events");
+
+  limits.maxRtfWorkEvents = 0;
+
+  rejects(
+    [&] {
+      loadBook(book, limits);
+    },
+    ErrorCode::LIMIT_EXCEEDED);
+
+  limits = {};
+  limits.maxBlocks = 1;
+
+  rejects(
+    [&] {
+      loadBook(fixtures.write(rtf(R"(one\par two)")), limits);
+    },
+    ErrorCode::LIMIT_EXCEEDED);
+}
+
 void malformedAndBounds(Fixtures &fixtures) {
   for (const auto source : {"", "plain", "{\\rtf2 x}", "{\\rtf1 x", "{\\rtf1 x}}", "{\\rtf1 x} trailing",
                             "{\\rtf1 \\'a}", "{\\rtf1 \\'zz}", "{\\rtf1 \\foo2147483648 x}", "{\\rtf1 \\foo- x}",
@@ -448,12 +490,12 @@ void malformedAndBounds(Fixtures &fixtures) {
     },
     ErrorCode::LIMIT_EXCEEDED);
   limits = {};
-  limits.maxBlocks = 4;
+  limits.maxRtfWorkEvents = 4;
 
   const std::string simple = "{\\rtf1 x}";
 
   check(blockText(loadBook(fixtures.write(simple), limits), 0) == "x", "Exact lexer/semantic control work fit");
-  limits.maxBlocks = 3;
+  limits.maxRtfWorkEvents = 3;
   rejects(
     [&] {
       loadBook(fixtures.write(simple), limits);
@@ -485,6 +527,7 @@ int main() {
     picturesAndBudgets(fixtures);
     hiddenDestinationsAndListMarkers(fixtures);
     readableTables(fixtures);
+    independentWorkBudget(fixtures);
     malformedAndBounds(fixtures);
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

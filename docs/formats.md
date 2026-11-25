@@ -350,3 +350,10 @@ RTF group nesting is limited to 64, including the root. The grammar index reject
 deeper input before semantic recursion. This conservative bound is verified on
 the ordinary Windows executable stack, including MSVC Debug; supporting arbitrary
 depth by increasing the application stack is not part of the contract.
+
+RTF control/group visits across the indexing and semantic passes use their own
+Limits::maxRtfWorkEvents budget (default 8,388,608; zero rejects RTF). This is
+independent of maxBlocks, which still bounds retained blocks and structural
+collections. Large escaped-text or formatting streams need not retain many
+blocks. File/expanded bytes, encoded images, paragraph bytes and nesting limits
+remain independent; changing the work budget does not relax those guards.

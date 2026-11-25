@@ -282,3 +282,7 @@ Try samples/format-original.rtf. The sample generator accepts --format rtf;
 all now generates the original DOCX, ODT and RTF files.
 
 RTF nesting is limited to 64 groups, including the root; deeper input fails with a limit error.
+
+For API callers, Limits::maxRtfWorkEvents controls cumulative RTF control/group
+visits separately from stored blocks (default 8,388,608). File, image, paragraph
+and depth limits still apply independently.

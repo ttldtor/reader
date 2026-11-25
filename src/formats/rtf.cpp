@@ -256,7 +256,10 @@ private:
   }
 
   void event() {
-    count(work, "RTF control/group work exceeds the configured limit");
+    if (work >= limits.maxRtfWorkEvents) {
+      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "RTF control/group work exceeds the configured limit");
+    }
+
     ++work;
   }
 

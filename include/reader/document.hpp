@@ -191,6 +191,7 @@ struct Limits {
   std::size_t maxStyleSheets{64}; ///< Maximum stylesheet inputs per document and unique cached book sheets.
   std::size_t maxTextParagraphBytes{
     1024 * 1024}; ///< Decoded bytes per plain/Markdown/Office paragraph; renderer/search bounds are separate.
+  std::size_t maxRtfWorkEvents{8 * 1024 * 1024}; ///< RTF control/group visits across parsing passes; zero rejects RTF.
 };
 
 /** @param path Supported local book or standalone text document. @param limits Resource caps.
