@@ -1104,15 +1104,27 @@ private:
 
       if (instruction[position] == '"') {
         const auto start = ++position;
-        const auto end = instruction.find('"', position);
 
-        if (end == std::string_view::npos) {
-          invalidRtf("Unterminated quoted RTF field argument");
+        while (position < instruction.size()) {
+          const auto ch = instruction[position];
+
+          if (ch == '\\' && position + 1 < instruction.size() &&
+              (instruction[position + 1] == '"' || instruction[position + 1] == '\\')) {
+            position += 2;
+
+            continue;
+          }
+
+          if (ch == '"') {
+            const auto end = position++;
+
+            return instruction.substr(start, end - start);
+          }
+
+          ++position;
         }
 
-        position = end + 1;
-
-        return instruction.substr(start, end - start);
+        invalidRtf("Unterminated quoted RTF field argument");
       }
 
       const auto start = position;
@@ -1156,7 +1168,20 @@ private:
     chargeAuxiliary(bookmark.size());
     chargeAuxiliary(1);
 
-    return "#" + std::string(bookmark);
+    std::string target = "#";
+
+    target.reserve(bookmark.size() + 1);
+
+    for (std::size_t index = 0; index < bookmark.size(); ++index) {
+      if (bookmark[index] == '\\' && index + 1 < bookmark.size() &&
+          (bookmark[index + 1] == '"' || bookmark[index + 1] == '\\')) {
+        ++index;
+      }
+
+      target += bookmark[index];
+    }
+
+    return target;
   }
 
   void field(const Group &group, State state, Context context, unsigned depth) {

@@ -270,6 +270,35 @@ end{\footnote\ftnalt\pard Endnote text.})")));
   });
 }
 
+void quotedFieldArguments(Fixtures &fixtures) {
+  const auto external = loadBook(fixtures.write(rtf(
+    R"({\field{\*\fldinst HYPERLINK "https://example.invalid/" \\l "unused" \\o "tip \\"quoted\\" end "}{\fldrslt external}})")));
+
+  check(external.blocks.size() == 1 && blockText(external, 0) == "external",
+        "Escaped tooltip quotes do not hide the cached field result");
+
+  for (const auto &span : std::get<Paragraph>(external.blocks.front()).spans) {
+    check(span.link.empty(), "Escaped tooltip does not activate an external URL");
+  }
+
+  const auto local = loadBook(fixtures.write(rtf(
+    R"({\*\bkmkstart target}TARGET\par{\field{\*\fldinst HYPERLINK \\l "target" \\o "tip \\"quoted\\" end "}{\fldrslt local}})")));
+
+  check(std::get<Paragraph>(local.blocks.back()).spans.front().link == "#target",
+        "Quoted tooltip preserves a local bookmark destination");
+
+  const auto literal = loadBook(fixtures.write(
+    rtf(R"({\*\bkmkstart a"b\\c}TARGET\par{\field{\*\fldinst HYPERLINK \\l "a\\"b\\\\c"}{\fldrslt literal}})")));
+
+  check(literal.anchors.contains(R"(#a"b\c)") &&
+          std::get<Paragraph>(literal.blocks.back()).spans.front().link == R"(#a"b\c)",
+        "Escaped field quote/backslash resolves to the literal bookmark identity");
+
+  rejects([&] {
+    loadBook(fixtures.write(rtf(R"({\field{\*\fldinst HYPERLINK \\l "unterminated}{\fldrslt cached}})")));
+  });
+}
+
 // Encoded ownership/budget fixture; pixel decoder qualification uses real producer images.
 std::string encodedPayload() {
   constexpr std::size_t PAYLOAD_BYTES = 128;
@@ -524,6 +553,7 @@ int main() {
     unicodeAndFallback(fixtures);
     legacyCodepages(fixtures);
     fieldsBookmarksAndNotes(fixtures);
+    quotedFieldArguments(fixtures);
     picturesAndBudgets(fixtures);
     hiddenDestinationsAndListMarkers(fixtures);
     readableTables(fixtures);

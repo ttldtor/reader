@@ -357,3 +357,9 @@ independent of maxBlocks, which still bounds retained blocks and structural
 collections. Large escaped-text or formatting streams need not retain many
 blocks. File/expanded bytes, encoded images, paragraph bytes and nesting limits
 remain independent; changing the work budget does not relax those guards.
+
+Quoted RTF HYPERLINK arguments recognize escaped quotation marks and escaped
+backslashes in the decoded field instruction. Only those field-string escapes
+are removed from the local bookmark argument; percent/hash/Unicode identities
+remain literal. Tooltip/target switches cannot turn an external base into a
+local link. Unterminated quoted instructions remain invalid.
