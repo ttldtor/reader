@@ -16,6 +16,12 @@ XML, HTML and ZIP parser buffers are confined to loading. The returned document 
 
 `Document::anchors` maps canonical internal targets to source-block indices. `Span::link` retains internal links, and `Document::contents` carries explicit navigation or a heading fallback. EPUB targets include the source member path, so identical IDs in different chapters remain distinct. The UI resolves a target to a block, then uses the layout's block mapping to scroll. Back navigation records a logical reading location rather than relying on an old physical row number.
 
+## EPUB markup input
+
+The package media type separates XHTML/XML from tolerant HTML parsing. pugixml owns the XHTML tree; Lexbor owns the HTML tree. A private borrowed markup-node view lets both inputs use the same semantic traversal. Views, decoded attribute storage and namespace lookup state remain confined to the synchronous load; `BlockWriter` copies the retained source text and metadata into `Document`.
+
+XHTML preparation preserves empty-element boundaries and meaningful whitespace, resolves namespace URIs and decodes the supported character references once. The decoded-content reservation callback runs before semantic traversal and image resolution, so entity expansion and image reads consume the same aggregate archive budget in the correct order. Callback exceptions propagate; neither callbacks nor parser views are retained by the returned document. See [XHTML input rules](formats.md) for compatibility and validation limits.
+
 ## Independent MOBI parsing
 
 `libs/mobi` is a standard-library-only C++23 target, `mobi::core`. Its public

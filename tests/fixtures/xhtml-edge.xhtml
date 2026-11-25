@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html SYSTEM "https://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:h="http://www.w3.org/1999/xhtml" xmlns:f="urn:reader:foreign" xmlns:s="http://www.w3.org/2000/svg" xmlns:l="http://www.w3.org/1999/xlink"><head><title>Private source title</title></head><body>
+<h1 id="start">XHTML contract</h1>
+<p>Before empty tags.<code/><span id="page"/><em/> Ordinary after empty tags.</p>
+<p>Plain following paragraph.</p>
+<p>Foreign wrapper: <f:code>Foreign code remains ordinary.</f:code></p>
+<f:title>Foreign title</f:title>
+<section xmlns:h="urn:reader:foreign"><h:code>Rebound prefix remains ordinary.</h:code></section>
+<h:p><h:code>real_inline()</h:code> Prefix after code.</h:p>
+<p id="entities">Entities: A&nbsp;B &mdash; &#x3b1; &amp;nbsp; &amp;amp; &lt;em&gt; &quot; &apos;.</p>
+<p>CDATA literal: <![CDATA[<code/> &nbsp; &amp;]]></p>
+<h:h2 id="listing">Prefixed listing</h:h2>
+<h:pre data-language="py&#116;hon"><h:code>  <h:span class="k">return</h:span> 42
+	print(&quot;A &amp; B&quot;)
+</h:code></h:pre>
+<pre><code>    </code><code>indent()</code></pre>
+<p><h:a href="notes.xhtml#n&#49;">XHTML note</h:a></p>
+<p><h:img src="tiny.png" alt="Original tiny picture"/></p>
+<p><s:svg><s:image l:href="tiny.png"/></s:svg></p>
+<p>Final ordinary paragraph.</p>
+</body></html>

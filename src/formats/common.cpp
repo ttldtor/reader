@@ -1,5 +1,7 @@
 #include "internal.hpp"
+#include "markup_node.hpp"
 #include "reader/syntax.hpp"
+#include "xhtml.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -70,15 +72,9 @@ Span applyStyle(Span style, std::string_view name) {
   return style;
 }
 
-std::string_view htmlAttributeView(lxb_dom_node_t *node, std::string_view name) {
-  std::size_t size{};
-  const auto *value = lxb_dom_element_get_attribute(
-    lxb_dom_interface_element(node), reinterpret_cast<const lxb_char_t *>(name.data()), name.size(), &size);
+std::string_view htmlAttributeView(MarkupNode node, std::string_view name) { return node.attribute(name); }
 
-  return value ? std::string_view(reinterpret_cast<const char *>(value), size) : std::string_view{};
-}
-
-std::string htmlAttribute(lxb_dom_node_t *node, std::string_view name) {
+std::string htmlAttribute(MarkupNode node, std::string_view name) {
   return std::string(htmlAttributeView(node, name));
 }
 
@@ -88,16 +84,7 @@ struct CodeRegion {
   std::string language;
 };
 
-std::string htmlName(lxb_dom_node_t *node) {
-  if (node->type != LXB_DOM_NODE_TYPE_ELEMENT) {
-    return {};
-  }
-
-  std::size_t size{};
-  const auto *value = lxb_dom_element_local_name(lxb_dom_interface_element(node), &size);
-
-  return {reinterpret_cast<const char *>(value), size};
-}
+std::string_view htmlName(MarkupNode node) { return node.name(); }
 
 bool hasClass(std::string_view classes, std::string_view wanted) {
   while (!classes.empty()) {
@@ -125,7 +112,7 @@ bool hasClass(std::string_view classes, std::string_view wanted) {
   return false;
 }
 
-std::string codeLanguage(lxb_dom_node_t *node, std::string_view name, bool inheritedLanguage) {
+std::string codeLanguage(MarkupNode node, std::string_view name, bool inheritedLanguage) {
   for (const auto *attribute : {"data-code-language", "data-language", "data-lang"}) {
     const auto value = htmlAttributeView(node, attribute);
 
@@ -175,13 +162,12 @@ std::string codeLanguage(lxb_dom_node_t *node, std::string_view name, bool inher
   return {};
 }
 
-bool onlyCodeChildren(lxb_dom_node_t *node) {
+bool onlyCodeChildren(MarkupNode node) {
   bool found{};
 
-  for (auto *child = node->first_child; child; child = child->next) {
-    if (child->type == LXB_DOM_NODE_TYPE_TEXT) {
-      const auto &data = lxb_dom_interface_text(child)->char_data.data;
-      const std::string_view text(reinterpret_cast<const char *>(data.data), data.length);
+  for (auto child = node.firstChild(); child; child = child.nextSibling()) {
+    if (child.isText()) {
+      const auto text = child.text();
 
       if (std::ranges::all_of(text, whitespace)) {
         continue;
@@ -192,7 +178,7 @@ bool onlyCodeChildren(lxb_dom_node_t *node) {
 
     const auto name = htmlName(child);
 
-    if ((name == "a" || name == "span") && !child->first_child) {
+    if ((name == "a" || name == "span") && !child.firstChild()) {
       continue;
     }
 
@@ -206,15 +192,14 @@ bool onlyCodeChildren(lxb_dom_node_t *node) {
   return found;
 }
 
-bool multilineTeletype(lxb_dom_node_t *node) {
+bool multilineTeletype(MarkupNode node) {
   // TT is a font hint, not a block marker. Only offer a multi-line region that
   // starts with TT/CODE to the detector; prose with an inline TT stays prose.
   bool startsWithCode{};
 
-  for (auto *child = node->first_child; child; child = child->next) {
-    if (child->type == LXB_DOM_NODE_TYPE_TEXT) {
-      const auto &data = lxb_dom_interface_text(child)->char_data.data;
-      const std::string_view text(reinterpret_cast<const char *>(data.data), data.length);
+  for (auto child = node.firstChild(); child; child = child.nextSibling()) {
+    if (child.isText()) {
+      const auto text = child.text();
 
       if (std::ranges::all_of(text, whitespace)) {
         continue;
@@ -225,7 +210,7 @@ bool multilineTeletype(lxb_dom_node_t *node) {
 
     const auto name = htmlName(child);
 
-    if ((name == "a" || name == "span") && !child->first_child) {
+    if ((name == "a" || name == "span") && !child.firstChild()) {
       continue;
     }
 
@@ -238,45 +223,45 @@ bool multilineTeletype(lxb_dom_node_t *node) {
   }
 
   unsigned breaks{};
-  auto *current = node->first_child;
+  auto current = node.firstChild();
 
   while (current) {
     if (htmlName(current) == "br" && ++breaks >= 2) {
       return true;
     }
 
-    if (current->first_child) {
-      current = current->first_child;
+    if (current.firstChild()) {
+      current = current.firstChild();
       continue;
     }
 
-    while (current != node && !current->next) {
-      current = current->parent;
+    while (current != node && !current.nextSibling()) {
+      current = current.parent();
     }
 
     if (current == node) {
       break;
     }
 
-    current = current->next;
+    current = current.nextSibling();
   }
 
   return false;
 }
 
-void appendHtmlNode(lxb_dom_node_t *node, BlockWriter &writer, const ResolveImage &image, Span style,
+void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &image, Span style,
                     unsigned depth, std::string_view base, bool preformatted = false,
                     CodeRegion region = {}) {
   requireSize(depth, MAX_NESTING, "HTML nesting");
 
-  if (node->type == LXB_DOM_NODE_TYPE_TEXT) {
-    const auto &data = lxb_dom_interface_text(node)->char_data.data;
+  if (node.isText()) {
+    const auto text = node.text();
 
-    if (preformatted && data.length != 0)
+    if (preformatted && !text.empty())
       writer.paragraph(0, {}, true);
 
     writer.codeRegion(region.group, region.candidate, region.language);
-    writer.text({reinterpret_cast<const char *>(data.data), data.length}, style);
+    writer.text(text, style);
 
     return;
   }
@@ -287,7 +272,7 @@ void appendHtmlNode(lxb_dom_node_t *node, BlockWriter &writer, const ResolveImag
     return;
   }
 
-  if (node->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+  if (node.isSemanticElement()) {
     auto language = codeLanguage(node, name, !region.language.empty());
 
     if (!language.empty()) {
@@ -322,7 +307,7 @@ void appendHtmlNode(lxb_dom_node_t *node, BlockWriter &writer, const ResolveImag
 
   preformatted = preformatted || name == "pre";
 
-  if (node->type == LXB_DOM_NODE_TYPE_ELEMENT) {
+  if (node.isSemanticElement()) {
     auto id = htmlAttribute(node, "id");
 
     if (id.empty() && name == "a")
@@ -333,19 +318,10 @@ void appendHtmlNode(lxb_dom_node_t *node, BlockWriter &writer, const ResolveImag
 
     if (headingLevel(name) != 0 && name != "title") {
       const auto target = id.empty() ? writer.generatedTarget() : canonicalPath(base) + "#" + id;
-      std::size_t size{};
-      auto *caption = lxb_dom_node_text_content(node, &size);
+      const auto caption = node.textContent();
 
-      if (caption) {
-        try {
-          writer.contents(std::string(reinterpret_cast<const char *>(caption), size), target,
-                          headingLevel(name) - 1);
-        } catch (...) {
-          lxb_dom_document_destroy_text(node->owner_document, caption);
-          throw;
-        }
-
-        lxb_dom_document_destroy_text(node->owner_document, caption);
+      if (!caption.empty()) {
+        writer.contents(caption, target, headingLevel(name) - 1);
       }
     }
 
@@ -376,16 +352,15 @@ void appendHtmlNode(lxb_dom_node_t *node, BlockWriter &writer, const ResolveImag
     }
   } else {
     auto nextStyle = applyStyle(std::move(style), name);
-    const auto token = node->type == LXB_DOM_NODE_TYPE_ELEMENT
-                         ? authoredCodeToken(htmlAttributeView(node, "class"))
-                         : CodeToken::NONE;
+    const auto token =
+      node.isSemanticElement() ? authoredCodeToken(htmlAttributeView(node, "class")) : CodeToken::NONE;
 
     if (token != CodeToken::NONE && (nextStyle.code || region.group != 0)) {
       nextStyle.authoredToken = token;
       nextStyle.token = token;
     }
 
-    for (auto *child = node->first_child; child; child = child->next) {
+    for (auto child = node.firstChild(); child; child = child.nextSibling()) {
       appendHtmlNode(child, writer, image, nextStyle, depth + 1, base, preformatted, region);
     }
   }
@@ -878,7 +853,33 @@ void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const R
     throw ReaderError(ErrorCode::INVALID_DOCUMENT, "HTML content has no body");
 
   writer.anchor(canonicalPath(base));
-  appendHtmlNode(lxb_dom_interface_node(body), writer, image, {}, 0, base);
+  appendHtmlNode(MarkupNode(lxb_dom_interface_node(body)), writer, image, {}, 0, base);
   writer.flush();
 }
+
+void appendXhtml(std::span<const std::uint8_t> bytes, BlockWriter &writer, const ResolveImage &image,
+                 std::string_view base, const Limits &limits,
+                 const std::function<void(std::size_t)> &chargeDecoded) {
+  pugi::xml_document document;
+  XmlNamespaces namespaces;
+  const auto decodedBytes = parseXhtml(document, bytes, limits, namespaces);
+
+  chargeDecoded(decodedBytes);
+
+  const auto element = document.document_element();
+  const MarkupNode root(element, &namespaces, namespaces.resolve(element, element.name()).empty());
+  MarkupNode body;
+
+  for (auto item = root.firstChild(); item; item = item.nextSibling()) {
+    if (item.name() == "body") {
+      body = item;
+      break;
+    }
+  }
+
+  writer.anchor(canonicalPath(base));
+  appendHtmlNode(body, writer, image, {}, 0, base);
+  writer.flush();
+}
+
 } // namespace reader::formats

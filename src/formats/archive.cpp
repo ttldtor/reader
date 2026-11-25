@@ -274,7 +274,24 @@ Document loadEpub(Archive &archive, const Limits &limits) {
       return path;
     };
 
-    appendHtml(content, writer, image, item.path);
+    if (item.media == "application/xhtml+xml") {
+      auto contentLimits = limits;
+
+      contentLimits.maxExpandedBytes = limits.maxExpandedBytes - expandedBytes + content.size();
+
+      const auto chargeDecoded = [&](std::size_t decodedBytes) {
+        if (decodedBytes > content.size()) {
+          const auto extra = decodedBytes - content.size();
+
+          requireSize(extra, limits.maxExpandedBytes - expandedBytes, "EPUB decoded XHTML content");
+          expandedBytes += extra;
+        }
+      };
+
+      appendXhtml(content, writer, image, item.path, contentLimits, chargeDecoded);
+    } else {
+      appendHtml(content, writer, image, item.path);
+    }
     loaded.insert(item.path);
   };
 

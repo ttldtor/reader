@@ -8,7 +8,7 @@ Reader opens local books by supported extension. It performs no network fetches,
 | --- | --- | --- | --- |
 | `.fb2` | Namespace-aware XML; paragraphs, titles, emphasis, alignment attributes and base64 embedded images. | Section/title hierarchy; `id` anchors and internal `a` links. The first unnamed or `main` body precedes named `notes` bodies. | Missing embedded images fail with a descriptive error. Other named bodies are not treated as the main reading stream. |
 | `.fb2.zip` / `.zip` | One FB2 member, read in memory through standalone miniz. | Same document semantics as FB2. | Exactly one `.fb2` member is required. Encrypted archives, unsafe/ambiguous member names and failed CRC checks are rejected. |
-| `.epub` | Package/container metadata and linear spine order; HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | General CSS, scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
+| `.epub` | Package/container metadata and linear spine order; XHTML parsed as XML with pugixml; actual HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | General CSS, scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
 | `.mobi` / `.azw` / `.azw3` | Unencrypted MOBI6 and KF8; UTF-8/Windows-1252 text; uncompressed, PalmDOC and HUFF/CDIC records; encoded images. | MOBI6 filepos/ID links and NCX; KF8 SKEL/FRAG sections, Kindle position links, NCX and guide. Canonical section/fragment anchors; headings provide a fallback. | Combined MOBI6/KF8 selects KF8. DRM, KFX, custom font rendering and general CSS are unsupported. |
 
 CBZ archives and image folders use a separate fixed-page path. They index PNG, JPG/JPEG, GIF and BMP members/files, sort digit runs naturally and decode only explicitly requested pages. Nested folder traversal rejects symlinks/reparse points; archive member traversal, encrypted pages, duplicate case-folded names, corrupt data and CRC failures are rejected. No archive member is extracted to disk. Names are compared with ASCII case folding; Unicode normalization is not implemented. GIF decoding displays one static image, not animation. CBR, CB7, PDF and DjVu are not implemented.
@@ -17,11 +17,21 @@ The text-book layout is monospaced rather than fixed-page. Font files, arbitrary
 
 HTML `pre` content preserves line feeds, blank lines, indentation and tabs; tabs advance to four-column logical stops. Wrapping follows grapheme boundaries. Code blocks receive a background; inline `code` and legacy `tt` text use the same Nord foreground/background contrast. `tt` retains ordinary whitespace rules unless it is inside `pre`; it does not identify a preformatted code block. This preserves an authored monospace distinction in a terminal where all prose is already monospaced. The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#phrasing-content-3) group `code` and `tt` under the same monospace font. Reader recognizes supported semantic token classes and code-language hints; it does not implement arbitrary syntax-highlighting CSS.
 
+## EPUB XHTML and HTML
+
+The manifest media type selects parsing: `application/xhtml+xml` uses an XML tree, while `text/html` uses the existing tolerant HTML parser. A malformed declared XHTML document reports `INVALID_DOCUMENT`; it is not silently reinterpreted as HTML. Empty XML elements such as `<code/>`, `<span/>` and `<em/>` remain empty, so their styles do not leak into subsequent prose.
+
+Default and prefixed XHTML namespaces are recognized by URI. Foreign `code` or `title` elements do not acquire XHTML code or heading semantics. Namespace-less legacy `html` documents are accepted explicitly; this is compatibility support, not a claim that they conform to modern EPUB XHTML requirements. Local raster references inside SVG `image` wrappers are retained, including namespace aliases for XLink; vector SVG rendering is not provided.
+
+Numeric/predefined XML references and known HTML character references such as `&nbsp;` are decoded once. Escaped literal references remain literal (`&amp;nbsp;` becomes the text `&nbsp;`); CDATA is not entity-decoded. Unknown/custom DTD entities, invalid scalar references and undeclared prefixes report errors. External DTDs are not downloaded or expanded. These are practical input checks, not full XML/DTD/schema validation.
+
+XML and HTML trees share semantic traversal for paragraphs, emphasis, PRE whitespace, code-language/token hints, canonical anchors, note links and images. No XML-to-HTML serialization/reparse step is involved. Decoded text/attribute bytes reserve the aggregate expanded-content budget before image callbacks read additional resources. Parser allocations and total RSS remain outside that logical-content limit.
+
 ## Native MOBI core
 
 The independent [MOBI core](../libs/mobi/README.md) reconstructs owning UTF-8 HTML,
 encoded resources and navigation in memory. Reader converts those sections through
-the same HTML-to-document path as EPUB. It retains image resources for lazy decoding;
+the shared markup-to-document traversal used by EPUB; MOBI input retains tolerant HTML parsing. It retains image resources for lazy decoding;
 font resources do not change the terminal font. FONT wrappers remain encoded in the
 core result and are not inflated or deobfuscated. CSS flow ranges are validated, but
 their presentation is not applied. MOBI parsing is eager; it is separate from the

@@ -50,6 +50,12 @@ void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &ima
                bool includeContents = true);
 void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const ResolveImage &image,
                 std::string_view base = {});
+// chargeDecoded is a required synchronous callback, borrowed only for this call.
+// It reserves decoded-content bytes exactly once before writer/image callbacks;
+// any exception propagates and no callback or parsed-DOM reference is retained.
+void appendXhtml(std::span<const std::uint8_t> bytes, BlockWriter &writer, const ResolveImage &image,
+                 std::string_view base, const Limits &limits,
+                 const std::function<void(std::size_t)> &chargeDecoded);
 Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits);
 Document loadArchive(Bytes bytes, BookFormat format, const Limits &limits);
 Document loadMobi(std::span<const std::uint8_t> bytes, const Limits &limits);

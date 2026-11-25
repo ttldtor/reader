@@ -17,6 +17,18 @@ def check(condition, message):
     if not condition:
         raise AssertionError(message)
 
+def epub(path, content, media="application/xhtml+xml"):
+    """Create an original single-spine test book; content bytes keep their encoding."""
+    container = '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>'
+    package = ('<package xmlns="http://www.idpf.org/2007/opf"><metadata><title>Original XML case</title></metadata>'
+               '<manifest><item id="text" href="book.xhtml" media-type="' + media + '"/></manifest>'
+               '<spine><itemref idref="text"/></spine></package>')
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("mimetype", "application/epub+zip")
+        archive.writestr("META-INF/container.xml", container)
+        archive.writestr("book.opf", package)
+        archive.writestr("book.xhtml", content)
+
 with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     root = pathlib.Path(temporary)
     state = root / "never-created" / "state"
@@ -65,6 +77,47 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
           "default syntax inspection failed")
     check(implicit.stdout == explicit.stdout, "syntax without an option must default to auto")
     check(implicit.stdout != disabled.stdout, "default syntax did not annotate code")
+    xhtml = '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Case</title></head><body><p>Ordinary XML.</p></body></html>'
+    xml_cases = {
+        "mismatch": '<html><body><p>broken</body></html>',
+        "two-roots": xhtml + xhtml,
+        "utf8-nul-tail": xhtml + '\x00ignored',
+        "utf16-nul-tail": ('<?xml version="1.0" encoding="UTF-16"?>' + xhtml + '\x00ignored').encode("utf-16"),
+        "missing-body": '<html xmlns="http://www.w3.org/1999/xhtml"><head/></html>',
+        "undeclared-prefix": '<html><body><x:code>text</x:code></body></html>',
+        "foreign-root": '<html xmlns="urn:foreign"><body><p>text</p></body></html>',
+        "duplicate-attribute": '<html><body><p id="a" id="b">text</p></body></html>',
+        "invalid-xml-prefix": '<html xmlns:xml="urn:foreign"><body><p>text</p></body></html>',
+        "unknown-entity": xhtml.replace("Ordinary XML.", "&readerUnknown;"),
+        "missing-semicolon": xhtml.replace("Ordinary XML.", "&#160"),
+        "raw-ampersand": xhtml.replace("Ordinary XML.", "A & B"),
+        "zero-scalar": xhtml.replace("Ordinary XML.", "&#0;"),
+        "surrogate-scalar": xhtml.replace("Ordinary XML.", "&#xD800;"),
+        "outside-unicode": xhtml.replace("Ordinary XML.", "&#x110000;"),
+        "custom-dtd-entity": '<!DOCTYPE html [<!ENTITY custom "value">]>' + xhtml.replace("Ordinary XML.", "&custom;"),
+        "too-deep": '<html><body>' + '<div>' * 260 + 'text' + '</div>' * 260 + '</body></html>',
+    }
+    for name, content in xml_cases.items():
+        book = root / ("xml-" + name + ".epub")
+        epub(book, content)
+        result = run("--inspect", "--state-dir", state, book)
+        check(result.returncode == 3, f"invalid XHTML accepted or HTML fallback used: {name}: {result.stderr!r}")
+        check(not state.exists(), "invalid XHTML inspection created state")
+    for name, content in {
+        "default-namespace": xhtml,
+        "no-namespace-legacy": '<html><body><p>Legacy XML.</p></body></html>',
+        "prefixed": '<h:html xmlns:h="http://www.w3.org/1999/xhtml"><h:body><h:p>Prefixed XML.</h:p></h:body></h:html>',
+        "utf16": ('<?xml version="1.0" encoding="UTF-16"?>' + xhtml).encode("utf-16"),
+    }.items():
+        book = root / ("xml-" + name + ".epub")
+        epub(book, content)
+        result = run("--inspect", "--state-dir", state, book)
+        check(result.returncode == 0, f"valid XHTML rejected: {name}: {result.stderr!r}")
+        check(not state.exists(), "valid XHTML inspection created state")
+    html_book = root / "actual-html.epub"
+    epub(html_book, '<html><body><p>Still tolerant<br>HTML &nbsp; content.', media="text/html")
+    result = run("--inspect", html_book)
+    check(result.returncode == 0, f"actual text/html lost tolerant parsing: {result.stderr!r}")
     for suffix in (".mobi", ".azw", ".azw3"):
         family_book = root / ("local-family" + suffix)
         shutil.copyfile(samples / "format-original.mobi", family_book)

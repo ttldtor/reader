@@ -174,6 +174,100 @@ void codeFormatting(const std::filesystem::path &samples) {
   check(inlineCode && blockCode && emptyCode, "Inline, block and empty code cases must be retained");
 }
 
+void xhtmlSemantics(const std::filesystem::path &samples) {
+  auto document = reader::loadBook(samples / "format-xhtml.epub");
+  const auto original = textOf(document);
+  std::size_t ordinary{}, foreign{}, images{};
+  bool prefix{}, entities{}, cdata{}, listing{}, spaces{};
+
+  for (std::size_t index = 0; index < document.blocks.size(); ++index) {
+    const auto *paragraph = std::get_if<reader::Paragraph>(&document.blocks[index]);
+
+    if (!paragraph) {
+      if (std::holds_alternative<reader::ImageBlock>(document.blocks[index])) {
+        ++images;
+      }
+
+      continue;
+    }
+
+    const auto text = blockText(document, index);
+
+    for (const auto &span : paragraph->spans) {
+      for (const auto marker : {"Ordinary after empty tags.", "Plain following paragraph.",
+                                "Prefix after code.", "Final ordinary paragraph."}) {
+        if (span.text.find(marker) != std::string::npos) {
+          check(!span.code && !span.italic, "Empty XHTML elements leaked formatting into prose");
+          ++ordinary;
+        }
+      }
+
+      if (span.text.find("remains ordinary.") != std::string::npos) {
+        check(!span.code, "Foreign namespace code acquired XHTML styling");
+        ++foreign;
+      }
+
+      if (span.text.find("real_inline()") != std::string::npos) {
+        check(span.code, "Prefixed XHTML CODE lost its semantic role");
+        prefix = true;
+      }
+    }
+
+    if (text.find("Foreign title") != std::string::npos) {
+      check(paragraph->heading == 0, "Foreign title became an XHTML heading");
+    }
+
+    if (text.starts_with("Entities:")) {
+      check(text == "Entities: A\xc2\xa0"
+                    "B \xe2\x80\x94 \xce\xb1 &nbsp; &amp; <em> \" '.",
+            "XHTML entities were lost, expanded twice or parsed as markup");
+      entities = true;
+    }
+
+    if (text.starts_with("CDATA literal:")) {
+      check(text == "CDATA literal: <code/> &nbsp; &amp;", "CDATA was parsed as entity markup");
+      cdata = true;
+    }
+
+    if (text.find("print(") != std::string::npos) {
+      check(paragraph->preformatted && text == "  return 42\n\tprint(\"A & B\")\n",
+            "XML PRE indentation, newlines or attribute decoding was lost");
+      check(paragraph->codeLanguage == "python", "XML language attribute did not decode exactly once");
+      listing = true;
+    }
+
+    if (text.find("indent()") != std::string::npos) {
+      check(text == "    indent()", "Whitespace-only XML code node was dropped");
+      spaces = true;
+    }
+  }
+
+  check(ordinary == 4 && foreign == 2 && images == 2 && prefix && entities && cdata && listing && spaces,
+        "XHTML semantic cases were not all retained");
+  check(document.resources.size() == 1, "SVG raster wrapper did not reuse its canonical resource");
+  checkPicture(document);
+  checkLink(document, "XHTML note", "XML note source.");
+  checkContents(document, 0, "XHTML contract", "XHTML contract", 0);
+  checkContents(document, 1, "Prefixed listing", "Prefixed listing", 0);
+  reader::highlightCode(document);
+  check(textOf(document) == original, "Highlighting changed parsed XHTML source text");
+  bool authoredKeyword{};
+
+  for (const auto &block : document.blocks) {
+    if (const auto *paragraph = std::get_if<reader::Paragraph>(&block)) {
+      for (const auto &span : paragraph->spans) {
+        if (span.text == "return") {
+          check(span.authoredToken == reader::CodeToken::KEYWORD && span.token == reader::CodeToken::KEYWORD,
+                "XHTML authored token roles did not survive shared traversal");
+          authoredKeyword = true;
+        }
+      }
+    }
+  }
+
+  check(authoredKeyword, "Expected authored XHTML keyword missing");
+}
+
 void legacyTeletype(const std::filesystem::path &samples) {
   for (const auto *name : {"format-tt.epub"}) {
     const auto document = reader::loadBook(samples / name);
@@ -458,8 +552,36 @@ void expectError(const std::filesystem::path &path, reader::ErrorCode code, read
     return;
   }
 
-  throw std::runtime_error("Expected ReaderError was not thrown");
+  throw std::runtime_error("Expected ReaderError was not thrown for " + path.string());
 }
+void xhtmlExpansionBudget(const std::filesystem::path &samples) {
+  // Each named nGt reference becomes two three-byte Unicode scalars.
+  constexpr std::size_t REFERENCES = 1000;
+  constexpr std::size_t DECODED_REFERENCE_BYTES = 6;
+  constexpr std::size_t SPINE_DOCUMENTS = 2;
+  constexpr auto DECODED_TEXT_BYTES = REFERENCES * DECODED_REFERENCE_BYTES;
+  reader::Limits limits;
+
+  limits.maxExpandedBytes = SPINE_DOCUMENTS * DECODED_TEXT_BYTES;
+
+  const auto document = reader::loadBook(samples / "format-xhtml-expansion.epub", limits);
+
+  check(document.blocks.size() == SPINE_DOCUMENTS && blockText(document, 0).size() == DECODED_TEXT_BYTES &&
+          blockText(document, 1).size() == DECODED_TEXT_BYTES,
+        "XHTML character-reference expansion or exact aggregate budget failed");
+  --limits.maxExpandedBytes;
+  expectError(samples / "format-xhtml-expansion.epub", reader::ErrorCode::LIMIT_EXCEEDED, limits);
+
+  const auto illustrated = reader::loadBook(samples / "format-xhtml-expansion-image.epub");
+
+  check(illustrated.resources.size() == 1, "Expansion image fixture resource missing");
+  limits.maxExpandedBytes = DECODED_TEXT_BYTES + std::string_view("tiny.png").size() +
+                            illustrated.resources.begin()->second.bytes.size();
+  checkPicture(reader::loadBook(samples / "format-xhtml-expansion-image.epub", limits));
+  --limits.maxExpandedBytes;
+  expectError(samples / "format-xhtml-expansion-image.epub", reader::ErrorCode::LIMIT_EXCEEDED, limits);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -547,6 +669,9 @@ int main(int argc, char **argv) {
     const auto unicodeFb2 = reader::loadBook(samples / std::filesystem::path(u8"format-кириллица.fb2"));
 
     checkPicture(unicodeFb2);
+
+    xhtmlSemantics(samples);
+    xhtmlExpansionBudget(samples);
 
     nativeMobi(samples);
 

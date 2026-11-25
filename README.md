@@ -100,6 +100,8 @@ To open another book, press `Ctrl+O` to focus the path field, paste or type a pa
 
 On Windows, state is stored under `%LOCALAPPDATA%\Reader\positions`. A saved position belongs to the canonical book path and is restored only when file size and modification time still match. State includes a source-block position and reading preferences. `--no-state` avoids these reads and writes.
 
+EPUB XHTML is parsed as XML, so empty tags retain their boundaries. Actual HTML uses the tolerant HTML path. See [XHTML input rules](docs/formats.md) for namespace, entity and validation limits.
+
 ## Code highlighting
 
 Reader uses author language/token markup first, then heading and content
