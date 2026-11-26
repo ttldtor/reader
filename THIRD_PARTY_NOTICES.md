@@ -105,3 +105,27 @@ copyright and permission text remain in the generated source and existing
 `licenses/libarchive-NOTICES.txt`. Original CB7 examples contain Reader's own
 images; the 7-Zip executable used to create fixtures is a test-production tool,
 not a Reader dependency, and is never invoked by Reader or its tests.
+
+## Native PDF rendering
+
+PDFium 160.0.8179.0 is loaded from the exact Windows/Linux x64 release archives
+pinned in `cmake/Pdfium.cmake`; Reader does not discover a system PDF library.
+The [binary wrapper release](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F8179)
+uses PDFium revision `b1a236fed093e71dd4692bc82ab8a52052578bfe` and wrapper
+revision `02feff9f75486f5caac18147db45087b6ffbbec6`. JavaScript and XFA are disabled.
+Archive/runtime hashes, configuration and notice hashes are retained in
+`licenses/pdfium-8179/manifest.json`. These upstream binaries were not locally reproduced.
+
+Preserve the entire `licenses/pdfium-8179` directory beside binary distributions,
+along with this notice and the other Reader dependency notices. It includes the
+wrapper's MIT license, PDFium's BSD notice and complete dependency notices.
+The retained bytes come from the Linux package; Windows notice contents differ
+only in line endings, with both sets of hashes recorded in the manifest.
+FreeType is selected under its FTL alternative, not GPL; AGG uses its permissive
+2.3 notice. The aggregate ICU notice includes GPL text for build helper
+scripts and ICU4J documentation scripts; those files are outside the selected
+ICU4C C++ GN source targets. These paragraphs remain intact in the distributed
+notice. The LLVM aggregate notice also retains its upstream compatibility text.
+No GPL/AGPL/LGPL application component was identified in this pinned selection.
+This statement concerns selected PDF components; OS and compiler runtimes retain
+their separate licenses.

@@ -22,7 +22,8 @@ enum class SourceFormat {
   MOBI,
   HTML,
   XHTML,
-  SEVEN_ZIP_COMIC
+  SEVEN_ZIP_COMIC,
+  PDF
 };
 
 inline constexpr std::size_t PROBE_MAX_ENTRIES = 100000;

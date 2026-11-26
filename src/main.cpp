@@ -3,6 +3,7 @@
 
 #include "reader/app.hpp"
 #include "reader/comic.hpp"
+#include "reader/paged_book.hpp"
 
 #include <charconv>
 #include <iostream>
@@ -73,15 +74,16 @@ void printHelp() {
                "                     Default: detect from terminal.\n"
                "  --columns N        Maximum reading width, 10..200 (default: saved value or 90).\n"
                "  --alignment NAME   left, center, right or justify (default: saved value or left).\n"
-               "  --cache-mib N      Comic RGB resident budget, 16..1024 MiB (default: 128).\n"
+               "  --cache-mib N      Paged RGB resident budget, 16..1024 MiB (default: 128).\n"
                "  --page-mib N       Encoded comic page limit, 1..128 MiB (default: 32).\n"
-               "  --comic-wheel-lines N  Comic wheel step in cell rows, 1..20 (default: 1).\n"
+               "  --comic-wheel-lines N  Paged wheel step in cell rows, 1..20 (default: 1).\n"
                "  --no-images        Hide illustrations (default: saved preference or enabled).\n"
                "  --state-dir DIR    Store per-book positions in DIR (default: per-user state directory).\n"
                "  --no-state         Disable saved positions and recent-book history.\n"
+               "  --pdf-dpi N        PDF source raster DPI, 36-300 (default: 144).\n"
                "  --                 End options; allows a BOOK name beginning with '-'.\n\n"
                "BOOK is a local TXT/TEXT, Markdown, HTML/XHTML, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB, MOBI/AZW/AZW3, "
-               "CBZ/ZIP, CBR/RAR or CB7/7z file "
+               "PDF, CBZ/ZIP, CBR/RAR or CB7/7z file "
                "or image "
                "directory; DRM is "
                "unsupported.\n"
@@ -256,7 +258,7 @@ int run(int argc, NativeChar **argv) {
     } else if (!endOptions &&
                (arg == "--cell-size" || arg == "--columns" || arg == "--alignment" || arg == "--state-dir" ||
                 arg == "--cache-mib" || arg == "--page-mib" || arg == "--syntax" || arg == "--code-language" ||
-                arg == "--encoding" || arg == "--text-mode" || arg == "--comic-wheel-lines")) {
+                arg == "--encoding" || arg == "--text-mode" || arg == "--comic-wheel-lines" || arg == "--pdf-dpi")) {
       if (++index >= argc)
         throw std::invalid_argument("Option requires a value: " + arg);
       NativeString value = argv[index];
@@ -286,6 +288,8 @@ int run(int argc, NativeChar **argv) {
         options.pageCacheMiB = static_cast<std::size_t>(parseInteger(utf8(value), 16, 1024));
       else if (arg == "--page-mib")
         options.pageMiB = static_cast<std::size_t>(parseInteger(utf8(value), 1, 128));
+      else if (arg == "--pdf-dpi")
+        options.pdf.dpi = parseInteger(utf8(value), reader::MIN_PDF_DPI, reader::MAX_PDF_DPI);
       else if (arg == "--comic-wheel-lines")
         options.comicWheelLines = parseInteger(utf8(value), 1, reader::MAX_COMIC_WHEEL_LINES);
       else
@@ -304,18 +308,18 @@ int run(int argc, NativeChar **argv) {
 
   if (inspectOnly) {
     try {
-      if (reader::isComicPath(options.book)) {
+      if (reader::isPagedPath(options.book)) {
         reader::ComicLimits limits;
         limits.maxPageBytes = options.pageMiB * 1024 * 1024;
 
-        auto source = reader::openComic(options.book, limits);
-        std::cout << "Format: "
-                  << (source->kind() == reader::ComicKind::CBZ   ? "CBZ"
-                      : source->kind() == reader::ComicKind::CBR ? "CBR"
-                      : source->kind() == reader::ComicKind::CB7 ? "CB7"
-                                                                 : "Image folder")
-                  << '\n'
+        auto source = reader::openPagedBook(options.book, limits, options.pdf);
+        std::cout << "Format: " << reader::formatName(source->format()) << '\n'
                   << "Pages: " << source->pages().size() << '\n';
+        if (source->format() == reader::BookFormat::PDF) {
+          std::cout << "Title: " << source->title() << '\n'
+                    << "Contents: " << source->outline().size() << '\n'
+                    << "Raster DPI: " << options.pdf.dpi << '\n';
+        }
       } else {
         auto document = reader::loadBook(options.book, {}, options.load);
 

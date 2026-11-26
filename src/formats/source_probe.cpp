@@ -292,6 +292,11 @@ SourceFormat detectSource(const std::filesystem::path &path, std::size_t maxEntr
     probeError(ErrorCode::IO_ERROR, "Cannot read source signature");
   }
   auto header = std::string_view(buffer.data(), static_cast<std::size_t>(input.gcount()));
+  if (header.starts_with("%PDF-") && header.size() >= 8 && (header[5] == '1' || header[5] == '2') && header[6] == '.' &&
+      header[7] >= '0' && header[7] <= '9') {
+    return SourceFormat::PDF;
+  }
+
   if (header.starts_with(std::string_view("7z\xbc\xaf\x27\x1c", 6))) {
     return SourceFormat::SEVEN_ZIP_COMIC;
   }

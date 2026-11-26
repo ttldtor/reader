@@ -108,6 +108,102 @@ private:
   mutable std::condition_variable_any condition_;
 };
 
+// A native page provider allocates RGB directly, with no encoded image payload.
+class FakeRasterSource final : public PageSource {
+public:
+  enum class Contract {
+    VALID,
+    NO_ADMISSION,
+    DOUBLE_ADMISSION,
+    WRONG_SIZE
+  };
+
+  FakeRasterSource() : uiThread_(std::this_thread::get_id()) {
+    for (std::size_t index = 0; index < 3; ++index) {
+      pages_.push_back({"native-" + std::to_string(index), 0});
+    }
+  }
+
+  const std::filesystem::path &sourcePath() const noexcept override {
+    return path_;
+  }
+
+  const std::string &title() const noexcept override {
+    return title_;
+  }
+
+  BookFormat format() const noexcept override {
+    return BookFormat::IMAGE_FOLDER;
+  }
+
+  std::span<const PageInfo> pages() const noexcept override {
+    return pages_;
+  }
+
+  std::uint64_t fingerprint() const noexcept override {
+    return 7;
+  }
+
+  std::shared_ptr<const RgbImage> renderPage(std::size_t index, const Limits &, const PagePixelAdmission &admit,
+                                             std::stop_token stop) const override {
+    ++renders;
+
+    if (std::this_thread::get_id() == uiThread_) {
+      uiRender = true;
+    }
+
+    if (gate && index == 0) {
+      entered = true;
+
+      std::unique_lock lock(mutex_);
+
+      condition_.wait(lock, stop, [&] {
+        return !gate.load();
+      });
+    }
+
+    if (stop.stop_requested()) {
+      cancelled = true;
+
+      throw ReaderError(ErrorCode::IO_ERROR, "Native page render cancelled");
+    }
+
+    const auto contract = behavior.load();
+
+    if (contract != Contract::NO_ADMISSION) {
+      admit(RGB_BYTES);
+
+      if (contract == Contract::DOUBLE_ADMISSION) {
+        admit(RGB_BYTES);
+      }
+    }
+
+    // The allocation count proves rejected admission never reaches pixel storage.
+    ++allocations;
+
+    auto image = std::make_shared<RgbImage>();
+
+    image->size = {2, 2};
+    image->pixels.resize(contract == Contract::WRONG_SIZE ? RGB_BYTES - 1 : RGB_BYTES,
+                         static_cast<std::uint8_t>(index));
+
+    return image;
+  }
+
+  mutable std::atomic<std::size_t> renders{}, allocations{};
+  mutable std::atomic<bool> uiRender{}, entered{}, cancelled{};
+  std::atomic<bool> gate{};
+  std::atomic<Contract> behavior{Contract::VALID};
+
+private:
+  const std::filesystem::path path_{"owned-native-fixture"};
+  const std::string title_{"Original native raster pages"};
+  const std::thread::id uiThread_;
+  std::vector<PageInfo> pages_;
+  mutable std::mutex mutex_;
+  mutable std::condition_variable_any condition_;
+};
+
 struct Fixture {
   explicit Fixture(SchedulerOptions options = {})
       : scheduler(take(Scheduler::create(options))), tree(take(WidgetTree::create(*scheduler))),
@@ -373,6 +469,137 @@ void encodedLimitAndRunningClose() {
   check(source->cancelled && !loading.image(), "Closing a book must cancel its controlled source read");
 }
 
+void nativeRasterAdmissionAndPins() {
+  Fixture fixture;
+
+  auto source = std::make_shared<FakeRasterSource>();
+
+  PageModel model(*fixture.tree, fixture.root, *fixture.pool, source, {.maxDecodedBytes = RGB_BYTES});
+  check(source->renders == 0, "Native source construction performed rendering");
+  model.request(0);
+  waitFor(
+    [&] {
+      return model.state() == PageLoadState::READY;
+    },
+    [&] {
+      fixture.step(model);
+    },
+    "Native raster page did not become ready");
+
+  auto first = model.image();
+
+  check(first && first->size == PixelSize{2, 2} && first->pixels.size() == RGB_BYTES && source->renders == 1 &&
+          source->allocations == 1 && !source->uiRender,
+        "Direct pixels must be owning, admitted and produced on a worker");
+  check(source->outline().empty(), "Generic raster source unexpectedly has an authored outline");
+
+  for (int repeat = 0; repeat < 10; ++repeat) {
+    model.request(0);
+    (void)model.service();
+    (void)model.image();
+  }
+
+  check(source->renders == 1, "Ready native-page reads or repeated intent rerendered pixels");
+  model.request(1);
+  waitFor(
+    [&] {
+      return model.state() == PageLoadState::FAILED;
+    },
+    [&] {
+      fixture.step(model);
+    },
+    "Pinned native pixels did not reject over-budget rendering");
+  check(source->allocations == 1 && model.chargedBytes() == RGB_BYTES,
+        "Rejected native admission allocated pixels or released an external pin's charge");
+  first.reset();
+  model.request(1);
+  waitFor(
+    [&] {
+      return model.state() == PageLoadState::READY;
+    },
+    [&] {
+      fixture.step(model);
+    },
+    "Native page retry did not recover after final pin release");
+
+  auto last = model.image();
+
+  check(last && last->pixels.front() == 1 && source->allocations == 2,
+        "Native page identity or admitted allocation count changed");
+  model.close();
+  check(last->pixels.size() == RGB_BYTES && model.chargedBytes() == RGB_BYTES,
+        "Closing generic page model invalidated or uncharged native pixels");
+  last.reset();
+  waitFor(
+    [&] {
+      return model.chargedBytes() == 0;
+    },
+    [&] {
+      fixture.step(model);
+    },
+    "Native final-owner release lost its byte charge");
+}
+
+void nativeRendererContractFailures() {
+  for (const auto behavior : {FakeRasterSource::Contract::NO_ADMISSION, FakeRasterSource::Contract::DOUBLE_ADMISSION,
+                              FakeRasterSource::Contract::WRONG_SIZE}) {
+    Fixture fixture;
+
+    auto source = std::make_shared<FakeRasterSource>();
+
+    source->behavior = behavior;
+    PageModel model(*fixture.tree, fixture.root, *fixture.pool, source);
+
+    model.request(0);
+    waitFor(
+      [&] {
+        return model.state() == PageLoadState::FAILED;
+      },
+      [&] {
+        fixture.step(model);
+      },
+      "Native renderer admission/size violation did not fail");
+    check(!model.image() && model.chargedBytes() == 0,
+          "Failed native renderer retained published pixels or a byte reservation");
+
+    if (behavior == FakeRasterSource::Contract::DOUBLE_ADMISSION) {
+      check(source->allocations == 0, "A repeated admission reached native pixel allocation");
+    }
+  }
+}
+
+void nativeLatestIntentAndClose() {
+  Fixture fixture;
+
+  auto source = std::make_shared<FakeRasterSource>();
+
+  source->gate = true;
+  PageModel model(*fixture.tree, fixture.root, *fixture.pool, source);
+
+  model.request(0);
+  waitFor(
+    [&] {
+      return source->entered.load();
+    },
+    [] {
+    },
+    "Native source did not enter its controlled render");
+  model.request(2);
+  waitFor(
+    [&] {
+      return model.state() == PageLoadState::READY;
+    },
+    [&] {
+      fixture.step(model);
+    },
+    "Latest native page did not replace cancelled work");
+  check(source->cancelled && model.pageIndex() == 2 && model.image()->pixels.front() == 2,
+        "Cancelled native rendering overwrote the latest page intent");
+  model.close();
+  fixture.pool->requestStop();
+  fixture.pool->join();
+}
+
 void blockedPublicationClose() {
   SchedulerOptions options;
   options.data_capacity = 1;
@@ -453,6 +680,9 @@ int main() {
     latestIntentAndClose();
     encodedLimitAndRunningClose();
     blockedPublicationClose();
+    nativeRasterAdmissionAndPins();
+    nativeRendererContractFailures();
+    nativeLatestIntentAndClose();
     std::cout << "Lazy page model, ownership, cache, errors, cancellation and shutdown passed\n";
 
     return 0;

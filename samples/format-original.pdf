@@ -1,0 +1,107 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 540] /Resources << /Font << /F1 9 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 303 >>
+stream
+1 1 1 rg 0 0 360 540 re f
+0.15 0.25 0.55 rg 30 390 300 80 re f
+BT /F1 24 Tf 42 425 Td 1 1 1 rg (Reader PDF) Tj ET
+BT /F1 14 Tf 30 350 Td 0 0 0 rg (Original fixed-page sample) Tj 0 -30 Td (F4: contents; F8: fit page/width) Tj 0 -24 Td (+/-: zoom; arrows: scroll) Tj ET
+0.8 0.25 0.12 rg 30 40 300 100 re f
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 900] /Resources << /Font << /F1 9 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 1005 >>
+stream
+1 1 1 rg 0 0 360 900 re f
+BT /F1 22 Tf 28 850 Td 0 0 0 rg (Tall page - scroll down) Tj ET
+0.15 0.250 0.4 rg 30 780 300 45 re f
+BT /F1 14 Tf 40 796 Td 1 1 1 rg (Row 1) Tj ET
+0.15 0.283 0.4 rg 30 715 300 45 re f
+BT /F1 14 Tf 40 731 Td 1 1 1 rg (Row 2) Tj ET
+0.15 0.317 0.4 rg 30 650 300 45 re f
+BT /F1 14 Tf 40 666 Td 1 1 1 rg (Row 3) Tj ET
+0.15 0.350 0.4 rg 30 585 300 45 re f
+BT /F1 14 Tf 40 601 Td 1 1 1 rg (Row 4) Tj ET
+0.15 0.383 0.4 rg 30 520 300 45 re f
+BT /F1 14 Tf 40 536 Td 1 1 1 rg (Row 5) Tj ET
+0.15 0.417 0.4 rg 30 455 300 45 re f
+BT /F1 14 Tf 40 471 Td 1 1 1 rg (Row 6) Tj ET
+0.15 0.450 0.4 rg 30 390 300 45 re f
+BT /F1 14 Tf 40 406 Td 1 1 1 rg (Row 7) Tj ET
+0.15 0.483 0.4 rg 30 325 300 45 re f
+BT /F1 14 Tf 40 341 Td 1 1 1 rg (Row 8) Tj ET
+0.15 0.517 0.4 rg 30 260 300 45 re f
+BT /F1 14 Tf 40 276 Td 1 1 1 rg (Row 9) Tj ET
+0.15 0.550 0.4 rg 30 195 300 45 re f
+BT /F1 14 Tf 40 211 Td 1 1 1 rg (Row 10) Tj ET
+0.15 0.583 0.4 rg 30 130 300 45 re f
+BT /F1 14 Tf 40 146 Td 1 1 1 rg (Row 11) Tj ET
+
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 540 360] /Resources << /Font << /F1 9 0 R >> >> /Contents 8 0 R >>
+endobj
+8 0 obj
+<< /Length 212 >>
+stream
+1 1 1 rg 0 0 540 360 re f
+BT /F1 22 Tf 28 300 Td 0 0 0 rg (Landscape page) Tj ET
+0.2 0.5 0.65 rg 30 30 480 220 re f
+1 0.8 0.3 rg 100 100 340 80 re f
+BT /F1 16 Tf 125 130 Td 0 0 0 rg (Text and vector shapes) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+10 0 obj
+<< /Type /Outlines /First 11 0 R /Last 13 0 R /Count 3 >>
+endobj
+11 0 obj
+<< /Title (Landscape first in outline) /Parent 10 0 R /Dest [7 0 R /Fit] /Next 12 0 R >>
+endobj
+12 0 obj
+<< /Title (Cover) /Parent 10 0 R /Prev 11 0 R /Next 13 0 R /Dest [3 0 R /Fit] >>
+endobj
+13 0 obj
+<< /Title (Tall page) /Parent 10 0 R /Prev 12 0 R /Dest [5 0 R /Fit] >>
+endobj
+14 0 obj
+<< /Title (Reader original PDF) /Author (ttldtor) >>
+endobj
+xref
+0 15
+0000000000 65535 f 
+0000000015 00000 n 
+0000000081 00000 n 
+0000000150 00000 n 
+0000000276 00000 n 
+0000000630 00000 n 
+0000000756 00000 n 
+0000001813 00000 n 
+0000001939 00000 n 
+0000002202 00000 n 
+0000002272 00000 n 
+0000002346 00000 n 
+0000002451 00000 n 
+0000002548 00000 n 
+0000002636 00000 n 
+trailer
+<< /Size 15 /Root 1 0 R /Info 14 0 R >>
+startxref
+2705
+%%EOF

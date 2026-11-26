@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: BSL-1.0
 
 """Process tests: python cli_tests.py <reader executable> <samples directory>."""
+import hashlib
+import json
 import pathlib
 import shutil
 import subprocess
@@ -39,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     check(help_result.returncode == 0, "help exit")
     help_text = help_result.stdout.decode("utf-8")
     for text in ("Usage:", "--inspect", "--cell-size", "--columns", "--alignment",
-                 "--no-images", "--state-dir", "--no-state", "--cache-mib", "--page-mib",
+                 "--pdf-dpi", "--no-images", "--state-dir", "--no-state", "--cache-mib", "--page-mib",
                  "--comic-wheel-lines", "--syntax", "--code-language", "--list-code-languages", "--encoding", "--text-mode", "Exit codes:"):
         check(text in help_text, f"help missing {text}")
     check(not state.exists(), "help created state")
@@ -56,6 +58,8 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
                  ("--code-language", "definitely-not-a-language", "book.fb2"),
                  ("--encoding",), ("--encoding", "unknown", "book.txt"),
                  ("--text-mode",), ("--text-mode", "unknown", "book.txt"),
+                 ("--pdf-dpi",), ("--pdf-dpi", "35", "book.pdf"),
+                 ("--pdf-dpi", "301", "book.pdf"), ("--pdf-dpi", "abc", "book.pdf"),
                  ("--cache-mib", "15", "book.cbz"),
                  ("--cache-mib", "1025", "book.cbz"), ("--page-mib", "0", "book.cbz"),
                  ("--page-mib", "129", "book.cbz"), ("--comic-wheel-lines",),
@@ -63,6 +67,30 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
                  ("--comic-wheel-lines", "abc", "book.cbz"), ("a.fb2", "b.fb2")):
         result = run(*args)
         check(result.returncode == 2, f"invalid arguments: {args}: {result.returncode}")
+    pdf_result = run("--inspect", "--state-dir", state, samples / "format-original.pdf")
+    check(pdf_result.returncode == 0 and b"Format: PDF" in pdf_result.stdout and b"Pages: 3" in pdf_result.stdout
+          and b"Contents: 3" in pdf_result.stdout and b"Raster DPI: 144" in pdf_result.stdout,
+          f"PDF sample inspection: {pdf_result.stderr!r}")
+    check(not state.exists(), "PDF inspection created state")
+    disguised = root / "pdf-as-text.txt"
+    shutil.copyfile(samples / "format-original.pdf", disguised)
+    check(b"Format: PDF" in run("--inspect", "--pdf-dpi", "73", disguised).stdout, "PDF signature must beat suffix")
+    misleading = root / "epub-as-pdf.pdf"
+    shutil.copyfile(samples / "format-original.epub", misleading)
+    check(b"Format: EPUB" in run("--inspect", misleading).stdout, "EPUB signature must beat PDF suffix")
+    broken_pdf = root / "broken.pdf"
+    broken_pdf.write_bytes(b"%PDF-1.7\ntruncated")
+    check(run("--inspect", broken_pdf).returncode == 3, "Malformed PDF typed book error")
+    notices = exe.parent / "licenses/pdfium-8179"
+    manifest = json.loads((notices / "manifest.json").read_text())
+    for name, digest in manifest["notices"].items():
+        check(hashlib.sha256((notices / name).read_bytes()).hexdigest() == digest,
+              f"PDF notice missing or changed: {name}")
+    package = next(p for p in manifest["packages"] if p["platform"] == ("win-x64" if sys.platform == "win32" else "linux-x64"))
+    check(hashlib.sha256((exe.parent / package["runtime"]).read_bytes()).hexdigest() == package["runtime_sha256"],
+          "Packaged PDF runtime does not match pinned manifest")
+    check(not manifest["configuration"]["pdf_enable_v8"] and not manifest["configuration"]["pdf_enable_xfa"],
+          "PDF JavaScript/XFA selection changed")
     md_result = run("--inspect", "--state-dir", state, samples / "format-original.md")
     md_text = md_result.stdout.decode("utf-8")
     check(md_result.returncode == 0 and "Format: Markdown" in md_text and "Images: 1" in md_text,

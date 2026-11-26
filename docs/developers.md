@@ -16,7 +16,7 @@ ctest --preset windows-release
 
 Presets place outputs in `build/windows-debug` and `build/windows-release`. Use a separate build directory for other compilers or incompatible options. Do not reuse a build directory with a different generator or toolset.
 
-CMake FetchContent downloads pinned archives and verifies their hashes. The dependency declarations are in `cmake/Dependencies.cmake`; standalone upstream miniz provides ZIP support; statically linked BSD libarchive 3.8.11 supplies RAR4/RAR5 and 7zip readers. Pinned liblzma 5.8.4 (0BSD) is the only enabled external codec; system codec discovery and dependency tools are disabled. Local source overrides can use CMake's `FETCHCONTENT_SOURCE_DIR_<NAME>` cache variables, but an override changes the source actually tested and must be recorded with verification results. Runtime book loading needs no network or Python installation.
+CMake FetchContent downloads pinned archives and verifies their hashes. The dependency declarations are in `cmake/Dependencies.cmake`; standalone upstream miniz provides ZIP support; statically linked BSD libarchive 3.8.11 supplies RAR4/RAR5 and 7zip readers. Pinned liblzma 5.8.4 (0BSD) is the only enabled external codec; system codec discovery and dependency tools are disabled. Local source overrides can use CMake's `FETCHCONTENT_SOURCE_DIR_<NAME>` cache variables, but an override changes the source actually tested and must be recorded with verification results. Runtime book loading needs no network or Python installation. PDFium is a separately pinned shared runtime, described below.
 
 ## Linux / WSL2 build
 
@@ -65,6 +65,7 @@ CTest is the entry point for focused native tests. Keep checks appropriate to th
 | Layout | Grapheme boundaries, display-cell width, paragraph alignment, image geometry, limits and logical reflow anchors. |
 | Images | Valid/invalid encoded data, dimension limits, scaling/cropping and bounded SIXEL output. |
 | Terminal adapter | Owning frame lifetime, clipping, clearing old raster cells, partial output accounting, replacement, drain and close. |
+| PDF sources | Native page geometry/title/outline, owning RGB and admission-before-allocation, corrupt/protected inputs, source changes, limits, cancellation and serialized native calls. |
 | Comic sources | Natural order; eager bounded metadata / lazy page bytes; empty, encrypted, corrupt, unsafe/duplicate paths, CRC, symlink and mutation failures. |
 | Page model and view | Latest-intent publication, mailbox retry, retirement, pinned-owner byte accounting, fit/zoom/pan geometry, viewport-only crop allocation and tiny windows. |
 | CLI and state | Help without a book, argument errors, inspect without interactive UI, state identity/invalidation and explicit preference overrides. |
@@ -102,6 +103,7 @@ Keep local test evidence and machine-specific helper scripts outside user-facing
 | `python tools/generate_syntax_catalog.py --help` | Rebuild the embedded syntax catalogue from explicitly supplied pinned Lexilla and SciTE source directories. Deterministic output; no downloads/subprocesses. Exit0 success/help,1 input or I/O error,2 argument error. |
 | `python3 tests/posix_smoke.py --help` | Linux-only PTY checks. Run with `--exe build/linux-release/reader --evidence-dir NEW_DIRECTORY`; records private fixtures, VT captures and JSON, returns 0 for pass/help, 1 for a runtime/assertion failure and 2 for argument errors. The evidence directory must not exist. Only owned child process groups are closed; no GUI is opened. |
 | `python tests/comic_smoke.py --help` | Windows ConPTY / Linux PTY comic interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional Windows `--conpty-dll FILE` selects an existing modern runtime. Creates private state/VT/text/JSON evidence and only owned hidden child processes; no GUI. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Checks navigation, zoom, pan, previous-page bottom landing, queued scrolling during page preparation, configurable wheel distance, contents/history, tiny resize, EPUB switching, folder reading and bookmark restoration; does not judge physical pixels. |
+| `python tests/pdf_smoke.py --help` | Windows ConPTY / Linux PTY PDF interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional Windows `--conpty-dll FILE` selects an existing runtime. Help requires no executable and writes no evidence. Creates original private PDF/state/VT/JSON fixtures and only owned hidden child processes; no GUI or user state. Checks fixed-page navigation, outline/page contents, fit/zoom/pan, format replacement, resize, hidden images, positions and orderly exit. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Protocol captures do not judge physical terminal pixels. |
 | `python tests/text_smoke.py --help` | Windows ConPTY / Linux PTY plain-text checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`, optional `--conpty-dll FILE`. Creates only original private text/state/VT/JSON fixtures and owned hidden children. Checks reflow/literal indentation, Unicode/legacy decoding, search and separate bookmark policies. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error; no GUI or user state. |
 | `python tests/search_smoke.py --help` | Windows ConPTY / Linux PTY literal-search interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional `--conpty-dll FILE` selects an existing Windows runtime. Creates original EPUBs and private VT/text/JSON, never reading state or GUI windows. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Checks next/previous, Unicode, no-match, commit/cancel, compact resize, source replacement and orderly exit. |
 | `python tests/reader_ui_smoke.py --help` | Windows ConPTY / Linux PTY chrome checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`, optional Windows `--conpty-dll FILE` and `--scenario commands`, `contents` or `all` (default). Checks status separation, command capability/shortcut consistency, alignment, notice/editor cancellation, menu scrolling, format replacement, full-page activation and wide/narrow contents navigation by keyboard and mouse. Creates original fixtures and private VT/text/color/JSON evidence with owned hidden processes; no GUI or user state. Exit0 pass/help,1 runtime/assertion/I/O failure,2 usage error. Colors reconstruct captured VT cells, not physical terminal pixels. |
@@ -170,3 +172,44 @@ failure. `python tests/navigation_smoke.py --help` describes owned ConPTY/PTY
 checks for full-row selection colors, inactive focus, F2, compact layouts,
 recent-open/restart/missing-file recovery and `--no-state`. It creates only its
 private evidence/state directory and child processes, with no desktop windows.
+
+## PDFium runtime
+
+The pinned PDFium package currently supports Windows x64 and Linux x64, including
+the supported WSL2 configuration. `cmake/Pdfium.cmake` selects the exact
+chromium/8179 archive and SHA-256 for each platform; it never discovers a system
+PDFium copy. The selected build has no V8/JavaScript or XFA support. This CMake
+project compiles Reader locally but consumes an upstream prebuilt PDFium runtime;
+it does not locally reproduce PDFium's native build.
+
+Runnable targets need `pdfium.dll` on Windows or `libpdfium.so` on Linux beside the
+executable. The CMake runtime-copy helper places the selected library next to
+Reader and the focused PDF test. Linux consumers use an executable-relative
+`$ORIGIN` runtime search path. Copy the matching library when moving a build;
+a standalone `reader.exe` or `reader` file is not the whole PDF-enabled package.
+Retain the complete [third-party notices](../THIRD_PARTY_NOTICES.md), including
+the selected PDFium dependency notices and FreeType's FTL terms. FreeType's GPL
+alternative is not the option selected for this distribution. The selected native
+components and their notices are separate from operating-system/toolchain runtime
+terms; an inventory of Reader dependencies is not a claim about every binary on
+the host system.
+
+The original `samples/format-original.pdf` contains three pages, Helvetica text,
+vector shapes, a title and authored bookmarks whose order differs from page
+order. `reader --inspect samples/format-original.pdf` reports the title, page and
+contents counts and selected raster DPI without rendering pixels.
+
+`reader.pdf` exercises original native PDFs: geometry/title/outline, RGB rendering,
+pre-allocation admission, input/pixel/metadata limits, cancellation, malformed and
+protected inputs, concurrent callers and source changes. `reader.page_model`
+includes an unencoded native raster provider and verifies worker-only rendering,
+exactly-once admission, cached/external pixel owners, rejected reservations before
+allocation, malformed provider results and superseded intent. Keep a PDF runtime
+beside any separately copied focused-test executable.
+
+Qualify Windows and WSL2 Debug/Release builds and owned terminal interactions:
+PDF to/from reflow books, fit-width tall-page scrolling, outline/page activation,
+F2/F9, resize, hidden images, changed DPI, positions and orderly close during page
+work. Protocol captures can prove selected bytes and state; they do not substitute
+for physical terminal visual acceptance. Native parser scratch has no total RSS
+cap, and cancellation remains cooperative at the documented source boundaries.

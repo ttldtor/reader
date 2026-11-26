@@ -214,9 +214,8 @@ private:
   bool retired_{};
 };
 
-std::shared_ptr<const RgbImage> loadPixels(const ComicSource &source, std::size_t index,
-                                           const PageModelOptions &options, const std::shared_ptr<PageCache> &cache,
-                                           std::stop_token stop) {
+std::shared_ptr<const RgbImage> loadPixels(const PageSource &source, std::size_t index, const PageModelOptions &options,
+                                           const std::shared_ptr<PageCache> &cache, std::stop_token stop) {
   if (auto image = cache->find(index)) {
     return image;
   }
@@ -230,34 +229,49 @@ std::shared_ptr<const RgbImage> loadPixels(const ComicSource &source, std::size_
   PixelReservation reservation(cache->budget);
   std::shared_ptr<const RgbImage> image;
 
-  {
-    auto document = std::make_shared<Document>();
-    auto encoded = source.readPage(index, stop);
+  std::size_t expected{};
+  bool admitted{};
 
-    if (stop.stop_requested()) {
-      throw ReaderError(ErrorCode::IO_ERROR, "Comic page load cancelled");
-    }
+  image = source.renderPage(
+    index, options.imageLimits,
+    [&](std::size_t bytes) {
+      if (admitted || bytes == 0 || bytes % 3 != 0) {
+        throw ReaderError(ErrorCode::INVALID_IMAGE, "Page renderer must admit exactly one positive RGB image");
+      }
 
-    document->resources.emplace("page", Resource{std::move(encoded), {}});
-    ImageStore images(document, options.imageLimits);
+      admitted = true;
 
-    const auto dimensions = images.size("page");
-    const auto expected = static_cast<std::size_t>(dimensions.width) * dimensions.height * 3;
+      if (bytes / 3 > options.imageLimits.maxImagePixels) {
+        throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Rendered page exceeds the decoded-pixel limit");
+      }
 
-    if (!cache->reserve(reservation, expected)) {
-      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Comic RGB budget is held by cached or pinned pages");
-    }
+      if (!cache->reserve(reservation, bytes)) {
+        throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Page RGB budget is held by cached or pinned pages");
+      }
 
-    image = images.decode("page");
+      expected = bytes;
+    },
+    stop);
 
-    const auto actual = image->pixels.capacity();
-
-    if (actual > expected && !cache->reserve(reservation, actual - expected)) {
-      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Comic RGB allocation exceeds the available byte budget");
-    }
+  if (!admitted || !image || image->size.width <= 0 || image->size.height <= 0) {
+    throw ReaderError(ErrorCode::INVALID_IMAGE, "Page renderer returned pixels without valid admission");
   }
 
-  // The temporary decoder cache is gone before the final-owner charge is armed.
+  const auto width = static_cast<std::size_t>(image->size.width);
+  const auto height = static_cast<std::size_t>(image->size.height);
+
+  if (width > std::numeric_limits<std::size_t>::max() / height / 3 || width * height * 3 != expected ||
+      image->pixels.size() != expected) {
+    throw ReaderError(ErrorCode::INVALID_IMAGE, "Rendered page disagrees with its admitted RGB dimensions");
+  }
+
+  const auto actual = image->pixels.capacity();
+
+  if (actual > expected && !cache->reserve(reservation, actual - expected)) {
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Page RGB allocation exceeds the available byte budget");
+  }
+
+  // Source decoder temporaries are gone before the final-owner charge is armed.
   // Thus all remaining pixel aliases share this one lifetime/accounting owner.
   auto owner = std::make_shared<ChargedImage>();
 
@@ -280,7 +294,7 @@ std::shared_ptr<const RgbImage> loadPixels(const ComicSource &source, std::size_
 
 class PageJob final : public portals::BackgroundJob {
 public:
-  PageJob(std::shared_ptr<const ComicSource> source, std::shared_ptr<PageCache> cache,
+  PageJob(std::shared_ptr<const PageSource> source, std::shared_ptr<PageCache> cache,
           portals::ModelRequest<LoadedPage> request, PageModelOptions options)
       : source_(std::move(source)), cache_(std::move(cache)), request_(std::move(request)), options_(options),
         fallback_(std::make_shared<PageSnapshot>(source_->pages().size(), request_.range().first,
@@ -334,7 +348,7 @@ public:
   }
 
 private:
-  std::shared_ptr<const ComicSource> source_;
+  std::shared_ptr<const PageSource> source_;
   std::shared_ptr<PageCache> cache_;
   portals::ModelRequest<LoadedPage> request_;
   PageModelOptions options_;
@@ -345,7 +359,7 @@ private:
 
 struct PageModel::State {
   State(portals::WidgetTree &tree, portals::Node<portals::Widget> context, portals::BackgroundExecutor &executor,
-        std::shared_ptr<const ComicSource> source, PageModelOptions options)
+        std::shared_ptr<const PageSource> source, PageModelOptions options)
       : executor(executor), latest(executor), source(std::move(source)), options(options),
         cache(std::make_shared<PageCache>(options.cachePages, options.maxDecodedBytes)) {
     if (!this->source || this->source->pages().empty() || options.cachePages == 0 || options.maxDecodedBytes == 0 ||
@@ -431,7 +445,7 @@ struct PageModel::State {
 
   portals::BackgroundExecutor &executor;
   portals::BackgroundLatest latest;
-  std::shared_ptr<const ComicSource> source;
+  std::shared_ptr<const PageSource> source;
   PageModelOptions options;
   std::shared_ptr<PageCache> cache;
   std::unique_ptr<portals::Model<LoadedPage>> model;
@@ -445,7 +459,7 @@ struct PageModel::State {
 };
 
 PageModel::PageModel(portals::WidgetTree &tree, portals::Node<portals::Widget> context,
-                     portals::BackgroundExecutor &executor, std::shared_ptr<const ComicSource> source,
+                     portals::BackgroundExecutor &executor, std::shared_ptr<const PageSource> source,
                      PageModelOptions options)
     : state_(std::make_unique<State>(tree, context, executor, std::move(source), options)) {
 }

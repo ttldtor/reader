@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "document.hpp"
+#include "page_source.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -22,11 +22,8 @@ enum class ComicKind {
   CB7
 };
 
-/** @brief One immutable encoded page descriptor; no image bytes are retained here. */
-struct ComicPageInfo {
-  std::string id;                ///< Normalized relative UTF-8 member name, stable within this source.
-  std::uintmax_t encodedBytes{}; ///< Validated encoded byte count captured during indexing.
-};
+/** @brief Compatibility name for raster-comic page descriptors. */
+using ComicPageInfo = PageInfo;
 
 /** @brief Positive limits for source indexing and one encoded page read. */
 struct ComicLimits {
@@ -51,15 +48,22 @@ struct ComicLimits {
  * bounded preceding members again. Dictionary/work admission does not cap all
  * libarchive allocations or interrupt a codec/blocked OS call mid-operation.
  */
-class ComicSource {
+class ComicSource : public PageSource {
 public:
-  virtual ~ComicSource() = default; ///< Destroy metadata on the final owner's thread.
+  ~ComicSource() override = default; ///< Destroy metadata on the final owner's thread.
   /** @return Canonical source path borrowed until this source is destroyed. */
   virtual const std::filesystem::path &sourcePath() const noexcept = 0;
   /** @return UTF-8 display title borrowed until this source is destroyed. */
   virtual const std::string &title() const noexcept = 0;
   /** @return ZIP/RAR/7z archive or directory source kind. */
   virtual ComicKind kind() const noexcept = 0;
+  /** @return Source format corresponding to the concrete comic container kind. */
+  BookFormat format() const noexcept override;
+  /** @brief Decode an admitted encoded page without an intermediate encoded-image conversion.
+   * The inherited PageSource pixel-admission, cancellation and ownership contract applies.
+   */
+  std::shared_ptr<const RgbImage> renderPage(std::size_t index, const Limits &limits, const PagePixelAdmission &admit,
+                                             std::stop_token stop = {}) const override;
   /** @return Naturally ordered immutable descriptors borrowed while this source remains alive. */
   virtual std::span<const ComicPageInfo> pages() const noexcept = 0;
   /** @return Stable metadata fingerprint used to detect index changes; not a cryptographic digest. */

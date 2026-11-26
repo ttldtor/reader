@@ -5,6 +5,7 @@
 
 #include "comic.hpp"
 #include "image.hpp"
+#include "page_source.hpp"
 
 #include <memory>
 #include <portals/widget.hpp>
@@ -15,7 +16,7 @@ class BackgroundExecutor;
 }
 
 namespace reader {
-/** @brief Observable readiness for the latest explicitly requested comic page. */
+/** @brief Observable readiness for the latest explicitly requested logical page. */
 enum class PageLoadState {
   PENDING,
   READY,
@@ -52,7 +53,7 @@ public:
    * Throws ReaderError on invalid input/model setup; allocation failure remains std::bad_alloc.
    */
   PageModel(portals::WidgetTree &tree, portals::Node<portals::Widget> context, portals::BackgroundExecutor &executor,
-            std::shared_ptr<const ComicSource> source, PageModelOptions options = {});
+            std::shared_ptr<const PageSource> source, PageModelOptions options = {});
   ~PageModel(); ///< Retire requests on UI; never stop or join the borrowed executor.
   PageModel(const PageModel &) = delete;
   PageModel &operator=(const PageModel &) = delete;

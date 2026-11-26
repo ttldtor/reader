@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #pragma once
+#include "pdf.hpp"
 #include "position.hpp"
 #include "syntax.hpp"
 #include <optional>
@@ -23,6 +24,7 @@ struct ReaderOptions {
   std::filesystem::path stateDirectory; ///< Empty selects the per-user default.
   LoadOptions load;                     ///< Standalone text decoding/paragraph policy for this session.
   int comicWheelLines{1};               ///< Positive cell rows per wheel notch, at most MAX_COMIC_WHEEL_LINES.
+  PdfOptions pdf{};                     ///< Native PDF rasterization and input limits.
 };
 
 /** @param options Validated local book/session preferences. @return Zero after orderly shutdown.

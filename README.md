@@ -2,15 +2,15 @@
 
 [Русский](README.ru.md)
 
-Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, CBZ/CBR/CB7 comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, unencrypted PDF pages, CBZ/CBR/CB7 comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
 
 MOBI6 and KF8 use the independent native C++23 [MOBI core](libs/mobi/README.md). The core can be built and consumed without Reader; it does not use an external converter.
 
-The layout is monospaced. It preserves paragraph boundaries, headings, emphasis, supported alignment, the book's table of contents and internal note links. It does not implement a browser CSS engine or DRM removal. See [format support and limits](docs/formats.md).
+The reflowable text layout is monospaced. It preserves paragraph boundaries, headings, emphasis, supported alignment, the book's table of contents and internal note links. It does not implement a browser CSS engine or DRM removal. See [format support and limits](docs/formats.md).
 
 ## Build
 
-Use a Visual Studio Developer PowerShell with the C++ toolset, a CMake version that reads preset schema 6, and Ninja. The compiler must support C++23. CMake downloads pinned dependency archives and verifies their SHA-256 hashes; the first configure needs network access.
+Use a Visual Studio Developer PowerShell with the C++ toolset, a CMake version that reads preset schema 6, and Ninja. The compiler must support C++23. This dependency configuration supports Windows x64 and Linux x64; other architectures are not supplied by the pinned PDFium package. CMake downloads pinned dependency archives and verifies their SHA-256 hashes; the first configure needs network access.
 
 ```powershell
 cmake --preset windows-debug
@@ -61,7 +61,7 @@ Use `--no-images` for text-only reading. Format inspection does not enter the in
 
 | Option | Meaning |
 | --- | --- |
-| `BOOK` | Local book, CBZ or image-folder path. Quote paths containing spaces. |
+| `BOOK` | Local text book, PDF, comic archive or image-folder path. Quote paths containing spaces. |
 | `--inspect BOOK` | Load and report the book without starting the interactive UI. |
 | `--syntax auto\|author\|off` | Author-first highlighting with heuristic fallback, source tokens only, or no syntax colors; default `auto`. |
 | `--code-language ID` | Fallback language/family for code regions without an author hint. |
@@ -69,9 +69,10 @@ Use `--no-images` for text-only reading. Format inspection does not enter the in
 | `--cell-size WxH` | Explicit terminal cell width and height, each 1–256 pixels. |
 | `--columns N` | Requested reading width, 10–200 terminal columns; default 90. |
 | `--alignment left\|center\|right\|justify` | Default paragraph alignment; default `left`. |
-| `--cache-mib N` | Comic source-RGB budget, 16–1024 MiB; default 128. Includes retained pixel owners, not total process memory. |
+| `--cache-mib N` | Paged-source RGB budget, 16–1024 MiB; default 128. Includes retained pixel owners, not total process memory. |
 | `--page-mib N` | Encoded comic page limit, 1–128 MiB; default 32. |
-| `--no-images` | Disable illustration display; images are enabled by default. |
+| `--no-images` | Hide illustrations and complete PDF/comic page images; navigation remains available. |
+| `--pdf-dpi N` | PDF source raster resolution, 36–300 DPI; default 144. Independent of view zoom. |
 | `--state-dir DIR` | Store reading state in the selected directory. |
 | `--no-state` | Disable positions and recent-book history. |
 | `--help` | Show built-in help without a book or terminal session. |
@@ -80,7 +81,7 @@ Saved preferences are restored unless an explicit command-line option overrides 
 
 ## Read and navigate
 
-The top row contains the current book path and a **Commands** button. `F2` or the button toggles the command catalog. At 100 or more columns and 18 or more rows, the catalog appears in a 35-column sidebar when enabled. In a smaller window it is hidden initially; toggling it replaces the reading pane with a full-width catalog. The catalog scrolls through all commands with arrow keys, the mouse wheel or page keys. The document frame has no fixed title; a separated status band shows progress and the current `reading` or `contents` mode. Command captions and shortcuts use aligned columns. The catalog and shortcuts expose the current book's capabilities: image fitting/zoom for comics, search for text, links where the book has internal targets, and illustrations where present. Unavailable shortcuts are harmless. `Escape` dismisses a status notice while retaining the focused editor's normal cancellation behavior; reading navigation clears notices too. `Tab` moves focus between controls.
+The top row contains the current book path and a **Commands** button. `F2` or the button toggles the command catalog. At 100 or more columns and 18 or more rows, the catalog appears in a 35-column sidebar when enabled. In a smaller window it is hidden initially; toggling it replaces the reading pane with a full-width catalog. The catalog scrolls through all commands with arrow keys, the mouse wheel or page keys. The document frame has no fixed title; a separated status band shows progress and the current `reading` or `contents` mode. Command captions and shortcuts use aligned columns. The catalog and shortcuts expose the current book's capabilities: image fitting/zoom for fixed pages, search for text, links where the book has internal targets, and illustrations where present. Unavailable shortcuts are harmless. `Escape` dismisses a status notice while retaining the focused editor's normal cancellation behavior; reading navigation clears notices too. `Tab` moves focus between controls.
 
 To open another book, press `Ctrl+O` to focus the path field, paste or type a path (quoted paths with Unicode characters are accepted), then press `Enter`. Leaving the field does not open it. If loading fails, the current book stays open.
 
@@ -138,6 +139,44 @@ indentation and navigation remain unchanged. An unusable optional MOBI `filepos`
 link preserves its visible text instead of preventing the book from opening.
 See [format details and inference bounds](docs/formats.md#code-presentation).
 
+## PDF pages
+
+PDF uses native PDFium to render fixed pages through the same SIXEL viewport as
+comics. Text, fonts, diagrams and embedded images remain part of each rendered
+page; they do not become the monospaced reflowable text model. The original
+three-page `samples/format-original.pdf` demonstrates fonts, vector shapes and
+authored bookmarks. Start with that sample or substitute a local, unencrypted PDF:
+
+```powershell
+.\build\windows-release\reader.exe --pdf-dpi 144 .\samples\format-original.pdf
+```
+
+```sh
+./build/linux-release/reader --pdf-dpi 144 ./samples/format-original.pdf
+```
+
+`F8` switches fit-page/fit-width. Arrow keys and the wheel pan, page keys select
+pages, and the existing zoom controls apply. `F4` shows usable authored PDF
+bookmarks when present, otherwise a page list. Positions, fit/zoom/pan and Recent
+books use the normal paged-reading state. `--inspect` reports format, page count,
+title, authored contents count and raster DPI without rasterizing a page or
+changing reading state.
+
+`--pdf-dpi` sets the source raster resolution for this session; its range is
+36–300 and its default is 144. View zoom scales those cached pixels rather than
+rerendering at a new DPI. Higher DPI can improve detail at the cost of rendering
+time and RGB memory. `--cache-mib` bounds retained source RGB owners, including
+external pins; it is not a process-memory limit. Page metadata and geometry are
+indexed at opening, while requested page pixels are rendered lazily on a worker.
+
+`--no-images` hides the entire PDF page behind a placeholder; it does not extract
+PDF text. `F7` can show the page again. PDF reflow, text search/selection, syntax
+highlighting, active page links, password entry, JavaScript, XFA and DRM removal
+are outside this implementation. Encrypted PDFs, including empty-password
+protection, are rejected. Native parser scratch memory is separate from the RGB
+budget, and cancellation cannot forcibly interrupt every native parser or OS call.
+See [PDF limits](docs/formats.md#pdf-fixed-pages) and [runtime packaging](docs/developers.md#pdfium-runtime).
+
 ## Comics
 
 ```powershell
@@ -150,7 +189,7 @@ CBZ/ZIP archives, CBR/RAR archives, CB7/7z archives and image folders open as fi
 
 `PageUp`/`PageDown` select pages. `Up`/`Down` and the wheel pan a tall page, then change page at an edge. `Left`/`Right` pan a wide page, otherwise select pages. `F8` toggles fit-page/fit-width and resets zoom; `+`/`-` in the reading pane or `Ctrl+Up`/`Ctrl+Down` change zoom from 25% to 800%. `F4` opens the page list; `Enter` selects a page and `Alt+Left` returns. `Home`/`End` select the first/last page. Image zoom is bounded by image/viewport limits; excessive sizes report an error.
 
-Saved comic state contains a stable page name, fit, zoom and pan. Restoration also checks a page-manifest fingerprint; renamed/replaced pages invalidate stale state. Version-1 text bookmarks remain readable. `--no-images` shows a placeholder while preserving navigation. The included sample images are original small fixtures. RAR4 solid archives, split volumes and encrypted archives are unsupported. RAR5 solid pages may need predecessor decoding. PDF and DjVu are not supported yet. CB7/7z supports Copy, LZMA and LZMA2, including solid data and compressed headers; encryption, split volumes, PPMd, BZip2 and Deflate codecs are unsupported.
+Saved comic state contains a stable page name, fit, zoom and pan. Restoration also checks a page-manifest fingerprint; renamed/replaced pages invalidate stale state. Version-1 text bookmarks remain readable. `--no-images` shows a placeholder while preserving navigation. The included sample images are original small fixtures. RAR4 solid archives, split volumes and encrypted archives are unsupported. RAR5 solid pages may need predecessor decoding. DjVu is not supported yet. CB7/7z supports Copy, LZMA and LZMA2, including solid data and compressed headers; encryption, split volumes, PPMd, BZip2 and Deflate codecs are unsupported.
 
 Archive signatures and package contents take precedence over filename extensions: a RAR named `.cbz` opens as CBR, a 7z named `.epub` opens as CB7, and an EPUB with images remains a book. See [detection and RAR limits](docs/formats.md#container-detection-and-rar-comics).
 

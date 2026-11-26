@@ -15,8 +15,9 @@ Reader recognizes strong file signatures and ZIP package markers before using an
 | `.fb2.zip` / `.zip` | One FB2 member, read in memory through standalone miniz. | Same document semantics as FB2. | Exactly one `.fb2` member is required. Encrypted archives, unsafe/ambiguous member names and failed CRC checks are rejected. |
 | `.epub` | Package/container metadata and linear spine order; XHTML parsed as XML with pugixml; actual HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | Only the bounded code/whitespace CSS subset below is interpreted; scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
 | `.mobi` / `.azw` / `.azw3` | Unencrypted MOBI6 and KF8; UTF-8/Windows-1252 text; uncompressed, PalmDOC and HUFF/CDIC records; encoded images. | MOBI6 filepos/ID links and NCX; KF8 SKEL/FRAG sections, Kindle position links, NCX and guide. Canonical section/fragment anchors; headings provide a fallback. | Combined MOBI6/KF8 selects KF8. DRM, KFX, custom font rendering and general CSS are unsupported. |
+| `.pdf` | Native fixed-page raster rendering of text, fonts, vector artwork and embedded images through PDFium. | Usable authored PDF outline entries target pages; a page list is the fallback. | Unencrypted local files only. No text reflow/search/selection, syntax highlighting, active page links, password UI, JavaScript, XFA or DRM removal. Pixel rendering is lazy; metadata/geometry indexing is eager. |
 
-CBZ/ZIP, CBR/RAR and CB7/7z archives and image folders use a separate fixed-page path. They index PNG, JPG/JPEG, GIF and BMP members/files, sort digit runs naturally and decode only explicitly requested pages. Nested folder traversal rejects symlinks/reparse points; archive member traversal, encrypted pages, duplicate case-folded names, corrupt data and CRC failures are rejected. No archive member is extracted to disk. Names are compared with ASCII case folding; Unicode normalization is not implemented. GIF decoding displays one static image, not animation. PDF and DjVu are not implemented.
+CBZ/ZIP, CBR/RAR and CB7/7z archives and image folders use a separate fixed-page path. They index PNG, JPG/JPEG, GIF and BMP members/files, sort digit runs naturally and decode only explicitly requested pages. Nested folder traversal rejects symlinks/reparse points; archive member traversal, encrypted pages, duplicate case-folded names, corrupt data and CRC failures are rejected. No archive member is extracted to disk. Names are compared with ASCII case folding; Unicode normalization is not implemented. GIF decoding displays one static image, not animation. DjVu is not implemented.
 
 The text-book layout is monospaced rather than fixed-page. Font files, arbitrary CSS, floating illustrations, scripted content and publisher typography are not reproduced. Semantic bold/italic and supported paragraph alignment survive extraction. A real hyperlink (`a` with `href`) remains underlined; an anchor with only `id`, or an empty `href`, does not gain underline. Authored underline is preserved. Document alignment attributes override the reader's default where available.
 
@@ -460,3 +461,61 @@ On POSIX, archive conversion uses a scoped per-thread `C.UTF-8` locale (or
 supported WSL2 Ubuntu environment; absence reports an I/O diagnostic. The
 previous thread locale is restored after decoder cleanup, including failure
 paths. No Reader operation changes the process-global locale.
+
+## PDF fixed pages
+
+The PDF signature takes precedence over a misleading extension. A PDF source
+retains a file-backed native document and owning metadata, not an in-memory copy
+of every page or a set of temporary image files. Opening synchronously indexes
+page count, geometry, title and usable outline destinations. Requested pages are
+rasterized by the page worker. PDFium may parse additional source structures while
+indexing or rendering; lazy pixels do not imply that all parser work is deferred.
+
+The fixed source raster uses `--pdf-dpi N` (36–300, default 144). View fit, zoom
+and pan reuse those pixels. Increasing view zoom does not change source DPI.
+The existing source-RGB cache, viewport cropping and SIXEL output bounds apply.
+`--page-mib` is an encoded comic-image limit, not the size cap for a complete PDF.
+
+| PDF admission | Default |
+| --- | ---: |
+| Source file length | 512 MiB |
+| Indexed pages | 100,000 |
+| Owning/temporary metadata charge | 8 MiB |
+| Visited outline entries, including invalid targets | 100,000 |
+| Source raster resolution | 144 DPI |
+| Allowed source resolution | 36–300 DPI |
+
+`PdfOptions` exposes the independent file, page, metadata, outline and DPI bounds
+to C++ callers; only DPI is exposed as a dedicated CLI option. These limits are
+independent: satisfying the page-count limit does not guarantee that the metadata
+or pixel budget is sufficient. Each requested RGB raster also uses
+`Limits::maxImagePixels` (16,777,216 by default) and the paged-source RGB reservation
+budget (`--cache-mib`, default 128 MiB). Eviction cannot release a reservation while
+an external pixel owner still retains the page.
+
+Page results own RGB24 pixels. PDFium renders through a borrowed bitmap view of
+that storage, and the native page/bitmap/render session is retired before pixels
+are returned. No intermediate PNG/BMP conversion or external process is used.
+The source checks ordinary file size/time identity before and after indexing and
+rendering; fingerprints detect ordinary changes, not malicious replacement with
+matching metadata or cryptographic authenticity.
+
+Native PDFium parser, font and codec scratch allocations are outside the model's
+RGB budget and these logical metadata charges; neither is a total RSS cap.
+Progressive rendering and file callbacks observe cooperative cancellation. A
+native page-parser call, codec step or blocked OS read is not forcibly interrupted.
+
+F4 uses authored outline entries with usable local page destinations, preserving
+hierarchy; if there are no usable entries, the reader presents the page list.
+The PDF `Title` metadata supplies its display title when available, otherwise the
+filename is used. Position and recent-book state follow the paged path.
+`--no-images` hides complete PDF pages and retains navigation with a placeholder;
+it does not create a text-only PDF representation. F7 shows the raster again.
+
+Encrypted files, even those opened by some readers with an empty password, are
+unsupported. The adapter starts no JavaScript, XFA, embedded program, external
+link handler, browser or converter. This is fixed-page viewing, without PDF text
+search/reflow/selection, code highlighting, interactive forms or active page links.
+The selected native build is PDFium chromium/8179 without V8 or XFA. Its exact
+runtime archives, hashes and source/license inventory are maintained with the
+[dependency notices](../THIRD_PARTY_NOTICES.md).

@@ -19,6 +19,7 @@
 #include <reader/image.hpp>
 #include <reader/page_model.hpp>
 #include <reader/page_view.hpp>
+#include <reader/paged_book.hpp>
 #include <reader/recent.hpp>
 #include <reader/terminal.hpp>
 #include <type_traits>
@@ -147,19 +148,16 @@ public:
   }
 
   void open(const std::filesystem::path &path) {
-    std::shared_ptr<const ComicSource> nextComic;
+    std::shared_ptr<const PageSource> nextComic;
     std::shared_ptr<Document> next;
-    if (isComicPath(path)) {
+    if (isPagedPath(path)) {
       ComicLimits comicLimits;
       comicLimits.maxPageBytes = options_.pageMiB * 1024 * 1024;
-      nextComic = openComic(path, comicLimits);
+      nextComic = openPagedBook(path, comicLimits, options_.pdf);
       next = std::make_shared<Document>();
       next->source = nextComic->sourcePath();
       next->title = nextComic->title();
-      next->format = nextComic->kind() == ComicKind::CBZ   ? BookFormat::CBZ
-                     : nextComic->kind() == ComicKind::CBR ? BookFormat::CBR
-                     : nextComic->kind() == ComicKind::CB7 ? BookFormat::CB7
-                                                           : BookFormat::IMAGE_FOLDER;
+      next->format = nextComic->format();
     } else {
       next = std::make_shared<Document>(loadBook(path, {}, options_.load));
       highlightCode(*next, options_.syntax);
@@ -283,7 +281,25 @@ public:
   }
 
   std::size_t contentsCount() const {
-    return comic ? comic->pages().size() : document->contents.size();
+    return comic ? (comic->outline().empty() ? comic->pages().size() : comic->outline().size())
+                 : document->contents.size();
+  }
+
+  std::string pageContentsTitle(std::size_t index) const {
+    if (!comic->outline().empty()) {
+      return comic->outline()[index].title;
+    }
+
+    return comic->format() == BookFormat::PDF ? std::format("Page {}", index + 1)
+                                              : std::format("{} {}", index + 1, comic->pages()[index].id);
+  }
+
+  unsigned pageContentsDepth(std::size_t index) const {
+    return comic->outline().empty() ? 0 : comic->outline()[index].depth;
+  }
+
+  std::size_t contentsPage(std::size_t index) const {
+    return comic->outline().empty() ? index : comic->outline()[index].page;
   }
 
   bool fullPageContents() const {
@@ -582,7 +598,7 @@ public:
       }
 
       history.push_back(comicAnchor());
-      comicPageBy(static_cast<long long>(tocIndex) - static_cast<long long>(comicPage));
+      comicPageBy(static_cast<long long>(contentsPage(tocIndex)) - static_cast<long long>(comicPage));
       contents = contents && contentsSidebar;
 
       return;
@@ -646,7 +662,7 @@ public:
     }
   }
 
-  std::shared_ptr<const ComicSource> comic;
+  std::shared_ptr<const PageSource> comic;
   std::unique_ptr<PageModel> pages;
   std::size_t comicPage{};
   PageViewSettings comicView;
@@ -786,7 +802,9 @@ public:
         prepareComic(localOrigin.x + 1, height, comicWidth, cell);
       addText(localOrigin, model_->presentation % 2 ? ">" : ":", background_, 1);
 
-      const auto mode = model_->fullPageContents() ? "contents" : "comic";
+      const auto mode = model_->fullPageContents()                    ? "contents"
+                        : model_->document->format == BookFormat::PDF ? "PDF"
+                                                                      : "comic";
       const auto footer = model_->notice.empty() ? std::format("page {}/{} | {} {}% | {}", model_->comicPage + 1,
                                                                model_->comic->pages().size(),
                                                                model_->comicView.fit == PageFit::PAGE    ? "fit-page"
@@ -1072,11 +1090,10 @@ private:
   }
 
   void prepareComicContents(int left, int height, int width) {
-    const auto entries = model_->comic->pages();
+    const auto count = model_->contentsCount();
     const auto first = model_->tocIndex / model_->pageRows * model_->pageRows;
 
-    for (std::size_t index = first; index < entries.size() && index - first < static_cast<std::size_t>(height);
-         ++index) {
+    for (std::size_t index = first; index < count && index - first < static_cast<std::size_t>(height); ++index) {
       auto style = background_;
 
       if (index == model_->tocIndex) {
@@ -1084,14 +1101,16 @@ private:
         fills_.push_back({rect({0, contentTop_ + static_cast<int>(index - first)}, {bounds_.size().width, 1}), style});
       }
       addText({left, contentTop_ + static_cast<int>(index - first)},
-              std::format("{}{} {}", index == model_->tocIndex ? "> " : "  ", index + 1, entries[index].id), style,
-              width);
+              std::format("{}{}{}", index == model_->tocIndex ? "> " : "  ",
+                          std::string(std::min(model_->pageContentsDepth(index), MAX_CONTENTS_DEPTH) * 2, ' '),
+                          model_->pageContentsTitle(index)),
+              style, width);
     }
   }
 
   void prepareComic(int left, int height, int width, PixelSize cell) {
     if (!model_->preference.images) {
-      addText({left, contentTop_}, "[Comic images are hidden; F7 shows them.]", background_, width);
+      addText({left, contentTop_}, "[Page image is hidden; F7 shows it.]", background_, width);
 
       return;
     }
@@ -1482,7 +1501,8 @@ public:
         comicTitle = entry.title + " | " + std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size());
         title = comicTitle;
       } else if (model_->comic) {
-        comicTitle = std::format("{} {}", index + 1, model_->comic->pages()[index].id);
+        comicTitle = model_->pageContentsTitle(index);
+        depth = model_->pageContentsDepth(index);
         title = comicTitle;
       } else {
         const auto &entry = model_->document->contents[index];

@@ -106,11 +106,11 @@ Images need a second coordinate system: pixels. Reader captures the terminal's c
 
 Encoded images stay in `Document::resources`. Decoding is lazy and bounded. Visible image portions are scaled/cropped, then encoded as complete SIXEL DCS payloads with an RGB332 palette. This reduces color precision; it is not lossless image reproduction. Text-only mode displays an illustration placeholder instead of SIXEL.
 
-## Lazy comic pages
+## Lazy fixed pages
 
-Reflowable `Document` remains the text path. `ComicSource` instead owns a bounded immutable page index and exposes independent, owning page reads. CBZ reads open an independent file/archive operation; folder reads reject changed metadata and unsafe links. Neither stores all encoded pages. Explicit source opening/indexing performs synchronous metadata I/O.
+Reflowable `Document` remains the text path. `PageSource` owns an immutable logical page index and exposes worker-side owning RGB results. `ComicSource` retains its encoded-page interface as a compatible `PageSource` adapter. CBZ reads open an independent file/archive operation; folder reads reject changed metadata and unsafe links. Neither stores all encoded pages. Explicit source opening/indexing performs synchronous metadata I/O.
 
-`PageModel` adapts a comic source to public Portals `Model`, `BackgroundLatest` and background jobs. The UI requests a page outside tree frames; a borrowed host executor reads and decodes it. After scheduler dispatch, `service()` publishes current readiness and samples a model pin without domain I/O. Superseded requests cannot publish as current. Snapshots, service and paint do not read files or decode images. Source-resolution RGB is immutable within a model data revision. Fit, zoom and pan belong to `PageViewSettings`; changing them never rewrites the same model revision with different pixels.
+`PageModel` adapts a paged source to public Portals `Model`, `BackgroundLatest` and background jobs. The UI requests a page outside tree frames; a borrowed host executor reads and decodes it. After scheduler dispatch, `service()` publishes current readiness and samples a model pin without domain I/O. Superseded requests cannot publish as current. Snapshots, service and paint do not read files or decode images. Source-resolution RGB is immutable within a model data revision. Fit, zoom and pan belong to `PageViewSettings`; changing them never rewrites the same model revision with different pixels.
 
 A byte-charged LRU stores up to three explicitly requested ready pages. Eviction drops a cache owner but does not uncharge pixels still pinned elsewhere. Crop scaling allocates only the visible rectangle, not an enlarged full page. SIXEL tiles use the existing bounded exclusive terminal path. The RGB cap excludes encoded input, decoder scratch, crops, tile payloads and process overhead. Adjacent-page prefetch is not implemented.
 
@@ -146,7 +146,7 @@ On normal close, the exclusive native owner sends CAN and ends synchronized outp
 
 `PositionStore` writes small per-book XML records. On Windows the default directory is `%LOCALAPPDATA%\Reader\positions`; Linux uses an absolute `$XDG_STATE_HOME/Reader/positions` or otherwise `$HOME/.local/state/Reader/positions`. `--state-dir` selects another directory and `--no-state` disables persistence. Windows and Linux default state stores are separate. Identity includes canonical book path, file size and modification time. A stale or malformed record is ignored; filesystem failures remain observable errors.
 
-Version-2 state contains a logical source-block position, width, default alignment and image preference. Comic records add a stable page ID, source manifest fingerprint, fit, zoom and pan. A changed manifest invalidates restoration; directory identity alone is insufficient. Version-1 text records remain readable. Explicit command-line preferences take precedence over restored preferences. Saves replace a temporary file atomically, avoiding a partially overwritten position record after an interrupted write.
+Version-2 state contains a logical source-block position, width, default alignment and image preference. Fixed-page records add a stable page ID, source manifest fingerprint, fit, zoom and pan. A changed manifest invalidates restoration; directory identity alone is insufficient. Version-1 text records remain readable. Explicit command-line preferences take precedence over restored preferences. Saves replace a temporary file atomically, avoiding a partially overwritten position record after an interrupted write.
 
 POSIX modes and file descriptor flags are restored on normal exit and handled setup failures. Abrupt process termination, including an unhandled signal or a terminal disconnect, can prevent restoration.
 
@@ -220,3 +220,34 @@ The common navigation widget paints owning text runs for contents and recent
 books. Recent activation publishes an owning pending path; ReaderChrome processes
 it after dispatch, outside the widget borrow, through the ordinary book-open
 transaction. A failed book load preserves the current document and history view.
+
+### Native PDF source and direct pixels
+
+`PageSource` separates immutable metadata from `renderPage()` worker operations.
+Its borrowed pixel-admission callback is invoked exactly once before allocating
+RGB storage, with the required width*height*3 bytes. Rejection propagates without
+allocating pixels. The callback cannot escape the call. Returned RGB is owning;
+the source retains no pixel alias, so PageModel can keep its existing final-owner
+byte accounting. Geometry, byte count, admission and actual capacity are checked
+before publication. Existing ComicSource implementations keep `readPage()` and
+container kind; the adapter probes/decodes their owned encoded bytes through
+ImageStore without an extra image serialization roundtrip.
+
+The native PDF source supplies already indexed page descriptors, title, geometry
+and optional authored outline. At rendering, PDFium borrows an RGB-owner's buffer
+as BGR storage; conversion to RGB24 happens in that same owning buffer after the
+native render session has closed. No parser pointer or bitmap view is published
+through the Portals model. Metadata getters and model reads perform no I/O.
+
+A shared library owner keeps PDFium initialized until its live sources and native
+sessions have retired. All PDFium calls, including native destruction, use the
+process-wide mutex. Per-source file callback state outlives its native document;
+callback exceptions are captured and rethrown after returning from the C API.
+Pixel-admission callbacks run outside the native mutex, so application budget
+handling does not reenter it. Progressive render steps release the lock between
+native calls and observe cancellation; this does not promise interruption inside
+an arbitrary native parser or operating-system call.
+
+The generic paged viewport, latest-intent model requests, RGB cache, SIXEL tiles,
+fit/zoom/pan, authored contents/page fallback, position storage and recent books
+are reused. There is no PDF text-layout/search model in this implementation.

@@ -4,3 +4,9 @@ licenses/liblzma-*.txt text eol=lf whitespace=-blank-at-eof
 
 # Preserve the retained diff context and keep it directly applicable after checkout.
 patches/libarchive-seven-zip-limits.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
+
+# Retain complete PDFium package notices, including upstream whitespace.
+licenses/pdfium-8179/* -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
+
+# PDF offsets and stream lengths require byte-exact checkout.
+samples/*.pdf binary
