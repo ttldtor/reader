@@ -199,3 +199,13 @@ borrows input synchronously and returns the same owning Document model. Deferred
 picture ranges borrow only until loading finishes; final resources own encoded
 bytes. Paragraphs, code regions, headings, internal links and note backreferences
 then follow the existing layout, search, navigation and state code paths.
+
+### CB7 page source
+
+CB7 reuses ComicSource, the immutable Portals page model, raster viewport and
+position storage. libarchive and liblzma belong to one synchronous worker read;
+no archive cursor, callback buffer or decoded view escapes it. A thread-local
+budget remains alive through archive destruction, and distinct worker calls own
+independent contexts. Generated7zip allocation/work hooks include compressed
+headers and discarded solid predecessors. See [format limits](formats.md#cb7--7z-comics)
+for the exact admitted allocation scope and supported codecs.

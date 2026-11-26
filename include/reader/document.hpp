@@ -31,7 +31,8 @@ enum class BookFormat {
   DOCX,     ///< Native WordprocessingML package.
   ODT,      ///< Native OpenDocument text package.
   RTF,      ///< Native Rich Text Format stream.
-  CBR       ///< RAR4/RAR5 raster-page archive, recognized by contents.
+  CBR,      ///< RAR4/RAR5 raster-page archive, recognized by contents.
+  CB7       ///< 7z raster-page archive, recognized by contents.
 };
 
 /** @brief Explicit decoding policy for standalone text sources. */

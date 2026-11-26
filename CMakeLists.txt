@@ -149,13 +149,19 @@ if(READER_BUILD_TESTS)
 endif()
 
 
-add_library(reader_comics STATIC src/formats/comic.cpp src/formats/rar_archive.cpp)
+add_library(reader_comics STATIC src/formats/comic.cpp src/formats/rar_archive.cpp src/formats/seven_zip_archive.cpp)
 reader_options(reader_comics)
 target_link_libraries(reader_comics PRIVATE miniz reader_probe archive_static)
 add_library(reader_pages STATIC src/render/page_model.cpp)
 reader_options(reader_pages)
 target_link_libraries(reader_pages PUBLIC reader_comics reader_images portals::core)
 if(READER_BUILD_TESTS)
+  add_executable(reader_seven_zip_tests tests/seven_zip_tests.cpp)
+  reader_options(reader_seven_zip_tests)
+  target_include_directories(reader_seven_zip_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")
+  target_link_libraries(reader_seven_zip_tests PRIVATE reader_comics miniz archive_static)
+  add_test(NAME reader.seven_zip COMMAND reader_seven_zip_tests)
+  set_tests_properties(reader.seven_zip PROPERTIES TIMEOUT 30)
   add_executable(reader_comic_tests tests/comic_tests.cpp)
   reader_options(reader_comic_tests)
   target_link_libraries(reader_comic_tests PRIVATE reader_comics miniz)
@@ -234,6 +240,8 @@ if(READER_BUILD_DOCS)
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${PROJECT_SOURCE_DIR}/licenses/libarchive-COPYING.txt"
       "${PROJECT_SOURCE_DIR}/licenses/libarchive-NOTICES.txt"
+      "${PROJECT_SOURCE_DIR}/licenses/liblzma-COPYING.txt"
+      "${PROJECT_SOURCE_DIR}/licenses/liblzma-COPYING.0BSD.txt"
       "${PROJECT_SOURCE_DIR}/licenses/md4c-LICENSE.md"
       "${PROJECT_SOURCE_DIR}/licenses/lexilla-LICENSE.txt"
       "${PROJECT_SOURCE_DIR}/licenses/scintilla-LICENSE.txt"

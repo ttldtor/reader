@@ -230,7 +230,7 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     archive.write_bytes(content)
     check(run("--inspect", archive).returncode == 3, "encrypted ZIP accepted")
 
-    for comic in (samples / "comic-demo.cbz", samples / "comic-demo"):
+    for comic in (samples / "comic-demo.cbz", samples / "comic-demo.cb7", samples / "comic-demo"):
         inspected = run("--inspect", "--state-dir", state, comic)
         check(inspected.returncode == 0 and "Pages: 3" in inspected.stdout.decode("utf-8"), "Comic index-only inspection")
         check(not state.exists(), "Comic inspect created state")
@@ -254,12 +254,20 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     moved = run("--inspect", "--no-state", moved_docx)
     check(moved.returncode == 0 and b"Format: DOCX" in moved.stdout, f"Relocated DOCX main part failed: {moved.stderr!r}")
 
-    for suffix in ("cbr", "rar", "dat", "epub"):
+    for suffix in ("cb7", "7z", "cbr", "rar", "dat", "epub"):
         renamed = root / ("renamed." + suffix)
         shutil.copyfile(samples / "comic-demo.cbz", renamed)
         detected = run("--inspect", "--no-state", renamed)
         check(detected.returncode == 0 and b"Format: CBZ" in detected.stdout and b"Pages: 3" in detected.stdout,
               f"Renamed ZIP comic failed: {suffix}: {detected.stderr!r}")
+
+    for suffix in ("cb7", "7z", "cbz", "epub", "txt", "dat"):
+        renamed = root / ("renamed-seven." + suffix)
+        shutil.copyfile(samples / "comic-demo.cb7", renamed)
+        detected = run("--inspect", "--state-dir", state, renamed)
+        check(detected.returncode == 0 and b"Format: CB7" in detected.stdout and b"Pages: 3" in detected.stdout,
+              f"Content-detected CB7 failed: {suffix}: {detected.stderr!r}")
+        check(not state.exists(), "CB7 inspection created reading state")
 
     book = root / "книга.fb2"
     shutil.copyfile(samples / "format-original.fb2", book)

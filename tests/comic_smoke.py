@@ -252,6 +252,23 @@ def main():
             s.exit()
             (evidence / 'interactive.vt').write_bytes(s.raw())
             checks.append('EPUB switching and folder reading')
+        cb7_command = [args.exe.resolve(), '--cell-size', '10x20', '--state-dir', evidence / 'cb7-state',
+                       samples / 'comic-demo.cb7']
+        with Session(cb7_command, args.conpty_dll) as s:
+            s.wait(lambda t: 'page 1/3' in t and s.rasters() > 0, 'CB7 first image')
+            previous = s.rasters()
+            s.send(b'\x1b[6~')
+            s.wait(lambda t: 'page 2/3' in t and s.rasters() > previous, 'CB7 solid second image')
+            s.send(b'+')
+            s.wait(lambda t: '125%' in t, 'CB7 source-resolution zoom')
+            s.send(b'\x11')
+            s.exit()
+            (evidence / 'cb7.vt').write_bytes(s.raw())
+        with Session(cb7_command, args.conpty_dll) as s:
+            s.wait(lambda t: 'page 2/3' in t and '125%' in t and s.rasters() > 0, 'CB7 saved page and zoom')
+            s.send(b'\x11')
+            s.exit()
+        checks.append('CB7 solid image decode, navigation, zoom and saved restart')
         command[-1] = samples / 'comic-demo'
         with Session(command, args.conpty_dll) as s:
             s.wait(lambda t: 'page 2/3' in t and '125%' in t and (s.rasters() > 0), 'Saved comic page and zoom')

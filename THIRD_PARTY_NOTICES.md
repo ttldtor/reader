@@ -15,6 +15,7 @@ Original Reader code is Copyright (c) 2026 ttldtor and licensed under BSL-1.0; t
 | Lexbor | `e142a9b495064cd718cf442ffe23b51ea089d9d6` | Apache 2.0, [LICENSE](https://github.com/lexbor/lexbor/blob/e142a9b495064cd718cf442ffe23b51ea089d9d6/LICENSE) and [NOTICE](https://github.com/lexbor/lexbor/blob/e142a9b495064cd718cf442ffe23b51ea089d9d6/NOTICE) | `licenses/lexbor-LICENSE`, `licenses/lexbor-NOTICE` |
 | MD4C | `7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4` (0.6.0) | MIT, [LICENSE.md](https://github.com/mity/md4c/blob/7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4/LICENSE.md) | `licenses/md4c-LICENSE.md` |
 | libarchive | `v3.8.11` | BSD-2-Clause, retained BSD-3-Clause/public-domain portions; BLAKE2 uses its CC0 alternative. [COPYING](https://github.com/libarchive/libarchive/blob/v3.8.11/COPYING) | `licenses/libarchive-COPYING.txt`, `licenses/libarchive-NOTICES.txt` |
+| liblzma | `v5.8.4` | BSD Zero Clause (0BSD), [COPYING](https://github.com/tukaani-project/xz/blob/v5.8.4/COPYING) | `licenses/liblzma-COPYING.txt`, `licenses/liblzma-COPYING.0BSD.txt` |
 | miniz | `3.1.2` | MIT, [LICENSE](https://github.com/richgel999/miniz/blob/3.1.2/LICENSE) | `licenses/miniz-LICENSE` |
 | stb_image | `6b5799bae8a1fe3792691ef4b72ae26434c3e799` | MIT or public-domain alternative; Reader uses the MIT option. [LICENSE](https://github.com/nothings/stb/blob/6b5799bae8a1fe3792691ef4b72ae26434c3e799/LICENSE) | `licenses/stb-LICENSE` |
 
@@ -75,8 +76,8 @@ The stb archive includes PngSuite test images with their own `tests/pngsuite/Png
 ## Native RAR decoding
 
 libarchive is linked statically for RAR4/RAR5 page reads; Reader enables only
-its RAR readers at runtime. ZIP containers still use miniz. CMake disables
-external codecs, crypto backends, iconv, XML/regex providers, command-line tools,
+its RAR and 7zip readers at runtime. ZIP containers still use miniz. CMake disables
+system codec discovery, crypto backends, iconv, XML/regex providers, command-line tools,
 tests and installation in the dependency. No system unrar/7-Zip program is run
 by Reader. In particular GPL/AGPL/LGPL decoder dependencies are not selected.
 The upstream project summary and per-file notices above must accompany binary
@@ -88,3 +89,19 @@ changes and complete BSD-2-Clause notice are retained beside the bytes in
 `tests/comic_tests.cpp`; the compressed payload is unchanged. It exercises archive
 reads, not image decoding. Reader's original pages and the user's real comic are
 checked separately.
+
+## Native 7z decoding
+
+Only liblzma from pinned XZ Utils 5.8.4 is compiled, under 0BSD. Its command-line
+tools, shell scripts, translations, documentation and tests are disabled; GNU
+getopt is not compiled or linked. XZ's source archive also contains GPL/LGPL
+components; those are not part of Reader's selected library or binary. This is a
+component selection, not a claim that the entire upstream archive is permissive.
+The decoder-only static library is bound directly, without finding a system
+liblzma. Reader's generated libarchive 7zip source adds allocation/work hooks and
+rejects codecs outside the admitted decoder path. The exact generation anchors
+live in `cmake/LibarchiveSevenZip.cmake`; the upstream file is unchanged. Its BSD
+copyright and permission text remain in the generated source and existing
+`licenses/libarchive-NOTICES.txt`. Original CB7 examples contain Reader's own
+images; the 7-Zip executable used to create fixtures is a test-production tool,
+not a Reader dependency, and is never invoked by Reader or its tests.

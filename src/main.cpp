@@ -81,7 +81,7 @@ void printHelp() {
                "  --no-state         Disable reading and writing saved positions.\n"
                "  --                 End options; allows a BOOK name beginning with '-'.\n\n"
                "BOOK is a local TXT/TEXT, Markdown, HTML/XHTML, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB, MOBI/AZW/AZW3, "
-               "CBZ/ZIP or CBR/RAR file "
+               "CBZ/ZIP, CBR/RAR or CB7/7z file "
                "or image "
                "directory; DRM is "
                "unsupported.\n"
@@ -312,6 +312,7 @@ int run(int argc, NativeChar **argv) {
         std::cout << "Format: "
                   << (source->kind() == reader::ComicKind::CBZ   ? "CBZ"
                       : source->kind() == reader::ComicKind::CBR ? "CBR"
+                      : source->kind() == reader::ComicKind::CB7 ? "CB7"
                                                                  : "Image folder")
                   << '\n'
                   << "Pages: " << source->pages().size() << '\n';

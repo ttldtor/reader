@@ -1,0 +1,112 @@
+--- a/libarchive/archive_read_support_format_7zip.c
++++ b/libarchive/archive_read_support_format_7zip.c
+@@ -61,6 +61,31 @@
+ #include "archive_endian.h"
+ 
+ 
++
++#include "seven_zip_budget.h"
++
++#define malloc readerSevenZipAllocate
++#define calloc readerSevenZipCalloc
++#define realloc readerSevenZipReallocate
++#define free readerSevenZipFree
++
++#ifdef HAVE_LZMA_H
++static void *reader_lzma_allocate(void *opaque, size_t count, size_t bytes)
++{
++    (void)opaque;
++    return readerSevenZipCalloc(count, bytes);
++}
++
++static void reader_lzma_free(void *opaque, void *memory)
++{
++    (void)opaque;
++    readerSevenZipFree(memory);
++}
++
++static const lzma_allocator reader_lzma_allocator = {
++    reader_lzma_allocate, reader_lzma_free, NULL
++};
++#endif
+ 
+ #define _7ZIP_SIGNATURE	"7z\xBC\xAF\x27\x1C"
+ #define SFX_MIN_ADDR	0x27000
+@@ -1353,6 +1378,14 @@
+     const struct _7z_coder *coder1, const struct _7z_coder *coder2)
+ {
+ 	int r;
++
++	/* Reader admits only codecs whose allocation paths are budgeted here. */
++	if (coder1->codec != _7Z_COPY && coder1->codec != _7Z_LZMA &&
++	    coder1->codec != _7Z_LZMA2) {
++		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
++		    "Unsupported 7z comic codec");
++		return (ARCHIVE_FAILED);
++	}
+ 
+ 	zip->codec = coder1->codec;
+ 	zip->codec2 = -1;
+@@ -1545,7 +1578,7 @@
+ 			filters[fi].id = LZMA_FILTER_LZMA1;
+ 		filters[fi].options = NULL;
+ 		ff = &filters[fi];
+-		r = lzma_properties_decode(&filters[fi], NULL,
++		r = lzma_properties_decode(&filters[fi], &reader_lzma_allocator,
+ 		    coder1->properties, coder1->propertiesSize);
+ 		if (r != LZMA_OK) {
+ 			set_error(a, r);
+@@ -1555,6 +1588,7 @@
+ 
+ 		filters[fi].id = LZMA_VLI_UNKNOWN;
+ 		filters[fi].options = NULL;
++		zip->lzstream.allocator = &reader_lzma_allocator;
+ 		r = lzma_raw_decoder(&(zip->lzstream), filters);
+ 		free(ff->options);
+ 		if (r != LZMA_OK) {
+@@ -3643,6 +3677,12 @@
+ 	ssize_t bytes_avail;
+ 	int r;
+ 
++	if (!readerSevenZipUseWork(1)) {
++		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
++		    "7z comic work limit or cancellation");
++		return (ARCHIVE_FATAL);
++	}
++
+ 	if (zip->codec == _7Z_COPY && zip->codec2 == -1) {
+ 		if (minimum == 0)
+ 			minimum = 1;
+@@ -3658,6 +3698,11 @@
+ 		zip->pack_stream_inbytes_remaining -= bytes_avail;
+ 		if (bytes_avail > zip->folder_outbytes_remaining)
+ 			bytes_avail = (ssize_t)zip->folder_outbytes_remaining;
++		if (!readerSevenZipUseWork((uint64_t)bytes_avail)) {
++			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
++			    "7z comic work limit or cancellation");
++			return (ARCHIVE_FATAL);
++		}
+ 		zip->folder_outbytes_remaining -= bytes_avail;
+ 		zip->uncompressed_buffer_bytes_remaining = bytes_avail;
+ 		return (ARCHIVE_OK);
+@@ -3745,9 +3790,19 @@
+ 		bytes_in = bytes_avail;
+ 		if (bytes_in > (uint64_t)zip->pack_stream_inbytes_remaining)
+ 			bytes_in = (size_t)zip->pack_stream_inbytes_remaining;
+-		/* Drive decompression. */
++		/* Reserve the complete output chunk before codec entry. */
++		if (!readerSevenZipCheckWork(bytes_out)) {
++			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
++			    "7z comic work limit or cancellation");
++			return (ARCHIVE_FATAL);
++		}
+ 		r = decompress(a, zip, buff_out, &bytes_out,
+ 			buff_in, &bytes_in);
++		if (!readerSevenZipUseWork(bytes_out)) {
++			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
++			    "7z comic work limit or cancellation");
++			return (ARCHIVE_FATAL);
++		}
+ 		switch (r) {
+ 		case ARCHIVE_OK:
+ 			end_of_data = 0;

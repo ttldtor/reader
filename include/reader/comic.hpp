@@ -18,7 +18,8 @@ namespace reader {
 enum class ComicKind {
   CBZ,
   DIRECTORY,
-  CBR
+  CBR,
+  CB7
 };
 
 /** @brief One immutable encoded page descriptor; no image bytes are retained here. */
@@ -38,6 +39,8 @@ struct ComicLimits {
   std::uintmax_t maxRarWorkBytes{1024ULL * 1024 *
                                  1024}; ///< Input, admitted decoded/discarded bytes and cursor steps per operation.
   std::size_t maxRarHeaderBytes{2 * 1024 * 1024}; ///< Maximum individual RAR header admitted before library parsing.
+  std::size_t maxSevenZipMemoryBytes{256 * 1024 * 1024};      ///< Per-operation 7z allocator budget, including LZMA.
+  std::uintmax_t maxSevenZipWorkBytes{1024ULL * 1024 * 1024}; ///< 7z input, decoded data and cursor work per operation.
 };
 
 /** @brief Immutable page index with bounded, independent worker-side reads.
@@ -55,7 +58,7 @@ public:
   virtual const std::filesystem::path &sourcePath() const noexcept = 0;
   /** @return UTF-8 display title borrowed until this source is destroyed. */
   virtual const std::string &title() const noexcept = 0;
-  /** @return ZIP/RAR archive or directory source kind. */
+  /** @return ZIP/RAR/7z archive or directory source kind. */
   virtual ComicKind kind() const noexcept = 0;
   /** @return Naturally ordered immutable descriptors borrowed while this source remains alive. */
   virtual std::span<const ComicPageInfo> pages() const noexcept = 0;
@@ -70,13 +73,13 @@ public:
   virtual std::vector<std::uint8_t> readPage(std::size_t index, std::stop_token stop = {}) const = 0;
 };
 
-/** @param path Explicit user input path; directories and content-detected ZIP/RAR comics are recognized.
+/** @param path Explicit user input path; directories and content-detected ZIP/RAR/7z comics are recognized.
  * @return Whether this path selects a comic source; performs bounded header/ZIP-marker I/O.
  * Throws ReaderError on I/O, probe limits or encrypted/corrupt format markers.
  */
 bool isComicPath(const std::filesystem::path &path);
 
-/** @param path Existing ZIP/RAR comic archive or image folder; no archive files are extracted to disk.
+/** @param path Existing ZIP/RAR/7z comic archive or image folder; no archive files are extracted to disk.
  * @param limits Positive metadata, entry, file and encoded-page bounds.
  * @return Owning immutable source with a naturally ordered, nonempty page index.
  * Throws ReaderError on unsupported/empty/unsafe/corrupt input or I/O, std::bad_alloc on allocation failure.

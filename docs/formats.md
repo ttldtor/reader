@@ -16,7 +16,7 @@ Reader recognizes strong file signatures and ZIP package markers before using an
 | `.epub` | Package/container metadata and linear spine order; XHTML parsed as XML with pugixml; actual HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | Only the bounded code/whitespace CSS subset below is interpreted; scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
 | `.mobi` / `.azw` / `.azw3` | Unencrypted MOBI6 and KF8; UTF-8/Windows-1252 text; uncompressed, PalmDOC and HUFF/CDIC records; encoded images. | MOBI6 filepos/ID links and NCX; KF8 SKEL/FRAG sections, Kindle position links, NCX and guide. Canonical section/fragment anchors; headings provide a fallback. | Combined MOBI6/KF8 selects KF8. DRM, KFX, custom font rendering and general CSS are unsupported. |
 
-CBZ/ZIP and CBR/RAR archives and image folders use a separate fixed-page path. They index PNG, JPG/JPEG, GIF and BMP members/files, sort digit runs naturally and decode only explicitly requested pages. Nested folder traversal rejects symlinks/reparse points; archive member traversal, encrypted pages, duplicate case-folded names, corrupt data and CRC failures are rejected. No archive member is extracted to disk. Names are compared with ASCII case folding; Unicode normalization is not implemented. GIF decoding displays one static image, not animation. CB7, PDF and DjVu are not implemented.
+CBZ/ZIP, CBR/RAR and CB7/7z archives and image folders use a separate fixed-page path. They index PNG, JPG/JPEG, GIF and BMP members/files, sort digit runs naturally and decode only explicitly requested pages. Nested folder traversal rejects symlinks/reparse points; archive member traversal, encrypted pages, duplicate case-folded names, corrupt data and CRC failures are rejected. No archive member is extracted to disk. Names are compared with ASCII case folding; Unicode normalization is not implemented. GIF decoding displays one static image, not animation. PDF and DjVu are not implemented.
 
 The text-book layout is monospaced rather than fixed-page. Font files, arbitrary CSS, floating illustrations, scripted content and publisher typography are not reproduced. Semantic bold/italic and supported paragraph alignment survive extraction. A real hyperlink (`a` with `href`) remains underlined; an anchor with only `id`, or an empty `href`, does not gain underline. Authored underline is preserved. Document alignment attributes override the reader's default where available.
 
@@ -427,3 +427,36 @@ checked against the configured limit and the reader's supported 64 MiB maximum.
 These logical/dictionary limits are not a hard process RSS cap. Cancellation is
 checked between bounded operations; it cannot interrupt a blocked OS read or an
 individual internal decoder block. Ordinary ZIP and folder behavior is retained.
+
+## CB7 / 7z comics
+
+A six-byte 7z signature selects the raster-page source independently of its suffix.
+The pinned BSD libarchive 7zip reader uses the pinned 0BSD liblzma decoder, linked
+statically. Copy, LZMA and LZMA2 are supported, including solid data and compressed
+headers; supported branch/Delta filters are retained. Encryption, split volumes,
+self-extracting archives and other codecs (including PPMd, BZip2 and Deflate) are
+unsupported. Detection is not a promise that every archive codec is readable.
+
+Only names/sizes are retained during indexing. Encoded metadata can be decoded
+then; image members are read only on request. Each read owns a fresh cursor, so
+reverse and concurrent requests share no seek position. Reading a late solid page
+can repeat predecessor decompression. No archive member is extracted to disk.
+Names, duplicate identities, source stamps, encoded-page bounds and present CRCs
+(including zero-valued CRC32) are validated. Existing viewport, cache, cancellation
+and bookmark behavior applies to CB7 pages.
+
+`ComicLimits::maxSevenZipMemoryBytes` defaults to 256 MiB per synchronous decoder
+operation. A generated copy of the pinned 7zip translation unit routes its
+allocations and liblzma allocations through a scoped budget. The upstream source
+remains unchanged. This is not a total-process RSS cap: common libarchive state,
+filename conversion, owning index/output buffers and allocator bookkeeping lie
+outside it and retain their separate limits. Unbudgeted codecs are rejected.
+`maxSevenZipWorkBytes` defaults to 1 GiB of input, decoded chunks and cursor work,
+including encoded headers and solid predecessors. Cancellation is cooperative at
+these boundaries; a codec step or blocked OS read is not forcibly interrupted.
+
+On POSIX, archive conversion uses a scoped per-thread `C.UTF-8` locale (or
+`C.utf8`). The decoder requires one of these locales to be available, as on the
+supported WSL2 Ubuntu environment; absence reports an I/O diagnostic. The
+previous thread locale is restored after decoder cleanup, including failure
+paths. No Reader operation changes the process-global locale.

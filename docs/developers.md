@@ -16,7 +16,7 @@ ctest --preset windows-release
 
 Presets place outputs in `build/windows-debug` and `build/windows-release`. Use a separate build directory for other compilers or incompatible options. Do not reuse a build directory with a different generator or toolset.
 
-CMake FetchContent downloads pinned archives and verifies their hashes. The dependency declarations are in `cmake/Dependencies.cmake`; standalone upstream miniz provides ZIP support; statically linked BSD libarchive 3.8.11 supplies RAR4/RAR5 readers with optional external codecs and tools disabled. Local source overrides can use CMake's `FETCHCONTENT_SOURCE_DIR_<NAME>` cache variables, but an override changes the source actually tested and must be recorded with verification results. Runtime book loading needs no network or Python installation.
+CMake FetchContent downloads pinned archives and verifies their hashes. The dependency declarations are in `cmake/Dependencies.cmake`; standalone upstream miniz provides ZIP support; statically linked BSD libarchive 3.8.11 supplies RAR4/RAR5 and 7zip readers. Pinned liblzma 5.8.4 (0BSD) is the only enabled external codec; system codec discovery and dependency tools are disabled. Local source overrides can use CMake's `FETCHCONTENT_SOURCE_DIR_<NAME>` cache variables, but an override changes the source actually tested and must be recorded with verification results. Runtime book loading needs no network or Python installation.
 
 ## Linux / WSL2 build
 
@@ -152,3 +152,14 @@ bookmarks/notes, hex/binary rasters, ignored destinations and malformed/limit
 cases. No office application or external converter is used. The developer sample
 generator also accepts --format rtf, and all writes all three office samples.
 --help still runs before image reads or output creation; exit codes remain0/1/2.
+
+### CB7 regression coverage
+
+`reader.seven_zip` exercises original Copy/LZMA/LZMA2-solid archives, compressed
+headers, independent/concurrent cursors, UTF-8 names, CRC32 including zero,
+malformed/protected/unsupported inputs, typed memory/work/page/index limits and
+cancellation. `reader.cli` checks content detection under misleading extensions;
+`tests/comic_smoke.py` also decodes/navigates the original `samples/comic-demo.cb7`
+and restores its page/zoom through the owned terminal harness. Neither suite
+requires an installed 7-Zip or XZ command. The 7zip budget generation fails at
+configure time if a pinned source anchor disappears or becomes ambiguous.

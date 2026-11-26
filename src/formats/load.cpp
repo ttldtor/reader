@@ -93,7 +93,8 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
     } else {
       throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT, "Unsupported ZIP document package");
     }
-  } else if (detected == formats::SourceFormat::ZIP_COMIC || detected == formats::SourceFormat::RAR_COMIC)
+  } else if (detected == formats::SourceFormat::ZIP_COMIC || detected == formats::SourceFormat::RAR_COMIC ||
+             detected == formats::SourceFormat::SEVEN_ZIP_COMIC)
     throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT, "Raster-page archives must be opened as comic sources");
   else if (hint)
     format = *hint;
@@ -154,6 +155,8 @@ std::string_view formatName(BookFormat format) noexcept {
     return "CBZ";
   case BookFormat::CBR:
     return "CBR";
+  case BookFormat::CB7:
+    return "CB7";
   case BookFormat::IMAGE_FOLDER:
     return "Image folder";
   case BookFormat::MOBI:

@@ -150,6 +150,7 @@ public:
       next->title = nextComic->title();
       next->format = nextComic->kind() == ComicKind::CBZ   ? BookFormat::CBZ
                      : nextComic->kind() == ComicKind::CBR ? BookFormat::CBR
+                     : nextComic->kind() == ComicKind::CB7 ? BookFormat::CB7
                                                            : BookFormat::IMAGE_FOLDER;
     } else {
       next = std::make_shared<Document>(loadBook(path, {}, options_.load));

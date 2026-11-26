@@ -3,6 +3,7 @@
 
 #include "reader/comic.hpp"
 #include "rar_archive.hpp"
+#include "seven_zip_archive.hpp"
 #include "source_probe.hpp"
 
 #include <algorithm>
@@ -466,6 +467,8 @@ public:
 
       if (kind == ComicKind::CBR) {
         indexRar(entries);
+      } else if (kind == ComicKind::CB7) {
+        indexSevenZip(entries);
       } else {
         indexArchive(entries);
       }
@@ -546,12 +549,14 @@ public:
         return bytes;
       }
 
-      if (kind_ == ComicKind::CBR) {
+      if (kind_ == ComicKind::CBR || kind_ == ComicKind::CB7) {
         if (stamp(path_) != archiveStamp_) {
           fail(ErrorCode::IO_ERROR, "Comic archive changed since indexing");
         }
 
-        auto bytes = formats::readRarPage(path_, location.rarIndex, page.id, page.encodedBytes, limits_, stop);
+        auto bytes = kind_ == ComicKind::CBR
+                       ? formats::readRarPage(path_, location.rarIndex, page.id, page.encodedBytes, limits_, stop)
+                       : formats::readSevenZipPage(path_, location.rarIndex, page.id, page.encodedBytes, limits_, stop);
 
         if (stamp(path_) != archiveStamp_) {
           fail(ErrorCode::IO_ERROR, "Comic archive changed during page read");
@@ -596,6 +601,42 @@ private:
       }
 
       entries.push_back({{id, member.bytes}, {0, member.crc, {}, {}, index}});
+    }
+
+    if (stamp(path_) != archiveStamp_) {
+      fail(ErrorCode::IO_ERROR, "Comic archive changed during indexing");
+    }
+  }
+
+  void indexSevenZip(std::vector<Entry> &entries) {
+    auto archive = formats::inspectSevenZip(path_, limits_);
+    std::size_t metadata = archive.metadataBytes;
+    std::set<std::string> identities;
+
+    for (std::size_t index = 0; index < archive.members.size(); ++index) {
+      auto &member = archive.members[index];
+
+      charge(metadata, INDEX_ENTRY_CHARGE, limits_.maxIndexBytes);
+      charge(metadata, member.name.size(), limits_.maxIndexBytes);
+      charge(metadata, member.name.size(), limits_.maxIndexBytes);
+      charge(metadata, member.name.size(), limits_.maxIndexBytes);
+
+      const auto id = memberId(std::move(member.name), member.directory);
+
+      if (!identities.insert(folded(id)).second) {
+        fail(ErrorCode::INVALID_DOCUMENT, "Comic archive contains duplicate or case-ambiguous member names");
+      }
+
+      if (member.directory || !pageSuffix(id)) {
+        continue;
+      }
+
+      if (member.bytes == 0 || member.bytes > limits_.maxPageBytes ||
+          member.bytes > std::numeric_limits<std::size_t>::max()) {
+        fail(ErrorCode::LIMIT_EXCEEDED, "Comic page exceeds the configured encoded byte limit");
+      }
+
+      entries.push_back({{id, member.bytes}, {0, 0, {}, {}, index}});
     }
 
     if (stamp(path_) != archiveStamp_) {
@@ -771,7 +812,8 @@ bool isComicPath(const fs::path &path) {
     }
 
     const auto extension = folded(utf8(path.extension()));
-    const bool comicExtension = extension == ".cbz" || extension == ".cbr" || extension == ".rar";
+    const bool comicExtension =
+      extension == ".cbz" || extension == ".cbr" || extension == ".rar" || extension == ".cb7" || extension == ".7z";
 
     if (!fs::exists(path)) {
       return comicExtension;
@@ -780,6 +822,7 @@ bool isComicPath(const fs::path &path) {
     const auto format = formats::detectSource(path);
 
     return format == formats::SourceFormat::ZIP_COMIC || format == formats::SourceFormat::RAR_COMIC ||
+           format == formats::SourceFormat::SEVEN_ZIP_COMIC ||
            (format == formats::SourceFormat::UNKNOWN && comicExtension);
   } catch (const fs::filesystem_error &) {
     fail(ErrorCode::IO_ERROR, "Cannot inspect comic source path");
@@ -789,6 +832,7 @@ bool isComicPath(const fs::path &path) {
 std::shared_ptr<const ComicSource> openComic(const fs::path &path, ComicLimits limits) {
   if (limits.maxPages == 0 || limits.maxPageBytes == 0 || limits.maxIndexBytes == 0 || limits.maxArchiveBytes == 0 ||
       limits.maxRarDictionaryBytes == 0 || limits.maxRarWorkBytes == 0 || limits.maxRarHeaderBytes == 0 ||
+      limits.maxSevenZipMemoryBytes == 0 || limits.maxSevenZipWorkBytes == 0 ||
       limits.maxPages > std::numeric_limits<std::size_t>::max() / INDEX_ENTRY_CHARGE) {
     fail(ErrorCode::LIMIT_EXCEEDED, "Comic source limits must be positive and representable");
   }
@@ -812,11 +856,14 @@ std::shared_ptr<const ComicSource> openComic(const fs::path &path, ComicLimits l
       if (format == formats::SourceFormat::RAR_COMIC ||
           (format == formats::SourceFormat::UNKNOWN && (extension == ".rar" || extension == ".cbr"))) {
         kind = ComicKind::CBR;
+      } else if (format == formats::SourceFormat::SEVEN_ZIP_COMIC ||
+                 (format == formats::SourceFormat::UNKNOWN && (extension == ".cb7" || extension == ".7z"))) {
+        kind = ComicKind::CB7;
       } else if (format == formats::SourceFormat::ZIP_COMIC ||
                  (format == formats::SourceFormat::UNKNOWN && extension == ".cbz")) {
         kind = ComicKind::CBZ;
       } else {
-        fail(ErrorCode::UNSUPPORTED_FORMAT, "Expected a ZIP/RAR comic archive or image folder");
+        fail(ErrorCode::UNSUPPORTED_FORMAT, "Expected a ZIP/RAR/7z comic archive or image folder");
       }
     }
 

@@ -292,6 +292,10 @@ SourceFormat detectSource(const std::filesystem::path &path, std::size_t maxEntr
     probeError(ErrorCode::IO_ERROR, "Cannot read source signature");
   }
   auto header = std::string_view(buffer.data(), static_cast<std::size_t>(input.gcount()));
+  if (header.starts_with(std::string_view("7z\xbc\xaf\x27\x1c", 6))) {
+    return SourceFormat::SEVEN_ZIP_COMIC;
+  }
+
   if (header.starts_with(std::string_view("Rar!\x1a\x07\x00", 7)) ||
       header.starts_with(std::string_view("Rar!\x1a\x07\x01\x00", 8))) {
     return SourceFormat::RAR_COMIC;

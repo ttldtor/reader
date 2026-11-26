@@ -65,6 +65,26 @@ FetchContent_MakeAvailable(md4c)
 add_library(reader_md4c STATIC "${md4c_SOURCE_DIR}/src/md4c.c")
 target_include_directories(reader_md4c PUBLIC "${md4c_SOURCE_DIR}/src")
 
+# Only the 0BSD liblzma library is built; no XZ tools, scripts, getopt or tests.
+foreach(option_name IN ITEMS TOOL_XZ TOOL_XZDEC TOOL_LZMADEC TOOL_LZMAINFO TOOL_SCRIPTS TOOL_SYMLINKS NLS DOC DOXYGEN)
+  set(XZ_${option_name} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(XZ_THREADS "no" CACHE STRING "" FORCE)
+set(XZ_SANDBOX "no" CACHE STRING "" FORCE)
+set(XZ_ENCODERS "" CACHE STRING "" FORCE)
+set(XZ_MICROLZMA_ENCODER OFF CACHE BOOL "" FORCE)
+set(XZ_MICROLZMA_DECODER OFF CACHE BOOL "" FORCE)
+set(XZ_LZIP_DECODER OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(xz
+  URL https://codeload.github.com/tukaani-project/xz/tar.gz/refs/tags/v5.8.4
+  URL_HASH SHA256=b6b34c52e672e810d339db14e0c10b5b6f5f67a30d8d05cdac5d8cb4d82f78d5)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(xz)
+# Upstream defines its getopt replacement target even with all tools disabled.
+# Keep it out of the default build; nothing in Reader links this target.
+set_property(TARGET libgnu PROPERTY EXCLUDE_FROM_ALL TRUE)
+target_include_directories(liblzma INTERFACE "$<BUILD_INTERFACE:${xz_SOURCE_DIR}/src/liblzma/api>")
+
 # BSD-licensed native RAR/RAR5 readers. Do not autodetect external codecs or crypto:
 # in particular LZO, Nettle, libxml2 and iconv must not enter Reader's link graph.
 foreach(option_name IN ITEMS WERROR MBEDTLS NETTLE OPENSSL MD LIBB2 LZ4 LZO LZMA ZSTD ZLIB BZip2
@@ -78,3 +98,9 @@ FetchContent_Declare(libarchive
   URL_HASH SHA256=6e9560b2e0659ff688c5efb7717a68bb06b28ef65a69addcd6c424eaf9c319b1)
 FetchContent_MakeAvailable(libarchive)
 target_compile_definitions(archive_static INTERFACE LIBARCHIVE_STATIC)
+
+# Bind the pinned in-tree decoder directly instead of probing a system library.
+# These macros enable libarchive's raw LZMA path; its tools/MT encoder remain disabled.
+target_compile_definitions(archive_static PRIVATE HAVE_LIBLZMA=1 HAVE_LZMA_H=1)
+target_link_libraries(archive_static liblzma)
+include("${CMAKE_CURRENT_LIST_DIR}/LibarchiveSevenZip.cmake")
