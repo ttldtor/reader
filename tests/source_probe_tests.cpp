@@ -82,9 +82,9 @@ int main(int argc, char **argv) {
     check(argc == 2, "Expected samples directory");
     const fs::path samples(argv[1]);
     Fixtures fixtures;
-    const std::vector<std::pair<std::string, BookFormat>> books{{"fb2", BookFormat::FB2},   {"epub", BookFormat::EPUB},
-                                                                {"mobi", BookFormat::MOBI}, {"rtf", BookFormat::RTF},
-                                                                {"docx", BookFormat::DOCX}, {"odt", BookFormat::ODT}};
+    const std::vector<std::pair<std::string, BookFormat>> books{
+      {"fb2", BookFormat::FB2}, {"epub", BookFormat::EPUB}, {"doc", BookFormat::DOC}, {"mobi", BookFormat::MOBI},
+      {"rtf", BookFormat::RTF}, {"docx", BookFormat::DOCX}, {"odt", BookFormat::ODT}};
     for (const auto &[extension, format] : books) {
       const auto target = fixtures.path / fs::path(u8"переименованная-книга.cbz");
       fs::copy_file(samples / ("format-original." + extension), target, fs::copy_options::overwrite_existing);

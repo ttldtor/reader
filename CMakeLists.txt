@@ -67,14 +67,25 @@ endif()
 option(MOBI_BUILD_TESTS "Build focused native MOBI parser tests" ${READER_BUILD_TESTS})
 add_subdirectory(libs/mobi)
 
+add_library(reader_compound STATIC src/formats/doc/compound_file.cpp)
+reader_options(reader_compound)
+if(READER_BUILD_TESTS)
+  add_executable(reader_compound_tests tests/compound_file_tests.cpp)
+  reader_options(reader_compound_tests)
+  target_include_directories(reader_compound_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")
+  target_link_libraries(reader_compound_tests PRIVATE reader_compound)
+  add_test(NAME reader.compound_file COMMAND reader_compound_tests)
+  set_tests_properties(reader.compound_file PROPERTIES TIMEOUT 30)
+endif()
+
 add_library(reader_formats STATIC
   src/formats/common.cpp src/formats/fb2.cpp src/formats/archive.cpp
   src/formats/load.cpp src/formats/mobi.cpp src/formats/xhtml.cpp src/formats/xhtml_entities.c
   src/formats/code_styles.cpp src/formats/code_regions.cpp src/formats/markup_styles.cpp src/formats/plain_text.cpp
   src/formats/markdown.cpp src/formats/local_source.cpp src/formats/standalone_markup.cpp
-  src/formats/office_package.cpp src/formats/docx.cpp src/formats/odt.cpp src/formats/rtf.cpp)
+  src/formats/office_package.cpp src/formats/docx.cpp src/formats/odt.cpp src/formats/rtf.cpp src/formats/doc.cpp)
 reader_options(reader_formats)
-target_link_libraries(reader_formats PRIVATE pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_md4c)
+target_link_libraries(reader_formats PRIVATE reader_compound pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_md4c)
 
 add_library(reader_terminal STATIC src/ui/terminal.cpp)
 if(UNIX)
@@ -84,6 +95,11 @@ reader_options(reader_terminal)
 target_link_libraries(reader_terminal PUBLIC portals::core)
 
 if(READER_BUILD_TESTS)
+  add_executable(reader_doc_tests tests/doc_tests.cpp)
+  reader_options(reader_doc_tests)
+  target_link_libraries(reader_doc_tests PRIVATE reader_formats)
+  add_test(NAME reader.doc COMMAND reader_doc_tests "${PROJECT_SOURCE_DIR}/samples/format-original.doc")
+  set_tests_properties(reader.doc PROPERTIES TIMEOUT 60)
   add_executable(reader_rtf_tests tests/rtf_tests.cpp)
   reader_options(reader_rtf_tests)
   target_link_libraries(reader_rtf_tests PRIVATE reader_formats)
@@ -285,6 +301,9 @@ if(READER_BUILD_TESTS)
     add_test(NAME reader.pdf_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/pdf_smoke.py" --help)
     set_tests_properties(reader.pdf_smoke_help PROPERTIES TIMEOUT 10)
+    add_test(NAME reader.doc_smoke_help COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/doc_smoke.py" --help)
+    set_tests_properties(reader.doc_smoke_help PROPERTIES TIMEOUT 10)
     add_test(NAME reader.djvu_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/djvu_smoke.py" --help)
     set_tests_properties(reader.djvu_smoke_help PROPERTIES TIMEOUT 10)

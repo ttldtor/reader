@@ -34,7 +34,8 @@ enum class BookFormat {
   CBR,      ///< RAR4/RAR5 raster-page archive, recognized by contents.
   CB7,      ///< 7z raster-page archive, recognized by contents.
   PDF,      ///< Native fixed-layout Portable Document Format pages.
-  DJVU      ///< Native DjVu fixed-page images.
+  DJVU,     ///< Native DjVu fixed-page images.
+  DOC       ///< Native Word 97-2003 binary document.
 };
 
 /** @brief Explicit decoding policy for standalone text sources. */
@@ -213,6 +214,8 @@ struct Limits {
   std::size_t maxTextParagraphBytes{
     1024 * 1024}; ///< Decoded bytes per plain/Markdown/Office paragraph; renderer/search bounds are separate.
   std::size_t maxRtfWorkEvents{8 * 1024 * 1024}; ///< RTF control/group visits across parsing passes; zero rejects RTF.
+  std::size_t maxDocDirectoryEntries{100000};    ///< Maximum compound-file directory records inspected.
+  std::size_t maxDocWorkEvents{8 * 1024 * 1024}; ///< Independent compound-chain and Word parser work bounds.
 };
 
 /** @param path Supported local book or standalone text document. @param limits Resource caps.

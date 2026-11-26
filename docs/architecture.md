@@ -16,6 +16,10 @@ XML, HTML and ZIP parser buffers are confined to loading. The returned document 
 
 `Document::anchors` maps canonical internal targets to source-block indices. `Span::link` retains internal links, and `Document::contents` carries explicit navigation or a heading fallback. EPUB targets include the source member path, so identical IDs in different chapters remain distinct. The UI resolves a target to a block, then uses the layout's block mapping to scroll. Back navigation records a logical reading location rather than relying on an old physical row number.
 
+## Word 97–2003 binary documents
+
+The DOC loader validates the CFB compound-file structure, resolves the Word document streams, then parses supported FIB/CLX text and properties into the same owning `Document` model used by other reflowable formats. CFB stream copies are separately bounded; parser work and directory entries have independent limits. Text-box stories are appended in logical order. No compound-file view or stream handle escapes loading.
+
 ## EPUB markup input
 
 The package media type separates XHTML/XML from tolerant HTML parsing. pugixml owns the XHTML tree; Lexbor owns the HTML tree. A private borrowed markup-node view lets both inputs use the same semantic traversal. Views, decoded attribute storage and namespace lookup state remain confined to the synchronous load; `BlockWriter` copies the retained source text and metadata into `Document`.

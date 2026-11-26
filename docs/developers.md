@@ -143,7 +143,10 @@ examples using the existing `format-picture.png` raster.
 
 `reader.office_package` checks stable XML ownership, namespace rebinding, ZIP
 path/duplicate/CRC guards, exact and one-byte-short resource limits, admission
-before image payload failure, and opt-in writer bounds. `reader.docx` exercises
+before image payload failure, and opt-in writer bounds. `reader.compound_file` and
+`reader.doc` exercise the committed original `samples/format-original.doc` without
+a converter; `reader.cli` checks DOC extension/content dispatch. `reader.docx`
+exercises
 original OPC packages including custom main-part paths, Strict namespaces,
 style inheritance, notes/bookmarks, drawings, lists/tables and malformed inputs.
 No Office installation or converter is used by these tests. Original fixtures
@@ -155,6 +158,8 @@ sample generator. `--output-dir DIR` defaults to this checkout's `samples`;
 file atomically. It reads only the existing original `format-picture.png` and
 uses Python's standard ZIP/XML helpers; it performs no download/conversion/UI or
 reading-state work. Exit0 means generated/help,1 input/write failure,2 usage error.
+`python tests/doc_smoke.py --help` documents the owned DOC terminal check. It reads the original binary sample and verifies SIXEL transport, bookmark/note navigation, contents, text search and restored reading state on Windows ConPTY or Linux PTY; `--evidence-dir` must name a new private directory. No office application or desktop window is started. Captured transport is not physical-pixel acceptance.
+
 `reader.cli` verifies help without file creation and inspects the generated DOCX/ODT/RTF.
 
 The reader.odt test exercises original ODF packages, namespace aliases, styles

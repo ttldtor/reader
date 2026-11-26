@@ -2,7 +2,7 @@
 
 [Русский](README.ru.md)
 
-Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, unencrypted PDF and DjVu pages, CBZ/CBR/CB7 comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, DOC, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, unencrypted PDF and DjVu pages, CBZ/CBR/CB7 comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
 
 MOBI6 and KF8 use the independent native C++23 [MOBI core](libs/mobi/README.md). The core can be built and consumed without Reader; it does not use an external converter.
 
@@ -272,6 +272,12 @@ remain alternatives. Only `#fragment` links in this document are interactive;
 links to other files or web pages remain visible and inactive. A `<base>` element
 does not change the resource root. Text, CSS and encoded images share the
 expanded-content budget. Resource errors remain explicit.
+
+## Word 97–2003 `.doc`
+
+Reader opens supported unencrypted Word 97–2003 binary documents directly. It reads text, paragraph/character formatting, styles and heading contents, internal links, notes, inline PNG/JPEG pictures and readable table text. Text-box stories follow logical order; original floating placement is not reproduced.
+
+This is reflowed text, not Word page/font layout. Older dialects, encrypted/obfuscated documents, macros, OLE, active fields and external resources are unsupported. Unsupported vector/TIFF/floating drawings use caption fallback. Reader uses its native C++ parser without an Office converter. See [format limits](docs/formats.md#word-97-2003-binary-documents-doc). Try `samples/format-original.doc`.
 
 ## DOCX
 

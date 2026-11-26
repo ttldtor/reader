@@ -83,7 +83,7 @@ void printHelp() {
                "  --djvu-subsample N  DjVu source reduction: auto or 1-16 (default: auto).\n"
                "  --pdf-dpi N        PDF source raster DPI, 36-300 (default: 144).\n"
                "  --                 End options; allows a BOOK name beginning with '-'.\n\n"
-               "BOOK is a local TXT/TEXT, Markdown, HTML/XHTML, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB, MOBI/AZW/AZW3, "
+               "BOOK is a local TXT/TEXT, Markdown, HTML/XHTML, DOC/DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB, MOBI/AZW/AZW3, "
                "PDF, DjVu, CBZ/ZIP, CBR/RAR or CB7/7z file "
                "or image "
                "directory; DRM is "

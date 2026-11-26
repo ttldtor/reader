@@ -17,12 +17,12 @@ namespace reader {
 namespace {
 std::optional<BookFormat> extensionFormat(std::string_view extension) {
   constexpr std::pair<std::string_view, BookFormat> EXTENSION_FORMATS[]{
-    {".fb2", BookFormat::FB2},     {".epub", BookFormat::EPUB},         {".zip", BookFormat::FB2_ZIP},
-    {".rtf", BookFormat::RTF},     {".odt", BookFormat::ODT},           {".docx", BookFormat::DOCX},
-    {".html", BookFormat::HTML},   {".htm", BookFormat::HTML},          {".xhtml", BookFormat::XHTML},
-    {".md", BookFormat::MARKDOWN}, {".markdown", BookFormat::MARKDOWN}, {".txt", BookFormat::TEXT},
-    {".text", BookFormat::TEXT},   {".mobi", BookFormat::MOBI},         {".azw", BookFormat::MOBI},
-    {".azw3", BookFormat::MOBI}};
+    {".fb2", BookFormat::FB2},     {".epub", BookFormat::EPUB},   {".zip", BookFormat::FB2_ZIP},
+    {".doc", BookFormat::DOC},     {".rtf", BookFormat::RTF},     {".odt", BookFormat::ODT},
+    {".docx", BookFormat::DOCX},   {".html", BookFormat::HTML},   {".htm", BookFormat::HTML},
+    {".xhtml", BookFormat::XHTML}, {".md", BookFormat::MARKDOWN}, {".markdown", BookFormat::MARKDOWN},
+    {".txt", BookFormat::TEXT},    {".text", BookFormat::TEXT},   {".mobi", BookFormat::MOBI},
+    {".azw", BookFormat::MOBI},    {".azw3", BookFormat::MOBI}};
 
   for (const auto &[suffix, format] : EXTENSION_FORMATS) {
     if (extension == suffix) {
@@ -36,7 +36,7 @@ std::optional<BookFormat> extensionFormat(std::string_view extension) {
 [[noreturn]] void unsupportedBook() {
   throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT,
                     "Supported local book extensions: .fb2, .fb2.zip, .epub, .mobi, .azw, .azw3, .txt, .text, "
-                    ".md, .markdown, .html, .htm, .xhtml, .docx, .odt, .rtf");
+                    ".md, .markdown, .html, .htm, .xhtml, .docx, .odt, .rtf, .doc");
 }
 } // namespace
 
@@ -73,6 +73,8 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
 
   if (detected == formats::SourceFormat::EPUB)
     format = BookFormat::EPUB;
+  else if (detected == formats::SourceFormat::COMPOUND_FILE)
+    format = BookFormat::DOC;
   else if (detected == formats::SourceFormat::DOCX)
     format = BookFormat::DOCX;
   else if (detected == formats::SourceFormat::ODT)
@@ -108,6 +110,8 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
 
   if (format == BookFormat::FB2)
     document = formats::loadFb2(bytes, limits);
+  else if (format == BookFormat::DOC)
+    document = formats::loadDoc(bytes, limits);
   else if (format == BookFormat::RTF)
     document = formats::loadRtf(bytes, limits);
   else if (format == BookFormat::MOBI)
@@ -158,6 +162,8 @@ std::string_view formatName(BookFormat format) noexcept {
     return "CBR";
   case BookFormat::CB7:
     return "CB7";
+  case BookFormat::DOC:
+    return "DOC";
   case BookFormat::DJVU:
     return "DjVu";
   case BookFormat::PDF:

@@ -305,6 +305,10 @@ SourceFormat detectSource(const std::filesystem::path &path, std::size_t maxEntr
     return SourceFormat::PDF;
   }
 
+  if (header.starts_with(std::string_view("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", 8))) {
+    return SourceFormat::COMPOUND_FILE;
+  }
+
   if (header.starts_with(std::string_view("7z\xbc\xaf\x27\x1c", 6))) {
     return SourceFormat::SEVEN_ZIP_COMIC;
   }
