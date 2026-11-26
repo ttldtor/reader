@@ -4,6 +4,7 @@
 #pragma once
 
 #include "comic.hpp"
+#include "djvu.hpp"
 #include "pdf.hpp"
 
 namespace reader {
@@ -13,10 +14,10 @@ namespace reader {
  */
 bool isPagedPath(const std::filesystem::path &path);
 
-/** @brief Open a native PDF, comic archive or image directory with owning metadata.
+/** @brief Open a native PDF/DjVu, comic archive or image directory with owning metadata.
  * Source signatures override misleading extensions; no page images are eagerly loaded.
  * Throws ReaderError for unsupported/invalid sources, resource limits or I/O.
  */
 std::shared_ptr<const PageSource> openPagedBook(const std::filesystem::path &path, ComicLimits comics = {},
-                                                PdfOptions pdf = {});
+                                                PdfOptions pdf = {}, DjvuOptions djvu = {});
 } // namespace reader

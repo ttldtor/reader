@@ -33,7 +33,8 @@ enum class BookFormat {
   RTF,      ///< Native Rich Text Format stream.
   CBR,      ///< RAR4/RAR5 raster-page archive, recognized by contents.
   CB7,      ///< 7z raster-page archive, recognized by contents.
-  PDF       ///< Native fixed-layout Portable Document Format pages.
+  PDF,      ///< Native fixed-layout Portable Document Format pages.
+  DJVU      ///< Native DjVu fixed-page images.
 };
 
 /** @brief Explicit decoding policy for standalone text sources. */

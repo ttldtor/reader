@@ -108,8 +108,23 @@ Keep local test evidence and machine-specific helper scripts outside user-facing
 | `python tests/search_smoke.py --help` | Windows ConPTY / Linux PTY literal-search interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional `--conpty-dll FILE` selects an existing Windows runtime. Creates original EPUBs and private VT/text/JSON, never reading state or GUI windows. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Checks next/previous, Unicode, no-match, commit/cancel, compact resize, source replacement and orderly exit. |
 | `python tests/reader_ui_smoke.py --help` | Windows ConPTY / Linux PTY chrome checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`, optional Windows `--conpty-dll FILE` and `--scenario commands`, `contents` or `all` (default). Checks status separation, command capability/shortcut consistency, alignment, notice/editor cancellation, menu scrolling, format replacement, full-page activation and wide/narrow contents navigation by keyboard and mouse. Creates original fixtures and private VT/text/color/JSON evidence with owned hidden processes; no GUI or user state. Exit0 pass/help,1 runtime/assertion/I/O failure,2 usage error. Colors reconstruct captured VT cells, not physical terminal pixels. |
 | `python tests/native_smoke.py --help` | Windows-only headless ConPTY regression harness. Creates only its own child processes and test artifacts; no desktop window is opened. Python is a test dependency, not a Reader runtime dependency. |
+| `python tests/djvu_smoke.py --help` | Windows ConPTY / Linux PTY DjVu interaction checks. Run with `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional Windows `--conpty-dll FILE` selects an existing runtime. Help requires no executable and writes no evidence. Uses the committed original DjVu sample and private state/VT/JSON evidence with only owned hidden child processes; no GUI or user state. Checks fixed-page navigation, outline/page contents, subsampling, fit/zoom/pan, format replacement, resize, positions and orderly exit. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Protocol captures do not judge physical terminal pixels. |
 
 The CTest-owned `tests/cli_tests.py` helper receives the built executable and sample directory from CMake. It returns nonzero for process-contract failures. Tests never use a user's actual reading-state directory.
+
+### DjVu checks
+
+DjVu unit suites cover signature dispatch, bundled and single-page indexes,
+outline destinations, rotation/gamma, automatic and explicit subsampling,
+composition rasters, independent concurrent/cancelled renders, source changes,
+resource bounds and typed failures for external includes and unsupported codecs.
+The original committed sample covers three black-and-white, color and compound
+pages with an authored outline. The PTY/ConPTY interaction check is
+`python tests/djvu_smoke.py --help`; it uses the committed sample and private
+state/VT/JSON evidence, creates only owned hidden child processes, and opens no
+GUI. Help needs no executable and writes no evidence. Exit 0 means pass/help,
+1 runtime/assertion failure and 2 usage error. Protocol captures do not judge
+physical terminal pixels.
 
 
 `reader.markdown` covers native Markdown callbacks, ownership and limits;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #pragma once
+#include "djvu.hpp"
 #include "pdf.hpp"
 #include "position.hpp"
 #include "syntax.hpp"
@@ -25,6 +26,7 @@ struct ReaderOptions {
   LoadOptions load;                     ///< Standalone text decoding/paragraph policy for this session.
   int comicWheelLines{1};               ///< Positive cell rows per wheel notch, at most MAX_COMIC_WHEEL_LINES.
   PdfOptions pdf{};                     ///< Native PDF rasterization and input limits.
+  DjvuOptions djvu{};                   ///< Native DjVu input and decoder limits.
 };
 
 /** @param options Validated local book/session preferences. @return Zero after orderly shutdown.

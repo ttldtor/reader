@@ -153,7 +153,7 @@ public:
     if (isPagedPath(path)) {
       ComicLimits comicLimits;
       comicLimits.maxPageBytes = options_.pageMiB * 1024 * 1024;
-      nextComic = openPagedBook(path, comicLimits, options_.pdf);
+      nextComic = openPagedBook(path, comicLimits, options_.pdf, options_.djvu);
       next = std::make_shared<Document>();
       next->source = nextComic->sourcePath();
       next->title = nextComic->title();
@@ -290,8 +290,9 @@ public:
       return comic->outline()[index].title;
     }
 
-    return comic->format() == BookFormat::PDF ? std::format("Page {}", index + 1)
-                                              : std::format("{} {}", index + 1, comic->pages()[index].id);
+    return (comic->format() == BookFormat::PDF || comic->format() == BookFormat::DJVU)
+             ? std::format("Page {}", index + 1)
+             : std::format("{} {}", index + 1, comic->pages()[index].id);
   }
 
   unsigned pageContentsDepth(std::size_t index) const {
@@ -802,9 +803,10 @@ public:
         prepareComic(localOrigin.x + 1, height, comicWidth, cell);
       addText(localOrigin, model_->presentation % 2 ? ">" : ":", background_, 1);
 
-      const auto mode = model_->fullPageContents()                    ? "contents"
-                        : model_->document->format == BookFormat::PDF ? "PDF"
-                                                                      : "comic";
+      const auto mode = model_->fullPageContents()                     ? "contents"
+                        : model_->document->format == BookFormat::DJVU ? "DjVu"
+                        : model_->document->format == BookFormat::PDF  ? "PDF"
+                                                                       : "comic";
       const auto footer = model_->notice.empty() ? std::format("page {}/{} | {} {}% | {}", model_->comicPage + 1,
                                                                model_->comic->pages().size(),
                                                                model_->comicView.fit == PageFit::PAGE    ? "fit-page"

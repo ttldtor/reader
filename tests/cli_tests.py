@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     check(help_result.returncode == 0, "help exit")
     help_text = help_result.stdout.decode("utf-8")
     for text in ("Usage:", "--inspect", "--cell-size", "--columns", "--alignment",
-                 "--pdf-dpi", "--no-images", "--state-dir", "--no-state", "--cache-mib", "--page-mib",
+                 "--pdf-dpi", "--djvu-subsample", "--no-images", "--state-dir", "--no-state", "--cache-mib", "--page-mib",
                  "--comic-wheel-lines", "--syntax", "--code-language", "--list-code-languages", "--encoding", "--text-mode", "Exit codes:"):
         check(text in help_text, f"help missing {text}")
     check(not state.exists(), "help created state")
@@ -58,6 +58,8 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
                  ("--code-language", "definitely-not-a-language", "book.fb2"),
                  ("--encoding",), ("--encoding", "unknown", "book.txt"),
                  ("--text-mode",), ("--text-mode", "unknown", "book.txt"),
+                 ("--djvu-subsample",), ("--djvu-subsample", "0", "book.djvu"),
+                 ("--djvu-subsample", "17", "book.djvu"), ("--djvu-subsample", "wrong", "book.djvu"),
                  ("--pdf-dpi",), ("--pdf-dpi", "35", "book.pdf"),
                  ("--pdf-dpi", "301", "book.pdf"), ("--pdf-dpi", "abc", "book.pdf"),
                  ("--cache-mib", "15", "book.cbz"),
@@ -67,6 +69,20 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
                  ("--comic-wheel-lines", "abc", "book.cbz"), ("a.fb2", "b.fb2")):
         result = run(*args)
         check(result.returncode == 2, f"invalid arguments: {args}: {result.returncode}")
+    djvu_result = run("--inspect", "--state-dir", state, samples / "format-original.djvu")
+    check(djvu_result.returncode == 0 and b"Format: DjVu" in djvu_result.stdout and b"Pages: 3" in djvu_result.stdout
+          and b"Contents: 3" in djvu_result.stdout and b"Source subsample: auto" in djvu_result.stdout,
+          f"DjVu sample inspection: {djvu_result.stderr!r}")
+    check(not state.exists(), "DjVu inspection created reading state")
+    renamed_djvu = root / "signature-over-extension.epub"
+    shutil.copyfile(samples / "format-original.djvu", renamed_djvu)
+    check(b"Format: DjVu" in run("--inspect", "--djvu-subsample", "2", renamed_djvu).stdout,
+          "DjVu signature did not override EPUB suffix")
+    renamed_pdf = root / "pdf-over-djvu.djvu"
+    shutil.copyfile(samples / "format-original.pdf", renamed_pdf)
+    check(b"Format: PDF" in run("--inspect", renamed_pdf).stdout, "PDF signature lost to DjVu suffix")
+    check(run("--inspect", "--djvu-subsample", "auto", samples / "format-original.djvu").returncode == 0,
+          "Explicit automatic DjVu source reduction rejected")
     pdf_result = run("--inspect", "--state-dir", state, samples / "format-original.pdf")
     check(pdf_result.returncode == 0 and b"Format: PDF" in pdf_result.stdout and b"Pages: 3" in pdf_result.stdout
           and b"Contents: 3" in pdf_result.stdout and b"Raster DPI: 144" in pdf_result.stdout,

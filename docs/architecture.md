@@ -251,3 +251,28 @@ an arbitrary native parser or operating-system call.
 The generic paged viewport, latest-intent model requests, RGB cache, SIXEL tiles,
 fit/zoom/pan, authored contents/page fallback, position storage and recent books
 are reused. There is no PDF text-layout/search model in this implementation.
+
+### Native DjVu source
+
+The native C++ DjVu adapter, which requires no Rust runtime or external
+converter, indexes single-page DJVU/PM44/BM44 or bundled DJVM containers, titles
+and NAVM outlines without rendering pixels. It owns one
+bounded compressed-source snapshot; page rasters are decoded lazily. Bundled
+INCL dictionary references resolve only within that snapshot. INFO rotation and
+gamma, JB2 masks/palettes, IW44 planes and compound foreground/background
+composition produce the source RGB raster. `--djvu-subsample` accepts `auto`
+or an explicit integer factor from 1 to 16. Auto chooses a factor to fit the
+output pixel cap; it fails if no factor up to 16 fits. Explicit 1 requests full
+source resolution. This reduction precedes ordinary view zoom and does not alter
+source page identity or positions.
+
+Every render has an independent decoder context with a strict 256 MiB cap on
+decoder element and backing storage, plus work and native-pixel bounds and
+cooperative cancellation. Allocator bookkeeping, including debug STL proxies,
+is outside the storage cap but is included in private used/peak accounting and
+released with the context. The caller admits final RGB bytes before allocation;
+that owning output is separate from the compressed source and decoder storage.
+Rendering can therefore run concurrently without sharing codec state. These
+limits do not cap process RSS. External components, SecureDjVu and Smmr/BGjp/
+FGjp codecs fail as unsupported. DjVu text extraction, OCR, reflow and search
+are not implemented.

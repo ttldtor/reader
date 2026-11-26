@@ -292,6 +292,14 @@ SourceFormat detectSource(const std::filesystem::path &path, std::size_t maxEntr
     probeError(ErrorCode::IO_ERROR, "Cannot read source signature");
   }
   auto header = std::string_view(buffer.data(), static_cast<std::size_t>(input.gcount()));
+  if (header.size() >= 16 && header.starts_with("AT&TFORM")) {
+    const auto type = header.substr(12, 4);
+
+    if (type == "DJVU" || type == "DJVM" || type == "PM44" || type == "BM44") {
+      return SourceFormat::DJVU;
+    }
+  }
+
   if (header.starts_with("%PDF-") && header.size() >= 8 && (header[5] == '1' || header[5] == '2') && header[6] == '.' &&
       header[7] >= '0' && header[7] <= '9') {
     return SourceFormat::PDF;

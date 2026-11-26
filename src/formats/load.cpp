@@ -94,7 +94,8 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
       throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT, "Unsupported ZIP document package");
     }
   } else if (detected == formats::SourceFormat::ZIP_COMIC || detected == formats::SourceFormat::RAR_COMIC ||
-             detected == formats::SourceFormat::SEVEN_ZIP_COMIC || detected == formats::SourceFormat::PDF)
+             detected == formats::SourceFormat::SEVEN_ZIP_COMIC || detected == formats::SourceFormat::PDF ||
+             detected == formats::SourceFormat::DJVU)
     throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT, "Fixed-page sources must be opened through the paged reader");
   else if (hint)
     format = *hint;
@@ -157,6 +158,8 @@ std::string_view formatName(BookFormat format) noexcept {
     return "CBR";
   case BookFormat::CB7:
     return "CB7";
+  case BookFormat::DJVU:
+    return "DjVu";
   case BookFormat::PDF:
     return "PDF";
   case BookFormat::IMAGE_FOLDER:

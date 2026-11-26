@@ -80,10 +80,11 @@ void printHelp() {
                "  --no-images        Hide illustrations (default: saved preference or enabled).\n"
                "  --state-dir DIR    Store per-book positions in DIR (default: per-user state directory).\n"
                "  --no-state         Disable saved positions and recent-book history.\n"
+               "  --djvu-subsample N  DjVu source reduction: auto or 1-16 (default: auto).\n"
                "  --pdf-dpi N        PDF source raster DPI, 36-300 (default: 144).\n"
                "  --                 End options; allows a BOOK name beginning with '-'.\n\n"
                "BOOK is a local TXT/TEXT, Markdown, HTML/XHTML, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB, MOBI/AZW/AZW3, "
-               "PDF, CBZ/ZIP, CBR/RAR or CB7/7z file "
+               "PDF, DjVu, CBZ/ZIP, CBR/RAR or CB7/7z file "
                "or image "
                "directory; DRM is "
                "unsupported.\n"
@@ -258,7 +259,8 @@ int run(int argc, NativeChar **argv) {
     } else if (!endOptions &&
                (arg == "--cell-size" || arg == "--columns" || arg == "--alignment" || arg == "--state-dir" ||
                 arg == "--cache-mib" || arg == "--page-mib" || arg == "--syntax" || arg == "--code-language" ||
-                arg == "--encoding" || arg == "--text-mode" || arg == "--comic-wheel-lines" || arg == "--pdf-dpi")) {
+                arg == "--encoding" || arg == "--text-mode" || arg == "--comic-wheel-lines" || arg == "--pdf-dpi" ||
+                arg == "--djvu-subsample")) {
       if (++index >= argc)
         throw std::invalid_argument("Option requires a value: " + arg);
       NativeString value = argv[index];
@@ -288,6 +290,10 @@ int run(int argc, NativeChar **argv) {
         options.pageCacheMiB = static_cast<std::size_t>(parseInteger(utf8(value), 16, 1024));
       else if (arg == "--page-mib")
         options.pageMiB = static_cast<std::size_t>(parseInteger(utf8(value), 1, 128));
+      else if (arg == "--djvu-subsample")
+        options.djvu.subsample = utf8(value) == "auto"
+                                   ? reader::AUTO_DJVU_SUBSAMPLE
+                                   : parseInteger(utf8(value), reader::MIN_DJVU_SUBSAMPLE, reader::MAX_DJVU_SUBSAMPLE);
       else if (arg == "--pdf-dpi")
         options.pdf.dpi = parseInteger(utf8(value), reader::MIN_PDF_DPI, reader::MAX_PDF_DPI);
       else if (arg == "--comic-wheel-lines")
@@ -312,13 +318,18 @@ int run(int argc, NativeChar **argv) {
         reader::ComicLimits limits;
         limits.maxPageBytes = options.pageMiB * 1024 * 1024;
 
-        auto source = reader::openPagedBook(options.book, limits, options.pdf);
+        auto source = reader::openPagedBook(options.book, limits, options.pdf, options.djvu);
         std::cout << "Format: " << reader::formatName(source->format()) << '\n'
                   << "Pages: " << source->pages().size() << '\n';
+        if (source->format() == reader::BookFormat::PDF || source->format() == reader::BookFormat::DJVU) {
+          std::cout << "Title: " << source->title() << '\n' << "Contents: " << source->outline().size() << '\n';
+        }
+
         if (source->format() == reader::BookFormat::PDF) {
-          std::cout << "Title: " << source->title() << '\n'
-                    << "Contents: " << source->outline().size() << '\n'
-                    << "Raster DPI: " << options.pdf.dpi << '\n';
+          std::cout << "Raster DPI: " << options.pdf.dpi << '\n';
+        } else if (source->format() == reader::BookFormat::DJVU) {
+          std::cout << "Source subsample: "
+                    << (options.djvu.subsample ? std::to_string(options.djvu.subsample) : "auto") << '\n';
         }
       } else {
         auto document = reader::loadBook(options.book, {}, options.load);

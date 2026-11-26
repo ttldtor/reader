@@ -10,3 +10,7 @@ licenses/pdfium-8179/* -text whitespace=-blank-at-eol,-blank-at-eof,-space-befor
 
 # PDF offsets and stream lengths require byte-exact checkout.
 samples/*.pdf binary
+
+# Preserve IFF offsets and compressed arithmetic streams.
+samples/*.djvu binary
+licenses/djvu-rs-LICENSE.txt -text

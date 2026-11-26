@@ -129,3 +129,21 @@ notice. The LLVM aggregate notice also retains its upstream compatibility text.
 No GPL/AGPL/LGPL application component was identified in this pinned selection.
 This statement concerns selected PDF components; OS and compiler runtimes retain
 their separate licenses.
+
+## Native C++ DjVu decoding
+
+The native DjVu component compiles Reader's own C++ source. Selected decoding
+algorithms and container layouts adapt the MIT-licensed production portions of
+[djvu-rs 0.46.0](https://github.com/matyushkin/djvu-rs/tree/c8e86c93214f9f10093c2c696945cfef0c9e500d),
+Copyright (c) 2026 Lev Matyushkin. Preserve `licenses/djvu-rs-LICENSE.txt` and the
+[component attribution](src/formats/djvu/NOTICE.md) in source and binary copies.
+Adapted files identify both Reader's BSL-1.0 terms and the retained MIT terms.
+The upstream project's [source statement](https://github.com/matyushkin/djvu-rs/blob/c8e86c93214f9f10093c2c696945cfef0c9e500d/SOURCES.md)
+describes specification-based production decoding. Upstream tests, including
+reference transforms, and encoders/examples/corpus are excluded from this port.
+
+No Rust/Cargo, JavaScript, DjVuLibre or djvudec code is built, linked or invoked
+by Reader. Original committed test artwork was encoded offline; producing or
+comparing fixture data is separate from Reader's build/runtime dependency set.
+This selection introduces no GPL/LGPL/AGPL application component and does not
+change Reader's BSL-1.0 project license. OS/compiler runtime terms remain separate.

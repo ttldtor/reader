@@ -2,7 +2,7 @@
 
 [Русский](README.ru.md)
 
-Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, unencrypted PDF pages, CBZ/CBR/CB7 comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, unencrypted PDF and DjVu pages, CBZ/CBR/CB7 comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
 
 MOBI6 and KF8 use the independent native C++23 [MOBI core](libs/mobi/README.md). The core can be built and consumed without Reader; it does not use an external converter.
 
@@ -73,6 +73,7 @@ Use `--no-images` for text-only reading. Format inspection does not enter the in
 | `--page-mib N` | Encoded comic page limit, 1–128 MiB; default 32. |
 | `--no-images` | Hide illustrations and complete PDF/comic page images; navigation remains available. |
 | `--pdf-dpi N` | PDF source raster resolution, 36–300 DPI; default 144. Independent of view zoom. |
+| `--djvu-subsample N` | DjVu source pixel reduction: `auto` or 1–16; default `auto`, which fits output to the decoded-pixel limit when possible (otherwise reports an error). Independent of view zoom. |
 | `--state-dir DIR` | Store reading state in the selected directory. |
 | `--no-state` | Disable positions and recent-book history. |
 | `--help` | Show built-in help without a book or terminal session. |
@@ -189,7 +190,7 @@ CBZ/ZIP archives, CBR/RAR archives, CB7/7z archives and image folders open as fi
 
 `PageUp`/`PageDown` select pages. `Up`/`Down` and the wheel pan a tall page, then change page at an edge. `Left`/`Right` pan a wide page, otherwise select pages. `F8` toggles fit-page/fit-width and resets zoom; `+`/`-` in the reading pane or `Ctrl+Up`/`Ctrl+Down` change zoom from 25% to 800%. `F4` opens the page list; `Enter` selects a page and `Alt+Left` returns. `Home`/`End` select the first/last page. Image zoom is bounded by image/viewport limits; excessive sizes report an error.
 
-Saved comic state contains a stable page name, fit, zoom and pan. Restoration also checks a page-manifest fingerprint; renamed/replaced pages invalidate stale state. Version-1 text bookmarks remain readable. `--no-images` shows a placeholder while preserving navigation. The included sample images are original small fixtures. RAR4 solid archives, split volumes and encrypted archives are unsupported. RAR5 solid pages may need predecessor decoding. DjVu is not supported yet. CB7/7z supports Copy, LZMA and LZMA2, including solid data and compressed headers; encryption, split volumes, PPMd, BZip2 and Deflate codecs are unsupported.
+Saved comic state contains a stable page name, fit, zoom and pan. Restoration also checks a page-manifest fingerprint; renamed/replaced pages invalidate stale state. Version-1 text bookmarks remain readable. `--no-images` shows a placeholder while preserving navigation. The included sample images are original small fixtures. RAR4 solid archives, split volumes and encrypted archives are unsupported. RAR5 solid pages may need predecessor decoding. DjVu is decoded by Reader's native C++ implementation as a fixed-page raster source; it adds no Rust runtime or external converter. Single-page DJVU/PM44/BM44 files and bundled DJVM documents are supported, with authored outline entries or a page-list fallback. `--djvu-subsample` accepts `auto` or an integer from 1 to 16; the default `auto` chooses a reduction up to 16 that fits the decoded-pixel limit, and fails if no supported factor fits. Explicit 1 requests full source resolution and can exceed that limit. Inspection reports the selected setting. Indirect external-component documents, SecureDjVu and Smmr/BGjp/FGjp image codecs are unsupported. DjVu text is not reflowed or searchable. CB7/7z supports Copy, LZMA and LZMA2, including solid data and compressed headers; encryption, split volumes, PPMd, BZip2 and Deflate codecs are unsupported.
 
 Archive signatures and package contents take precedence over filename extensions: a RAR named `.cbz` opens as CBR, a 7z named `.epub` opens as CB7, and an EPUB with images remains a book. See [detection and RAR limits](docs/formats.md#container-detection-and-rar-comics).
 

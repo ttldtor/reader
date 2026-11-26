@@ -156,9 +156,48 @@ target_link_libraries(reader_comics PRIVATE miniz reader_probe archive_static re
 add_library(reader_pdf STATIC src/formats/pdf.cpp)
 reader_options(reader_pdf)
 target_link_libraries(reader_pdf PRIVATE reader_images reader_pdfium Threads::Threads)
+add_library(reader_djvu_codec STATIC src/formats/djvu/zp.cpp src/formats/djvu/bzz.cpp
+  src/formats/djvu/jb2.cpp src/formats/djvu/iw44.cpp)
+reader_options(reader_djvu_codec)
+add_library(reader_djvu STATIC src/formats/djvu.cpp)
+reader_options(reader_djvu)
+target_link_libraries(reader_djvu PRIVATE reader_djvu_codec reader_images)
+function(reader_djvu_notices target)
+  add_custom_command(TARGET ${target} POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${target}>/licenses"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PROJECT_SOURCE_DIR}/licenses/djvu-rs-LICENSE.txt"
+      "$<TARGET_FILE_DIR:${target}>/licenses/djvu-rs-LICENSE.txt"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PROJECT_SOURCE_DIR}/src/formats/djvu/NOTICE.md"
+      "$<TARGET_FILE_DIR:${target}>/licenses/djvu-NOTICE.md"
+    VERBATIM)
+endfunction()
+
+if(READER_BUILD_TESTS)
+  foreach(codec IN ITEMS zp iw44)
+    add_executable(reader_djvu_${codec}_tests tests/djvu_${codec}_tests.cpp)
+    reader_options(reader_djvu_${codec}_tests)
+    target_include_directories(reader_djvu_${codec}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/src/formats/djvu")
+    target_link_libraries(reader_djvu_${codec}_tests PRIVATE reader_djvu_codec)
+    reader_djvu_notices(reader_djvu_${codec}_tests)
+    add_test(NAME reader.djvu_${codec} COMMAND reader_djvu_${codec}_tests)
+    set_tests_properties(reader.djvu_${codec} PROPERTIES TIMEOUT 60)
+  endforeach()
+  add_executable(reader_djvu_tests tests/djvu_tests.cpp)
+  reader_options(reader_djvu_tests)
+  target_link_libraries(reader_djvu_tests PRIVATE reader_djvu reader_images Threads::Threads)
+  reader_djvu_notices(reader_djvu_tests)
+  add_test(NAME reader.djvu COMMAND reader_djvu_tests "${PROJECT_SOURCE_DIR}/samples")
+  set_tests_properties(reader.djvu PROPERTIES TIMEOUT 60)
+  add_executable(reader_djvu_jb2_tests tests/djvu_jb2_tests.cpp)
+  reader_options(reader_djvu_jb2_tests)
+  target_include_directories(reader_djvu_jb2_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats/djvu")
+  reader_djvu_notices(reader_djvu_jb2_tests)
+  add_test(NAME reader.djvu_jb2_protocol COMMAND reader_djvu_jb2_tests)
+  set_tests_properties(reader.djvu_jb2_protocol PROPERTIES TIMEOUT 60)
+endif()
 add_library(reader_paged_books STATIC src/formats/paged_book.cpp)
 reader_options(reader_paged_books)
-target_link_libraries(reader_paged_books PRIVATE reader_comics reader_pdf reader_probe)
+target_link_libraries(reader_paged_books PRIVATE reader_comics reader_pdf reader_djvu reader_probe)
 if(READER_BUILD_TESTS)
   add_executable(reader_pdf_tests tests/pdf_tests.cpp)
   reader_options(reader_pdf_tests)
@@ -210,6 +249,7 @@ add_executable(reader src/main.cpp)
 reader_options(reader)
 target_link_libraries(reader PRIVATE reader_app)
 reader_pdfium_runtime(reader)
+reader_djvu_notices(reader)
 if(READER_BUILD_TESTS)
   add_executable(reader_recent_tests tests/recent_tests.cpp)
   reader_options(reader_recent_tests)
@@ -245,6 +285,9 @@ if(READER_BUILD_TESTS)
     add_test(NAME reader.pdf_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/pdf_smoke.py" --help)
     set_tests_properties(reader.pdf_smoke_help PROPERTIES TIMEOUT 10)
+    add_test(NAME reader.djvu_smoke_help COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/djvu_smoke.py" --help)
+    set_tests_properties(reader.djvu_smoke_help PROPERTIES TIMEOUT 10)
   endif()
 endif()
 if(READER_BUILD_DOCS)
@@ -271,7 +314,11 @@ if(READER_BUILD_DOCS)
       "${PROJECT_SOURCE_DIR}/licenses/lexilla-LICENSE.txt"
       "${PROJECT_SOURCE_DIR}/licenses/scintilla-LICENSE.txt"
       "${PROJECT_SOURCE_DIR}/licenses/scite-LICENSE.txt"
+      "${PROJECT_SOURCE_DIR}/licenses/djvu-rs-LICENSE.txt"
       "${PROJECT_BINARY_DIR}/docs/html/licenses"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${PROJECT_SOURCE_DIR}/src/formats/djvu/NOTICE.md"
+      "${PROJECT_BINARY_DIR}/docs/html/licenses/djvu-NOTICE.md"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${PROJECT_BINARY_DIR}/docs/html/patches"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${PROJECT_SOURCE_DIR}/patches/lexilla-dmis-in-place.patch"
