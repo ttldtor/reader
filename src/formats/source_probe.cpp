@@ -309,6 +309,10 @@ SourceFormat detectSource(const std::filesystem::path &path, std::size_t maxEntr
     return SourceFormat::COMPOUND_FILE;
   }
 
+  if (header.starts_with("ITSF")) {
+    return SourceFormat::CHM;
+  }
+
   if (header.starts_with(std::string_view("7z\xbc\xaf\x27\x1c", 6))) {
     return SourceFormat::SEVEN_ZIP_COMIC;
   }

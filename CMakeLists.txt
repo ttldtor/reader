@@ -78,14 +78,31 @@ if(READER_BUILD_TESTS)
   set_tests_properties(reader.compound_file PROPERTIES TIMEOUT 30)
 endif()
 
+add_library(reader_chm STATIC src/formats/chm/lzx.cpp src/formats/chm/chm_archive.cpp)
+reader_options(reader_chm)
+if(READER_BUILD_TESTS)
+  add_executable(reader_lzx_tests tests/lzx_tests.cpp)
+  reader_options(reader_lzx_tests)
+  target_include_directories(reader_lzx_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")
+  target_link_libraries(reader_lzx_tests PRIVATE reader_chm)
+  add_test(NAME reader.lzx COMMAND reader_lzx_tests)
+  set_tests_properties(reader.lzx PROPERTIES TIMEOUT 60)
+  add_executable(reader_chm_archive_tests tests/chm_archive_tests.cpp)
+  reader_options(reader_chm_archive_tests)
+  target_include_directories(reader_chm_archive_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")
+  target_link_libraries(reader_chm_archive_tests PRIVATE reader_chm)
+  add_test(NAME reader.chm_archive COMMAND reader_chm_archive_tests)
+  set_tests_properties(reader.chm_archive PROPERTIES TIMEOUT 60)
+endif()
+
 add_library(reader_formats STATIC
   src/formats/common.cpp src/formats/fb2.cpp src/formats/archive.cpp
   src/formats/load.cpp src/formats/mobi.cpp src/formats/xhtml.cpp src/formats/xhtml_entities.c
   src/formats/code_styles.cpp src/formats/code_regions.cpp src/formats/markup_styles.cpp src/formats/plain_text.cpp
   src/formats/markdown.cpp src/formats/local_source.cpp src/formats/standalone_markup.cpp
-  src/formats/office_package.cpp src/formats/docx.cpp src/formats/odt.cpp src/formats/rtf.cpp src/formats/doc.cpp)
+  src/formats/office_package.cpp src/formats/docx.cpp src/formats/odt.cpp src/formats/rtf.cpp src/formats/doc.cpp src/formats/chm.cpp)
 reader_options(reader_formats)
-target_link_libraries(reader_formats PRIVATE reader_compound pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_md4c)
+target_link_libraries(reader_formats PRIVATE reader_chm reader_compound pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_md4c)
 
 add_library(reader_terminal STATIC src/ui/terminal.cpp)
 if(UNIX)
@@ -95,6 +112,18 @@ reader_options(reader_terminal)
 target_link_libraries(reader_terminal PUBLIC portals::core)
 
 if(READER_BUILD_TESTS)
+  add_executable(reader_chm_tests tests/chm_tests.cpp)
+  reader_options(reader_chm_tests)
+  target_include_directories(reader_chm_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")
+  target_link_libraries(reader_chm_tests PRIVATE reader_formats pugixml::pugixml reader_chm)
+  add_test(NAME reader.chm COMMAND reader_chm_tests "${PROJECT_SOURCE_DIR}/samples/format-original.chm")
+  set_tests_properties(reader.chm PROPERTIES TIMEOUT 60)
+  add_executable(reader_markup_contract_tests tests/markup_contract_tests.cpp)
+  reader_options(reader_markup_contract_tests)
+  target_include_directories(reader_markup_contract_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")
+  target_link_libraries(reader_markup_contract_tests PRIVATE reader_formats pugixml::pugixml)
+  add_test(NAME reader.markup_contracts COMMAND reader_markup_contract_tests)
+  set_tests_properties(reader.markup_contracts PROPERTIES TIMEOUT 30)
   add_executable(reader_doc_tests tests/doc_tests.cpp)
   reader_options(reader_doc_tests)
   target_link_libraries(reader_doc_tests PRIVATE reader_formats)
@@ -301,6 +330,9 @@ if(READER_BUILD_TESTS)
     add_test(NAME reader.pdf_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/pdf_smoke.py" --help)
     set_tests_properties(reader.pdf_smoke_help PROPERTIES TIMEOUT 10)
+    add_test(NAME reader.chm_smoke_help COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/chm_smoke.py" --help)
+    set_tests_properties(reader.chm_smoke_help PROPERTIES TIMEOUT 10)
     add_test(NAME reader.doc_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/doc_smoke.py" --help)
     set_tests_properties(reader.doc_smoke_help PROPERTIES TIMEOUT 10)
@@ -334,10 +366,14 @@ if(READER_BUILD_DOCS)
       "${PROJECT_SOURCE_DIR}/licenses/scintilla-LICENSE.txt"
       "${PROJECT_SOURCE_DIR}/licenses/scite-LICENSE.txt"
       "${PROJECT_SOURCE_DIR}/licenses/djvu-rs-LICENSE.txt"
+      "${PROJECT_SOURCE_DIR}/licenses/CHMate-LICENSE.txt"
       "${PROJECT_BINARY_DIR}/docs/html/licenses"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${PROJECT_SOURCE_DIR}/src/formats/djvu/NOTICE.md"
       "${PROJECT_BINARY_DIR}/docs/html/licenses/djvu-NOTICE.md"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${PROJECT_SOURCE_DIR}/src/formats/chm/NOTICE.md"
+      "${PROJECT_BINARY_DIR}/docs/html/licenses/chm-NOTICE.md"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${PROJECT_BINARY_DIR}/docs/html/patches"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${PROJECT_SOURCE_DIR}/patches/lexilla-dmis-in-place.patch"

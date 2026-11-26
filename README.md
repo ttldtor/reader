@@ -2,7 +2,7 @@
 
 [Русский](README.ru.md)
 
-Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, DOC, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, unencrypted PDF and DjVu pages, CBZ/CBR/CB7 comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, CHM, DOC, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, unencrypted PDF and DjVu pages, CBZ/CBR/CB7 comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
 
 MOBI6 and KF8 use the independent native C++23 [MOBI core](libs/mobi/README.md). The core can be built and consumed without Reader; it does not use an external converter.
 
@@ -272,6 +272,12 @@ remain alternatives. Only `#fragment` links in this document are interactive;
 links to other files or web pages remain visible and inactive. A `<base>` element
 does not change the resource root. Text, CSS and encoded images share the
 expanded-content budget. Resource errors remain explicit.
+
+## Compiled HTML Help (`.chm`)
+
+Reader opens local ITSF v2/v3 compiled HTML Help books. It reads section 0 and decompresses the LZX-compressed section 1, then extracts the default topic, topics referenced by the authored contents, and remaining HTML topics in that order. An authored `.hhc` table of contents keeps its hierarchy; headings provide a fallback. Text, supported local raster images and the existing bounded CSS/code subset use Reader’s normal reflowable model, including internal navigation, search, positions and recent books.
+
+HTML decoding accepts UTF-8, a BOM-marked UTF-16 stream and Windows-1251/1252. Unsupported code pages are rejected explicitly. Scripts, ActiveX, remote resources and external converters are not used. Binary navigation features outside the supported HTML contents are not rendered; readable headings provide fallback. Reader does not reproduce browser or Windows Help page layout. Try `samples/format-original.chm`.
 
 ## Word 97–2003 `.doc`
 

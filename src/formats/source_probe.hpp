@@ -25,7 +25,8 @@ enum class SourceFormat {
   SEVEN_ZIP_COMIC,
   PDF,
   DJVU,
-  COMPOUND_FILE
+  COMPOUND_FILE,
+  CHM
 };
 
 inline constexpr std::size_t PROBE_MAX_ENTRIES = 100000;

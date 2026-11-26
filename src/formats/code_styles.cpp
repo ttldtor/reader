@@ -96,7 +96,18 @@ struct Budget {
     used += amount;
   }
 
+  void sharedStep(std::size_t count) {
+    if (limits.sharedWorkRemaining) {
+      if (count > *limits.sharedWorkRemaining) {
+        throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Publisher CSS shared work limit exceeded");
+      }
+
+      *limits.sharedWorkRemaining -= count;
+    }
+  }
+
   void step(std::size_t count = 1) {
+    sharedStep(count);
     consume(steps, count, limits.maxMatchSteps);
   }
 };
@@ -107,6 +118,7 @@ inline constexpr std::string_view FONT_MARKER = "--rdr-font";
 // identifiers and comments must never be mistaken for a homemade CSS grammar.
 std::string preflight(std::string_view css, Budget &budget, bool declarations) {
   Budget::consume(budget.bytes, css.size(), budget.limits.maxBytes);
+  budget.sharedStep(css.size());
 
   std::string prepared(css);
   Tokenizer tokenizer(lxb_css_syntax_tokenizer_create());

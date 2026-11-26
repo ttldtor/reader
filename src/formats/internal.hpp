@@ -13,6 +13,7 @@ namespace reader::formats {
 using Bytes = std::vector<std::uint8_t>;
 using ResolveImage = std::function<std::string(std::string_view)>;
 using ResolveStylesheet = std::function<std::string(std::string_view)>;
+using ResolveLink = std::function<std::string(std::string_view)>;
 
 // All callbacks and limits are used synchronously; no DOM or callback escapes.
 struct MarkupOptions {
@@ -23,6 +24,8 @@ struct MarkupOptions {
   bool inferRubyParagraphs{};
   std::string_view bookLanguage; // Immutable static registry storage, not a document view.
   bool fragmentLinksOnly{};
+  ResolveLink link; ///< Optional resolver; absent uses internalTarget, empty result disables the link.
+  std::size_t *sharedWorkRemaining{}; ///< Borrowed cumulative counter, exclusively accessed during this call.
 };
 
 MarkupOptions markupOptions(const Document &document, const Limits &limits);
@@ -51,6 +54,12 @@ class BlockWriter {
 public:
   BlockWriter(Document &document, const Limits &limits);
   BlockWriter(Document &document, const Limits &limits, std::size_t maxParagraphBytes);
+  // The optional counter must outlive the writer and is exclusively accessed.
+  BlockWriter(Document &document, const Limits &limits, std::size_t maxParagraphBytes,
+              std::size_t *sharedWorkRemaining);
+  // Shared counters must outlive the writer and require exclusive access.
+  BlockWriter(Document &document, const Limits &limits, std::size_t maxParagraphBytes, std::size_t *sharedWorkRemaining,
+              std::size_t *sharedOutputRemaining);
   void text(std::string_view text, const Span &style);
   void flush();
   void preserveWhitespace();
@@ -76,6 +85,8 @@ private:
   std::size_t maxParagraphBytes{};
   std::size_t paragraphBytes{};
   std::size_t outputBytes{};
+  std::size_t *sharedWorkRemaining{};
+  std::size_t *sharedOutputRemaining{};
 };
 
 void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &image, Span style = {}, unsigned depth = 0,
@@ -94,6 +105,7 @@ Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits);
 Document loadArchive(Bytes bytes, BookFormat format, const Limits &limits);
 Document loadOfficeBook(Bytes bytes, BookFormat format, const Limits &limits);
 Document loadDoc(const Bytes &bytes, const Limits &limits);
+Document loadChm(const std::filesystem::path &source, const Bytes &bytes, const Limits &limits);
 Document loadRtf(std::span<const std::uint8_t> bytes, const Limits &limits);
 Document loadMobi(std::span<const std::uint8_t> bytes, const Limits &limits);
 } // namespace reader::formats

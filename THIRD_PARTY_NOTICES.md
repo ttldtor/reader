@@ -147,3 +147,13 @@ by Reader. Original committed test artwork was encoded offline; producing or
 comparing fixture data is separate from Reader's build/runtime dependency set.
 This selection introduces no GPL/LGPL/AGPL application component and does not
 change Reader's BSL-1.0 project license. OS/compiler runtime terms remain separate.
+
+## Native CHM reading
+
+CHM container/LZX behavior adapts the MIT-licensed production files of
+[CHMate](https://github.com/Alpaq92/CHMate/tree/03cd69876e2efafc929a699fba3065c406df2786),
+Copyright (c) 2026 Roman Chojnacki. Preserve `licenses/CHMate-LICENSE.txt` and
+[the component attribution](src/formats/chm/NOTICE.md) in source and binary copies.
+Only native C++ is compiled; no JavaScript runtime, libmspack or external CHM
+converter is a build/runtime dependency. The selected adaptation adds no
+GPL/LGPL/AGPL application component and leaves Reader's BSL-1.0 license unchanged.

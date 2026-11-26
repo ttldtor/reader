@@ -35,7 +35,8 @@ enum class BookFormat {
   CB7,      ///< 7z raster-page archive, recognized by contents.
   PDF,      ///< Native fixed-layout Portable Document Format pages.
   DJVU,     ///< Native DjVu fixed-page images.
-  DOC       ///< Native Word 97-2003 binary document.
+  DOC,      ///< Native Word 97-2003 binary document.
+  CHM       ///< Native compiled HTML help book.
 };
 
 /** @brief Explicit decoding policy for standalone text sources. */
@@ -213,9 +214,12 @@ struct Limits {
   std::size_t maxStyleSheets{64}; ///< Maximum stylesheet inputs per document and unique cached book sheets.
   std::size_t maxTextParagraphBytes{
     1024 * 1024}; ///< Decoded bytes per plain/Markdown/Office paragraph; renderer/search bounds are separate.
-  std::size_t maxRtfWorkEvents{8 * 1024 * 1024}; ///< RTF control/group visits across parsing passes; zero rejects RTF.
-  std::size_t maxDocDirectoryEntries{100000};    ///< Maximum compound-file directory records inspected.
-  std::size_t maxDocWorkEvents{8 * 1024 * 1024}; ///< Independent compound-chain and Word parser work bounds.
+  std::size_t maxRtfWorkEvents{8 * 1024 * 1024};  ///< RTF control/group visits across parsing passes; zero rejects RTF.
+  std::size_t maxDocDirectoryEntries{100000};     ///< Maximum compound-file directory records inspected.
+  std::size_t maxDocWorkEvents{8 * 1024 * 1024};  ///< Independent compound-chain and Word parser work bounds.
+  std::size_t maxChmEntries{100000};              ///< Maximum CHM directory entries.
+  std::size_t maxChmIndexBytes{64 * 1024 * 1024}; ///< Maximum CHM directory/index bytes.
+  std::size_t maxChmWorkUnits{512 * 1024 * 1024}; ///< Separate cumulative archive, LZX and book-processing work caps.
 };
 
 /** @param path Supported local book or standalone text document. @param limits Resource caps.

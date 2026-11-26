@@ -280,7 +280,7 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
         check(not state.exists(), "Comic inspect created state")
     # Signature/package markers take precedence over misleading suffixes. Text
     # and Markdown remain extension-selected when no strong signature exists.
-    for suffix in ("fb2", "epub", "mobi", "rtf", "doc", "docx", "odt"):
+    for suffix in ("fb2", "epub", "mobi", "rtf", "doc", "docx", "odt", "chm"):
         renamed = root / "renamed.cbz"
         shutil.copyfile(samples / ("format-original." + suffix), renamed)
         detected = run("--inspect", "--no-state", renamed)

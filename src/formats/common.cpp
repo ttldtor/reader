@@ -23,6 +23,18 @@ constexpr std::size_t MAX_CODE_LANGUAGE_BYTES = 128;
 constexpr std::size_t MAX_MONOSPACE_PROBE_BYTES = 16 * 1024;
 constexpr std::size_t MAX_MONOSPACE_SOURCE_BYTES = 4 * 1024 * 1024;
 
+void consumeWork(std::size_t *remaining, std::size_t count) {
+  if (!remaining) {
+    return;
+  }
+
+  if (count > *remaining) {
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Markup shared work limit exceeded");
+  }
+
+  *remaining -= count;
+}
+
 bool whitespace(char value) {
   return value == ' ' || value == '\t' || value == '\r' || value == '\n' || value == '\f';
 }
@@ -108,6 +120,8 @@ struct PreparedMarkup {
   const syntax::LanguageRecord *language{};
   std::size_t remainingSourceBytes{MAX_MONOSPACE_SOURCE_BYTES};
   bool fragmentLinksOnly{};
+  const ResolveLink *link{};
+  std::size_t *sharedWorkRemaining{};
 };
 
 PreparedMarkup prepareMarkup(MarkupNode root, MarkupNode body, BlockWriter &writer, const MarkupOptions &options) {
@@ -116,6 +130,8 @@ PreparedMarkup prepareMarkup(MarkupNode root, MarkupNode body, BlockWriter &writ
   prepared.styles = prepareMarkupStyles(root, body, options);
   prepared.language = syntax::findLanguage(options.bookLanguage);
   prepared.fragmentLinksOnly = options.fragmentLinksOnly;
+  prepared.link = &options.link;
+  prepared.sharedWorkRemaining = options.sharedWorkRemaining;
 
   if (options.inferRubyParagraphs) {
     prepared.inferred = inferRubyParagraphRegions(body, writer);
@@ -371,6 +387,7 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
                     std::string_view base, PreparedMarkup &prepared, MarkupPresentation presentation = {},
                     CodeRegion region = {}) {
   requireSize(depth, MAX_NESTING, "HTML nesting");
+  consumeWork(prepared.sharedWorkRemaining, 1);
 
   if (node.isText()) {
     const auto text = node.text();
@@ -493,7 +510,11 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
       const auto href = htmlAttribute(node, "href");
 
       style.underline = style.underline || !href.empty();
-      style.link = !prepared.fragmentLinksOnly || href.starts_with('#') ? internalTarget(base, href) : std::string{};
+      if (!prepared.fragmentLinksOnly || href.starts_with('#')) {
+        style.link = *prepared.link ? (*prepared.link)(href) : internalTarget(base, href);
+      } else {
+        style.link.clear();
+      }
     }
   }
 
@@ -524,6 +545,8 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
     }
 
     for (auto child = node.firstChild(); child; child = child.nextSibling()) {
+      consumeWork(prepared.sharedWorkRemaining, nextStyle.link.size());
+      consumeWork(prepared.sharedWorkRemaining, region.language.size());
       appendHtmlNode(child, writer, image, nextStyle, depth + 1, base, prepared, presentation, region);
     }
   }
@@ -885,7 +908,18 @@ BlockWriter::BlockWriter(Document &document, const Limits &limits) : document(do
 }
 
 BlockWriter::BlockWriter(Document &document, const Limits &limits, std::size_t maxParagraphBytes)
-    : document(document), limits(limits), boundedOutput(true), maxParagraphBytes(maxParagraphBytes) {
+    : BlockWriter(document, limits, maxParagraphBytes, nullptr) {
+}
+
+BlockWriter::BlockWriter(Document &document, const Limits &limits, std::size_t maxParagraphBytes,
+                         std::size_t *sharedWorkRemaining)
+    : BlockWriter(document, limits, maxParagraphBytes, sharedWorkRemaining, nullptr) {
+}
+
+BlockWriter::BlockWriter(Document &document, const Limits &limits, std::size_t maxParagraphBytes,
+                         std::size_t *sharedWorkRemaining, std::size_t *sharedOutputRemaining)
+    : document(document), limits(limits), boundedOutput(true), maxParagraphBytes(maxParagraphBytes),
+      sharedWorkRemaining(sharedWorkRemaining), sharedOutputRemaining(sharedOutputRemaining) {
 }
 
 void BlockWriter::reserveOutput(std::size_t bytes) {
@@ -894,6 +928,14 @@ void BlockWriter::reserveOutput(std::size_t bytes) {
 
   if (bytes > limits.maxExpandedBytes - outputBytes)
     throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Document output exceeds the expanded-content limit");
+
+  if (sharedOutputRemaining && bytes > *sharedOutputRemaining) {
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Shared document output exceeds the expanded-content limit");
+  }
+
+  if (sharedOutputRemaining) {
+    *sharedOutputRemaining -= bytes;
+  }
 
   outputBytes += bytes;
 }
@@ -910,6 +952,9 @@ void BlockWriter::reserveText(std::size_t bytes) {
 }
 
 void BlockWriter::text(std::string_view text, const Span &style) {
+  consumeWork(sharedWorkRemaining, text.size());
+  bool destinationReady{};
+
   for (const auto ch : text) {
     if (!current.preformatted && whitespace(ch)) {
       pendingSpace = !current.spans.empty();
@@ -919,13 +964,23 @@ void BlockWriter::text(std::string_view text, const Span &style) {
 
     reserveText(pendingSpace ? 2 : 1);
 
-    if (current.spans.empty() || current.spans.back().bold != style.bold ||
-        current.spans.back().italic != style.italic || current.spans.back().underline != style.underline ||
-        current.spans.back().link != style.link || current.spans.back().code != style.code ||
-        current.spans.back().authoredToken != style.authoredToken || current.spans.back().token != style.token) {
-      reserveOutput(style.link.size());
-      current.spans.push_back(
-        {{}, style.bold, style.italic, style.underline, style.link, style.code, style.authoredToken, style.token});
+    if (!destinationReady) {
+      consumeWork(sharedWorkRemaining, style.link.size());
+      if (!current.spans.empty()) {
+        consumeWork(sharedWorkRemaining, current.spans.back().link.size());
+      }
+
+      if (current.spans.empty() || current.spans.back().bold != style.bold ||
+          current.spans.back().italic != style.italic || current.spans.back().underline != style.underline ||
+          current.spans.back().link != style.link || current.spans.back().code != style.code ||
+          current.spans.back().authoredToken != style.authoredToken || current.spans.back().token != style.token) {
+        consumeWork(sharedWorkRemaining, style.link.size());
+        reserveOutput(style.link.size());
+        current.spans.push_back(
+          {{}, style.bold, style.italic, style.underline, style.link, style.code, style.authoredToken, style.token});
+      }
+
+      destinationReady = true;
     }
 
     auto &destination = current.spans.back().text;

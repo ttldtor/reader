@@ -17,3 +17,7 @@ licenses/djvu-rs-LICENSE.txt -text
 
 # Compound-file sectors and Word offsets require byte-exact checkout.
 samples/*.doc binary
+
+# Original compiled HTML Help sample.
+samples/*.chm binary
+licenses/CHMate-LICENSE.txt -text

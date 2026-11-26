@@ -29,6 +29,7 @@ struct CodeStyleLimits {
   std::size_t maxRules{4096};                 ///< Parsed blocks and top-level selector alternatives.
   std::size_t maxSelectorBytes{512};          ///< One raw selector/prelude and its compiled names.
   std::size_t maxMatchSteps{4 * 1024 * 1024}; ///< Token, traversal and comparison work units.
+  std::size_t *sharedWorkRemaining{}; ///< Optional borrowed counter, exclusively accessed and outliving CodeStyles.
 };
 
 /** Bounded publisher CSS signals, independent of either supported DOM parser.

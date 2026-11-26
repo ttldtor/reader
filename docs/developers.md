@@ -141,7 +141,9 @@ source/CSS/image exact-fit limits. Existing container tests cover the default-of
 navigation option. `samples/format-original.html` and `.xhtml` are original local
 examples using the existing `format-picture.png` raster.
 
-`reader.office_package` checks stable XML ownership, namespace rebinding, ZIP
+`reader.chm_archive` covers ITSF/ITSP directory and LZX section access;
+`reader.lzx` covers decompression bounds. `reader.office_package` checks stable XML
+ownership, namespace rebinding, ZIP
 path/duplicate/CRC guards, exact and one-byte-short resource limits, admission
 before image payload failure, and opt-in writer bounds. `reader.compound_file` and
 `reader.doc` exercise the committed original `samples/format-original.doc` without
@@ -233,3 +235,12 @@ F2/F9, resize, hidden images, changed DPI, positions and orderly close during pa
 work. Protocol captures can prove selected bytes and state; they do not substitute
 for physical terminal visual acceptance. Native parser scratch has no total RSS
 cap, and cancellation remains cooperative at the documented source boundaries.
+
+`python tests/chm_smoke.py --help` describes the hidden Windows ConPTY/Linux PTY
+CHM check. It requires an executable and a new evidence directory; Windows can
+use `--conpty-dll` with an existing modern ConPTY runtime. The script uses the
+original CHM sample to exercise chapter links, SIXEL, notes, search, authored
+contents, resize and position/recent restart. It writes only private state and
+snapshots below the requested directory, exits 0 for pass/help, 1 for a failed
+check, and 2 for invalid arguments; it opens no GUI windows or user profiles.
+Transport checks do not establish physical pixel appearance.
