@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     help_text = help_result.stdout.decode("utf-8")
     for text in ("Usage:", "--inspect", "--cell-size", "--columns", "--alignment",
                  "--no-images", "--state-dir", "--no-state", "--cache-mib", "--page-mib",
-                 "--syntax", "--code-language", "--list-code-languages", "--encoding", "--text-mode", "Exit codes:"):
+                 "--comic-wheel-lines", "--syntax", "--code-language", "--list-code-languages", "--encoding", "--text-mode", "Exit codes:"):
         check(text in help_text, f"help missing {text}")
     check(not state.exists(), "help created state")
     catalog = run("--state-dir", state, "--list-code-languages")
@@ -58,7 +58,9 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
                  ("--text-mode",), ("--text-mode", "unknown", "book.txt"),
                  ("--cache-mib", "15", "book.cbz"),
                  ("--cache-mib", "1025", "book.cbz"), ("--page-mib", "0", "book.cbz"),
-                 ("--page-mib", "129", "book.cbz"), ("a.fb2", "b.fb2")):
+                 ("--page-mib", "129", "book.cbz"), ("--comic-wheel-lines",),
+                 ("--comic-wheel-lines", "0", "book.cbz"), ("--comic-wheel-lines", "21", "book.cbz"),
+                 ("--comic-wheel-lines", "abc", "book.cbz"), ("a.fb2", "b.fb2")):
         result = run(*args)
         check(result.returncode == 2, f"invalid arguments: {args}: {result.returncode}")
     md_result = run("--inspect", "--state-dir", state, samples / "format-original.md")

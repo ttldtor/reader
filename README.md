@@ -153,6 +153,13 @@ Saved comic state contains a stable page name, fit, zoom and pan. Restoration al
 
 Archive signatures and package contents take precedence over filename extensions: a RAR named `.cbz` opens as CBR, and an EPUB with images remains a book. See [detection and RAR limits](docs/formats.md#container-detection-and-rar-comics).
 
+Comic scrolling enters the **bottom** of the previous page when moving up across
+its top; explicit `PageUp`/`PageDown` still select pages at the top. Wheel and Up/Down
+input received before the requested page has prepared geometry is discarded,
+so queued input cannot race through loading pages. The comic wheel step defaults
+to one terminal cell row; `--comic-wheel-lines N` selects 1–20 rows per notch
+(for example `--comic-wheel-lines 3`). Text and contents retain their usual step.
+
 ## Further reading
 
 - [Formats, contents, notes and resource limits](docs/formats.md)

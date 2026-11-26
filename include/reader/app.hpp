@@ -7,6 +7,8 @@
 #include <optional>
 
 namespace reader {
+inline constexpr int MAX_COMIC_WHEEL_LINES = 20; ///< Largest configurable comic wheel step in cell rows.
+
 /** @brief Native session preferences; command-line values override restored preferences. */
 struct ReaderOptions {
   std::filesystem::path book;           ///< Local input book.
@@ -20,6 +22,7 @@ struct ReaderOptions {
   bool state{true};                     ///< Persist per-book logical positions.
   std::filesystem::path stateDirectory; ///< Empty selects the per-user default.
   LoadOptions load;                     ///< Standalone text decoding/paragraph policy for this session.
+  int comicWheelLines{1};               ///< Positive cell rows per wheel notch, at most MAX_COMIC_WHEEL_LINES.
 };
 
 /** @param options Validated local book/session preferences. @return Zero after orderly shutdown.

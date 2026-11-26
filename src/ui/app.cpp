@@ -27,6 +27,8 @@ namespace {
 using namespace portals;
 constexpr int PAGE_OVERLAP = 2;
 constexpr int FOOTER_ROWS = 2;
+constexpr int TEXT_WHEEL_LINES = 3;
+constexpr int MAX_COMIC_PAN_PIXELS = 131072;
 constexpr unsigned MAX_CONTENTS_DEPTH = 12;
 constexpr std::size_t COMMAND_CAPTION_COLUMNS = 14;
 constexpr std::size_t MAX_HISTORY = 128;
@@ -204,6 +206,7 @@ public:
     comicPage = nextPage;
     comicScaled = {};
     comicViewport = {};
+    comicGeometryReady = false;
     document = std::move(next);
     hasText = nextText;
     hasIllustrations = nextIllustrations || static_cast<bool>(comic);
@@ -272,8 +275,18 @@ public:
     contents = contents && contentsSidebar;
   }
 
+  Anchor comicAnchor() const {
+    const auto maximum = std::max(0, comicScaled.height - comicViewport.height);
+
+    return {comicPage, pendingComicFraction.value_or(maximum ? static_cast<double>(comicView.offsetY) / maximum : 0)};
+  }
+
   bool serviceComic() {
     return pages && pages->service();
+  }
+
+  int wheelLines() const noexcept {
+    return comic && !fullPageContents() ? options_.comicWheelLines : TEXT_WHEEL_LINES;
   }
 
   void comicPageBy(long long delta) {
@@ -290,6 +303,7 @@ public:
     if (pages)
       pages->request(next);
     comicPage = next;
+    comicGeometryReady = false;
     comicView.offsetX = comicView.offsetY = 0;
     comicScaled = {};
     pendingComicFraction.reset();
@@ -332,6 +346,7 @@ public:
     comicView.offsetY =
       std::max(0, static_cast<int>(std::lround((comicView.offsetY + comicViewport.height / 2.0) * ratio -
                                                comicViewport.height / 2.0)));
+    comicGeometryReady = false;
     pendingComicFraction.reset();
     unsaved = true;
   }
@@ -345,6 +360,7 @@ public:
     comicView.fit = comicView.fit == PageFit::PAGE ? PageFit::WIDTH : PageFit::PAGE;
     comicView.zoomPercent = 100;
     comicView.offsetX = comicView.offsetY = 0;
+    comicGeometryReady = false;
     pendingComicFraction.reset();
     unsaved = true;
   }
@@ -407,17 +423,46 @@ public:
     if (fullPageContents()) {
       moveContents(amount);
     } else if (comic) {
+      if (amount == 0) {
+        return;
+      }
+
+      if (!preference.images) {
+        comicPageBy(amount > 0 ? 1 : -1);
+
+        return;
+      }
+
+      // An unprepared/loading page has no measured scroll range. It must not
+      // look like a fully visible page to queued wheel or key-repeat events.
+      if (!comicGeometryReady || !pages || pages->state() != PageLoadState::READY || pages->pageIndex() != comicPage ||
+          comicScaled.width <= 0 || comicScaled.height <= 0 || comicViewport.width <= 0 || comicViewport.height <= 0) {
+        return;
+      }
+
       const auto maximum = std::max(0, comicScaled.height - comicViewport.height);
 
       if (maximum > 0) {
         const auto before = comicView.offsetY;
-        const auto delta = std::clamp<long long>(amount * std::max(1, comicCell.height), -131072, 131072);
+        const auto rowPixels = std::max(1, comicCell.height);
+        const auto rows =
+          std::clamp<long long>(amount, -MAX_COMIC_PAN_PIXELS / rowPixels, MAX_COMIC_PAN_PIXELS / rowPixels);
 
-        panComic(0, static_cast<int>(delta));
-        if (before == comicView.offsetY && amount != 0)
-          comicPageBy(amount > 0 ? 1 : -1);
-      } else if (amount != 0) {
-        comicPageBy(amount > 0 ? 1 : -1);
+        panComic(0, static_cast<int>(rows * rowPixels));
+
+        if (before != comicView.offsetY) {
+          return;
+        }
+      }
+
+      const auto previous = comicPage;
+
+      comicPageBy(amount > 0 ? 1 : -1);
+
+      if (comicPage != previous && amount < 0) {
+        // Apply the bottom anchor only after the previous page's own geometry
+        // is ready; it may have a different aspect ratio or decoded size.
+        pendingComicFraction = 1.0;
       }
     } else {
       const auto next =
@@ -481,6 +526,7 @@ public:
       history.pop_back();
       comicPageBy(static_cast<long long>(target.block) - static_cast<long long>(comicPage));
       pendingComicFraction = target.fraction;
+      comicGeometryReady = false;
       contents = contents && contentsSidebar;
 
       return;
@@ -504,9 +550,7 @@ public:
         history.erase(history.begin());
       }
 
-      const auto maximum = std::max(0, comicScaled.height - comicViewport.height);
-
-      history.push_back({comicPage, maximum ? static_cast<double>(comicView.offsetY) / maximum : 0});
+      history.push_back(comicAnchor());
       comicPageBy(static_cast<long long>(tocIndex) - static_cast<long long>(comicPage));
       contents = contents && contentsSidebar;
 
@@ -553,10 +597,7 @@ public:
     auto value = preference;
 
     if (comic) {
-      const auto maximum = std::max(0, comicScaled.height - comicViewport.height);
-
-      value.anchor = {comicPage,
-                      pendingComicFraction.value_or(maximum ? static_cast<double>(comicView.offsetY) / maximum : 0)};
+      value.anchor = comicAnchor();
       value.pageId = comic->pages()[comicPage].id;
       value.comicFingerprint = comic->fingerprint();
       value.pageView = comicView;
@@ -579,6 +620,7 @@ public:
   std::size_t comicPage{};
   PageViewSettings comicView;
   PixelSize comicScaled{}, comicViewport{}, comicCell{1, 1};
+  bool comicGeometryReady{};
   std::optional<double> pendingComicFraction;
   std::shared_ptr<const Document> document;
   std::unique_ptr<ImageStore> images;
@@ -656,6 +698,7 @@ public:
   }
 
   void prepare(const NodeGeometry &geometry, PixelSize cell, WidthPolicy policy) {
+    model_->comicGeometryReady = false;
     runs_.clear();
     fills_.clear();
     links_.clear();
@@ -896,7 +939,7 @@ public:
     if (const auto *mouse = std::get_if<MouseInputEvent>(&event)) {
       if (mouse->action == MouseAction::SCROLL &&
           (mouse->button == MouseButton::WHEEL_UP || mouse->button == MouseButton::WHEEL_DOWN)) {
-        wheel_ += (mouse->button == MouseButton::WHEEL_UP ? -1 : 1) * mouse->wheelDelta * 3;
+        wheel_ += (mouse->button == MouseButton::WHEEL_UP ? -1 : 1) * mouse->wheelDelta * model_->wheelLines();
 
         const auto rows = static_cast<long long>(wheel_);
 
@@ -1051,6 +1094,7 @@ private:
       }
       model_->comicViewport = viewport;
       model_->comicScaled = geometry.scaled;
+      model_->comicGeometryReady = true;
       model_->comicView.offsetX = geometry.sourceX;
       model_->comicView.offsetY = geometry.sourceY;
 
@@ -1503,7 +1547,7 @@ public:
         mouse && visible_.contains({mouse->column, mouse->row})) {
       if (mouse->action == MouseAction::SCROLL &&
           (mouse->button == MouseButton::WHEEL_UP || mouse->button == MouseButton::WHEEL_DOWN)) {
-        wheel_ += (mouse->button == MouseButton::WHEEL_UP ? -1 : 1) * mouse->wheelDelta * 3;
+        wheel_ += (mouse->button == MouseButton::WHEEL_UP ? -1 : 1) * mouse->wheelDelta * TEXT_WHEEL_LINES;
 
         const auto limit = static_cast<double>(model_->contentsCount());
         const auto amount = static_cast<long long>(std::clamp(wheel_, -limit, limit));
@@ -2130,6 +2174,10 @@ private:
 } // namespace
 
 int runReader(const ReaderOptions &options) {
+  if (options.comicWheelLines < 1 || options.comicWheelLines > MAX_COMIC_WHEEL_LINES) {
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Comic wheel lines must be between 1 and 20");
+  }
+
   auto poolResult = BackgroundPool::create({.workers = 1, .pending = 1});
 
   if (!poolResult)

@@ -75,6 +75,7 @@ void printHelp() {
                "  --alignment NAME   left, center, right or justify (default: saved value or left).\n"
                "  --cache-mib N      Comic RGB resident budget, 16..1024 MiB (default: 128).\n"
                "  --page-mib N       Encoded comic page limit, 1..128 MiB (default: 32).\n"
+               "  --comic-wheel-lines N  Comic wheel step in cell rows, 1..20 (default: 1).\n"
                "  --no-images        Hide illustrations (default: saved preference or enabled).\n"
                "  --state-dir DIR    Store per-book positions in DIR (default: per-user state directory).\n"
                "  --no-state         Disable reading and writing saved positions.\n"
@@ -255,7 +256,7 @@ int run(int argc, NativeChar **argv) {
     } else if (!endOptions &&
                (arg == "--cell-size" || arg == "--columns" || arg == "--alignment" || arg == "--state-dir" ||
                 arg == "--cache-mib" || arg == "--page-mib" || arg == "--syntax" || arg == "--code-language" ||
-                arg == "--encoding" || arg == "--text-mode")) {
+                arg == "--encoding" || arg == "--text-mode" || arg == "--comic-wheel-lines")) {
       if (++index >= argc)
         throw std::invalid_argument("Option requires a value: " + arg);
       NativeString value = argv[index];
@@ -285,6 +286,8 @@ int run(int argc, NativeChar **argv) {
         options.pageCacheMiB = static_cast<std::size_t>(parseInteger(utf8(value), 16, 1024));
       else if (arg == "--page-mib")
         options.pageMiB = static_cast<std::size_t>(parseInteger(utf8(value), 1, 128));
+      else if (arg == "--comic-wheel-lines")
+        options.comicWheelLines = parseInteger(utf8(value), 1, reader::MAX_COMIC_WHEEL_LINES);
       else
         options.alignment = parseAlignment(utf8(value));
     } else if (!endOptions && !arg.empty() && arg.front() == '-') {

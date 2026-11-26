@@ -15,6 +15,10 @@ import os
 from pathlib import Path
 import re
 import sys
+import struct
+import zipfile
+import xml.etree.ElementTree as ET
+from native_smoke import rasters as sixel_frames
 sys.dont_write_bytecode = True
 if os.name == 'nt':
     from native_smoke import ConPty, require
@@ -62,6 +66,108 @@ class Session:
     def rasters(self):
         return len(re.findall(b'\\x1bP[0-9;]*q.*?\\x1b\\\\', self.raw(), re.DOTALL))
 
+def scroll_checks(exe, evidence, dll):
+    """Original tall two-color pages expose top/bottom landing through SIXEL pixels."""
+    width, height = 400, 1600
+    stride = (width * 3 + 3) & ~3
+    pixels = b''.join((b'\x00\xff\x00' if row < height // 2 else b'\x00\x00\xff') * width + b'\0' * (stride - width * 3)
+                      for row in range(height))
+    bmp = (b'BM' + struct.pack('<IHHI', 54 + len(pixels), 0, 0, 54) +
+           struct.pack('<IiiHHIIiiII', 40, width, height, 1, 24, 0, len(pixels), 0, 0, 0, 0) + pixels)
+    comic = evidence / 'original-scroll.cbz'
+    with zipfile.ZipFile(comic, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for i in range(3):
+            archive.writestr(f'{i + 1:02d}.bmp', bmp)
+    checks = []
+    boundary_state = evidence / 'scroll-boundary-state'
+    command = [exe.resolve(), '--state-dir', boundary_state, '--cell-size', '10x20', comic]
+    with Session(command, dll) as s:
+        s.wait(lambda t: 'page 1/3' in t and s.rasters() > 0, 'Scroll fixture initial')
+        s.send(b'\x1b[19~')
+        s.wait(lambda t: 'fit-width 100%' in t, 'Tall page fit width')
+        s.send(b'\x1b[F')
+        s.wait(lambda t: 'page 3/3' in t and 'Loading' not in t, 'Last page at its top')
+        before = s.rasters()
+        s.send(b'\x1b[A')
+        s.wait(lambda t: 'page 2/3' in t and s.rasters() > before, 'Up crosses to previous page')
+        payload = sixel_frames(s.session)[-1]
+        data = payload.split(b'#255;2;100;100;100', 1)[1]
+        color = re.search(rb'#(\d+)', data)
+        require(color is not None and int(color[1]) == 28, 'Backward scrolling must enter the bottom (green) of the previous page')
+        before = s.rasters()
+        s.send(b'\x1b[A')
+        s.wait(lambda t: 'page 2/3' in t and s.rasters() > before, 'Further Up stays inside previous tall page')
+        checks.append('backward scrolling enters previous bottom, then pans')
+        s.send(b'\x1b[H')
+        s.wait(lambda t: 'page 1/3' in t and 'Loading' not in t, 'First page reset')
+        s.send(b'\x1b[6~')
+        s.wait(lambda t: 'page 2/3' in t and 'Loading' not in t, 'Explicit page down enters top')
+        before = s.rasters()
+        s.send(b'\x1b[A')
+        s.wait(lambda t: 'page 1/3' in t and s.rasters() > before, 'Previous first page bottom')
+        s.send(b'\x1b[B' * 10 + b'\x1bOS')
+        s.wait(lambda t: '| contents' in t, 'Forward queued scroll barrier')
+        require('page 2/3' in s.text(), 'Queued Down events skipped the next tall page')
+        checks.append('forward queued scrolling changes at most one tall page')
+        s.send(b'\x1b')
+        s.wait(lambda t: '| comic' in t, 'Dismiss page-list barrier')
+
+        # The F4 contents frame is an input barrier after the complete key burst.
+        s.send(b'\x1b[F' + b'\x1b[A' * 10 + b'\x1bOS')
+        s.wait(lambda t: '| contents' in t, 'Queued scroll barrier')
+        require('page 1/3' not in s.text(), 'Queued Up events skipped unprepared page geometry')
+        checks.append('queued input never treats loading geometry as a page boundary')
+        s.send(b'\x1b')
+        s.wait(lambda t: '| comic' in t, 'Return before history check')
+        s.send(b'\x1b[H')
+        s.wait(lambda t: 'page 1/3' in t and 'Loading' not in t, 'History first-page reset')
+        before = s.rasters()
+        s.send(b'\x1b[F')
+        s.wait(lambda t: 'page 3/3' in t and s.rasters() > before, 'History last-page ready')
+        s.send(b'\x1b[A\x1bOS')
+        s.wait(lambda t: 'page 2/3' in t and '| contents' in t, 'Contents after backward crossing')
+        s.send(b'\x1b[H\r')
+        s.wait(lambda t: 'page 1/3' in t and '| comic' in t, 'Contents opens first page')
+        before = s.rasters()
+        s.send(b'\x1b[1;3D')
+        s.wait(lambda t: 'page 2/3' in t and s.rasters() > before, 'History restores backward-crossing position')
+        payload = sixel_frames(s.session)[-1]
+        color = re.search(rb'#(\d+)', payload.split(b'#255;2;100;100;100', 1)[1])
+        require(color is not None and int(color[1]) == 28, 'Contents history lost the previous-page bottom anchor')
+        checks.append('contents history preserves the deferred previous-page bottom')
+
+        (evidence / 'scroll-boundaries.txt').write_text(s.text(), encoding='utf-8')
+        (evidence / 'scroll-boundaries.vt').write_bytes(s.raw())
+        s.send(b'\x11')
+        s.exit()
+    saved = list(boundary_state.rglob('*.xml'))
+    require(len(saved) == 1, 'Missing private history bookmark')
+    position = ET.parse(saved[0]).getroot().attrib
+    require(position['page'] == '02.bmp' and float(position['fraction']) == 1.0,
+            'History return did not reach the exact previous-page bottom')
+    for lines, expected in [(None, 20), (4, 80)]:
+        state = evidence / ('wheel-default-state' if lines is None else 'wheel-custom-state')
+        command = [exe.resolve(), '--cell-size', '10x20', '--state-dir', state]
+        if lines is not None:
+            command += ['--comic-wheel-lines', str(lines)]
+        command.append(comic)
+        with Session(command, dll) as s:
+            s.wait(lambda t: 'page 1/3' in t and s.rasters() > 0, 'Wheel fixture initial')
+            s.send(b'\x1b[19~')
+            s.wait(lambda t: 'fit-width 100%' in t, 'Wheel fit width')
+            before = s.rasters()
+            s.send(b'\x1b[<65;10;10M')
+            s.wait(lambda t: 'page 1/3' in t and s.rasters() > before, 'One wheel notch pans')
+            s.send(b'\x11')
+            s.exit()
+            (evidence / ('wheel-default.vt' if lines is None else 'wheel-custom.vt')).write_bytes(s.raw())
+        saved = list(state.rglob('*.xml'))
+        require(len(saved) == 1 and int(ET.parse(saved[0]).getroot().attrib['pan_y']) == expected,
+                'One wheel notch did not move the configured number of cell rows')
+    checks.append('comic wheel defaults to one row and honors explicit distance')
+    return checks
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--exe', type=Path, required=True, help='Built native Reader executable')
@@ -81,6 +187,7 @@ def main():
     ]
     checks = []
     try:
+        checks += scroll_checks(args.exe, evidence, args.conpty_dll)
         with Session(command, args.conpty_dll) as s:
             s.wait(lambda t: 'page 1/3' in t and s.rasters() > 0, 'Initial lazy comic page')
             checks.append('CBZ page and complete SIXEL')
