@@ -73,7 +73,7 @@ Use `--no-images` for text-only reading. Format inspection does not enter the in
 | `--page-mib N` | Encoded comic page limit, 1–128 MiB; default 32. |
 | `--no-images` | Disable illustration display; images are enabled by default. |
 | `--state-dir DIR` | Store reading state in the selected directory. |
-| `--no-state` | Disable reading-state loading and saving. |
+| `--no-state` | Disable positions and recent-book history. |
 | `--help` | Show built-in help without a book or terminal session. |
 
 Saved preferences are restored unless an explicit command-line option overrides them. Exit codes are `0` for successful reading, help or inspection, `2` for usage errors, `3` for book errors, and `4` for runtime failures.
@@ -309,3 +309,22 @@ RTF first-line and block indents adapt to the reading width. Paragraph spacing
 is rounded to terminal rows; large spacing is capped at two blank rows per side
 by default. Narrow terminals reduce excessive insets to keep text visible. This
 preserves the structure of indented front matter without reproducing paper pages.
+
+## Recent books
+
+`F9` or **Recent books** in Commands opens up to 20 recently opened books, newest
+first. Titles come from book metadata, with the file path alongside; the file
+name is a fallback. Arrow/page keys select, `Enter` opens and restores the normal
+per-book position, `F2` returns to Commands, and `Esc` returns without opening.
+A missing file stays listed and reports a recoverable error; the current book
+remains open. The full-width list also works in compact terminals.
+
+History starts with successful interactive opens in this version; older bookmarks
+are preserved but not scanned to reconstruct a timeline. `recent.xml` is stored
+in the same state directory as positions. `--no-state` disables history reads and
+writes and hides the Recent command; inspection/help never update history.
+Concurrent Reader instances use last-writer-wins history, not a shared database.
+
+Contents selection uses a full-row contrasting band and an ASCII cursor, including
+when the reading pane has focus. Its frame/footer advertise `F2 commands`, which
+returns to the command catalog without following the selected chapter/page.

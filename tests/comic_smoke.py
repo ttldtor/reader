@@ -140,7 +140,7 @@ def scroll_checks(exe, evidence, dll):
         (evidence / 'scroll-boundaries.vt').write_bytes(s.raw())
         s.send(b'\x11')
         s.exit()
-    saved = list(boundary_state.rglob('*.xml'))
+    saved = [p for p in boundary_state.rglob('*.xml') if p.name != 'recent.xml']
     require(len(saved) == 1, 'Missing private history bookmark')
     position = ET.parse(saved[0]).getroot().attrib
     require(position['page'] == '02.bmp' and float(position['fraction']) == 1.0,
@@ -161,7 +161,7 @@ def scroll_checks(exe, evidence, dll):
             s.send(b'\x11')
             s.exit()
             (evidence / ('wheel-default.vt' if lines is None else 'wheel-custom.vt')).write_bytes(s.raw())
-        saved = list(state.rglob('*.xml'))
+        saved = [p for p in state.rglob('*.xml') if p.name != 'recent.xml']
         require(len(saved) == 1 and int(ET.parse(saved[0]).getroot().attrib['pan_y']) == expected,
                 'One wheel notch did not move the configured number of cell rows')
     checks.append('comic wheel defaults to one row and honors explicit distance')

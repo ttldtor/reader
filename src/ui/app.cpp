@@ -19,6 +19,7 @@
 #include <reader/image.hpp>
 #include <reader/page_model.hpp>
 #include <reader/page_view.hpp>
+#include <reader/recent.hpp>
 #include <reader/terminal.hpp>
 #include <type_traits>
 
@@ -74,6 +75,10 @@ CellRect rect(CellPoint origin, CellSize size) {
 
 CellStyle paperStyle() {
   return {.foreground = RgbColor{216, 222, 233}, .background = RgbColor{46, 52, 64}};
+}
+
+CellStyle navigationSelectionStyle() {
+  return {.foreground = RgbColor{46, 52, 64}, .background = RgbColor{136, 192, 208}, .bold = true};
 }
 
 std::optional<RgbColor> syntaxForeground(CodeToken token) {
@@ -133,8 +138,11 @@ std::string_view alignmentName(Alignment value) {
 class ReadingModel {
 public:
   explicit ReadingModel(const ReaderOptions &options) : options_(options) {
-    if (options.state)
+    if (options.state) {
       store_.emplace(options.stateDirectory);
+      recentStore_.emplace(options.stateDirectory);
+    }
+
     open(options.book);
   }
 
@@ -233,9 +241,31 @@ public:
     searchMatch = {};
     pendingSearchJump = false;
     notice = std::move(warning);
+    recentVisible = false;
+
+    if (recentStore_) {
+      try {
+        recentStore_->remember(document->source, document->title, document->format);
+        recentBooks = recentStore_->load();
+      } catch (const ReaderError &error) {
+        notice = std::string("Recent books: ") + error.what();
+      }
+    }
+
     ++bookGeneration;
     dirty = true;
     unsaved = true;
+  }
+
+  bool recentAvailable() const {
+    return recentStore_.has_value();
+  }
+
+  void reloadRecent() {
+    if (recentStore_) {
+      recentBooks = recentStore_->load();
+      recentIndex = 0;
+    }
   }
 
   void bindComic(Application &app, Node<Widget> context, BackgroundExecutor &executor) {
@@ -632,6 +662,9 @@ public:
   CellSize terminalSize;
   bool contents{}, contentsSidebar{}, dirty{true}, unsaved{};
   bool hasText{}, hasIllustrations{}, hasInternalLinks{};
+  bool recentVisible{};
+  std::size_t recentIndex{};
+  std::vector<RecentBook> recentBooks;
   std::optional<Anchor> pendingAnchor;
   std::vector<Anchor> history;
   std::string selectedLink, notice;
@@ -669,6 +702,7 @@ private:
   BackgroundExecutor *executor_{};
   ReaderOptions options_;
   std::optional<PositionStore> store_;
+  std::optional<RecentStore> recentStore_;
 };
 
 struct PaintRun {
@@ -1024,14 +1058,16 @@ private:
       auto style = background_;
 
       if (index == model_->tocIndex) {
-        style = computedStyle() ? computedStyle()->selected : background_;
-        style.bold = true;
+        style = navigationSelectionStyle();
+        fills_.push_back({rect({0, y + contentTop_}, {bounds_.size().width, 1}), style});
       }
       const auto indent = std::min<int>(static_cast<int>(std::min(entry.depth, MAX_CONTENTS_DEPTH)) * 2,
                                         model_->layout.options.columns / 2);
 
-      addText({left, y + contentTop_}, std::string(static_cast<std::size_t>(indent), ' ') + entry.title, style,
-              model_->layout.options.columns);
+      addText({left, y + contentTop_},
+              std::string(index == model_->tocIndex ? "> " : "  ") +
+                std::string(static_cast<std::size_t>(indent), ' ') + entry.title,
+              style, model_->layout.options.columns);
     }
   }
 
@@ -1044,11 +1080,12 @@ private:
       auto style = background_;
 
       if (index == model_->tocIndex) {
-        style.bold = true;
-        style.background = RgbColor{67, 76, 94};
+        style = navigationSelectionStyle();
+        fills_.push_back({rect({0, contentTop_ + static_cast<int>(index - first)}, {bounds_.size().width, 1}), style});
       }
-      addText({left, contentTop_ + static_cast<int>(index - first)}, std::format("{} {}", index + 1, entries[index].id),
-              style, width);
+      addText({left, contentTop_ + static_cast<int>(index - first)},
+              std::format("{}{} {}", index == model_->tocIndex ? "> " : "  ", index + 1, entries[index].id), style,
+              width);
     }
   }
 
@@ -1351,14 +1388,15 @@ private:
 enum class ContentsInput {
   IGNORED,
   CHANGED,
-  RETURN_TO_BOOK
+  RETURN_TO_BOOK,
+  OPEN_RECENT
 };
 
 // Only the visible viewport is retained; a large contents list creates no actions.
 class ContentsPane final : public SizedWidget {
 public:
-  explicit ContentsPane(std::shared_ptr<ReadingModel> model)
-      : SizedWidget(DEFAULT_VIEWPORT_POLICY), model_(std::move(model)) {
+  explicit ContentsPane(std::shared_ptr<ReadingModel> model, bool recent = false)
+      : SizedWidget(DEFAULT_VIEWPORT_POLICY), recent_(recent), model_(std::move(model)) {
   }
 
   std::expected<CellSize, TreeError> measure(CellSize available) override {
@@ -1376,8 +1414,7 @@ public:
     selected_ = {};
     visible_ = geometry.valid ? geometry.surface.intersection(geometry.clip) : CellRect{};
     background_ = computedStyle() ? computedStyle()->normal : paperStyle();
-    selectedStyle_ = computedStyle() ? computedStyle()->selected : background_;
-    selectedStyle_.bold = true;
+    selectedStyle_ = navigationSelectionStyle();
 
     if (generation_ != model_->bookGeneration) {
       generation_ = model_->bookGeneration;
@@ -1392,7 +1429,7 @@ public:
     }
 
     const auto size = visible_.size();
-    const auto count = model_->contentsCount();
+    const auto total = count();
     const CellPoint origin{visible_.origin().x - geometry.surface.origin().x,
                            visible_.origin().y - geometry.surface.origin().y};
     const auto add = [&](CellPoint point, std::string_view bytes, CellStyle style, int columns) {
@@ -1418,27 +1455,33 @@ public:
 
     rows_ = static_cast<std::size_t>(std::max(0, size.height - 1));
 
-    if (count != 0) {
-      model_->tocIndex = std::min(model_->tocIndex, count - 1);
+    if (total != 0) {
+      selection() = std::min(selection(), total - 1);
 
-      if (model_->tocIndex < first_) {
-        first_ = model_->tocIndex;
-      } else if (rows_ != 0 && model_->tocIndex - first_ >= rows_) {
-        first_ = model_->tocIndex - rows_ + 1;
+      if (selection() < first_) {
+        first_ = selection();
+      } else if (rows_ != 0 && selection() - first_ >= rows_) {
+        first_ = selection() - rows_ + 1;
       }
 
-      first_ = std::min(first_, count > rows_ ? count - rows_ : 0);
+      first_ = std::min(first_, total > rows_ ? total - rows_ : 0);
     } else {
       first_ = 0;
     }
 
-    for (std::size_t row = 0; row < rows_ && first_ + row < count; ++row) {
+    for (std::size_t row = 0; row < rows_ && first_ + row < total; ++row) {
       const auto index = first_ + row;
       std::string comicTitle;
       std::string_view title;
       unsigned depth{};
 
-      if (model_->comic) {
+      if (recent_) {
+        const auto &entry = model_->recentBooks[index];
+        const auto bytes = entry.path.generic_u8string();
+
+        comicTitle = entry.title + " | " + std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+        title = comicTitle;
+      } else if (model_->comic) {
         comicTitle = std::format("{} {}", index + 1, model_->comic->pages()[index].id);
         title = comicTitle;
       } else {
@@ -1450,20 +1493,29 @@ public:
 
       const auto indent = std::min(static_cast<int>(std::min(depth, MAX_CONTENTS_DEPTH)) * 2, size.width / 2);
       const CellPoint point{origin.x + indent, origin.y + static_cast<int>(row)};
-      const bool selected = index == model_->tocIndex;
+      const bool selected = index == selection();
 
       if (selected) {
         selected_ = rect({origin.x, point.y}, {size.width, 1});
       }
 
-      add(point, title, selected ? selectedStyle_ : background_, size.width - indent);
+      add({origin.x, point.y}, selected ? ">" : " ", selected ? selectedStyle_ : background_, 1);
+      add({point.x + 2, point.y}, title, selected ? selectedStyle_ : background_, size.width - indent - 2);
+    }
+
+    if (recent_ && total == 0) {
+      add(origin, "No recent books. F2 commands; Esc back.", background_, size.width);
     }
 
     auto footerStyle = background_;
 
     footerStyle.foreground = RgbColor{136, 192, 208};
-    add({origin.x, origin.y + size.height - 1},
-        std::format("{}/{} | Enter read", count ? model_->tocIndex + 1 : 0, count), footerStyle, size.width);
+    add(
+      {origin.x, origin.y + size.height - 1},
+      (recent_ && !model_->notice.empty())
+        ? model_->notice
+        : std::format("{}/{} | Enter {} | F2 commands", total ? selection() + 1 : 0, total, recent_ ? "open" : "read"),
+      footerStyle, size.width);
   }
 
   std::expected<void, TreeError> paint(PaintContext &context) override {
@@ -1494,7 +1546,8 @@ public:
 
   ContentsInput event(const RoutedEvent &event) {
     // Prepared coordinates/rows belong to exactly one owning book generation.
-    if (generation_ != model_->bookGeneration || !model_->contents || !model_->contentsSidebar) {
+    if (generation_ != model_->bookGeneration ||
+        (recent_ ? !model_->recentVisible : (!model_->contents || !model_->contentsSidebar))) {
       return ContentsInput::IGNORED;
     }
 
@@ -1505,27 +1558,35 @@ public:
 
       switch (action->action) {
       case Action::MOVE_UP:
-        model_->moveContents(-1);
+        move(-1);
 
         return ContentsInput::CHANGED;
       case Action::MOVE_DOWN:
-        model_->moveContents(1);
+        move(1);
 
         return ContentsInput::CHANGED;
       case Action::MOVE_HOME:
-        model_->tocIndex = 0;
+        selection() = 0;
 
         return ContentsInput::CHANGED;
       case Action::MOVE_END:
-        model_->tocIndex = model_->contentsCount() ? model_->contentsCount() - 1 : 0;
+        selection() = count() ? count() - 1 : 0;
 
         return ContentsInput::CHANGED;
       case Action::ACTIVATE:
+        if (recent_) {
+          return count() ? ContentsInput::OPEN_RECENT : ContentsInput::CHANGED;
+        }
+
         model_->activateContents();
 
         return ContentsInput::RETURN_TO_BOOK;
       case Action::CANCEL:
-        model_->dismissContents();
+        if (recent_) {
+          model_->recentVisible = false;
+        } else {
+          model_->dismissContents();
+        }
 
         return ContentsInput::RETURN_TO_BOOK;
       default:
@@ -1538,7 +1599,7 @@ public:
       if (key->key == InputKey::PAGE_UP || key->key == InputKey::PAGE_DOWN) {
         const auto page = static_cast<long long>(std::max<std::size_t>(1, rows_));
 
-        model_->moveContents(key->key == InputKey::PAGE_UP ? -page : page);
+        move(key->key == InputKey::PAGE_UP ? -page : page);
 
         return ContentsInput::CHANGED;
       }
@@ -1550,11 +1611,11 @@ public:
           (mouse->button == MouseButton::WHEEL_UP || mouse->button == MouseButton::WHEEL_DOWN)) {
         wheel_ += (mouse->button == MouseButton::WHEEL_UP ? -1 : 1) * mouse->wheelDelta * TEXT_WHEEL_LINES;
 
-        const auto limit = static_cast<double>(model_->contentsCount());
+        const auto limit = static_cast<double>(count());
         const auto amount = static_cast<long long>(std::clamp(wheel_, -limit, limit));
 
         wheel_ -= static_cast<double>(amount);
-        model_->moveContents(amount);
+        move(amount);
 
         return ContentsInput::CHANGED;
       }
@@ -1562,8 +1623,12 @@ public:
       if (mouse->action == MouseAction::PRESS && mouse->button == MouseButton::LEFT) {
         const auto row = static_cast<std::size_t>(mouse->row - visible_.origin().y);
 
-        if (row < rows_ && first_ + row < model_->contentsCount()) {
-          model_->tocIndex = first_ + row;
+        if (row < rows_ && first_ + row < count()) {
+          selection() = first_ + row;
+          if (recent_) {
+            return count() ? ContentsInput::OPEN_RECENT : ContentsInput::CHANGED;
+          }
+
           model_->activateContents();
 
           return ContentsInput::RETURN_TO_BOOK;
@@ -1575,6 +1640,22 @@ public:
   }
 
 private:
+  std::size_t &selection() {
+    return recent_ ? model_->recentIndex : model_->tocIndex;
+  }
+
+  std::size_t count() const {
+    return recent_ ? model_->recentBooks.size() : model_->contentsCount();
+  }
+
+  void move(long long amount) {
+    if (count()) {
+      selection() = static_cast<std::size_t>(
+        std::clamp<long long>(static_cast<long long>(selection()) + amount, 0, static_cast<long long>(count() - 1)));
+    }
+  }
+
+  bool recent_{};
   std::shared_ptr<ReadingModel> model_;
   CellRect bounds_, visible_, selected_;
   CellStyle background_{paperStyle()}, selectedStyle_{paperStyle()};
@@ -1594,6 +1675,10 @@ public:
   ui::Ref<Column> commandContainer;
   ui::Ref<Border> contentsFrame;
   ui::Ref<ContentsPane> contentsPane;
+  ui::Ref<ContentsPane> recentPane;
+  ui::Ref<Border> recentFrame;
+  std::optional<std::filesystem::path> pendingOpen;
+  std::function<void(const std::filesystem::path &)> openBook;
   ui::Ref<ScrollArea> commandScroll;
   ui::Ref<Menu> menu;
   ui::Ref<ReaderPane> pane;
@@ -1613,10 +1698,12 @@ public:
     wide_ = size.width >= SIDEBAR_MIN_COLUMNS && size.height >= SIDEBAR_MIN_ROWS;
     model_->contentsSidebar = model_->contents && size.width >= CONTENTS_MIN_COLUMNS && size.height >= SIDEBAR_MIN_ROWS;
 
-    const bool showContents = model_->contentsSidebar;
-    const bool showCommands = !showContents && (wide_ ? sidebar : compactCommands);
-    const bool showReading = wide_ || !compactCommands;
+    const bool showRecent = model_->recentVisible;
+    const bool showContents = !showRecent && model_->contentsSidebar;
+    const bool showCommands = !showRecent && !showContents && (wide_ ? sidebar : compactCommands);
+    const bool showReading = !showRecent && (wide_ || !compactCommands);
 
+    check(app.tree().setVisible(recentFrame.node(), showRecent));
     check(app.tree().setVisible(commandContainer.node(), showCommands));
     check(app.tree().setVisible(contentsFrame.node(), showContents));
     check(app.tree().setVisible(readingFrame.node(), showReading));
@@ -1640,11 +1727,21 @@ public:
   }
 
   void read(Application &app) {
+    model_->recentVisible = false;
     compactCommands = false;
     layout(app, viewport_);
   }
 
+  void showRecent(Application &app) {
+    model_->reloadRecent();
+    model_->notice.clear();
+    model_->recentVisible = true;
+    layout(app, viewport_);
+    checkFocus(recentPane.focus());
+  }
+
   void showContents(Application &app) {
+    model_->recentVisible = false;
     if (model_->contentsCount() == 0) {
       return;
     }
@@ -1658,7 +1755,12 @@ public:
   }
 
   void toggle(Application &app) {
-    if (model_->contents) {
+    if (model_->recentVisible) {
+      model_->recentVisible = false;
+      model_->contents = false;
+      sidebar = true;
+      compactCommands = !wide_;
+    } else if (model_->contents) {
       model_->contents = false;
       sidebar = true;
       compactCommands = !wide_;
@@ -1673,6 +1775,13 @@ public:
   }
 
   void serviceInput(Application &app) {
+    if (pendingOpen) {
+      auto path = std::move(*pendingOpen);
+
+      pendingOpen.reset();
+      openBook(path);
+    }
+
     if (!returnToBook) {
       return;
     }
@@ -2109,6 +2218,22 @@ public:
 
     search_->validate();
 
+    const auto recentGeometry = snapshot.geometry(chrome_->recentPane.node());
+
+    if (!recentGeometry) {
+      return std::unexpected(recentGeometry.error());
+    }
+
+    if (recentGeometry->visible) {
+      if (auto result = app.tree().edit(chrome_->recentPane.node(),
+                                        [&](ContentsPane &view) {
+                                          view.prepare(recentGeometry->geometry, app.widthPolicy());
+                                        });
+          !result) {
+        return result;
+      }
+    }
+
     const auto contentsGeometry = snapshot.geometry(chrome_->contentsPane.node());
 
     if (!contentsGeometry) {
@@ -2223,6 +2348,12 @@ int runReader(const ReaderOptions &options) {
     refresh();
   };
 
+  chrome->openBook = [&](const std::filesystem::path &book) {
+    const auto bytes = book.u8string();
+
+    openPath(std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+  };
+
   const auto commandCaption = [](std::string_view caption) {
     // The small English command catalog uses ASCII, so bytes equal cell columns.
     std::string padded(caption);
@@ -2253,6 +2384,17 @@ int runReader(const ReaderOptions &options) {
                                                           chrome->showContents(*application);
                                                           refresh();
                                                         }});
+
+  auto recent = actions.action("recent", ui::Action{{.caption = commandCaption("Recent books"), .shortcut = "F9"}, [&] {
+                                                      if (model->recentAvailable()) {
+                                                        try {
+                                                          chrome->showRecent(*application);
+                                                        } catch (const ReaderError &error) {
+                                                          model->notice = error.what();
+                                                        }
+                                                        refresh();
+                                                      }
+                                                    }});
 
   auto align = actions.action("alignment", ui::Action{{.caption = commandCaption("Alignment"), .shortcut = "F5"}, [&] {
                                                         model->cycleAlignment();
@@ -2397,9 +2539,9 @@ int runReader(const ReaderOptions &options) {
                                   search->navigate(true);
                                 }});
 
-  chrome->menuActions = {read,      open,         contents, find,   findNext, findPrevious, align,        images,
-                         nextLink,  previousLink, follow,   back,   up,       down,         previousPage, nextPage,
-                         beginning, ending,       fit,      zoomIn, zoomOut,  quit};
+  chrome->menuActions = {read,     open,      recent,       contents, find,   findNext, findPrevious, align,
+                         images,   nextLink,  previousLink, follow,   back,   up,       down,         previousPage,
+                         nextPage, beginning, ending,       fit,      zoomIn, zoomOut,  quit};
 
   auto synchronizeCommands = [&] {
     const auto update = [](const ui::ActionRef &action, bool visible, bool enabled = true) {
@@ -2425,6 +2567,7 @@ int runReader(const ReaderOptions &options) {
 
     const bool comic = static_cast<bool>(model->comic);
 
+    update(recent, model->recentAvailable());
     update(contents, model->contentsCount() != 0);
     update(align, model->hasText);
     update(images, model->hasIllustrations);
@@ -2477,7 +2620,27 @@ int runReader(const ReaderOptions &options) {
             refresh();
 
             return EventReply::HANDLED;
-          }).flexX(1).flexY(1).framed(chrome->contentsFrame, "rounded", "Contents / F4 focus").visible(false),
+          }).flexX(1).flexY(1).framed(chrome->contentsFrame, "rounded", "Contents / F2 commands").visible(false),
+        ui::custom<ContentsPane>(chrome->recentPane, model, true)
+          .onEvent([&](ContentsPane &view, const RoutedEvent &event) -> std::expected<EventReply, TreeError> {
+            const auto result = view.event(event);
+
+            if (result == ContentsInput::IGNORED) {
+              return EventReply::IGNORED;
+            }
+
+            model->notice.clear();
+
+            if (result == ContentsInput::OPEN_RECENT && model->recentIndex < model->recentBooks.size()) {
+              chrome->pendingOpen = model->recentBooks[model->recentIndex].path;
+            } else if (result == ContentsInput::RETURN_TO_BOOK) {
+              chrome->returnToBook = true;
+            }
+
+            refresh();
+
+            return EventReply::HANDLED;
+          }).flexX(1).flexY(1).framed(chrome->recentFrame, "rounded", "Recent books / F2 commands / Esc back").visible(false),
         ui::custom<ReaderPane>(pane, model)
           .onEvent([&](ReaderPane &view, const RoutedEvent &event) -> std::expected<EventReply, TreeError> {
             if (!view.event(event)) {
@@ -2494,8 +2657,8 @@ int runReader(const ReaderOptions &options) {
 
   scene | ui::theme(nordTheme()) | ui::onKey(key::F10, quit) | ui::onKey("Ctrl+Q", quit) | ui::onKey("Ctrl+C", quit) |
     ui::onKey(key::F8, fit) | ui::onKey("Ctrl+Up", zoomIn) | ui::onKey("Ctrl+Down", zoomOut) |
-    ui::onKey(key::F2, commands) | ui::onKey(key::F4, contents) | ui::onKey(key::F5, align) |
-    ui::onKey(key::F7, images) | ui::onKey("Alt+Left", back) | ui::onKey("Ctrl+F", find) |
+    ui::onKey(key::F9, recent) | ui::onKey(key::F2, commands) | ui::onKey(key::F4, contents) |
+    ui::onKey(key::F5, align) | ui::onKey(key::F7, images) | ui::onKey("Alt+Left", back) | ui::onKey("Ctrl+F", find) |
     ui::onKey(key::F3, findNext) | ui::onKey("Shift+F3", findPrevious) | ui::onKey(key::F6, nextLink) |
     ui::onKey("Shift+F6", previousLink) | ui::onKey("Ctrl+O", open) |
     ui::onEditingFinished(path, [&](const EditingFinishedEvent &event) {

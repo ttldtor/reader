@@ -101,7 +101,7 @@ def run(args):
     def unicode(child, screen, wait):
         wait(lambda t: 'UNICODE Привет' in t and reading_row(t) == 1, 'utf16-decoded')
     session('utf16be-auto', utf16, ['--no-state'], unicode)
-    require(len(list(state.rglob('*.xml'))) == 2, 'Text policies did not have separate bookmarks')
+    require(len([p for p in state.rglob('*.xml') if p.name != 'recent.xml']) == 2, 'Text policies did not have separate bookmarks')
     (ev / 'summary.json').write_text(json.dumps({'passed': True, 'checks': checks, 'reflow_saved_row': saved,
         'literal_saved_row': literal_saved, 'physical_pixels_verified': False}, indent=2) + '\n')
 

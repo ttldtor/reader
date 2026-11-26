@@ -163,3 +163,10 @@ cancellation. `reader.cli` checks content detection under misleading extensions;
 and restores its page/zoom through the owned terminal harness. Neither suite
 requires an installed 7-Zip or XZ command. The 7zip budget generation fails at
 configure time if a pinned source anchor disappears or becomes ambiguous.
+
+`reader.recent` checks bounded MRU XML, canonical Unicode path deduplication,
+capacity/byte eviction, malformed data, missing books and atomic replacement
+failure. `python tests/navigation_smoke.py --help` describes owned ConPTY/PTY
+checks for full-row selection colors, inactive focus, F2, compact layouts,
+recent-open/restart/missing-file recovery and `--no-state`. It creates only its
+private evidence/state directory and child processes, with no desktop windows.

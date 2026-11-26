@@ -209,3 +209,14 @@ budget remains alive through archive destruction, and distinct worker calls own
 independent contexts. Generated7zip allocation/work hooks include compressed
 headers and discarded solid predecessors. See [format limits](formats.md#cb7--7z-comics)
 for the exact admitted allocation scope and supported codecs.
+
+### Recent-book navigation
+
+`RecentStore` owns a bounded metadata-only MRU file beside position records.
+Canonical paths identify local entries; titles are presentation metadata. Normal
+successful interactive opens promote an entry; inspection and disabled state do
+not read/write it. Missing paths remain visible without eager book loading.
+The common navigation widget paints owning text runs for contents and recent
+books. Recent activation publishes an owning pending path; ReaderChrome processes
+it after dispatch, outside the widget borrow, through the ordinary book-open
+transaction. A failed book load preserves the current document and history view.

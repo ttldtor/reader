@@ -78,7 +78,7 @@ void printHelp() {
                "  --comic-wheel-lines N  Comic wheel step in cell rows, 1..20 (default: 1).\n"
                "  --no-images        Hide illustrations (default: saved preference or enabled).\n"
                "  --state-dir DIR    Store per-book positions in DIR (default: per-user state directory).\n"
-               "  --no-state         Disable reading and writing saved positions.\n"
+               "  --no-state         Disable saved positions and recent-book history.\n"
                "  --                 End options; allows a BOOK name beginning with '-'.\n\n"
                "BOOK is a local TXT/TEXT, Markdown, HTML/XHTML, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB, MOBI/AZW/AZW3, "
                "CBZ/ZIP, CBR/RAR or CB7/7z file "
@@ -86,7 +86,7 @@ void printHelp() {
                "directory; DRM is "
                "unsupported.\n"
                "Inspection reads BOOK but does not use state or start the UI. Interactive reading\n"
-               "may create the state directory and update a position when state is enabled.\n"
+               "may create the state directory and update positions/recent history when state is enabled.\n"
                "Exit codes: 0 success, 2 invalid arguments, 3 book/document error,\n"
                "            4 terminal, state or other runtime error. Output is UTF-8.\n";
 }
