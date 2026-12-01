@@ -27,7 +27,7 @@ import termios
 import time
 
 sys.dont_write_bytecode = True
-from native_smoke import Screen, fixture, reading_row, require
+from native_smoke import Screen, fixture, reading_mark, require, contents_visible, synthetic_graphics_profile
 
 
 class PtyReader:
@@ -90,11 +90,14 @@ class PtyReader:
         self.last_output = time.monotonic()
         self.screen.feed(data)
         # Query positions remain absolute in the append-only bounded capture.
-        for match in re.finditer(rb"\x1b\[(?:16t|\?([0-9]+)\$p)", self.raw):
+        for match in re.finditer(rb"\x1b\[(?:16t|c|\?([0-9]+)\$p)", self.raw):
             if match.start() in self.replied:
                 continue
             self.replied.add(match.start())
-            if match.group(1) is None:
+            if match.group(0) == b"\x1b[c":
+                # Explicit synthetic DA1: this harness models a SIXEL-capable terminal.
+                self.send(b"\x1b[?62;4;6;22c")
+            elif match.group(1) is None:
                 self.query_count += 1
                 if self.geometry:
                     self.send(self.query_prefix + b"\x1b[6;20;10t" + self.query_suffix)
@@ -174,43 +177,44 @@ def run(exe, evidence):
     checks = []
     command = [exe, "--state-dir", state, book]
     with PtyReader(command) as session:
-        initial = session.wait(lambda text: "BEGIN READING TEXT" in text and reading_row(text) == 1, "initial reading")
-        baseline_rows = re.search(r"row\s+1/(\d+)", initial).group(1)
+        initial = session.wait(lambda text: "BEGIN READING TEXT" in text and reading_mark(text) == (1, 0), "initial reading")
         session.settle()
         require(session.query_count == 1, "Expected one automatic graphic cell query")
         require(session.native_count >= 4, "Native POSIX mouse setup queries were not answered")
-        require(re.search(rb"\x1bP[0-9;]*q.*?\x1b\\", session.raw, re.DOTALL), "No complete SIXEL transaction")
+        baseline_raster = re.search(rb"\x1bP[0-9;]*q.*?\x1b\\", session.raw, re.DOTALL)
+        require(baseline_raster, "No complete SIXEL transaction")
+        baseline_raster = baseline_raster.group(0)
         checks += ["automatic CSI16t geometry", "managed mouse startup", "complete SIXEL output"]
         session.send(b"\x1b[6~")
-        session.wait(lambda text: reading_row(text) is not None and reading_row(text) > 1, "PageDown")
+        session.wait(lambda text: reading_mark(text) is not None and reading_mark(text) > (1, 0), "PageDown")
         session.send(b"\x1b[H")
-        session.wait(lambda text: reading_row(text) == 1 and "BEGIN READING TEXT" in text, "Home")
+        session.wait(lambda text: reading_mark(text) == (1, 0) and "BEGIN READING TEXT" in text, "Home")
         checks.append("paging and Home")
         session.send(b"\x1bOS")
-        session.wait(lambda text: "| contents" in text and "SMOKE CHAPTER TWO" in text, "contents")
+        session.wait(lambda text: contents_visible(text) and "SMOKE CHAPTER TWO" in text, "contents")
         session.send(b"\x1b[B\r")
         session.wait(lambda text: "SECOND CHAPTER TARGET" in text and "| reading" in text, "contents follow")
         checks.append("contents jump")
         session.send(b"\x1b[H")
-        session.wait(lambda text: reading_row(text) == 1 and "NOTE-LINK" in text, "Home before link")
+        session.wait(lambda text: reading_mark(text) == (1, 0) and "NOTE-LINK" in text, "Home before link")
         session.send(b"\x1b[17~\r")
-        session.wait(lambda text: "FOOTNOTE TARGET ORIGINAL TEXT" in text and reading_row(text) > 1, "footnote")
+        session.wait(lambda text: "FOOTNOTE TARGET ORIGINAL TEXT" in text and reading_mark(text) > (1, 0), "footnote")
         session.send(b"\x1b[1;3D")
-        session.wait(lambda text: reading_row(text) == 1 and "BEGIN READING TEXT" in text, "footnote back")
+        session.wait(lambda text: reading_mark(text) == (1, 0) and "BEGIN READING TEXT" in text, "footnote back")
         checks.append("footnote and history")
         session.send(b"\x1b[<65;20;15M")
-        session.wait(lambda text: reading_row(text) is not None and reading_row(text) > 1, "SGR mouse wheel")
+        session.wait(lambda text: reading_mark(text) is not None and reading_mark(text) > (1, 0), "SGR mouse wheel")
         checks.append("SGR wheel")
         session.resize(55, 20)
-        session.wait(lambda text: reading_row(text) is not None, "portrait resize")
+        session.wait(lambda text: reading_mark(text) is not None, "portrait resize")
         session.send(b"\x1bOQ")
         session.wait(lambda text: "Commands / Tab focus" in text and "Open book" in text, "F2 narrow commands")
         session.send(b"\x1bOQ")
-        session.wait(lambda text: reading_row(text) is not None and "Commands / Tab focus" not in text, "F2 reading")
+        session.wait(lambda text: reading_mark(text) is not None and "Commands / Tab focus" not in text, "F2 reading")
         checks.append("resize and compact commands")
-        before_save_row = reading_row(session.screen.text())
+        before_save_row = reading_mark(session.screen.text())
         session.send(b"\x1b[6~")
-        saved = session.wait(lambda text: reading_row(text) is not None and reading_row(text) > before_save_row,
+        saved = session.wait(lambda text: reading_mark(text) is not None and reading_mark(text) > before_save_row,
                              "scroll before save")
         session.send(b"\x1b[21~")
         session.exit()
@@ -221,7 +225,7 @@ def run(exe, evidence):
         checks.append("termios fd mouse and alternate-screen restoration")
     require(list(state.glob("*.xml")), "Reading state was not saved")
     with PtyReader([exe, "--cell-size", "10x20", "--state-dir", state, book], columns=55, rows=20) as session:
-        session.wait(lambda text: reading_row(text) == reading_row(saved), "saved reading position")
+        session.wait(lambda text: reading_mark(text) == reading_mark(saved), "saved reading position")
         require(session.query_count == 0, "Explicit cell size unexpectedly queried geometry")
         session.send(b"\x03")
         session.exit()
@@ -257,9 +261,10 @@ def run(exe, evidence):
     with PtyReader([exe, "--no-state", book], query_prefix=lookalike) as session:
         session.wait(lambda text: "BEGIN READING TEXT" in text, "paste-aware geometry")
         session.settle()
-        # The true reply is 10x20: the image occupies five text rows. A forged
-        # 256x256 cell would occupy one row and change the document row count.
-        require(re.search(r"row\s+1/" + baseline_rows + r"\b", session.screen.text()),
+        # Exact deterministic SIXEL placement/extent must match the initial 10x20
+        # grid. A pasted 256x256 lookalike would change encoded image geometry.
+        actual_raster = re.search(rb"\x1bP[0-9;]*q.*?\x1b\\", session.raw, re.DOTALL)
+        require(actual_raster and actual_raster.group(0) == baseline_raster,
                 "Pasted/invalid geometry lookalike replaced the true cell dimensions")
         session.send(b"\x03")
         session.exit()
@@ -280,7 +285,7 @@ def run(exe, evidence):
         checks.append("geometry timeout restores modes without alternate-screen entry")
     return {"passed": True, "checks": checks, "count": len(checks),
             "python": sys.version, "platform": sys.platform,
-            "physical_rendering_verified": False}
+            "physical_rendering_verified": False, "host_capabilities": synthetic_graphics_profile()}
 
 
 def main():

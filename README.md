@@ -2,7 +2,7 @@
 
 [Русский](README.ru.md)
 
-Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, CHM, DOC, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, unencrypted PDF and DjVu pages, CBZ/CBR/CB7 comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames and text painting.
+Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, CHM, DOC, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, unencrypted PDF and DjVu pages, CBZ/CBR/CB7 comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames, mixed-document layout, image viewport and native SIXEL output.
 
 MOBI6 and KF8 use the independent native C++23 [MOBI core](libs/mobi/README.md). The core can be built and consumed without Reader; it does not use an external converter.
 
@@ -10,10 +10,13 @@ The reflowable text layout is monospaced. It preserves paragraph boundaries, hea
 
 ## Build
 
+Install a coherent Portals SDK with SIXEL, mixed-document paragraphs and the image viewport before configuring Reader. `Portals_DIR` selects the directory containing `PortalsConfig.cmake`; the path below is an example. Configuration rejects an older SDK missing these APIs. Source development is explicit: `-DREADER_PORTALS_PROVIDER=SOURCE -DREADER_PORTALS_SOURCE_DIR=/path/to/portals`. It does not replace installed-package qualification.
+
+
 Use a Visual Studio Developer PowerShell with the C++ toolset, a CMake version that reads preset schema 6, and Ninja. The compiler must support C++23. This dependency configuration supports Windows x64 and Linux x64; other architectures are not supplied by the pinned PDFium package. CMake downloads pinned dependency archives and verifies their SHA-256 hashes; the first configure needs network access.
 
 ```powershell
-cmake --preset windows-debug
+cmake --preset windows-debug -DPortals_DIR="C:/SDK/Portals/lib/cmake/Portals"
 cmake --build --preset windows-debug
 ctest --preset windows-debug
 ```
@@ -26,7 +29,7 @@ Run these commands inside an Ubuntu WSL2 shell in Windows Terminal. The Linux to
 
 ```sh
 cd /mnt/c/w/Reader
-cmake --preset linux-release
+cmake --preset linux-release -DPortals_DIR="$HOME/sdk/portals/lib/cmake/Portals"
 cmake --build --preset linux-release -j 4
 ctest --preset linux-release
 ./build/linux-release/reader ./samples/format-original.epub
@@ -48,7 +51,7 @@ Reader queries the terminal's pixel cell size with `CSI 16 t` before entering it
 .\build\windows-debug\reader.exe --cell-size 10x20 .\samples\format-original.epub
 ```
 
-`10x20` is an example, not a universal terminal cell size. An inaccurate value misaligns text and images. Font changes can change cell geometry; restart with updated geometry after changing the terminal font.
+`10x20` is an example, not a universal terminal cell size. An inaccurate value misaligns text and images. A negotiated geometry change retires and reopens the native session while keeping the book and logical position. An explicit cell-size override remains your declaration: relaunch with updated dimensions after changing the font.
 
 Use `--no-images` for text-only reading. Format inspection does not enter the interactive terminal UI:
 
@@ -69,6 +72,7 @@ Use `--no-images` for text-only reading. Format inspection does not enter the in
 | `--cell-size WxH` | Explicit terminal cell width and height, each 1–256 pixels. |
 | `--columns N` | Requested reading width, 10–200 terminal columns; default 90. |
 | `--alignment left\|center\|right\|justify` | Default paragraph alignment; default `left`. |
+| `--memory-mib N` | Shared SDK/document/image admission budget, 64–4096 MiB; default 512. Includes retained owners and decoder overlap; not a process RSS limit. |
 | `--cache-mib N` | Paged-source RGB budget, 16–1024 MiB; default 128. Includes retained pixel owners, not total process memory. |
 | `--page-mib N` | Encoded comic page limit, 1–128 MiB; default 32. |
 | `--no-images` | Hide illustrations and complete PDF/comic page images; navigation remains available. |

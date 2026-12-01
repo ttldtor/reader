@@ -19,6 +19,7 @@ struct ReaderOptions {
   std::optional<Alignment> alignment;   ///< Paragraph alignment preference.
   SyntaxOptions syntax;                 ///< Author-first code highlighting and heuristic fallback.
   bool images{true};                    ///< False explicitly disables image output.
+  std::size_t memoryMiB{512};           ///< Aggregate SDK/document/image admission in MiB; not process RSS.
   std::size_t pageCacheMiB{128};        ///< Resident comic RGB budget in MiB, including pinned images.
   std::size_t pageMiB{32};              ///< Maximum encoded bytes for one comic page in MiB.
   bool state{true};                     ///< Persist per-book logical positions.

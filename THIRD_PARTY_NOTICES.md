@@ -1,6 +1,6 @@
 # Third-party notices
 
-Reader uses the following pinned components. The dependency archive URLs and SHA-256 checks are maintained in `cmake/Dependencies.cmake`. This inventory describes source licenses and the required distribution material; it does not assert that a binary package has already been assembled or checked.
+Reader uses an installed Portals SDK and the following pinned dependencies. The dependency archive URLs and SHA-256 checks are maintained in `cmake/Dependencies.cmake`. This inventory describes source licenses and the required distribution material; it does not assert that a binary package has already been assembled or checked.
 
 ## Reader source license
 
@@ -10,7 +10,7 @@ Original Reader code is Copyright (c) 2026 ttldtor and licensed under BSL-1.0; t
 
 | Component | Pinned revision | License and original text | Distribution copy |
 | --- | --- | --- | --- |
-| Portals | `8725111acba89d37e973028e47f3bf760a52caa7` | Boost Software License 1.0, [LICENSE.txt](https://github.com/ttldtor/portals/blob/8725111acba89d37e973028e47f3bf760a52caa7/LICENSE.txt) | `licenses/portals-LICENSE.txt` |
+| Portals | Installed SDK; record the selected revision with build provenance | Boost Software License 1.0, [distribution license](licenses/portals-LICENSE.txt) | `licenses/portals-LICENSE.txt` |
 | pugixml | `ee86beb30e4973f5feffe3ce63bfa4fbadf72f38` | MIT, [LICENSE.md](https://github.com/zeux/pugixml/blob/ee86beb30e4973f5feffe3ce63bfa4fbadf72f38/LICENSE.md) | `licenses/pugixml-LICENSE.md` |
 | Lexbor | `e142a9b495064cd718cf442ffe23b51ea089d9d6` | Apache 2.0, [LICENSE](https://github.com/lexbor/lexbor/blob/e142a9b495064cd718cf442ffe23b51ea089d9d6/LICENSE) and [NOTICE](https://github.com/lexbor/lexbor/blob/e142a9b495064cd718cf442ffe23b51ea089d9d6/NOTICE) | `licenses/lexbor-LICENSE`, `licenses/lexbor-NOTICE` |
 | MD4C | `7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4` (0.6.0) | MIT, [LICENSE.md](https://github.com/mity/md4c/blob/7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4/LICENSE.md) | `licenses/md4c-LICENSE.md` |

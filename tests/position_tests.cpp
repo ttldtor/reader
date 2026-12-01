@@ -117,6 +117,27 @@ int main() {
             comicLoaded->pageView.offsetY == 88 && comicLoaded->comicFingerprint == 123456,
           "Comic folder page/zoom state must roundtrip");
 
+    auto exact = original;
+
+    exact.textByteOffset = 123456789012345ULL;
+    store.save(book, exact);
+
+    auto exactLoaded = store.load(book);
+
+    check(exactLoaded && exactLoaded->textByteOffset == exact.textByteOffset,
+          "Exact canonical byte bookmark must survive without narrowing");
+    auto exactXml = read(state);
+
+    for (const auto invalidOffset : {"-1", "18446744073709551616", "4junk", ""}) {
+      auto malformed = exactXml;
+
+      replace(malformed, "text_byte=\"123456789012345\"", std::string("text_byte=\"") + invalidOffset + "\"");
+      write(state, malformed);
+      check(!store.load(book), "Invalid exact bookmark accepted");
+    }
+    write(state, good);
+    check(!store.load(book)->textByteOffset, "Version-two bookmark must retain legacy fallback");
+
     auto legacy = good;
 
     replace(legacy, "version=\"2\"", "version=\"1\"");

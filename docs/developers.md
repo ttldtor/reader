@@ -5,14 +5,18 @@
 Use a Visual Studio Developer PowerShell configured for the installed C++ toolset. Required tools are a compiler with C++23 support, Ninja, and CMake supporting preset schema 6. No machine-specific Visual Studio installation path is part of the project commands.
 
 ```powershell
-cmake --preset windows-debug
+cmake --preset windows-debug -DPortals_DIR="C:/SDK/Portals/lib/cmake/Portals"
 cmake --build --preset windows-debug
 ctest --preset windows-debug
 
-cmake --preset windows-release
+cmake --preset windows-release -DPortals_DIR="C:/SDK/Portals/lib/cmake/Portals"
 cmake --build --preset windows-release
 ctest --preset windows-release
 ```
+
+Reader defaults to `READER_PORTALS_PROVIDER=PACKAGE` and requires an installed SDK exporting `portals::core` and `portals::sixel`, including mixed-document paragraph/link APIs and `ImageViewport`. `Portals_DIR` identifies the package configuration directory; the paths above are examples. Build and install the matching Portals configuration first. Reconfigure into a fresh directory after changing SDK/compiler/configuration; a nominal package version alone does not establish API or ABI compatibility.
+
+For SDK development, `-DREADER_PORTALS_PROVIDER=SOURCE -DREADER_PORTALS_SOURCE_DIR=/path/to/portals` builds an explicit local checkout. No older source snapshot is downloaded implicitly. This mode is useful during development, while release qualification uses a separate installed-package consumer. Other dependencies retain their pinned source archives and hashes.
 
 Presets place outputs in `build/windows-debug` and `build/windows-release`. Use a separate build directory for other compilers or incompatible options. Do not reuse a build directory with a different generator or toolset.
 
@@ -23,11 +27,11 @@ CMake FetchContent downloads pinned archives and verifies their hashes. The depe
 Use a WSL2 Ubuntu shell in Windows Terminal with GCC 13 or newer, Ninja, CMake 3.25 or newer and Python 3. Configure and build from the project directory using `linux-debug` and `linux-release`. These presets use Linux GCC and keep their output separate from the Windows presets.
 
 ```sh
-cmake --preset linux-debug
+cmake --preset linux-debug -DPortals_DIR="$HOME/sdk/portals/lib/cmake/Portals"
 cmake --build --preset linux-debug -j 4
 ctest --preset linux-debug
 
-cmake --preset linux-release
+cmake --preset linux-release -DPortals_DIR="$HOME/sdk/portals/lib/cmake/Portals"
 cmake --build --preset linux-release -j 4
 ctest --preset linux-release
 ```
@@ -62,9 +66,9 @@ CTest is the entry point for focused native tests. Keep checks appropriate to th
 | --- | --- |
 | Formats | Successful loads with pictures, source-order/contents/notes assertions, malformed/DRM inputs and resource bounds. |
 | Search | Immutable paragraph pins, thread-safe lazy projection, admission/query bounds, exact match mapping through reflow, query cancellation and source replacement. |
-| Layout | Grapheme boundaries, display-cell width, paragraph alignment, image geometry, limits and logical reflow anchors. |
-| Images | Valid/invalid encoded data, dimension limits, scaling/cropping and bounded SIXEL output. |
-| Terminal adapter | Owning frame lifetime, clipping, clearing old raster cells, partial output accounting, replacement, drain and close. |
+| SDK adapters/layout | Bounded fragments, canonical-byte parity, grapheme/link anchors, presentation revisions, paragraph policies, root admission and owner lifetime; SDK viewport tests cover rendered geometry. |
+| Images | Valid/invalid data, decoder allocation admission, alpha compositing, scaling/cropping, final-alias credit release and rejection rollback. |
+| Native SDK session | Exclusive owner, text plus SIXEL, exact geometry-change reopen, partial output/cleanup and preserved UI/domain state. Legacy adapter checks remain separate. |
 | PDF sources | Native page geometry/title/outline, owning RGB and admission-before-allocation, corrupt/protected inputs, source changes, limits, cancellation and serialized native calls. |
 | Comic sources | Natural order; eager bounded metadata / lazy page bytes; empty, encrypted, corrupt, unsafe/duplicate paths, CRC, symlink and mutation failures. |
 | Page model and view | Latest-intent publication, mailbox retry, retirement, pinned-owner byte accounting, fit/zoom/pan geometry, viewport-only crop allocation and tiny windows. |

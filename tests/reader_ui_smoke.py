@@ -22,6 +22,7 @@ import sys
 import time
 import unicodedata
 sys.dont_write_bytecode = True
+from native_smoke import synthetic_graphics_profile
 
 
 class ColorScreen:
@@ -95,7 +96,7 @@ class ColorScreen:
                     styles.append(runs)
                 return {'columns': self.columns, 'rows': self.rows,
                         'text': [''.join(row) for row in self.grid], 'styles': styles,
-                        'physical_pixels_verified': False}
+                        'physical_pixels_verified': False, 'host_capabilities': synthetic_graphics_profile()}
 
         return Styled()
 
@@ -179,17 +180,17 @@ def fixtures(evidence):
 
 
 def commands(args, evidence, plain, toc):
-    from native_smoke import require, reading_row
+    from native_smoke import require, reading_mark, contents_visible
     checks = []
     with Session(args, evidence, 'plain-wide', plain) as s:
-        s.wait(lambda t: 'TEXT START' in t and reading_row(t) == 1, 'initial')
+        s.wait(lambda t: 'TEXT START' in t and reading_mark(t) == (1, 0), 'initial')
         screen = s.capture('status-band')
         text = s.text()
         for caption in ['Fit page/width', 'Zoom in', 'Zoom out', 'Next link', 'Previous link', 'Images on/off', 'Contents']:
             require(caption not in text, 'Inapplicable plain-text command remains: ' + caption)
-        footer_y = next(i for i, row in enumerate(screen.grid) if re.search(r'row\s+1/\d+', ''.join(row)))
+        footer_y = next(i for i, row in enumerate(screen.grid) if re.search(r'block\s+1/\d+', ''.join(row)))
         body_y = next(i for i, row in enumerate(screen.grid) if 'TEXT START' in ''.join(row))
-        footer_x = ''.join(screen.grid[footer_y]).index('row ')
+        footer_x = ''.join(screen.grid[footer_y]).index('block ')
         body_x = ''.join(screen.grid[body_y]).index('TEXT START')
         require(screen.colors[footer_y][footer_x][1] != screen.colors[body_y][body_x][1], 'Status background merges into reading text')
         require(sum(c in '─━═-' for c in screen.grid[footer_y - 1]) >= 20, 'Status lacks a visible reading separator')
@@ -200,28 +201,28 @@ def commands(args, evidence, plain, toc):
         require(len(set(columns)) == 1, 'Command shortcuts do not form one aligned column')
         s.send(b'\x1b[19~\x1b[1;5A\x1b[1;5B\x1b[17~\x1b[17;2~\x1b[18~')
         s.idle()
-        require(reading_row(s.text()) == 1 and 'No internal links' not in s.text() and 'available for' not in s.text(),
+        require(reading_mark(s.text()) == (1, 0) and 'No internal links' not in s.text() and 'available for' not in s.text(),
                 'Inapplicable shortcuts changed reading or left a warning')
         s.capture('irrelevant-shortcuts')
         missing = evidence / 'missing.fb2'
         s.send(b'\x0f\x01' + str(missing).encode('utf-8') + b'\r')
-        s.wait(lambda t: reading_row(t) is None and 'TEXT START' in t, 'open-error')
+        s.wait(lambda t: reading_mark(t) is None and 'TEXT START' in t, 'open-error')
         s.send(b'\x0f\x01EDITED PATH')
         s.wait(lambda t: 'EDITED PATH' in t, 'edit-during-notice')
         s.send(b'\x01\x1b')
-        s.wait(lambda t: reading_row(t) == 1 and 'TEXT START' in t, 'dismiss-error')
+        s.wait(lambda t: reading_mark(t) == (1, 0) and 'TEXT START' in t, 'dismiss-error')
         # Reader uses IMMEDIATE editing: Escape adopts the latest value and
         # collapses selection. The next character must append, not replace it.
         s.send(b'x')
         s.wait(lambda t: 'EDITED PATHx' in t, 'editor-cancel-passthrough')
         s.send(b'\x0f\x01' + str(missing).encode('utf-8') + b'\r')
-        s.wait(lambda t: reading_row(t) is None, 'second-open-error')
+        s.wait(lambda t: reading_mark(t) is None, 'second-open-error')
         s.send(b'\x1bOQ\x1b[B')
-        s.wait(lambda t: (reading_row(t) or 0) > 1, 'navigation-clears-notice')
+        s.wait(lambda t: (reading_mark(t) or (0, 0)) > (1, 0), 'navigation-clears-notice')
         s.send(b'\x0f\x01' + str(plain).encode('utf-8') + b'\r')
-        s.wait(lambda t: reading_row(t) == 1 and 'TEXT START' in t, 'reopen')
+        s.wait(lambda t: reading_mark(t) == (1, 0) and 'TEXT START' in t, 'reopen')
         s.send(b'\x1b[6~')
-        s.wait(lambda t: (reading_row(t) or 0) > 1, 'page-down')
+        s.wait(lambda t: (reading_mark(t) or (0, 0)) > (1, 0), 'page-down')
         checks += s.checks
     with Session(args, evidence, 'compact-commands', plain, 48, 14) as s:
         s.wait(lambda t: 'TEXT START' in t, 'compact-reading')
@@ -231,7 +232,7 @@ def commands(args, evidence, plain, toc):
         s.wait(lambda t: 'Quit' in t and 'F10' in t, 'last-visible-command')
         require('Fit page/width' not in s.text(), 'Hidden command leaked during menu scrolling')
         s.send(b'\x1bOQ')
-        s.wait(lambda t: 'TEXT START' in t and 'row ' in t, 'compact-back')
+        s.wait(lambda t: 'TEXT START' in t and 'block ' in t, 'compact-back')
         checks += s.checks
     comic = Path(__file__).resolve().parents[1] / 'samples/comic-demo.cbz'
     with Session(args, evidence, 'comic-commands', comic) as s:
@@ -254,17 +255,17 @@ def commands(args, evidence, plain, toc):
         s.send(b'\x0f\x01' + str(toc).encode('utf-8') + b'\r')
         s.wait(lambda t: 'READING CHAPTER 00' in t, 'open-contents-book')
         s.send(b'\x1bOS')
-        s.wait(lambda t: '| contents' in t, 'contents-without-inline-links')
+        s.wait(lambda t: contents_visible(t), 'contents-without-inline-links')
         if 'Commands / Tab focus' in s.text():
             require('Follow link' in s.text(), 'Visible commands omit applicable contents activation')
         s.send(b'\x1b[B\r')
-        s.wait(lambda t: 'READING CHAPTER 01' in t and (reading_row(t) or 0) > 1, 'contents-activate-without-inline-links')
+        s.wait(lambda t: 'READING CHAPTER 01' in t and (reading_mark(t) or (0, 0)) > (1, 0), 'contents-activate-without-inline-links')
         checks += s.checks
     return checks
 
 
 def contents(args, evidence, toc, plain):
-    from native_smoke import require, reading_row
+    from native_smoke import require, reading_mark, contents_visible
     checks = []
     def selected(text, count=35):
         matches = [re.search(r'(\d+)/' + str(count) + r' \| Enter read', line[:35]) for line in text.splitlines()]
@@ -285,19 +286,19 @@ def contents(args, evidence, toc, plain):
         s.send(b'\x1b')
         s.idle()
         s.send(b'\x1b[B')
-        s.wait(lambda t: (reading_row(t) or 0) > 1 and selected(t) == 1, 'escape-returns-book-focus')
+        s.wait(lambda t: (reading_mark(t) or (0, 0)) > (1, 0) and selected(t) == 1, 'escape-returns-book-focus')
         s.send(b'\x1b[H')
-        s.wait(lambda t: reading_row(t) == 1, 'book-home-with-sidebar')
+        s.wait(lambda t: reading_mark(t) == (1, 0), 'book-home-with-sidebar')
         s.send(b'\x1bOS\x1b[6~')
-        s.wait(lambda t: (selected(t) or 0) > 1 and reading_row(t) == 1, 'contents-page-down')
+        s.wait(lambda t: (selected(t) or 0) > 1 and reading_mark(t) == (1, 0), 'contents-page-down')
         s.send(b'\x1b[5~')
-        s.wait(lambda t: selected(t) == 1 and reading_row(t) == 1, 'contents-page-up')
+        s.wait(lambda t: selected(t) == 1 and reading_mark(t) == (1, 0), 'contents-page-up')
         s.send(b'\x1b[<65;5;5M')
-        s.wait(lambda t: selected(t) == 4 and reading_row(t) == 1, 'contents-wheel-down')
+        s.wait(lambda t: selected(t) == 4 and reading_mark(t) == (1, 0), 'contents-wheel-down')
         s.send(b'\x1b[<64;5;5M')
-        s.wait(lambda t: selected(t) == 1 and reading_row(t) == 1, 'contents-wheel-up')
+        s.wait(lambda t: selected(t) == 1 and reading_mark(t) == (1, 0), 'contents-wheel-up')
         s.send(b'\x1b[B\r')
-        s.wait(lambda t: 'READING CHAPTER 01' in t and (reading_row(t) or 0) > 1, 'contents-jump')
+        s.wait(lambda t: 'READING CHAPTER 01' in t and (reading_mark(t) or (0, 0)) > (1, 0), 'contents-jump')
         s.send(b'\x1b[1;3D')
         s.wait(lambda t: 'READING CHAPTER 00' in t, 'contents-back')
         s.send(b'\x1bOS')
@@ -311,7 +312,7 @@ def contents(args, evidence, toc, plain):
         mouse_row = next(index for index, row in enumerate(lines) if 'CHAPTER 02' in row[:35])
         mouse_column = lines[mouse_row].index('CHAPTER 02') + 2
         s.send(f'\x1b[<0;{mouse_column + 1};{mouse_row + 1}M\x1b[<0;{mouse_column + 1};{mouse_row + 1}m'.encode())
-        s.wait(lambda t: 'READING CHAPTER 02' in t and (reading_row(t) or 0) > 1, 'contents-mouse-jump')
+        s.wait(lambda t: 'READING CHAPTER 02' in t and (reading_mark(t) or (0, 0)) > (1, 0), 'contents-mouse-jump')
         s.send(b'\x1b[1;3D')
         s.wait(lambda t: 'READING CHAPTER 00' in t, 'mouse-jump-back')
         s.send(b'\x1bOS\x1b[F')
@@ -332,9 +333,9 @@ def contents(args, evidence, toc, plain):
         s.wait(lambda t: 'page 1/3' in t and selected(t, 3) == 2, 'comic-contents-back')
         s.send(b'\x1bOS')
         s.resize(48, 20)
-        s.wait(lambda t: '| contents' in t, 'comic-narrow-contents')
+        s.wait(lambda t: contents_visible(t), 'comic-narrow-contents')
         s.send(b'\x1b')
-        s.wait(lambda t: '| contents' not in t and 'page 1/3' in t, 'comic-narrow-escape')
+        s.wait(lambda t: not contents_visible(t) and 'page 1/3' in t, 'comic-narrow-escape')
         checks += s.checks
     return checks
 
@@ -355,7 +356,7 @@ def main():
             checks += commands(args, evidence, plain, toc)
         if args.scenario in ('contents', 'all'):
             checks += contents(args, evidence, toc, plain)
-        (evidence / 'summary.json').write_text(json.dumps({'passed': True, 'checks': checks, 'physical_pixels_verified': False}, indent=2) + '\n')
+        (evidence / 'summary.json').write_text(json.dumps({'passed': True, 'checks': checks, 'physical_pixels_verified': False, 'host_capabilities': synthetic_graphics_profile()}, indent=2) + '\n')
         print(f'Passed {len(checks)} Reader UI observations.')
     except Exception as error:
         print(f'{type(error).__name__}: {error}', file=sys.stderr)

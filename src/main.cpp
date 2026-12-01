@@ -74,6 +74,7 @@ void printHelp() {
                "                     Default: detect from terminal.\n"
                "  --columns N        Maximum reading width, 10..200 (default: saved value or 90).\n"
                "  --alignment NAME   left, center, right or justify (default: saved value or left).\n"
+               "  --memory-mib N     Shared document/render budget, 64..4096 MiB (default: 512); not RSS.\n"
                "  --cache-mib N      Paged RGB resident budget, 16..1024 MiB (default: 128).\n"
                "  --page-mib N       Encoded comic page limit, 1..128 MiB (default: 32).\n"
                "  --comic-wheel-lines N  Paged wheel step in cell rows, 1..20 (default: 1).\n"
@@ -259,9 +260,9 @@ int run(int argc, NativeChar **argv) {
       options.state = false;
     } else if (!endOptions &&
                (arg == "--cell-size" || arg == "--columns" || arg == "--alignment" || arg == "--state-dir" ||
-                arg == "--cache-mib" || arg == "--page-mib" || arg == "--syntax" || arg == "--code-language" ||
-                arg == "--encoding" || arg == "--text-mode" || arg == "--comic-wheel-lines" || arg == "--pdf-dpi" ||
-                arg == "--djvu-subsample")) {
+                arg == "--memory-mib" || arg == "--cache-mib" || arg == "--page-mib" || arg == "--syntax" ||
+                arg == "--code-language" || arg == "--encoding" || arg == "--text-mode" ||
+                arg == "--comic-wheel-lines" || arg == "--pdf-dpi" || arg == "--djvu-subsample")) {
       if (++index >= argc)
         throw std::invalid_argument("Option requires a value: " + arg);
       NativeString value = argv[index];
@@ -287,6 +288,8 @@ int run(int argc, NativeChar **argv) {
         options.cell = parseCell(utf8(value));
       else if (arg == "--columns")
         options.columns = parseInteger(utf8(value), MIN_COLUMNS, MAX_COLUMNS);
+      else if (arg == "--memory-mib")
+        options.memoryMiB = static_cast<std::size_t>(parseInteger(utf8(value), 64, 4096));
       else if (arg == "--cache-mib")
         options.pageCacheMiB = static_cast<std::size_t>(parseInteger(utf8(value), 16, 1024));
       else if (arg == "--page-mib")

@@ -1,0 +1,182 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+#include <reader/image.hpp>
+#include <reader/portals_page.hpp>
+
+#include <algorithm>
+#include <limits>
+
+namespace reader {
+namespace {
+using namespace portals;
+constexpr std::size_t PAGE_OWNER_BYTES = 4096;
+
+struct DecodedOwner {
+  SourceCredit credit;
+  SourceCredit cacheCredit;
+  std::shared_ptr<const RgbImage> pixels;
+};
+
+class PageProvider final : public ImageViewportProvider {
+public:
+  PageProvider(SourceCredit credit, std::shared_ptr<const PageSource> book, std::size_t page,
+               std::shared_ptr<SourceBudget> root, std::shared_ptr<RasterContext> raster, Limits limits,
+               std::shared_ptr<SourceBudget> decodedBudget)
+      : credit_(std::move(credit)), book_(std::move(book)), page_(page), root_(std::move(root)),
+        raster_(std::move(raster)), limits_(limits), decodedBudget_(std::move(decodedBudget)) {
+  }
+
+  std::shared_ptr<SourceBudget> budget() const noexcept override {
+    return root_;
+  }
+
+  std::expected<ImageViewportMetadata, SourceError> metadata(std::uint64_t revision, std::stop_token stop) override {
+    if (revision != 1) {
+      return std::unexpected(SourceError::REVISION_CHANGED);
+    }
+    if (stop.stop_requested()) {
+      return std::unexpected(SourceError::CANCELLED);
+    }
+    if (!book_) {
+      return ImageViewportMetadata{1, {1, 1}};
+    }
+    auto ready = ensureDecoded(stop);
+    if (!ready) {
+      return std::unexpected(ready.error());
+    }
+    return ImageViewportMetadata{1, {decoded_->size.width, decoded_->size.height}};
+  }
+
+  std::expected<ImageViewportSample, SourceError> sample(const ImageViewportSampleRequest &request,
+                                                         std::stop_token stop) override {
+    auto info = metadata(request.revision, stop);
+    if (!info) {
+      return std::unexpected(info.error());
+    }
+    if (info->originalExtent != request.originalExtent) {
+      return std::unexpected(SourceError::REVISION_CHANGED);
+    }
+    if (!book_) {
+      auto blank = raster_->makeBuffer({request.crop.width, request.crop.height});
+      if (!blank) {
+        return std::unexpected(SourceError::WOULD_BLOCK);
+      }
+      auto image = std::move(*blank).seal();
+      if (!image) {
+        return std::unexpected(SourceError::CLOSED);
+      }
+      return ImageViewportSample{1, std::move(*image)};
+    }
+    if (request.crop.width <= 0 || request.crop.height <= 0 ||
+        static_cast<std::size_t>(request.crop.width) >
+          std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(request.crop.height) / 3) {
+      return std::unexpected(SourceError::INVALID_ARGUMENT);
+    }
+    const auto cropBytes = static_cast<std::size_t>(request.crop.width) * request.crop.height * 3;
+    auto work = root_->reserve({cropBytes + PAGE_OWNER_BYTES});
+    if (!work) {
+      return std::unexpected(work.error());
+    }
+    try {
+      auto crop = scaleCrop(*decoded_, {request.scaledExtent.width, request.scaledExtent.height}, request.crop.x,
+                            request.crop.y, {request.crop.width, request.crop.height});
+      if (stop.stop_requested()) {
+        return std::unexpected(SourceError::CANCELLED);
+      }
+      auto result = raster_->copyRgb(
+        {{crop.size.width, crop.size.height}, static_cast<std::size_t>(crop.size.width) * 3, crop.pixels});
+      if (!result) {
+        return std::unexpected(SourceError::WOULD_BLOCK);
+      }
+      return ImageViewportSample{1, std::move(*result)};
+    } catch (const std::bad_alloc &) {
+      return std::unexpected(SourceError::NO_MEMORY);
+    } catch (const ReaderError &) {
+      return std::unexpected(SourceError::INVALID_REPLY);
+    }
+  }
+
+private:
+  std::expected<void, SourceError> ensureDecoded(std::stop_token stop) {
+    if (decoded_) {
+      return {};
+    }
+    try {
+      SourceCredit pixelsCredit;
+      SourceCredit cacheCredit;
+      bool admitted{};
+      auto pixels = book_->renderPage(
+        page_, limits_,
+        [&](std::size_t bytes) {
+          if (admitted || bytes > std::numeric_limits<std::size_t>::max() - PAGE_OWNER_BYTES) {
+            throw ReaderError(ErrorCode::INVALID_IMAGE, "Invalid page pixel admission");
+          }
+          auto credit = root_->reserve({bytes + PAGE_OWNER_BYTES});
+          if (!credit) {
+            throw credit.error();
+          }
+          pixelsCredit = std::move(*credit);
+          if (decodedBudget_) {
+            auto cached = decodedBudget_->reserve({bytes});
+            if (!cached) {
+              throw cached.error();
+            }
+            cacheCredit = std::move(*cached);
+          }
+          admitted = true;
+        },
+        stop);
+      if (!admitted || !pixels || pixels->pixels.size() > pixelsCredit.usage().bytes - PAGE_OWNER_BYTES ||
+          pixels->pixels.capacity() > pixelsCredit.usage().bytes - PAGE_OWNER_BYTES || pixels->size.width <= 0 ||
+          pixels->size.height <= 0 ||
+          static_cast<std::size_t>(pixels->size.width) >
+            std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(pixels->size.height) / 3 ||
+          pixels->pixels.size() != static_cast<std::size_t>(pixels->size.width) * pixels->size.height * 3) {
+        return std::unexpected(SourceError::INVALID_REPLY);
+      }
+      if (stop.stop_requested()) {
+        return std::unexpected(SourceError::CANCELLED);
+      }
+      auto owner = std::make_shared<DecodedOwner>(std::move(pixelsCredit), std::move(cacheCredit), std::move(pixels));
+      decoded_ = std::shared_ptr<const RgbImage>(owner, owner->pixels.get());
+      return {};
+    } catch (SourceError error) {
+      return std::unexpected(error);
+    } catch (const std::bad_alloc &) {
+      return std::unexpected(SourceError::NO_MEMORY);
+    } catch (const ReaderError &) {
+      return std::unexpected(stop.stop_requested() ? SourceError::CANCELLED : SourceError::IO_ERROR);
+    }
+  }
+
+  SourceCredit credit_;
+  std::shared_ptr<const PageSource> book_;
+  std::size_t page_{};
+  std::shared_ptr<SourceBudget> root_;
+  std::shared_ptr<RasterContext> raster_;
+  Limits limits_;
+  std::shared_ptr<SourceBudget> decodedBudget_;
+  std::shared_ptr<const RgbImage> decoded_;
+};
+} // namespace
+
+std::expected<std::shared_ptr<ImageViewportSource>, SourceError>
+createPortalsPage(std::shared_ptr<const PageSource> book, std::size_t page, std::shared_ptr<SourceBudget> budget,
+                  std::shared_ptr<RasterContext> raster, Limits limits, ImageViewportSourceOptions options,
+                  std::shared_ptr<SourceBudget> decodedBudget) {
+  if (!budget || !raster || !raster->domainId() || (book && page >= book->pages().size()) || (!book && page)) {
+    return std::unexpected(SourceError::INVALID_ARGUMENT);
+  }
+  auto credit = budget->reserve({PAGE_OWNER_BYTES});
+  if (!credit) {
+    return std::unexpected(credit.error());
+  }
+  try {
+    auto provider = std::make_shared<PageProvider>(std::move(*credit), std::move(book), page, budget, raster, limits,
+                                                   std::move(decodedBudget));
+    return ImageViewportSource::create(std::move(provider), std::move(budget), raster->domainId(), options);
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(SourceError::NO_MEMORY);
+  }
+}
+} // namespace reader

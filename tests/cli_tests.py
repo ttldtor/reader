@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     check(help_result.returncode == 0, "help exit")
     help_text = help_result.stdout.decode("utf-8")
     for text in ("Usage:", "--inspect", "--cell-size", "--columns", "--alignment",
-                 "--pdf-dpi", "--djvu-subsample", "--no-images", "--state-dir", "--no-state", "--cache-mib", "--page-mib",
+                 "--pdf-dpi", "--djvu-subsample", "--no-images", "--state-dir", "--no-state", "--memory-mib", "--cache-mib", "--page-mib",
                  "--comic-wheel-lines", "--syntax", "--code-language", "--list-code-languages", "--encoding", "--text-mode", "Exit codes:"):
         check(text in help_text, f"help missing {text}")
     check(not state.exists(), "help created state")
@@ -62,6 +62,8 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
                  ("--djvu-subsample", "17", "book.djvu"), ("--djvu-subsample", "wrong", "book.djvu"),
                  ("--pdf-dpi",), ("--pdf-dpi", "35", "book.pdf"),
                  ("--pdf-dpi", "301", "book.pdf"), ("--pdf-dpi", "abc", "book.pdf"),
+                 ("--memory-mib",), ("--memory-mib", "63", "book.fb2"),
+                 ("--memory-mib", "4097", "book.fb2"), ("--memory-mib", "wrong", "book.fb2"),
                  ("--cache-mib", "15", "book.cbz"),
                  ("--cache-mib", "1025", "book.cbz"), ("--page-mib", "0", "book.cbz"),
                  ("--page-mib", "129", "book.cbz"), ("--comic-wheel-lines",),

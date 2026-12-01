@@ -23,7 +23,7 @@ import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
 from comic_smoke import Session
-from native_smoke import rasters, require
+from native_smoke import rasters, require, contents_visible, synthetic_graphics_profile
 
 F2 = b'\x1bOQ'
 F4 = b'\x1bOS'
@@ -86,7 +86,7 @@ def interactive(exe, samples, evidence, state, dll, checks):
 
         session.send(F4)
         contents = session.wait(
-            lambda text: '| contents' in text and 'Color' in text and 'Monochrome' in text,
+            lambda text: contents_visible(text) and 'Color' in text and 'Monochrome' in text,
             'Authored DjVu outline',
         )
         require(contents.index('Color') < contents.index('Compound') < contents.index('Monochrome'),
@@ -98,11 +98,11 @@ def interactive(exe, samples, evidence, state, dll, checks):
         checks.append('F2 leaves authored contents without following its selected destination')
 
         session.send(F4)
-        session.wait(lambda text: '| contents' in text, 'Reopen authored outline')
+        session.wait(lambda text: contents_visible(text), 'Reopen authored outline')
         session.send(HOME + b'\r')
         session.wait(lambda text: page_ready(text, 2), 'First authored entry targets color page 2')
         session.send(F4)
-        session.wait(lambda text: '| contents' in text, 'Select authored compound entry')
+        session.wait(lambda text: contents_visible(text), 'Select authored compound entry')
         session.send(HOME + DOWN + b'\r')
         session.wait(lambda text: page_ready(text, 3), 'Second authored entry targets compound page 3')
         session.send(b'\x1b[5~')
@@ -122,11 +122,11 @@ def interactive(exe, samples, evidence, state, dll, checks):
         checks.append('fit-width arrows pan a tall DjVu page and zoom keeps its logical page')
 
         session.send(b'\x1b[18~')
-        session.wait(lambda text: page_ready(text, 2) and 'Page image is hidden' in text,
+        session.wait(lambda text: 'page 2/3' in text and 'images hidden' in text,
                      'Hide DjVu page with F7')
         before = raster_count(session)
         session.send(b'\x1b[18~')
-        session.wait(lambda text: page_ready(text, 2) and 'Page image is hidden' not in text
+        session.wait(lambda text: page_ready(text, 2) and 'images hidden' not in text
                      and raster_count(session) > before, 'Show the same DjVu page with F7')
         checks.append('F7 hides and restores the DjVu raster without changing its page')
 
@@ -155,7 +155,7 @@ def interactive(exe, samples, evidence, state, dll, checks):
         session.wait(lambda text: 'Cannot open ordinary DjVu source file' in text,
                      'Failed DjVu opening is recoverable')
         session.send(F4)
-        session.wait(lambda text: '| contents' in text, 'Recover focus through contents after failed open')
+        session.wait(lambda text: contents_visible(text), 'Recover focus through contents after failed open')
         session.send(ESCAPE)
         session.wait(lambda text: page_ready(text, 2) and '125%' in text, 'Failed open preserves active DjVu')
         checks.append('failed open preserves the prior DjVu and recoverable navigation')
@@ -197,7 +197,7 @@ def fallback_contents(exe, original, evidence, dll, checks):
     with observed(command, dll, evidence, 'fallback') as session:
         session.wait(lambda text: page_ready(text, 1) and raster_count(session) > 0, 'DjVu without outline')
         session.send(F4)
-        session.wait(lambda text: '| contents' in text and 'Page 1' in text and 'Page 2' in text and 'Page 3' in text,
+        session.wait(lambda text: contents_visible(text) and 'Page 1' in text and 'Page 2' in text and 'Page 3' in text,
                      'Fallback DjVu page list')
         require('Color' not in session.text(), 'Detached outline was incorrectly exposed')
         session.send(END + b'\r')
@@ -238,9 +238,9 @@ def main():
                 'DjVu restart or subsample change lost the fractional vertical reading anchor')
         checks.append('saved page, zoom and fractional pan survive restart and a DjVu subsample change')
         fallback_contents(args.exe.resolve(), samples / 'format-original.djvu', evidence, args.conpty_dll, checks)
-        result = dict(passed=True, count=len(checks), checks=checks, physical_pixels_verified=False)
+        result = dict(passed=True, count=len(checks), checks=checks, physical_pixels_verified=False, host_capabilities=synthetic_graphics_profile())
     except Exception as error:
-        result = dict(passed=False, checks=checks, error=repr(error), physical_pixels_verified=False)
+        result = dict(passed=False, checks=checks, error=repr(error), physical_pixels_verified=False, host_capabilities=synthetic_graphics_profile())
         (evidence / 'result.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
         raise
     (evidence / 'result.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')

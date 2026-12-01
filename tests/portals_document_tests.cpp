@@ -1,0 +1,596 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+#include <reader/image.hpp>
+#include <reader/portals_document.hpp>
+#include <reader/portals_page.hpp>
+
+#include <cstdlib>
+#include <future>
+#include <iostream>
+#include <new>
+#include <source_location>
+#include <stdexcept>
+#include <utility>
+
+#include "image_allocation_fixture.hpp"
+
+namespace allocation_probe {
+thread_local bool failNext{};
+const void *watched{};
+portals::SourceBudget *root{};
+std::size_t baseline{};
+bool destroyed{}, chargedDuringDestruction{};
+
+void observe(void *storage) noexcept {
+  if (storage == watched) {
+    destroyed = true;
+    chargedDuringDestruction = root && root->usage().bytes > baseline;
+  }
+}
+} // namespace allocation_probe
+
+void *operator new(std::size_t bytes) {
+  if (std::exchange(allocation_probe::failNext, false)) {
+    throw std::bad_alloc();
+  }
+  if (auto *storage = std::malloc(bytes ? bytes : 1)) {
+    return storage;
+  }
+  throw std::bad_alloc();
+}
+
+void operator delete(void *storage) noexcept {
+  allocation_probe::observe(storage);
+  std::free(storage);
+}
+
+void operator delete(void *storage, std::size_t) noexcept {
+  allocation_probe::observe(storage);
+  std::free(storage);
+}
+
+namespace {
+using namespace portals;
+using namespace reader;
+
+void check(bool value, std::source_location where = std::source_location::current()) {
+  if (!value) {
+    throw std::runtime_error("SDK document check failed at line " + std::to_string(where.line()));
+  }
+}
+
+template <class Function> auto worker(Function function) {
+  return std::async(std::launch::async, std::move(function)).get();
+}
+
+struct Resources {
+  std::shared_ptr<SourceBudget> root;
+  std::shared_ptr<RasterContext> raster;
+
+  Resources() {
+    auto budget = SourceBudget::create({.maxBytes = 32 * 1024 * 1024});
+    check(budget.has_value());
+    root = *budget;
+    RasterOptions options;
+    options.budget = root;
+    auto context = RasterContext::create(options);
+    check(context.has_value());
+    raster = std::make_shared<RasterContext>(std::move(*context));
+  }
+};
+
+void canonicalFragmentsAndLinks() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  Paragraph paragraph;
+  paragraph.preformatted = true;
+  paragraph.geometry.leftInset = .25;
+  paragraph.spans = {{"a\xCC\x81\t"}, {"line\n\xC2\x85", true}};
+  paragraph.spans.front().link = "destination";
+  book->blocks.emplace_back(std::move(paragraph));
+  Paragraph destination;
+  destination.spans = {{"target"}};
+  book->blocks.emplace_back(std::move(destination));
+  book->anchors.emplace("destination", 1);
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(adapter.has_value());
+  check(std::get<Paragraph>(adapter->document()->blocks[0]).spans[1].text == "line\n ");
+  const auto rounded = adapter->legacyAnchor(0, .1);
+  check(rounded.has_value() && std::get<MixedTextPosition>(rounded->position).byteOffset == 0);
+  auto source = adapter->source();
+  auto request = source->begin(1, {}, {}, {.maxTextBytes = 1, .maxFragments = 1, .maxSpans = 1});
+  check(request.has_value());
+  std::string first;
+  bool linked{};
+  for (int page = 0; page < 64; ++page) {
+    auto slice = worker([source, command = *request] {
+      return source->load(command);
+    });
+    check(slice.has_value());
+    for (const auto &fragment : slice->fragments()) {
+      const auto &text = std::get<MixedTextFragment>(fragment);
+      check(text.bytes.size() <= 1);
+      if (text.block.value == 1) {
+        first += text.bytes;
+        check(text.format.wrap == MixedParagraphWrap::PREFORMATTED);
+        check(text.format.spanPolicy == MixedSpanPolicy::CLUSTER_FIRST);
+        check(text.format.leftInset == .25);
+        if (!text.spans.empty() && text.spans.front().link) {
+          linked = true;
+          check(std::get<MixedTextPosition>(text.spans.front().link->position).block.value == 2);
+        }
+      }
+    }
+    if (slice->continuation().edge == SourceEdge::FINAL_END) {
+      break;
+    }
+    request->start = {SourceAnchorKind::CURSOR, slice->continuation().next, {}};
+  }
+  check(first == "a\xCC\x81\tline\n " && linked);
+  check(adapter->verifiedAnchor(0, 3).has_value());
+  auto invalidSaved = adapter->verifiedAnchor(0, 1);
+  check(!invalidSaved && invalidSaved.error() == SourceError::INVALID_CURSOR);
+  auto interior = adapter->anchor(0, 1);
+  check(interior.has_value());
+  auto reveal = source->begin(1, {}, *interior);
+  check(reveal.has_value());
+  auto rejected = worker([source, command = *reveal] {
+    return source->load(command);
+  });
+  check(!rejected && rejected.error() == SourceError::INVALID_CURSOR);
+  auto start = adapter->anchor(0);
+  check(start.has_value());
+  PortalsDocumentPresentation presentation;
+  presentation.alignment = Alignment::JUSTIFY;
+  presentation.selection = PortalsTextSelection{1, 0, 6};
+  auto revision = adapter->setPresentation(presentation);
+  check(revision.has_value() && *revision == 2);
+  reveal = source->begin(2, {}, *start);
+  auto remapped = worker([source, command = *reveal] {
+    return source->load(command);
+  });
+  check(remapped.has_value() && remapped->revealedAnchor()->revision == 2);
+  auto wrongThread = worker([&] {
+    return adapter->setPresentation({});
+  });
+  check(!wrongThread && wrongThread.error() == SourceError::WRONG_THREAD);
+}
+
+void admittedAliasesAndFailure() {
+  Resources resources;
+  const auto initial = resources.root->usage().bytes;
+  std::shared_ptr<const Document> pin;
+  {
+    auto book = std::make_unique<Document>();
+    book->title.assign(12000, 't');
+    auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+    check(adapter.has_value());
+    pin = adapter->document();
+    check(resources.root->usage().bytes > initial + 12000);
+  }
+  check(resources.root->usage().bytes >= initial + 12000);
+  pin.reset();
+  check(resources.root->usage().bytes == initial);
+  auto book = std::make_unique<Document>();
+  book->blocks.emplace_back(Paragraph{{Span{"\xED\xA0\x80"}}});
+  auto invalid = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(!invalid && invalid.error() == SourceError::INVALID_REPLY);
+  check(resources.root->usage().bytes == initial);
+  auto root = SourceBudget::create({.maxBytes = 8192});
+  check(root.has_value());
+  book = std::make_unique<Document>();
+  book->title.assign(12000, 'x');
+  auto denied = PortalsDocument::create(std::move(book), *root, resources.raster);
+  check(!denied && denied.error() == SourceError::WOULD_BLOCK);
+  check((*root)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
+}
+
+void failedAdoptionRetainsCreditThroughDestruction() {
+  Resources resources;
+  const auto baseline = resources.root->usage().bytes;
+  enum class Failure {
+    OVERSIZED,
+    INVALID_UTF8,
+    SHARED_OWNER_ALLOCATION
+  };
+  for (auto failure : {Failure::OVERSIZED, Failure::INVALID_UTF8, Failure::SHARED_OWNER_ALLOCATION}) {
+    auto book = std::make_unique<Document>();
+    Paragraph paragraph;
+    paragraph.spans = {{failure == Failure::INVALID_UTF8 ? "\xED\xA0\x80" : "oversized text"}};
+    book->blocks.emplace_back(std::move(paragraph));
+    allocation_probe::watched = book.get();
+    allocation_probe::root = resources.root.get();
+    allocation_probe::baseline = baseline;
+    allocation_probe::destroyed = false;
+    allocation_probe::chargedDuringDestruction = false;
+    Limits limits;
+    if (failure == Failure::OVERSIZED) {
+      limits.maxTextParagraphBytes = 2;
+    }
+    allocation_probe::failNext = failure == Failure::SHARED_OWNER_ALLOCATION;
+    auto rejected = PortalsDocument::create(std::move(book), resources.root, resources.raster, limits);
+    check(!rejected);
+    check(rejected.error() == (failure == Failure::OVERSIZED      ? SourceError::PAGE_TOO_LARGE
+                               : failure == Failure::INVALID_UTF8 ? SourceError::INVALID_REPLY
+                                                                  : SourceError::NO_MEMORY));
+    check(allocation_probe::destroyed && allocation_probe::chargedDuringDestruction);
+    allocation_probe::watched = nullptr;
+    allocation_probe::root = nullptr;
+    check(resources.root->usage().bytes == baseline);
+  }
+}
+
+void hiddenImageAnchorsAndHeading() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  book->blocks.emplace_back(ImageBlock{"missing", "a\xCC\x81 long alternative text with enough words to reflow"});
+  Paragraph heading;
+  heading.heading = 2;
+  heading.spans = {{"Heading"}};
+  book->blocks.emplace_back(std::move(heading));
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(adapter.has_value());
+  auto original = adapter->anchor(0);
+  check(original.has_value() && std::holds_alternative<MixedImagePosition>(original->position));
+  auto revision = adapter->setPresentation({.alignment = Alignment::RIGHT, .images = false});
+  check(revision.has_value());
+  auto source = adapter->source();
+  auto interior = adapter->anchor(0, 4);
+  check(interior.has_value());
+  for (auto limit : {1U, 7U, 32U}) {
+    auto request = source->begin(*revision, {}, *interior, {.maxTextBytes = limit});
+    check(request.has_value());
+    auto slice = worker([source, command = *request] {
+      return source->load(command);
+    });
+    check(slice.has_value() && slice->revealedAnchor() == std::optional<MixedAnchor>(*interior));
+    std::uint64_t previous{};
+    for (const auto &fragment : slice->fragments()) {
+      if (const auto *text = std::get_if<MixedTextFragment>(&fragment); text && text->block.value == 1) {
+        check(text->offset >= previous);
+        previous = text->offset + text->bytes.size();
+      }
+    }
+  }
+  auto insideCluster = adapter->anchor(0, 1);
+  auto request = source->begin(*revision, {}, *insideCluster);
+  auto rejected = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(!rejected && rejected.error() == SourceError::INVALID_CURSOR);
+  request = source->begin(*revision, {}, *original);
+  rejected = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(!rejected && rejected.error() == SourceError::ROW_NOT_FOUND);
+  auto headingAnchor = adapter->anchor(1);
+  request = source->begin(*revision, {}, *headingAnchor);
+  auto headingSlice = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(headingSlice.has_value());
+  check(std::get<MixedTextFragment>(headingSlice->fragments().front()).format.alignment ==
+        MixedParagraphAlignment::CENTER);
+  auto tooLong = std::make_unique<Document>();
+  tooLong->blocks.emplace_back(ImageBlock{"unused", "long alternative"});
+  Limits limits;
+  limits.maxTextParagraphBytes = 2;
+  auto denied = PortalsDocument::create(std::move(tooLong), resources.root, resources.raster, limits);
+  check(!denied && denied.error() == SourceError::PAGE_TOO_LARGE);
+}
+
+class MockPages final : public PageSource {
+public:
+  enum class Fault {
+    NONE,
+    DUPLICATE_ADMISSION,
+    THROW_AFTER_ALLOCATION,
+    CANCEL_AFTER_ALLOCATION
+  };
+  Fault fault{};
+  mutable unsigned calls{}, admissions{}, allocations{}, destructions{};
+  mutable bool destructionWasCharged{};
+  std::shared_ptr<SourceBudget> root, cache;
+  std::stop_source *cancellation{};
+
+  const std::filesystem::path &sourcePath() const noexcept override {
+    return path_;
+  }
+
+  const std::string &title() const noexcept override {
+    return title_;
+  }
+
+  BookFormat format() const noexcept override {
+    return BookFormat::CBZ;
+  }
+
+  std::span<const PageInfo> pages() const noexcept override {
+    return pages_;
+  }
+
+  std::uint64_t fingerprint() const noexcept override {
+    return 1;
+  }
+
+  std::shared_ptr<const RgbImage> renderPage(std::size_t page, const Limits &, const PagePixelAdmission &admit,
+                                             std::stop_token) const override {
+    check(page == 0);
+    ++calls;
+    admit(12);
+    ++admissions;
+    if (fault == Fault::DUPLICATE_ADMISSION) {
+      admit(12);
+    }
+    auto *pixels = new RgbImage{{2, 2}, std::vector<std::uint8_t>(12, 72)};
+    ++allocations;
+    auto result = std::shared_ptr<const RgbImage>(pixels, [this](const RgbImage *image) {
+      delete image;
+      ++destructions;
+      destructionWasCharged = root->usage().bytes > SourceBudget::ROOT_METADATA_BYTES &&
+                              cache->usage().bytes == SourceBudget::ROOT_METADATA_BYTES + 12;
+    });
+    if (fault == Fault::THROW_AFTER_ALLOCATION) {
+      throw ReaderError(ErrorCode::IO_ERROR, "mock decode failed after allocating RGB");
+    }
+    if (fault == Fault::CANCEL_AFTER_ALLOCATION && cancellation) {
+      cancellation->request_stop();
+    }
+    return result;
+  }
+
+private:
+  std::filesystem::path path_{"mock.cbz"};
+  std::string title_{"Mock"};
+  std::vector<PageInfo> pages_{{"one", 0}};
+};
+
+ImageViewportRequest pageRequest(const std::shared_ptr<ImageViewportSource> &source, const Resources &resources) {
+  return {source->resource(),
+          1,
+          1,
+          {2, 2},
+          {{1, 1}, 1, RasterGeometryProvenance::EXPLICIT_OVERRIDE, resources.raster->domainId()},
+          {}};
+}
+
+void pageAdmissionAndOwnership() {
+  Resources resources;
+  auto cache = SourceBudget::create({.maxBytes = SourceBudget::ROOT_METADATA_BYTES + 12});
+  check(cache.has_value());
+  auto book = std::make_shared<MockPages>();
+  book->root = resources.root;
+  book->cache = *cache;
+  auto first = createPortalsPage(book, 0, resources.root, resources.raster, {}, {}, *cache);
+  auto second = createPortalsPage(book, 0, resources.root, resources.raster, {}, {}, *cache);
+  check(first.has_value() && second.has_value() && book->calls == 0);
+  auto request = pageRequest(*first, resources);
+  auto frame = worker([source = *first, request] {
+    return source->prepare(request);
+  });
+  check(frame.has_value() && book->calls == 1 && book->admissions == 1 && book->allocations == 1);
+  check((*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES + 12);
+  const auto beforeRejected = resources.root->usage().bytes;
+  request = pageRequest(*second, resources);
+  auto denied = worker([source = *second, request] {
+    return source->prepare(request);
+  });
+  check(!denied && denied.error() == SourceError::WOULD_BLOCK);
+  check(book->allocations == 1 && resources.root->usage().bytes == beforeRejected);
+  first->reset();
+  check(book->destructions == 1 && book->destructionWasCharged);
+  check((*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
+  frame = std::unexpected(SourceError::CLOSED);
+  ++request.generation;
+  frame = worker([source = *second, request] {
+    return source->prepare(request);
+  });
+  check(frame.has_value() && book->allocations == 2);
+  second->reset();
+  frame = std::unexpected(SourceError::CLOSED);
+  check(book->destructions == 2 && (*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
+
+  book->fault = MockPages::Fault::DUPLICATE_ADMISSION;
+  auto duplicate = createPortalsPage(book, 0, resources.root, resources.raster, {}, {}, *cache);
+  request = pageRequest(*duplicate, resources);
+  auto failed = worker([source = *duplicate, request] {
+    return source->prepare(request);
+  });
+  check(!failed && failed.error() == SourceError::IO_ERROR && book->allocations == 2);
+  check((*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
+  duplicate->reset();
+
+  book->fault = MockPages::Fault::THROW_AFTER_ALLOCATION;
+  auto throwing = createPortalsPage(book, 0, resources.root, resources.raster, {}, {}, *cache);
+  request = pageRequest(*throwing, resources);
+  failed = worker([source = *throwing, request] {
+    return source->prepare(request);
+  });
+  check(!failed && failed.error() == SourceError::IO_ERROR);
+  check(book->allocations == 3 && book->destructions == 3 && book->destructionWasCharged);
+  check((*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
+  throwing->reset();
+
+  std::stop_source cancellation;
+  book->fault = MockPages::Fault::CANCEL_AFTER_ALLOCATION;
+  book->cancellation = &cancellation;
+  auto cancelled = createPortalsPage(book, 0, resources.root, resources.raster, {}, {}, *cache);
+  request = pageRequest(*cancelled, resources);
+  failed = worker([source = *cancelled, request, stop = cancellation.get_token()] {
+    return source->prepare(request, stop);
+  });
+  check(!failed && failed.error() == SourceError::CANCELLED);
+  check(book->destructions == 4 && book->destructionWasCharged);
+  check((*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
+}
+
+void unavailableImageKeepsItsKind() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  book->resources.emplace("bad", Resource{{1, 2, 3}, "image/png"});
+  book->blocks.emplace_back(ImageBlock{"bad", "Unavailable"});
+  book->blocks.emplace_back(Paragraph{{Span{"after image"}}});
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(adapter.has_value() && !adapter->hasUnavailableImages());
+  auto source = adapter->source();
+  auto request = source->begin(1);
+  auto slice = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(slice.has_value() && adapter->hasUnavailableImages());
+  check(std::holds_alternative<MixedImageFragment>(slice->fragments().front()));
+  check(std::get<MixedImageFragment>(slice->fragments().front()).image.valid());
+  check(slice->fragments().size() == 1 && slice->continuation().edge == SourceEdge::MORE);
+  request->start = {SourceAnchorKind::CURSOR, slice->continuation().next, {}};
+  slice = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(slice.has_value());
+  check(std::get<MixedTextFragment>(slice->fragments().back()).bytes == "after image");
+
+  auto limitedBook = std::make_unique<Document>();
+  limitedBook->resources.emplace("bad", Resource{{1, 2, 3}, "image/png"});
+  limitedBook->blocks.emplace_back(ImageBlock{"bad", "Unavailable"});
+  auto limited = PortalsDocument::create(std::move(limitedBook), resources.root, resources.raster);
+  check(limited.has_value());
+  const auto pageOptions = MixedDocumentOptions{};
+  auto credits = resources.root->reserve({resources.root->options().maxBytes - resources.root->usage().bytes -
+                                          pageOptions.pageBytes - pageOptions.envelopeBytes});
+  check(credits.has_value());
+  source = limited->source();
+  request = source->begin(1);
+  auto denied = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(!denied && !limited->hasUnavailableImages());
+}
+
+void decoderAllocationFailureIsNotAnUnavailableImage() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  book->resources["valid"].bytes = {0, 0,  2,    0, 0, 0, 0, 0, 0, 0,   0,   0,  3,  0,  1,
+                                    0, 32, 0x28, 0, 0, 0, 0, 0, 0, 255, 128, 30, 20, 10, 255};
+  book->blocks.emplace_back(ImageBlock{"valid", "Image alternative"});
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(adapter.has_value());
+  auto source = adapter->source();
+  auto request = source->begin(adapter->revision());
+  check(request.has_value());
+  const auto baseline = resources.root->usage().bytes;
+  auto failed = worker([source, command = *request] {
+    reader_test::StbiAllocationFailure failure;
+    return source->load(command);
+  });
+  check(!failed && failed.error() == SourceError::NO_MEMORY);
+  check(!adapter->hasUnavailableImages());
+  check(resources.root->usage().bytes == baseline);
+  request = source->begin(adapter->revision());
+  auto recovered = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(recovered.has_value());
+  check(!adapter->hasUnavailableImages());
+}
+
+void decoderCapacityRetainsItsTypedCause() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  book->resources["valid"].bytes = {0, 0,  2,    0, 0, 0, 0, 0, 0, 0,   0,   0,  3,  0,  1,
+                                    0, 32, 0x28, 0, 0, 0, 0, 0, 0, 255, 128, 30, 20, 10, 255};
+  book->blocks.emplace_back(ImageBlock{"valid", "Image alternative"});
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(adapter.has_value());
+  const auto options = MixedDocumentOptions{};
+  auto pressure = resources.root->reserve(
+    {resources.root->options().maxBytes - resources.root->usage().bytes - options.pageBytes - options.envelopeBytes});
+  check(pressure.has_value());
+  auto source = adapter->source();
+  auto request = source->begin(adapter->revision());
+  check(request.has_value());
+  auto denied = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(!denied && denied.error() == SourceError::WOULD_BLOCK);
+  check(!adapter->hasUnavailableImages());
+}
+
+void sourcePagesDeferOffscreenImageDecoding() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  book->resources["valid"].bytes = {0, 0,  2,    0, 0, 0, 0, 0, 0, 0,   0,   0,  3,  0,  1,
+                                    0, 32, 0x28, 0, 0, 0, 0, 0, 0, 255, 128, 30, 20, 10, 255};
+  book->resources["bad"].bytes = {1, 2, 3};
+  book->blocks.emplace_back(Paragraph{{Span{"before"}}});
+  book->blocks.emplace_back(ImageBlock{"valid", "valid illustration"});
+  book->blocks.emplace_back(ImageBlock{"bad", "broken illustration"});
+  book->blocks.emplace_back(Paragraph{{Span{"after"}}});
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(adapter.has_value());
+  auto source = adapter->source();
+  auto request = source->begin(adapter->revision());
+  check(request.has_value());
+  const auto initialPixels = resources.raster->usage().resident_bytes;
+
+  for (std::size_t block = 0; block != 4; ++block) {
+    auto page = worker([source, command = *request] {
+      return source->load(command);
+    });
+    check(page.has_value() && page->fragments().size() == 1);
+    const auto &fragment = page->fragments().front();
+    const auto id = std::visit(
+      [](const auto &part) {
+        return part.block.value;
+      },
+      fragment);
+    check(id == block + 1);
+    check(adapter->hasUnavailableImages() == (block >= 2));
+    if (!block)
+      check(resources.raster->usage().resident_bytes == initialPixels);
+    check(page->continuation().edge == (block == 3 ? SourceEdge::FINAL_END : SourceEdge::MORE));
+    request->start = {SourceAnchorKind::CURSOR, page->continuation().next, {}};
+  }
+}
+
+void coldPlaceholderAndCancellation() {
+  Resources resources;
+  auto empty = PortalsDocument::create(std::make_unique<Document>(), resources.root, resources.raster);
+  check(empty.has_value());
+  auto request = empty->source()->begin(1);
+  auto source = empty->source();
+  auto slice = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(slice.has_value() && slice->fragments().empty() && slice->continuation().edge == SourceEdge::FINAL_END);
+  std::stop_source cancellation;
+  cancellation.request_stop();
+  request = source->begin(1);
+  auto cancelled = worker([source, command = *request, stop = cancellation.get_token()] {
+    return source->load(command, stop);
+  });
+  check(!cancelled && cancelled.error() == SourceError::CANCELLED);
+  const auto before = resources.raster->usage().resident_bytes;
+  auto page = createPortalsPage({}, 0, resources.root, resources.raster);
+  check(page.has_value());
+  check(resources.raster->usage().resident_bytes == before);
+}
+} // namespace
+
+int main() {
+  try {
+    canonicalFragmentsAndLinks();
+    admittedAliasesAndFailure();
+    failedAdoptionRetainsCreditThroughDestruction();
+    hiddenImageAnchorsAndHeading();
+    pageAdmissionAndOwnership();
+    unavailableImageKeepsItsKind();
+    decoderAllocationFailureIsNotAnUnavailableImage();
+    decoderCapacityRetainsItsTypedCause();
+    sourcePagesDeferOffscreenImageDecoding();
+    coldPlaceholderAndCancellation();
+    std::cout << "Reader SDK document checks passed\n";
+    return 0;
+  } catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}

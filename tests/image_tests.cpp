@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "image_allocation_fixture.hpp"
+
 using namespace reader;
 
 namespace {
@@ -162,6 +164,63 @@ void testDecodeAndCrop() {
     rejected = error.code == ErrorCode::LIMIT_EXCEEDED;
   }
   check(rejected, "Image pixel limit not enforced");
+
+  auto budgetResult = portals::SourceBudget::create({.maxBytes = 64 * 1024});
+
+  check(budgetResult.has_value(), "Image test budget creation");
+  auto budget = *budgetResult;
+  const auto baseline = budget->usage().bytes;
+  std::shared_ptr<const RgbImage> pin;
+
+  {
+    ImageStore accounted(document, {}, budget);
+
+    pin = accounted.decode("alpha");
+    check(pin->pixels == decoded->pixels, "Budgeted decode changed alpha compositing");
+    check(budget->usage().bytes == baseline + 4096 + pin->pixels.size(),
+          "Only final RGB storage and its owner may remain after decoder scratch retires");
+  }
+  check(budget->usage().bytes > baseline, "Store destruction released a still-pinned RGB owner");
+  auto alias = pin;
+
+  pin.reset();
+  check(budget->usage().bytes > baseline, "An RGB alias must retain its credit");
+  alias.reset();
+  check(budget->usage().bytes == baseline, "Final RGB release leaked a shared-root reservation");
+
+  for (const auto cap : {std::size_t{4097}, std::size_t{8192}}) {
+    auto limitedResult = portals::SourceBudget::create({.maxBytes = cap});
+
+    check(limitedResult.has_value(), "Limited image budget creation");
+    auto limited = *limitedResult;
+    const auto initial = limited->usage().bytes;
+    ImageStore denied(document, {}, limited);
+
+    rejected = false;
+    try {
+      denied.decode("alpha");
+    } catch (const ReaderError &error) {
+      rejected = error.code == ErrorCode::LIMIT_EXCEEDED;
+    }
+    check(rejected, "Decoder/RGB overlap must reject insufficient aggregate capacity");
+    check(limited->usage().bytes == initial, "Rejected decode leaked intermediate reservations");
+  }
+  check(store.decode("alpha")->pixels == decoded->pixels, "A failed scoped budget leaked into a later decode");
+
+  ImageStore allocationFailure(document, {}, budget);
+  reader_test::failStbiMalloc = true;
+  bool noMemory{};
+
+  try {
+    allocationFailure.decode("alpha");
+  } catch (const std::bad_alloc &) {
+    noMemory = true;
+  }
+  reader_test::failStbiMalloc = false;
+  check(noMemory, "A C allocator failure must remain allocation failure, not invalid image");
+  check(budget->usage().bytes == baseline, "C allocator failure leaked admission");
+  check(allocationFailure.decode("alpha")->pixels == decoded->pixels,
+        "Decoder did not recover after allocation failure");
 }
 } // namespace
 

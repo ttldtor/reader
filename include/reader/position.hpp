@@ -10,13 +10,15 @@
 namespace reader {
 /** @brief Logical per-book position, independent of terminal dimensions. */
 struct ReadingPosition {
-  Anchor anchor;                        ///< Source block/fraction; restored against a newly built layout.
+  Anchor anchor;                        ///< Source block/fraction fallback for legacy positions and image blocks.
   Alignment alignment{Alignment::LEFT}; ///< Reader paragraph preference.
   int columns{90};                      ///< Preferred maximum reading width.
   bool images{true};                    ///< Whether to show raster illustrations.
   std::string pageId;                   ///< Stable relative comic page name; empty for text documents.
   PageViewSettings pageView;            ///< Comic fit, zoom and pixel pan intent.
   std::uint64_t comicFingerprint{};     ///< Index identity used to reject a changed comic manifest.
+  std::optional<std::uint64_t>
+    textByteOffset; ///< Canonical paragraph UTF-8 byte mark; provider validates the grapheme boundary.
 };
 
 /** @brief Owning small per-book local position store; no network or implicit terminal I/O. */

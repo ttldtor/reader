@@ -1,0 +1,761 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+#include <portals/text.hpp>
+#include <reader/image.hpp>
+#include <reader/portals_document.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <limits>
+#include <thread>
+
+namespace reader {
+namespace {
+using namespace portals;
+constexpr std::size_t OWNER_ALLOWANCE = 4096;
+
+bool addBytes(std::size_t &total, std::size_t count, std::size_t width = 1) {
+  if (count > (std::numeric_limits<std::size_t>::max() - total) / width) {
+    return false;
+  }
+  total += count * width;
+  return true;
+}
+
+std::optional<std::size_t> retainedBytes(const Document &document) {
+  std::size_t bytes = OWNER_ALLOWANCE;
+  const auto text = [&](const std::string &value) {
+    return addBytes(bytes, value.capacity() + 1);
+  };
+  if (!addBytes(bytes, document.source.native().capacity() + 1, sizeof(std::filesystem::path::value_type)) ||
+      !text(document.title) || !text(document.author) || !addBytes(bytes, document.blocks.capacity(), sizeof(Block)) ||
+      !addBytes(bytes, document.contents.capacity(), sizeof(ContentsEntry)) ||
+      !addBytes(bytes, document.resources.bucket_count() + document.anchors.bucket_count(), sizeof(void *))) {
+    return {};
+  }
+  for (const auto &block : document.blocks) {
+    if (const auto *paragraph = std::get_if<Paragraph>(&block)) {
+      if (!addBytes(bytes, paragraph->spans.capacity(), sizeof(Span)) || !text(paragraph->codeLanguage) ||
+          !text(paragraph->syntaxLanguage)) {
+        return {};
+      }
+      for (const auto &span : paragraph->spans) {
+        if (!text(span.text) || !text(span.link)) {
+          return {};
+        }
+      }
+    } else {
+      const auto &image = std::get<ImageBlock>(block);
+      if (!text(image.resource) || !text(image.alternative)) {
+        return {};
+      }
+    }
+  }
+  for (const auto &[key, resource] : document.resources) {
+    if (!text(key) || !text(resource.mediaType) || !addBytes(bytes, resource.bytes.capacity()) ||
+        !addBytes(bytes, 1, sizeof(decltype(document.resources)::value_type) + 4 * sizeof(void *))) {
+      return {};
+    }
+  }
+  for (const auto &[key, block] : document.anchors) {
+    (void)block;
+    if (!text(key) || !addBytes(bytes, 1, sizeof(decltype(document.anchors)::value_type) + 4 * sizeof(void *))) {
+      return {};
+    }
+  }
+  for (const auto &entry : document.contents) {
+    if (!text(entry.title) || !text(entry.target)) {
+      return {};
+    }
+  }
+  return bytes;
+}
+
+// Validate scalar encoding before in-place canonicalization; no repair or extra buffer is used.
+bool canonicalize(std::string &text, bool preformatted) {
+  std::size_t out{};
+  for (std::size_t at = 0; at < text.size();) {
+    const auto first = static_cast<unsigned char>(text[at]);
+    const std::size_t count = first < 0x80                     ? 1
+                              : first >= 0xC2 && first <= 0xDF ? 2
+                              : first >= 0xE0 && first <= 0xEF ? 3
+                              : first >= 0xF0 && first <= 0xF4 ? 4
+                                                               : 0;
+    if (!count || count > text.size() - at) {
+      return false;
+    }
+    std::uint32_t scalar = first & (count == 1 ? 0x7F : count == 2 ? 0x1F : count == 3 ? 0x0F : 7);
+    for (std::size_t index = 1; index < count; ++index) {
+      const auto next = static_cast<unsigned char>(text[at + index]);
+      if ((next & 0xC0) != 0x80) {
+        return false;
+      }
+      scalar = (scalar << 6) | (next & 0x3F);
+    }
+    if ((count == 2 && scalar < 0x80) || (count == 3 && scalar < 0x800) || (count == 4 && scalar < 0x10000) ||
+        scalar > 0x10FFFF || (scalar >= 0xD800 && scalar <= 0xDFFF)) {
+      return false;
+    }
+    const bool separator = preformatted && (scalar == '\n' || scalar == '\t');
+    if (!separator && (scalar < 0x20 || (scalar >= 0x7F && scalar <= 0x9F))) {
+      text[out++] = ' ';
+    } else {
+      for (std::size_t index = 0; index < count; ++index) {
+        text[out++] = text[at + index];
+      }
+    }
+    at += count;
+  }
+  text.resize(out);
+  return true;
+}
+
+CellStyle paper() {
+  return {.foreground = RgbColor{216, 222, 233}, .background = RgbColor{46, 52, 64}};
+}
+
+std::optional<RgbColor> syntaxColor(CodeToken token) {
+  switch (token) {
+  case CodeToken::NONE:
+    return {};
+  case CodeToken::KEYWORD:
+  case CodeToken::PREPROCESSOR:
+    return RgbColor{180, 142, 173};
+  case CodeToken::TYPE:
+  case CodeToken::TAG:
+    return RgbColor{129, 161, 193};
+  case CodeToken::FUNCTION:
+  case CodeToken::ATTRIBUTE:
+  case CodeToken::DIFF_HEADER:
+    return RgbColor{136, 192, 208};
+  case CodeToken::STRING:
+  case CodeToken::DIFF_ADDED:
+    return RgbColor{163, 190, 140};
+  case CodeToken::NUMBER:
+    return RgbColor{208, 135, 112};
+  case CodeToken::COMMENT:
+    return RgbColor{146, 156, 175};
+  case CodeToken::VARIABLE:
+    return RgbColor{235, 203, 139};
+  case CodeToken::PROMPT:
+    return RgbColor{143, 188, 187};
+  case CodeToken::ERROR:
+  case CodeToken::DIFF_REMOVED:
+    return RgbColor{191, 97, 106};
+  default:
+    return RgbColor{216, 222, 233};
+  }
+}
+
+CellStyle spanStyle(const Paragraph &paragraph, const Span &span, bool selected) {
+  auto style = paper();
+  if (paragraph.preformatted || !paragraph.syntaxLanguage.empty() || span.code || span.token != CodeToken::NONE) {
+    style.background = RgbColor{59, 66, 82};
+  }
+  if (span.code) {
+    style.foreground = RgbColor{235, 203, 139};
+  }
+  if (auto color = syntaxColor(span.token)) {
+    style.foreground = *color;
+  }
+  style.bold = span.bold;
+  style.italic = span.italic;
+  style.underline = span.underline || !span.link.empty();
+  if (!span.link.empty()) {
+    style.foreground = RgbColor{136, 192, 208};
+  }
+  if (selected) {
+    style.foreground = RgbColor{46, 52, 64};
+    style.background = RgbColor{235, 203, 139};
+    style.bold = true;
+  }
+  return style;
+}
+
+MixedParagraphFormat paragraphFormat(const Paragraph &paragraph, Alignment fallback) {
+  MixedParagraphFormat result;
+  result.wrap = paragraph.preformatted ? MixedParagraphWrap::PREFORMATTED : MixedParagraphWrap::WORD;
+  result.spanPolicy = MixedSpanPolicy::CLUSTER_FIRST;
+  switch (paragraph.preformatted ? Alignment::LEFT
+                                 : paragraph.alignment.value_or(paragraph.heading ? Alignment::CENTER : fallback)) {
+  case Alignment::LEFT:
+    result.alignment = MixedParagraphAlignment::LEFT;
+    break;
+  case Alignment::CENTER:
+    result.alignment = MixedParagraphAlignment::CENTER;
+    break;
+  case Alignment::RIGHT:
+    result.alignment = MixedParagraphAlignment::RIGHT;
+    break;
+  case Alignment::JUSTIFY:
+    result.alignment = MixedParagraphAlignment::JUSTIFY;
+    break;
+  }
+  result.leftInset = paragraph.geometry.leftInset;
+  result.rightInset = paragraph.geometry.rightInset;
+  result.firstLineIndent = paragraph.geometry.firstLineIndent;
+  result.spaceBefore = paragraph.geometry.spaceBefore;
+  result.spaceAfter = paragraph.geometry.spaceAfter;
+  return result;
+}
+
+std::size_t paragraphBytes(const Paragraph &paragraph) {
+  std::size_t bytes{};
+  for (const auto &span : paragraph.spans) {
+    if (!addBytes(bytes, span.text.size())) {
+      return std::numeric_limits<std::size_t>::max();
+    }
+  }
+  return bytes;
+}
+
+struct DocumentOwner {
+  SourceCredit credit;
+  std::unique_ptr<Document> document;
+};
+
+struct PresentationOwner {
+  SourceCredit credit;
+  PortalsDocumentPresentation value;
+  std::uint64_t revision{1};
+};
+} // namespace
+
+namespace detail {
+struct PortalsDocumentState {
+  SourceCredit credit;
+  std::shared_ptr<SourceBudget> root;
+  std::shared_ptr<const Document> document;
+  std::shared_ptr<RasterContext> raster;
+  std::unique_ptr<ImageStore> images;
+  std::atomic<std::shared_ptr<const PresentationOwner>> current;
+  Limits limits;
+  std::atomic<bool> unavailableImages{};
+  ModelResource resource;
+  std::thread::id owner{std::this_thread::get_id()};
+};
+} // namespace detail
+
+namespace {
+using State = detail::PortalsDocumentState;
+
+std::expected<MixedAnchor, SourceError> blockAnchor(const State &state, const PresentationOwner &presentation,
+                                                    std::size_t block, std::uint64_t offset) {
+  if (block >= state.document->blocks.size()) {
+    return std::unexpected(SourceError::ROW_NOT_FOUND);
+  }
+  const RowId row{block + 1, 1};
+  MixedAnchor result{state.resource, presentation.revision, MixedTextPosition{row, offset}};
+  if (const auto *paragraph = std::get_if<Paragraph>(&state.document->blocks[block])) {
+    if (offset > paragraphBytes(*paragraph)) {
+      return std::unexpected(SourceError::INVALID_CURSOR);
+    }
+  } else if (presentation.value.images) {
+    result.position = MixedImagePosition{row, 0};
+  } else if (offset > std::get<ImageBlock>(state.document->blocks[block]).alternative.size()) {
+    return std::unexpected(SourceError::INVALID_CURSOR);
+  }
+  return result;
+}
+
+std::expected<std::uint64_t, SourceError> boundary(const State &state, const Paragraph *paragraph,
+                                                   std::string_view alternative, std::uint64_t offset, bool round,
+                                                   std::stop_token stop) {
+  const auto size = paragraph ? paragraphBytes(*paragraph) : alternative.size();
+  if (stop.stop_requested()) {
+    return std::unexpected(SourceError::CANCELLED);
+  }
+  if (offset > size || size > state.limits.maxTextParagraphBytes) {
+    return std::unexpected(SourceError::INVALID_CURSOR);
+  }
+  if (offset == 0 || offset == size) {
+    return offset;
+  }
+  std::size_t bytes = OWNER_ALLOWANCE;
+  // Geometric vector growth can temporarily retain both old and new grapheme arrays.
+  if (!addBytes(bytes, size, 4 * sizeof(Grapheme) + 3)) {
+    return std::unexpected(SourceError::PAGE_TOO_LARGE);
+  }
+  auto credit = state.root->reserve({bytes});
+  if (!credit) {
+    return std::unexpected(credit.error());
+  }
+  std::string text;
+  text.reserve(size);
+  if (paragraph) {
+    for (const auto &span : paragraph->spans) {
+      if (stop.stop_requested()) {
+        return std::unexpected(SourceError::CANCELLED);
+      }
+      text += span.text;
+    }
+  } else {
+    text.assign(alternative);
+  }
+  TextLimits textLimits;
+  textLimits.max_input_bytes = state.limits.maxTextParagraphBytes;
+  textLimits.max_graphemes = state.limits.maxTextParagraphBytes;
+  auto measured = GraphemeText::from(text, {}, textLimits);
+  if (!measured) {
+    return std::unexpected(SourceError::INVALID_CURSOR);
+  }
+  std::uint64_t preceding{};
+  for (const auto &cluster : measured->graphemes()) {
+    if (cluster.byte_begin == offset) {
+      return offset;
+    }
+    if (cluster.byte_begin > offset) {
+      break;
+    }
+    preceding = cluster.byte_begin;
+  }
+  return round ? std::expected<std::uint64_t, SourceError>{preceding} : std::unexpected(SourceError::INVALID_CURSOR);
+}
+
+std::expected<RasterImage, SourceError> documentImage(State &state, const ImageBlock &image, std::stop_token stop) {
+  std::size_t scratchBytes = OWNER_ALLOWANCE;
+  if (!addBytes(scratchBytes, image.resource.size(), 4)) {
+    return std::unexpected(SourceError::PAGE_TOO_LARGE);
+  }
+  auto scratch = state.root->reserve({scratchBytes});
+  if (!scratch) {
+    return std::unexpected(scratch.error());
+  }
+  try {
+    auto decoded = state.images->decode(image.resource);
+    if (stop.stop_requested()) {
+      return std::unexpected(SourceError::CANCELLED);
+    }
+    auto raster = state.raster->copyRgb({{decoded->size.width, decoded->size.height},
+                                         static_cast<std::size_t>(decoded->size.width) * 3,
+                                         decoded->pixels});
+    if (!raster) {
+      return std::unexpected(SourceError::WOULD_BLOCK);
+    }
+    return std::move(*raster);
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(SourceError::NO_MEMORY);
+  } catch (const ImageBudgetError &error) {
+    return std::unexpected(error.cause);
+  } catch (const ReaderError &error) {
+    if (stop.stop_requested()) {
+      return std::unexpected(SourceError::CANCELLED);
+    }
+    if (error.code != ErrorCode::INVALID_IMAGE) {
+      return std::unexpected(error.code == ErrorCode::LIMIT_EXCEEDED ? SourceError::PAGE_TOO_LARGE
+                                                                     : SourceError::IO_ERROR);
+    }
+  }
+  constexpr RasterExtent PLACEHOLDER{12, 8};
+  auto pixels = state.raster->makeBuffer(PLACEHOLDER);
+  if (!pixels) {
+    return std::unexpected(SourceError::WOULD_BLOCK);
+  }
+  for (int y = 0; y < PLACEHOLDER.height; ++y) {
+    for (int x = 0; x < PLACEHOLDER.width; ++x) {
+      const bool cross = x * PLACEHOLDER.height / PLACEHOLDER.width == y ||
+                         (PLACEHOLDER.width - 1 - x) * PLACEHOLDER.height / PLACEHOLDER.width == y;
+      const auto offset = (static_cast<std::size_t>(y) * PLACEHOLDER.width + x) * 3;
+      pixels->pixels()[offset] = cross ? 191 : 59;
+      pixels->pixels()[offset + 1] = cross ? 97 : 66;
+      pixels->pixels()[offset + 2] = cross ? 106 : 82;
+    }
+  }
+  if (stop.stop_requested()) {
+    return std::unexpected(SourceError::CANCELLED);
+  }
+  auto placeholder = std::move(*pixels).seal();
+  if (!placeholder) {
+    return std::unexpected(SourceError::CLOSED);
+  }
+  state.unavailableImages.store(true);
+  return std::move(*placeholder);
+}
+
+class BookProvider final : public MixedDocumentProvider {
+public:
+  explicit BookProvider(std::shared_ptr<State> state) : state_(std::move(state)) {
+  }
+
+  std::shared_ptr<SourceBudget> budget() const noexcept override {
+    return state_->root;
+  }
+
+  bool hasGlobalOrigin() const noexcept override {
+    return true;
+  }
+
+  bool remapsAnchors() const noexcept override {
+    return true;
+  }
+
+  std::expected<MixedReadResult, SourceError> read(const MixedReadCommand &command, MixedSliceBuilder &out,
+                                                   std::stop_token stop) override {
+    auto presentation = state_->current.load();
+    if (command.revision.source != state_->resource.identity ||
+        command.revision.dataRevision != presentation->revision) {
+      return std::unexpected(SourceError::REVISION_CHANGED);
+    }
+    std::size_t block{}, offset{};
+    if (command.start.kind == SourceAnchorKind::CURSOR) {
+      if (command.start.cursor.source != state_->resource.identity) {
+        return std::unexpected(SourceError::INVALID_CURSOR);
+      }
+      block = static_cast<std::size_t>(command.start.cursor.token[0]);
+      offset = static_cast<std::size_t>(command.start.cursor.token[1]);
+    } else if (command.start.kind != SourceAnchorKind::ENTRY) {
+      return std::unexpected(SourceError::UNSUPPORTED);
+    }
+    if (block > state_->document->blocks.size() || (block == state_->document->blocks.size() && offset)) {
+      return std::unexpected(SourceError::INVALID_CURSOR);
+    }
+    std::size_t fragments{}, copied{}, spans{};
+    while (block < state_->document->blocks.size() && fragments < command.maxFragments) {
+      if (stop.stop_requested()) {
+        return std::unexpected(SourceError::CANCELLED);
+      }
+      const auto &value = state_->document->blocks[block];
+      const RowId row{block + 1, 1};
+      if (const auto *image = std::get_if<ImageBlock>(&value); image && presentation->value.images) {
+        // Let projection consume preceding text before admitting the next full image owner.
+        if (fragments)
+          break;
+
+        if (offset) {
+          return std::unexpected(SourceError::INVALID_CURSOR);
+        }
+        auto raster = documentImage(*state_, *image, stop);
+        if (!raster) {
+          return std::unexpected(raster.error());
+        }
+        if (auto append = out.image(row, std::move(*raster)); !append) {
+          return std::unexpected(append.error());
+        }
+        ++block;
+        ++fragments;
+        // One image per source page keeps off-screen illustration decoding demand-driven.
+        break;
+      }
+      const auto *paragraph = std::get_if<Paragraph>(&value);
+      const auto *image = std::get_if<ImageBlock>(&value);
+      const std::string_view alternative = image ? std::string_view(image->alternative) : std::string_view{};
+      const auto length = paragraph ? paragraphBytes(*paragraph) : alternative.size();
+      if (offset > length) {
+        return std::unexpected(SourceError::INVALID_CURSOR);
+      }
+      if (offset == length) {
+        auto append =
+          out.text(row, offset, {}, true, {}, paper(),
+                   paragraph ? paragraphFormat(*paragraph, presentation->value.alignment) : MixedParagraphFormat{});
+        if (!append) {
+          return std::unexpected(append.error());
+        }
+        ++block;
+        offset = 0;
+        ++fragments;
+        continue;
+      }
+      if (copied == command.maxTextBytes || spans == command.maxSpans) {
+        break;
+      }
+      const Span *piece{};
+      std::size_t pieceBegin{};
+      std::string_view bytes = alternative;
+      if (paragraph) {
+        for (const auto &span : paragraph->spans) {
+          if (offset < pieceBegin + span.text.size()) {
+            piece = &span;
+            bytes = span.text;
+            break;
+          }
+          pieceBegin += span.text.size();
+        }
+      }
+      if (paragraph && !piece) {
+        return std::unexpected(SourceError::INVALID_CURSOR);
+      }
+      const auto inPiece = offset - pieceBegin;
+      auto count = std::min(bytes.size() - inPiece, command.maxTextBytes - copied);
+      bool selected{};
+      if (auto selection = presentation->value.selection; selection && selection->block == block) {
+        selected = offset >= selection->begin && offset < selection->end;
+        if (offset < selection->begin) {
+          count = std::min(count, selection->begin - offset);
+        } else if (selected) {
+          count = std::min(count, selection->end - offset);
+        }
+      }
+      MixedTextSpan style{0, count, piece ? spanStyle(*paragraph, *piece, selected) : paper(), {}};
+      if (piece && !piece->link.empty()) {
+        if (const auto found = state_->document->anchors.find(piece->link); found != state_->document->anchors.end()) {
+          auto link = blockAnchor(*state_, *presentation, found->second, 0);
+          if (link) {
+            style.link = *link;
+          }
+        }
+      }
+      auto append = out.text(
+        row, offset, bytes.substr(inPiece, count), offset + count == length, std::span<const MixedTextSpan>(&style, 1),
+        paper(), paragraph ? paragraphFormat(*paragraph, presentation->value.alignment) : MixedParagraphFormat{});
+      if (!append) {
+        return std::unexpected(append.error());
+      }
+      offset += count;
+      copied += count;
+      ++spans;
+      ++fragments;
+      if (offset == length) {
+        ++block;
+        offset = 0;
+      }
+    }
+    if (state_->current.load()->revision != presentation->revision) {
+      return std::unexpected(SourceError::REVISION_CHANGED);
+    }
+    return MixedReadResult{{state_->resource.identity, {block, offset}},
+                           block == state_->document->blocks.size() ? SourceEdge::FINAL_END : SourceEdge::MORE};
+  }
+
+  std::expected<MixedAnchorResolution, SourceError> resolve(const MixedAnchor &anchor, std::uint64_t revision,
+                                                            std::stop_token stop) override {
+    auto presentation = state_->current.load();
+    if (anchor.resource != state_->resource || revision != presentation->revision || !anchor.revision ||
+        anchor.revision > revision) {
+      return std::unexpected(SourceError::REVISION_CHANGED);
+    }
+    const auto row = std::visit(
+      [](const auto &position) {
+        return position.block;
+      },
+      anchor.position);
+    if (!row.value || row.generation != 1 || row.value > state_->document->blocks.size()) {
+      return std::unexpected(SourceError::ROW_NOT_FOUND);
+    }
+    const auto block = static_cast<std::size_t>(row.value - 1);
+    auto result = blockAnchor(*state_, *presentation, block, 0);
+    if (!result || result->position.index() != anchor.position.index()) {
+      return std::unexpected(SourceError::ROW_NOT_FOUND);
+    }
+    result->position = anchor.position;
+    if (const auto *position = std::get_if<MixedTextPosition>(&anchor.position)) {
+      if (const auto *paragraph = std::get_if<Paragraph>(&state_->document->blocks[block])) {
+        auto checked = boundary(*state_, paragraph, {}, position->byteOffset, false, stop);
+        if (!checked) {
+          return std::unexpected(checked.error());
+        }
+      } else {
+        auto checked = boundary(*state_, nullptr, std::get<ImageBlock>(state_->document->blocks[block]).alternative,
+                                position->byteOffset, false, stop);
+        if (!checked) {
+          return std::unexpected(checked.error());
+        }
+      }
+    }
+    if (stop.stop_requested()) {
+      return std::unexpected(SourceError::CANCELLED);
+    }
+    return MixedAnchorResolution{*result, {state_->resource.identity, {block, 0}}};
+  }
+
+private:
+  std::shared_ptr<State> state_;
+};
+} // namespace
+
+PortalsDocument::PortalsDocument(std::shared_ptr<State> state, std::shared_ptr<MixedDocumentSource> source)
+    : state_(std::move(state)), source_(std::move(source)) {
+}
+
+std::expected<PortalsDocument, SourceError> PortalsDocument::create(std::unique_ptr<Document> document,
+                                                                    std::shared_ptr<SourceBudget> budget,
+                                                                    std::shared_ptr<RasterContext> raster,
+                                                                    Limits limits) {
+  if (!document || !budget || !raster || !raster->domainId() || !limits.maxTextParagraphBytes ||
+      document->blocks.size() > limits.maxBlocks) {
+    return std::unexpected(SourceError::INVALID_ARGUMENT);
+  }
+  try {
+    const auto bytes = retainedBytes(*document);
+    if (!bytes) {
+      return std::unexpected(SourceError::PAGE_TOO_LARGE);
+    }
+    auto documentCredit = budget->reserve({*bytes});
+    if (!documentCredit) {
+      return std::unexpected(documentCredit.error());
+    }
+    DocumentOwner admitted{std::move(*documentCredit), std::move(document)};
+    for (auto &block : admitted.document->blocks) {
+      if (auto *paragraph = std::get_if<Paragraph>(&block)) {
+        if (paragraphBytes(*paragraph) > limits.maxTextParagraphBytes) {
+          return std::unexpected(SourceError::PAGE_TOO_LARGE);
+        }
+        for (auto &span : paragraph->spans) {
+          if (!canonicalize(span.text, paragraph->preformatted)) {
+            return std::unexpected(SourceError::INVALID_REPLY);
+          }
+        }
+      } else {
+        auto &alternative = std::get<ImageBlock>(block).alternative;
+        if (alternative.size() > limits.maxTextParagraphBytes) {
+          return std::unexpected(SourceError::PAGE_TOO_LARGE);
+        }
+        if (!canonicalize(alternative, false)) {
+          return std::unexpected(SourceError::INVALID_REPLY);
+        }
+      }
+    }
+    auto owner = std::make_shared<DocumentOwner>(std::move(admitted));
+    std::shared_ptr<const Document> book(owner, owner->document.get());
+    auto stateCredit = budget->reserve({OWNER_ALLOWANCE});
+    if (!stateCredit) {
+      return std::unexpected(stateCredit.error());
+    }
+    auto presentationCredit = budget->reserve({OWNER_ALLOWANCE});
+    if (!presentationCredit) {
+      return std::unexpected(presentationCredit.error());
+    }
+    auto presentation =
+      std::make_shared<PresentationOwner>(std::move(*presentationCredit), PortalsDocumentPresentation{}, 1);
+    auto state = std::make_shared<State>();
+    state->credit = std::move(*stateCredit);
+    state->root = budget;
+    state->document = std::move(book);
+    state->raster = std::move(raster);
+    state->images = std::make_unique<ImageStore>(state->document, limits, budget);
+    state->current.store(std::move(presentation));
+    state->limits = limits;
+    auto provider = std::make_shared<BookProvider>(state);
+    auto source = MixedDocumentSource::create(std::move(provider), budget);
+    if (!source) {
+      return std::unexpected(source.error());
+    }
+    state->resource = (*source)->resource();
+    return PortalsDocument(std::move(state), std::move(*source));
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(SourceError::NO_MEMORY);
+  }
+}
+
+std::shared_ptr<const Document> PortalsDocument::document() const noexcept {
+  return state_->document;
+}
+
+std::shared_ptr<MixedDocumentSource> PortalsDocument::source() const noexcept {
+  return source_;
+}
+
+std::uint64_t PortalsDocument::revision() const noexcept {
+  return state_->current.load()->revision;
+}
+
+PortalsDocumentPresentation PortalsDocument::presentation() const noexcept {
+  return state_->current.load()->value;
+}
+
+bool PortalsDocument::hasUnavailableImages() const noexcept {
+  return state_->unavailableImages.load();
+}
+
+std::expected<std::uint64_t, SourceError> PortalsDocument::setPresentation(PortalsDocumentPresentation value) {
+  if (value.alignment < Alignment::LEFT || value.alignment > Alignment::JUSTIFY ||
+      (value.selection &&
+       (value.selection->block >= state_->document->blocks.size() || value.selection->begin >= value.selection->end))) {
+    return std::unexpected(SourceError::INVALID_ARGUMENT);
+  }
+  if (state_->owner != std::this_thread::get_id()) {
+    return std::unexpected(SourceError::WRONG_THREAD);
+  }
+  auto current = state_->current.load();
+  if (current->value == value) {
+    return current->revision;
+  }
+  if (current->revision == std::numeric_limits<std::uint64_t>::max()) {
+    return std::unexpected(SourceError::IDENTITY_EXHAUSTED);
+  }
+  auto credit = state_->root->reserve({OWNER_ALLOWANCE});
+  if (!credit) {
+    return std::unexpected(credit.error());
+  }
+  try {
+    auto next = std::make_shared<PresentationOwner>(std::move(*credit), value, current->revision + 1);
+    state_->current.store(next);
+    return next->revision;
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(SourceError::NO_MEMORY);
+  }
+}
+
+std::expected<MixedAnchor, SourceError> PortalsDocument::anchor(std::size_t block, std::uint64_t byteOffset) const {
+  return blockAnchor(*state_, *state_->current.load(), block, byteOffset);
+}
+
+std::expected<MixedAnchor, SourceError> PortalsDocument::verifiedAnchor(std::size_t block, std::uint64_t byteOffset,
+                                                                        std::stop_token stop) const {
+  auto result = anchor(block, byteOffset);
+  if (!result)
+    return result;
+  if (stop.stop_requested())
+    return std::unexpected(SourceError::CANCELLED);
+  if (std::holds_alternative<MixedImagePosition>(result->position)) {
+    if (byteOffset)
+      return std::unexpected(SourceError::INVALID_CURSOR);
+    return result;
+  }
+
+  try {
+    const auto *paragraph = std::get_if<Paragraph>(&state_->document->blocks[block]);
+    const auto alternative = paragraph
+                               ? std::string_view{}
+                               : std::string_view(std::get<ImageBlock>(state_->document->blocks[block]).alternative);
+    auto checked = boundary(*state_, paragraph, alternative, byteOffset, false, stop);
+    if (!checked)
+      return std::unexpected(checked.error());
+
+    return result;
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(SourceError::NO_MEMORY);
+  }
+}
+
+std::expected<MixedAnchor, SourceError> PortalsDocument::target(std::string_view target) const {
+  // Lookup avoids a temporary allocating key on the UI thread.
+  for (const auto &[key, block] : state_->document->anchors) {
+    if (key == target) {
+      return anchor(block);
+    }
+  }
+  return std::unexpected(SourceError::ROW_NOT_FOUND);
+}
+
+std::expected<MixedAnchor, SourceError> PortalsDocument::legacyAnchor(std::size_t block, double fraction,
+                                                                      std::stop_token stop) const {
+  if (!std::isfinite(fraction)) {
+    return std::unexpected(SourceError::INVALID_ARGUMENT);
+  }
+  auto result = anchor(block);
+  if (!result) {
+    return result;
+  }
+  fraction = std::clamp(fraction, 0.0, 1.0);
+  if (auto *image = std::get_if<MixedImagePosition>(&result->position)) {
+    image->fraction = static_cast<std::uint32_t>(std::llround(fraction * MixedImagePosition::IMAGE_END));
+  } else if (const auto *paragraph = std::get_if<Paragraph>(&state_->document->blocks[block])) {
+    auto offset =
+      boundary(*state_, paragraph, {}, static_cast<std::uint64_t>(fraction * paragraphBytes(*paragraph)), true, stop);
+    if (!offset) {
+      return std::unexpected(offset.error());
+    }
+    std::get<MixedTextPosition>(result->position).byteOffset = *offset;
+  } else {
+    const auto &alternative = std::get<ImageBlock>(state_->document->blocks[block]).alternative;
+    auto offset =
+      boundary(*state_, nullptr, alternative, static_cast<std::uint64_t>(fraction * alternative.size()), true, stop);
+    if (!offset) {
+      return std::unexpected(offset.error());
+    }
+    std::get<MixedTextPosition>(result->position).byteOffset = *offset;
+  }
+  return result;
+}
+} // namespace reader

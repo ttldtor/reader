@@ -18,8 +18,8 @@ import sys
 import struct
 import zipfile
 import xml.etree.ElementTree as ET
-from native_smoke import rasters as sixel_frames
 sys.dont_write_bytecode = True
+from native_smoke import rasters as sixel_frames, contents_visible, synthetic_graphics_profile
 if os.name == 'nt':
     from native_smoke import ConPty, require
 else:
@@ -66,6 +66,13 @@ class Session:
     def rasters(self):
         return len(re.findall(b'\\x1bP[0-9;]*q.*?\\x1b\\\\', self.raw(), re.DOTALL))
 
+def saved_position(state):
+    """Observe the current logical page at a rendered Contents input barrier."""
+    entries = [p for p in state.rglob('*.xml') if p.name != 'recent.xml']
+    require(len(entries) == 1, 'Expected one private comic position at the input barrier')
+    return ET.parse(entries[0]).getroot().attrib
+
+
 def scroll_checks(exe, evidence, dll):
     """Original tall two-color pages expose top/bottom landing through SIXEL pixels."""
     width, height = 400, 1600
@@ -106,16 +113,16 @@ def scroll_checks(exe, evidence, dll):
         s.send(b'\x1b[A')
         s.wait(lambda t: 'page 1/3' in t and s.rasters() > before, 'Previous first page bottom')
         s.send(b'\x1b[B' * 10 + b'\x1bOS')
-        s.wait(lambda t: '| contents' in t, 'Forward queued scroll barrier')
-        require('page 2/3' in s.text(), 'Queued Down events skipped the next tall page')
+        s.wait(lambda t: contents_visible(t), 'Forward queued scroll barrier')
+        require(saved_position(boundary_state)['page'] == '02.bmp', 'Queued Down events skipped the next tall page')
         checks.append('forward queued scrolling changes at most one tall page')
         s.send(b'\x1b')
         s.wait(lambda t: '| comic' in t, 'Dismiss page-list barrier')
 
         # The F4 contents frame is an input barrier after the complete key burst.
         s.send(b'\x1b[F' + b'\x1b[A' * 10 + b'\x1bOS')
-        s.wait(lambda t: '| contents' in t, 'Queued scroll barrier')
-        require('page 1/3' not in s.text(), 'Queued Up events skipped unprepared page geometry')
+        s.wait(lambda t: contents_visible(t), 'Queued scroll barrier')
+        require(saved_position(boundary_state)['page'] != '01.bmp', 'Queued Up events skipped unprepared page geometry')
         checks.append('queued input never treats loading geometry as a page boundary')
         s.send(b'\x1b')
         s.wait(lambda t: '| comic' in t, 'Return before history check')
@@ -125,7 +132,7 @@ def scroll_checks(exe, evidence, dll):
         s.send(b'\x1b[F')
         s.wait(lambda t: 'page 3/3' in t and s.rasters() > before, 'History last-page ready')
         s.send(b'\x1b[A\x1bOS')
-        s.wait(lambda t: 'page 2/3' in t and '| contents' in t, 'Contents after backward crossing')
+        s.wait(lambda t: contents_visible(t) and saved_position(boundary_state)['page'] == '02.bmp', 'Contents after backward crossing')
         s.send(b'\x1b[H\r')
         s.wait(lambda t: 'page 1/3' in t and '| comic' in t, 'Contents opens first page')
         before = s.rasters()
@@ -207,16 +214,18 @@ def main():
             s.wait(lambda t: '125%' in t and s.rasters() > previous, 'Comic zoom')
             checks.append('fit and source-resolution zoom')
             previous = s.rasters()
-            previous_frame = s.raw().count(b'\x1b[?2026l')
+            previous_payload = sixel_frames(s.session)[-1]
+            previous_pan = int(saved_position(evidence / 'state')['pan_y'])
             s.send(b'\x1b[B')
             s.wait(
                 lambda t: "page 2/3" in t and s.rasters() > previous
-                    and s.raw().count(b"\x1b[?2026l") > previous_frame,
+                    and sixel_frames(s.session)[-1] != previous_payload
+                    and int(saved_position(evidence / 'state')['pan_y']) > previous_pan,
                 "Vertical pan",
             )
             checks.append('pan and viewport crop')
             s.send(b'\x1bOS')
-            s.wait(lambda t: 'contents' in t and '01.png' in t and ('10.png' in t), 'Comic contents')
+            s.wait(lambda t: contents_visible(t) and '01.png' in t and ('10.png' in t), 'Comic contents')
             contents_text = s.text()
             require(
                 contents_text.index("01.png") < contents_text.index("02.png")
@@ -227,9 +236,11 @@ def main():
             s.wait(lambda t: 'page 1/3' in t and '| comic' in t, 'Page list follow')
             checks.append('page list and stable page selection')
             for tiny in (4, 5, 6, 8, 12, 20):
-                before = s.raw().count(b'\x1b[?2026l')
+                before = len(s.raw())
                 s.resize(tiny, 12)
-                s.wait(lambda t: s.raw().count(b'\x1b[?2026l') > before, 'Tiny comic viewport')
+                # Zero-width reading content need not emit a SIXEL frame. The native
+                # session must still repaint/renegotiate and survive every resize.
+                s.wait(lambda t: len(s.raw()) > before, 'Tiny comic viewport')
             checks.append('tiny viewports remain alive and clip raster ownership')
             s.resize(55, 20)
             s.wait(lambda t: 'page 1/3' in t, 'Comic resize')
@@ -276,12 +287,14 @@ def main():
             s.exit()
             (evidence / 'restart.vt').write_bytes(s.raw())
             checks.append('saved stable page and zoom with orderly cleanup')
-        result = {'passed': True, 'count': len(checks), 'checks': checks, 'physical_rendering_verified': False}
+        result = {'passed': True, 'count': len(checks), 'checks': checks, 'physical_rendering_verified': False,
+                  'host_capabilities': synthetic_graphics_profile()}
     except Exception as error:
         if 's' in locals():
             (evidence / 'failure.txt').write_text(s.text(), encoding='utf-8')
             (evidence / 'failure.vt').write_bytes(s.raw())
-        result = {'passed': False, 'error': repr(error)}
+        result = {'passed': False, 'error': repr(error),
+                  'host_capabilities': synthetic_graphics_profile()}
         (evidence / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
         raise
     (evidence / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

@@ -1,0 +1,26 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+#pragma once
+#include "page_source.hpp"
+#include <portals/image_viewport_source.hpp>
+
+namespace reader {
+/** @brief Bind one immutable logical page to the native SDK viewport.
+ * Creation is cold. Each page gets a separate source identity; switching pages cannot
+ * publish an old page's tile under a new page number. A null source provides an inert
+ * one-pixel image for an initially hidden viewport. The root charges retained RGB and
+ * resampling overlap; backend-specific codec scratch keeps its existing format limits.
+ * @param book Immutable Reader source, or null placeholder. @param page Zero-based index.
+ * @param budget Shared aggregate root. @param raster Domain on that root.
+ * @param limits Reader decoder caps. @param options SDK tile/zoom capacities.
+ * @param decodedBudget Optional shared decoded-RGB subledger. Reserve exact pixel bytes;
+ * its maxBytes includes SourceBudget::ROOT_METADATA_BYTES in addition to the desired cache cap.
+ * The host separately retains the aggregate-root credit for that ledger metadata.
+ * @return Cold page source; requested content revision is always one.
+ */
+std::expected<std::shared_ptr<portals::ImageViewportSource>, portals::SourceError>
+createPortalsPage(std::shared_ptr<const PageSource> book, std::size_t page,
+                  std::shared_ptr<portals::SourceBudget> budget, std::shared_ptr<portals::RasterContext> raster,
+                  Limits limits = {}, portals::ImageViewportSourceOptions options = {},
+                  std::shared_ptr<portals::SourceBudget> decodedBudget = {});
+} // namespace reader

@@ -8,7 +8,141 @@
 #include <charconv>
 #include <climits>
 #include <cmath>
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
+#include <new>
+#include <utility>
+
+namespace {
+thread_local std::shared_ptr<portals::SourceBudget> decoderBudget;
+thread_local std::optional<portals::SourceError> *decoderAdmissionFailed{};
+thread_local bool *decoderAllocationFailed{};
+
+#ifndef READER_STBI_ALLOCATE
+#  define READER_STBI_ALLOCATE std::malloc
+#endif
+
+struct alignas(std::max_align_t) DecoderAllocation {
+  portals::SourceCredit credit;
+  std::size_t size{};
+};
+
+void *decoderAllocate(std::size_t size) noexcept {
+  if (size > std::numeric_limits<std::size_t>::max() - sizeof(DecoderAllocation)) {
+    if (decoderAllocationFailed)
+      *decoderAllocationFailed = true;
+
+    return nullptr;
+  }
+
+  try {
+    portals::SourceCredit credit;
+
+    if (decoderBudget) {
+      auto admitted = decoderBudget->reserve({.bytes = size + sizeof(DecoderAllocation)});
+
+      if (!admitted) {
+        if (decoderAdmissionFailed)
+          *decoderAdmissionFailed = admitted.error();
+
+        return nullptr;
+      }
+      credit = std::move(*admitted);
+    }
+    auto *storage = READER_STBI_ALLOCATE(size + sizeof(DecoderAllocation));
+
+    if (!storage) {
+      if (decoderAllocationFailed)
+        *decoderAllocationFailed = true;
+
+      return nullptr;
+    }
+
+    auto *allocation = ::new (storage) DecoderAllocation{std::move(credit), size};
+
+    return allocation + 1;
+  } catch (...) {
+    if (decoderAllocationFailed)
+      *decoderAllocationFailed = true;
+
+    return nullptr;
+  }
+}
+
+void decoderFree(void *pointer) noexcept {
+  if (!pointer)
+    return;
+
+  auto *allocation = static_cast<DecoderAllocation *>(pointer) - 1;
+  auto credit = std::move(allocation->credit);
+
+  allocation->~DecoderAllocation();
+  std::free(allocation);
+  // The backing storage is gone before its credit returns to the shared root.
+}
+
+void *decoderReallocate(void *pointer, std::size_t size) noexcept {
+  if (!pointer)
+    return decoderAllocate(size);
+
+  if (!size) {
+    decoderFree(pointer);
+
+    return nullptr;
+  }
+  auto *replacement = decoderAllocate(size);
+
+  if (!replacement)
+    return nullptr;
+
+  const auto *previous = static_cast<DecoderAllocation *>(pointer) - 1;
+
+  std::memcpy(replacement, pointer, std::min(size, previous->size));
+  decoderFree(pointer);
+
+  return replacement;
+}
+
+class DecoderBudgetScope {
+public:
+  explicit DecoderBudgetScope(std::shared_ptr<portals::SourceBudget> budget)
+      : previous_(std::exchange(decoderBudget, std::move(budget))),
+        previousFailure_(std::exchange(decoderAdmissionFailed, &failed_)),
+        previousAllocationFailure_(std::exchange(decoderAllocationFailed, &allocationFailed_)) {
+  }
+
+  ~DecoderBudgetScope() {
+    decoderBudget = std::move(previous_);
+    decoderAdmissionFailed = previousFailure_;
+    decoderAllocationFailed = previousAllocationFailure_;
+  }
+
+  bool allocationFailed() const noexcept {
+    return allocationFailed_;
+  }
+
+  bool failed() const noexcept {
+    return failed_.has_value();
+  }
+
+  portals::SourceError error() const noexcept {
+    return failed_.value_or(portals::SourceError::WOULD_BLOCK);
+  }
+
+private:
+  std::shared_ptr<portals::SourceBudget> previous_;
+  std::optional<portals::SourceError> *previousFailure_{};
+  bool *previousAllocationFailure_{};
+  std::optional<portals::SourceError> failed_;
+  bool allocationFailed_{};
+};
+} // namespace
+
+#define STBI_MALLOC(size) decoderAllocate(size)
+#define STBI_REALLOC(pointer, size) decoderReallocate(pointer, size)
+#define STBI_FREE(pointer) decoderFree(pointer)
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_FAILURE_USERMSG
@@ -45,8 +179,9 @@ const Resource &resource(const Document &document, std::string_view key) {
 }
 } // namespace
 
-ImageStore::ImageStore(std::shared_ptr<const Document> document, Limits limits)
-    : document_(std::move(document)), limits_(limits) {
+ImageStore::ImageStore(std::shared_ptr<const Document> document, Limits limits,
+                       std::shared_ptr<portals::SourceBudget> budget)
+    : document_(std::move(document)), limits_(limits), budget_(std::move(budget)) {
   if (!document_) {
     throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Image store requires a book");
   }
@@ -64,8 +199,15 @@ PixelSize ImageStore::size(std::string_view key) {
   }
 
   int width{}, height{}, channels{};
+  DecoderBudgetScope admission(budget_);
 
   if (!stbi_info_from_memory(encoded.data(), static_cast<int>(encoded.size()), &width, &height, &channels)) {
+    if (admission.allocationFailed())
+      throw std::bad_alloc();
+
+    if (admission.failed())
+      throw ImageBudgetError(admission.error());
+
     throw ReaderError(ErrorCode::INVALID_IMAGE, "Unsupported or invalid image: " + std::string(key));
   }
 
@@ -75,7 +217,8 @@ PixelSize ImageStore::size(std::string_view key) {
     throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Decoded image exceeds the pixel limit");
   }
 
-  sizes_.emplace(key, result);
+  if (!budget_)
+    sizes_.emplace(key, result);
 
   return result;
 }
@@ -89,15 +232,39 @@ std::shared_ptr<const RgbImage> ImageStore::decode(std::string_view key) {
   const auto &encoded = resource(*document_, key).bytes;
 
   int width{}, height{}, channels{};
+  DecoderBudgetScope admission(budget_);
   std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> rgba(
     stbi_load_from_memory(encoded.data(), static_cast<int>(encoded.size()), &width, &height, &channels, 4),
     stbi_image_free);
 
   if (!rgba || PixelSize{width, height} != dimensions) {
+    if (admission.allocationFailed())
+      throw std::bad_alloc();
+
+    if (admission.failed())
+      throw ImageBudgetError(admission.error());
+
     throw ReaderError(ErrorCode::INVALID_IMAGE, "Image decode failed: " + std::string(key));
   }
 
-  auto result = std::make_shared<RgbImage>();
+  struct ImageOwner {
+    portals::SourceCredit credit;
+    RgbImage image;
+  };
+
+  portals::SourceCredit credit;
+
+  if (budget_) {
+    constexpr std::size_t OWNER_ALLOWANCE = 4096;
+    auto admitted = budget_->reserve({.bytes = pixelCount(dimensions) * 3 + OWNER_ALLOWANCE});
+
+    if (!admitted)
+      throw ImageBudgetError(admitted.error());
+
+    credit = std::move(*admitted);
+  }
+  auto owner = std::make_shared<ImageOwner>(std::move(credit));
+  auto result = std::shared_ptr<RgbImage>(owner, &owner->image);
 
   result->size = dimensions;
   result->pixels.resize(pixelCount(dimensions) * 3);
@@ -113,12 +280,12 @@ std::shared_ptr<const RgbImage> ImageStore::decode(std::string_view key) {
     }
   }
 
-  if (retained_ + result->pixels.size() > MAX_CACHE_BYTES) {
+  if (!budget_ && retained_ + result->pixels.size() > MAX_CACHE_BYTES) {
     cache_.clear();
     retained_ = 0;
   }
 
-  if (result->pixels.size() <= MAX_CACHE_BYTES) {
+  if (!budget_ && result->pixels.size() <= MAX_CACHE_BYTES) {
     cache_.emplace(key, result);
     retained_ += result->pixels.size();
   }

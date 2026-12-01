@@ -15,10 +15,11 @@ import os
 from pathlib import Path
 import sys
 sys.dont_write_bytecode = True
+from native_smoke import synthetic_graphics_profile
 
 
 def run(args):
-    from native_smoke import require, reading_row
+    from native_smoke import require, reading_mark
     if os.name == 'nt':
         from native_smoke import ConPty
     else:
@@ -68,42 +69,42 @@ def run(args):
                 child.close()
 
     def first(child, screen, wait):
-        wait(lambda t: 'OPENING TEXT' in t and reading_row(t) == 1, 'initial')
+        wait(lambda t: 'OPENING TEXT' in t and reading_mark(t) == (1, 0), 'initial')
         child.send(b'\x06needle')
-        wait(lambda t: 'TARGET' in t and '1 of 1' in t and reading_row(t) > 1, 'search')
+        wait(lambda t: 'TARGET' in t and '1 of 1' in t and reading_mark(t) > (1, 0), 'search')
         child.send(b'\x1b')
-        wait(lambda t: 'OPENING TEXT' in t and reading_row(t) == 1, 'cancel')
+        wait(lambda t: 'OPENING TEXT' in t and reading_mark(t) == (1, 0), 'cancel')
         child.send(b'\x1b[F')
-        wait(lambda t: 'LAST TEXT' in t and reading_row(t) > 1, 'end')
-        return reading_row(screen())
+        wait(lambda t: 'LAST TEXT' in t and reading_mark(t) > (1, 0), 'end')
+        return reading_mark(screen())
     saved = session('reflow-save', book, ['--state-dir', state], first)
 
     def literal(child, screen, wait):
-        wait(lambda t: 'OPENING TEXT' in t and 'keep spaces' in t and reading_row(t) == 1, 'literal-start')
+        wait(lambda t: 'OPENING TEXT' in t and 'keep spaces' in t and reading_mark(t) == (1, 0), 'literal-start')
         lines = screen().splitlines()
         indented = next(line for line in lines if 'keep spaces' in line)
         following = next(line for line in lines if 'NEXT' in line and 'SOURCE' not in line)
         require(indented.index('keep spaces') - following.index('NEXT') == 4, 'Literal indentation changed')
         child.send(b'\x1b[F')
-        wait(lambda t: 'LAST TEXT' in t and reading_row(t) > 1, 'literal-end')
-        return reading_row(screen())
+        wait(lambda t: 'LAST TEXT' in t and reading_mark(t) > (1, 0), 'literal-end')
+        return reading_mark(screen())
     literal_saved = session('literal-save', book, ['--state-dir', state, '--text-mode', 'literal'], literal)
     require(saved != literal_saved, 'Fixture did not distinguish paragraph policies')
 
     def restored(child, screen, wait):
-        wait(lambda t: 'LAST TEXT' in t and reading_row(t) == saved, 'reflow-restored')
+        wait(lambda t: 'LAST TEXT' in t and reading_mark(t) == saved, 'reflow-restored')
     session('reflow-restore', book, ['--state-dir', state], restored)
 
     def legacy(child, screen, wait):
-        wait(lambda t: 'Привет, Ёж!' in t and reading_row(t) == 1, 'legacy-decoded')
+        wait(lambda t: 'Привет, Ёж!' in t and reading_mark(t) == (1, 0), 'legacy-decoded')
     session('cp1251', cp, ['--no-state', '--encoding', 'windows-1251'], legacy)
 
     def unicode(child, screen, wait):
-        wait(lambda t: 'UNICODE Привет' in t and reading_row(t) == 1, 'utf16-decoded')
+        wait(lambda t: 'UNICODE Привет' in t and reading_mark(t) == (1, 0), 'utf16-decoded')
     session('utf16be-auto', utf16, ['--no-state'], unicode)
     require(len([p for p in state.rglob('*.xml') if p.name != 'recent.xml']) == 2, 'Text policies did not have separate bookmarks')
     (ev / 'summary.json').write_text(json.dumps({'passed': True, 'checks': checks, 'reflow_saved_row': saved,
-        'literal_saved_row': literal_saved, 'physical_pixels_verified': False}, indent=2) + '\n')
+        'literal_saved_row': literal_saved, 'physical_pixels_verified': False, 'host_capabilities': synthetic_graphics_profile()}, indent=2) + '\n')
 
 
 def main():

@@ -10,10 +10,13 @@ MOBI6 и KF8 разбирает отдельное нативное [ядро MO
 
 ## Сборка
 
+Нужен установленный Portals SDK с SIXEL, смешанным документом, форматированием абзацев и image viewport. `Portals_DIR` указывает на каталог с `PortalsConfig.cmake`; приведённый путь — пример. Старый SDK без этих API отклоняется при конфигурации. Для разработки из исходников задайте `-DREADER_PORTALS_PROVIDER=SOURCE -DREADER_PORTALS_SOURCE_DIR=/path/to/portals`; эта проверка не заменяет сборку с установленным SDK.
+
+
 Откройте Visual Studio Developer PowerShell. Нужны инструментарий C++ с поддержкой C++23, CMake с поддержкой схемы presets версии 6 и Ninja. CMake загружает закреплённые архивы зависимостей и проверяет их SHA-256; для первой конфигурации нужен доступ к сети.
 
 ```powershell
-cmake --preset windows-debug
+cmake --preset windows-debug -DPortals_DIR="C:/SDK/Portals/lib/cmake/Portals"
 cmake --build --preset windows-debug
 ctest --preset windows-debug
 ```
@@ -26,7 +29,7 @@ ctest --preset windows-debug
 
 ```sh
 cd /mnt/c/w/Reader
-cmake --preset linux-release
+cmake --preset linux-release -DPortals_DIR="$HOME/sdk/portals/lib/cmake/Portals"
 cmake --build --preset linux-release -j 4
 ctest --preset linux-release
 ./build/linux-release/reader ./samples/format-original.epub
@@ -52,6 +55,8 @@ ctest --preset linux-release
 
 `10x20` — пример, а не универсальный размер ячейки. Неточное значение нарушает совмещение текста и картинок. После изменения шрифта терминала размер ячейки может измениться; перезапустите читалку с актуальной геометрией.
 
+При изменении согласованной геометрии Reader пересоздаёт нативную сессию, сохраняя книгу и логическую позицию. Явный `--cell-size` остаётся заданным пользователем размером: после смены шрифта нужен запуск с актуальными значениями.
+
 Для чтения без картинок используйте `--no-images`. Проверка книги не запускает интерактивный интерфейс:
 
 ```powershell
@@ -71,6 +76,7 @@ ctest --preset linux-release
 | `--cell-size WxH` | Ширина и высота терминальной ячейки: каждая от 1 до 256 пикселей. |
 | `--columns N` | Желаемая ширина чтения: 10–200 колонок; по умолчанию 90. |
 | `--alignment left\|center\|right\|justify` | Выравнивание абзацев по умолчанию; исходное значение `left`. |
+| `--memory-mib N` | Общий бюджет SDK, документа и изображений: 64–4096 МиБ, по умолчанию 512. Учитывает удерживаемых владельцев и временные буферы декодера; не ограничивает RSS процесса. |
 | `--no-images` | Скрыть иллюстрации и целые страницы PDF/комиксов; навигация остаётся доступной. |
 | `--pdf-dpi N` | Разрешение исходного растра PDF: 36–300 DPI, по умолчанию 144; масштаб просмотра задаётся отдельно. |
 | `--djvu-subsample N` | Снижение разрешения исходных пикселей DjVu: `auto` или 1–16; по умолчанию `auto`, подбирающий снижение под предел декодированных пикселей. Не зависит от масштаба просмотра. |

@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 import sys
 sys.dont_write_bytecode = True
+from native_smoke import contents_visible, synthetic_graphics_profile
 from comic_smoke import Session
 from native_smoke import require
 
@@ -29,9 +30,9 @@ END = b'\x1b[F'
 QUIT = b'\x11'
 
 
-def reading_row(text):
-    value = re.search(r'\brow\s+(\d+)\s*/\s*\d+', text)
-    return int(value.group(1)) if value else 0
+def reading_mark(text):
+    from native_smoke import reading_mark as observe_mark
+    return observe_mark(text) or (0, 0)
 
 
 def snapshot(session, directory, name):
@@ -62,22 +63,22 @@ def main():
     checks = []
     try:
         with Session(command, args.conpty_dll) as session:
-            session.wait(lambda text: 'OPENING DOCX' in text and reading_row(text) == 1 and session.rasters() > 0,
+            session.wait(lambda text: 'OPENING DOCX' in text and reading_mark(text) == (1, 0) and session.rasters() > 0,
                          'Native DOC text and raster')
             snapshot(session, directory, 'initial')
             checks.append('native DOC text and original embedded picture use the shared SIXEL view')
             session.send(F6 + b'\r')
-            session.wait(lambda text: 'TARGET needle appears here.' in text and reading_row(text) > 1,
+            session.wait(lambda text: 'TARGET needle appears here.' in text and reading_mark(text) > (1, 0),
                          'Native DOC bookmark link')
             snapshot(session, directory, 'bookmark')
             session.send(BACK)
-            session.wait(lambda text: 'OPENING DOCX' in text and reading_row(text) == 1, 'Bookmark history return')
+            session.wait(lambda text: 'OPENING DOCX' in text and reading_mark(text) == (1, 0), 'Bookmark history return')
             session.send(HOME + F6 + F6 + b'\r')
-            session.wait(lambda text: 'Original footnote text.' in text and reading_row(text) > 1,
+            session.wait(lambda text: 'Original footnote text.' in text and reading_mark(text) > (1, 0),
                          'Native DOC footnote reference')
             snapshot(session, directory, 'note')
             session.send(BACK)
-            session.wait(lambda text: 'OPENING DOCX' in text and reading_row(text) == 1, 'Note history return')
+            session.wait(lambda text: 'OPENING DOCX' in text and reading_mark(text) == (1, 0), 'Note history return')
             checks.append('bookmark and automatic footnote references navigate and preserve return history')
             session.send(b'\x06')
             session.wait(lambda text: 'Clear' in text, 'DOC find bar')
@@ -86,25 +87,25 @@ def main():
                          'Search native DOC Unicode paragraph')
             snapshot(session, directory, 'search')
             session.send(b'\x1b')
-            session.wait(lambda text: 'Clear' not in text and reading_row(text) == 1, 'Search cancel restores origin')
+            session.wait(lambda text: 'Clear' not in text and reading_mark(text) == (1, 0), 'Search cancel restores origin')
             checks.append('native DOC participates in model-backed text search')
             session.send(F4)
-            session.wait(lambda text: '| contents' in text and 'Code example' in text, 'Native DOC authored contents')
+            session.wait(lambda text: contents_visible(text) and 'Code example' in text, 'Native DOC authored contents')
             session.send(END + b'\r')
-            session.wait(lambda text: 'Centered inherited' in text and reading_row(text) > 1,
+            session.wait(lambda text: 'Centered inherited' in text and reading_mark(text) > (1, 0),
                          'DOC authored heading destination')
             snapshot(session, directory, 'contents-destination')
             session.send(b'\x1b')
             session.resize(46, 18)
-            session.wait(lambda text: reading_row(text) > 1, 'Compact DOC viewport')
+            session.wait(lambda text: reading_mark(text) > (1, 0), 'Compact DOC viewport')
             session.resize(90, 30)
-            session.wait(lambda text: reading_row(text) > 1, 'Restored DOC viewport')
-            saved_row = reading_row(session.text())
+            session.wait(lambda text: reading_mark(text) > (1, 0), 'Restored DOC viewport')
+            saved_row = reading_mark(session.text())
             snapshot(session, directory, 'before-save')
             finish(session)
             checks.append('authored contents and compact/wide layouts keep a valid reading position')
         with Session(command, args.conpty_dll) as session:
-            session.wait(lambda text: reading_row(text) == saved_row and 'OPENING DOCX' not in text,
+            session.wait(lambda text: reading_mark(text) == saved_row and 'OPENING DOCX' not in text,
                          'Native DOC reading-position restore')
             snapshot(session, directory, 'restart')
             session.send(F9)
@@ -112,7 +113,7 @@ def main():
             snapshot(session, directory, 'recent')
             finish(session)
             checks.append('DOC reading position and recent-book identity survive restart')
-        result = dict(passed=True, count=len(checks), checks=checks, physical_pixels_verified=False)
+        result = dict(passed=True, count=len(checks), checks=checks, physical_pixels_verified=False, host_capabilities=synthetic_graphics_profile())
     except Exception as error:
         if 'session' in locals():
             snapshot(session, directory, 'failure')

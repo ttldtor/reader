@@ -3,6 +3,7 @@
 
 #pragma once
 #include "document.hpp"
+#include "text.hpp"
 #include <functional>
 #include <portals/text.hpp>
 
@@ -94,12 +95,6 @@ using ImageSizeResolver = std::function<PixelSize(std::string_view)>;
  * @return Fully owning rows; throws ReaderError for limits/invalid geometry or text.
  */
 Layout buildLayout(const Document &document, const LayoutOptions &options, const ImageSizeResolver &imageSize);
-/** @param paragraph Borrowed source paragraph, sanitized independently per span as in layout.
- * @return Owning canonical UTF-8 paragraph text. PRE retains LF/TAB; other
- * terminal controls become spaces. Invalid UTF-8 throws ReaderError, including
- * a code point split across spans. Graphemes may span style boundaries.
- */
-std::string paragraphLayoutText(const Paragraph &paragraph);
 /** @param row Owning row produced by buildLayout().
  * @param begin First selected canonical paragraph UTF-8 byte.
  * @param end First excluded canonical byte; begin >= end selects nothing.
@@ -109,6 +104,4 @@ std::string paragraphLayoutText(const Paragraph &paragraph);
  * No document or row references are retained; allocation/UTF-8 errors propagate.
  */
 std::vector<TextByteRange> renderedMatchRanges(const TextRow &row, std::size_t begin, std::size_t end);
-/** @param text UTF-8 to sanitize. @return Printable UTF-8 with terminal controls removed/replaced. */
-std::string sanitizeText(std::string_view text);
 } // namespace reader

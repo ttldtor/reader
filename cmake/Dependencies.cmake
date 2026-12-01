@@ -14,9 +14,47 @@ set(LEXBOR_BUILD_STATIC ON CACHE BOOL "" FORCE)
 set(LEXBOR_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LEXBOR_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 
-FetchContent_Declare(portals
-  URL https://codeload.github.com/ttldtor/portals/tar.gz/8725111acba89d37e973028e47f3bf760a52caa7
-  URL_HASH SHA256=b016b06fc1fc486c06a62d259d63ba3f0f1d87d3a0c604a9a70fa767b890908f)
+set(READER_PORTALS_PROVIDER "PACKAGE" CACHE STRING "Portals provider: PACKAGE (installed SDK) or SOURCE (development checkout)")
+set_property(CACHE READER_PORTALS_PROVIDER PROPERTY STRINGS PACKAGE SOURCE)
+set(READER_PORTALS_SOURCE_DIR "" CACHE PATH "Portals development checkout for the SOURCE provider")
+
+if(READER_PORTALS_PROVIDER STREQUAL "PACKAGE")
+  # The shipping host is qualified against exported SDK targets, not private source headers.
+  find_package(Portals 0.2 CONFIG REQUIRED COMPONENTS sixel)
+  # Package versions alone do not describe the optional document API surface.
+  include(CheckCXXSourceCompiles)
+  function(reader_check_portals_sdk)
+    set(CMAKE_REQUIRED_LIBRARIES portals::core)
+    check_cxx_source_compiles("#include <portals/ui_mixed_document.hpp>
+#include <portals/ui_image_viewport.hpp>
+#include <portals/managed.hpp>
+int main() {
+  portals::MixedParagraphFormat paragraph;
+  portals::ImageViewportSettings image;
+  portals::MixedDocumentViewConfig view;
+  view.imageMaxWidth = 1280; view.imageUpscale = false; view.imageCentered = true;
+  auto select = &portals::selectMixedDocumentLink;
+  auto remaps = &portals::MixedDocumentSource::remapsAnchors;
+  static_assert(requires(portals::ManagedScene &owner, portals::ApplicationScene &delegate,
+                        portals::ApplicationTerminal &terminal) { owner.run(delegate, terminal); });
+  (void)image; (void)select; (void)remaps;
+  return paragraph.tabColumns == 0;
+}" READER_PORTALS_SDK_API)
+    if(NOT READER_PORTALS_SDK_API)
+      message(FATAL_ERROR "The selected Portals SDK lacks mixed-document paragraph/image policy, link-selection, managed delegate-run or image-viewport APIs. Install a coherent SDK with SIXEL enabled and configure a fresh build directory.")
+    endif()
+  endfunction()
+  reader_check_portals_sdk()
+
+elseif(READER_PORTALS_PROVIDER STREQUAL "SOURCE")
+  set(PORTALS_ENABLE_SIXEL ON CACHE BOOL "" FORCE)
+  if(NOT READER_PORTALS_SOURCE_DIR)
+    message(FATAL_ERROR "SOURCE requires READER_PORTALS_SOURCE_DIR containing the mixed-document and image-viewport APIs")
+  endif()
+  FetchContent_Declare(portals SOURCE_DIR "${READER_PORTALS_SOURCE_DIR}")
+else()
+  message(FATAL_ERROR "READER_PORTALS_PROVIDER must be PACKAGE or SOURCE")
+endif()
 
 FetchContent_Declare(pugixml
   URL https://codeload.github.com/zeux/pugixml/tar.gz/ee86beb30e4973f5feffe3ce63bfa4fbadf72f38
@@ -42,7 +80,10 @@ FetchContent_Declare(stb
   URL_HASH SHA256=87e9ecd2d2e0cb8fa35bf5a93ea6ca3999595ea4f0a4738ed1aac0a34cbd4da9
   SOURCE_SUBDIR reader-no-cmake-subdirectory)
 
-FetchContent_MakeAvailable(portals pugixml lexbor miniz stb)
+if(READER_PORTALS_PROVIDER STREQUAL "SOURCE")
+  FetchContent_MakeAvailable(portals)
+endif()
+FetchContent_MakeAvailable(pugixml lexbor miniz stb)
 
 FetchContent_Declare(lexilla
   URL https://codeload.github.com/ScintillaOrg/lexilla/tar.gz/4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8

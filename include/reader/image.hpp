@@ -5,6 +5,7 @@
 #include "document.hpp"
 #include "layout.hpp"
 #include <memory>
+#include <portals/source_budget.hpp>
 #include <span>
 
 namespace reader {
@@ -14,11 +15,28 @@ struct RgbImage {
   std::vector<std::uint8_t> pixels; ///< Row-major RGB bytes, exactly width*height*3.
 };
 
-/** @brief UI-owned lazy image decoder/cache. No file or terminal I/O is performed. */
+/** @brief Allocation admission failure retaining the original SDK budget cause. */
+class ImageBudgetError final : public ReaderError {
+public:
+  /** @param cause Original aggregate-budget rejection, independent of the human message. */
+  explicit ImageBudgetError(portals::SourceError cause)
+      : ReaderError(ErrorCode::LIMIT_EXCEEDED, "Image allocation exceeds the shared memory budget"), cause(cause) {
+  }
+
+  portals::SourceError cause; ///< Typed capacity/allocation cause for SDK providers.
+};
+
+/** @brief Single-owner lazy image decoder; no file or terminal I/O is performed.
+ * An optional root charges decoder allocations and returned RGB owners. Root-backed
+ * calls bypass the private caches; the SDK owns retained render/cache lifetimes.
+ * Calls on one store must be serialized by its owner.
+ */
 class ImageStore {
 public:
-  /** @param document Book whose encoded resources outlive this store. @param limits Decoder caps. */
-  explicit ImageStore(std::shared_ptr<const Document> document, Limits limits = {});
+  /** @param document Book whose encoded resources outlive this store. @param limits Decoder caps.
+   * @param budget Optional aggregate admission root shared with the SDK renderer. */
+  explicit ImageStore(std::shared_ptr<const Document> document, Limits limits = {},
+                      std::shared_ptr<portals::SourceBudget> budget = {});
   /** @param resource Document resource key. @return Validated dimensions; throws ReaderError on failure. */
   PixelSize size(std::string_view resource);
   /** @param resource Document key. @return Owning immutable RGB image; cache eviction cannot invalidate it.
@@ -28,6 +46,7 @@ public:
 private:
   std::shared_ptr<const Document> document_;
   Limits limits_;
+  std::shared_ptr<portals::SourceBudget> budget_;
   std::unordered_map<std::string, PixelSize> sizes_;
   std::unordered_map<std::string, std::shared_ptr<const RgbImage>> cache_;
   std::size_t retained_{};

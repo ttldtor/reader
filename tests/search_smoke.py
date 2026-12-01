@@ -16,6 +16,7 @@ import re
 import sys
 import zipfile
 sys.dont_write_bytecode = True
+from native_smoke import synthetic_graphics_profile
 
 
 def fixture(path, replacement=False):
@@ -40,7 +41,7 @@ def fixture(path, replacement=False):
 
 
 def run(args):
-    from native_smoke import reading_row, require
+    from native_smoke import reading_mark, require
     if os.name == 'nt':
         from native_smoke import ConPty
     else:
@@ -70,23 +71,23 @@ def run(args):
         def count(ordinal):
             # FindBar summary owns the count; source also contains digits.
             return lambda t: bool(re.search(r'\b' + str(ordinal) + r'\s+of\s+4\b', t))
-        wait(lambda t: 'OPENING READING TEXT' in t and reading_row(t) == 1, 'initial')
+        wait(lambda t: 'OPENING READING TEXT' in t and reading_mark(t) == (1, 0), 'initial')
         session.send(b'\x06')
         wait(lambda t: 'Clear' in t and 'Clear' in t, 'find-open')
         session.send(b'needle')
-        wait(lambda t: 'FIRST' in t and count(1)(t) and reading_row(t) > 1, 'first-match')
-        first_row = reading_row(text())
+        wait(lambda t: 'FIRST' in t and count(1)(t) and reading_mark(t) > (1, 0), 'first-match')
+        first_row = reading_mark(text())
         require(b'48;2;235;203;139' in bytes(session.raw), 'Selected match color absent from VT')
         session.send(b'\x1bOR')
-        wait(lambda t: 'SECOND' in t and count(2)(t) and reading_row(t) > first_row, 'next-match')
+        wait(lambda t: 'SECOND' in t and count(2)(t) and reading_mark(t) > first_row, 'next-match')
         session.send(b'\x1b[1;2R')
-        wait(lambda t: 'FIRST' in t and count(1)(t) and reading_row(t) == first_row, 'previous-match')
+        wait(lambda t: 'FIRST' in t and count(1)(t) and reading_mark(t) == first_row, 'previous-match')
         session.send(b'\x1b')
-        wait(lambda t: 'Clear' not in t and 'OPENING READING TEXT' in t and reading_row(t) == 1, 'cancel-restores-origin')
+        wait(lambda t: 'Clear' not in t and 'OPENING READING TEXT' in t and reading_mark(t) == (1, 0), 'cancel-restores-origin')
         session.send(b'\x06')
         wait(lambda t: 'FIRST' in t and count(1)(t), 'reopen-retains-query')
         session.send(b'\r')
-        wait(lambda t: 'Clear' not in t and 'FIRST' in t and reading_row(t) > 1, 'enter-keeps-position')
+        wait(lambda t: 'Clear' not in t and 'FIRST' in t and reading_mark(t) > (1, 0), 'enter-keeps-position')
         session.send(b'\x06')
         wait(lambda t: 'Clear' in t, 'unicode-open')
         session.send(b'\x01\x7f')
@@ -105,9 +106,9 @@ def run(args):
         wait(lambda t: 'FIRST' in t and count(1)(t), 'replacement-search-ready')
         session.send(b'\x0f')
         session.send(b'\x01' + str(second).encode('utf-8') + b'\r')
-        wait(lambda t: 'SECOND SEARCH BOOK' in t and 'Clear' not in t and reading_row(t) == 1, 'book-replacement')
+        wait(lambda t: 'SECOND SEARCH BOOK' in t and 'Clear' not in t and reading_mark(t) == (1, 0), 'book-replacement')
         session.send(b'\x06needle')
-        wait(lambda t: 'No matches' in t and reading_row(t) == 1, 'new-source-no-stale-match')
+        wait(lambda t: 'No matches' in t and reading_mark(t) == (1, 0), 'new-source-no-stale-match')
         session.send(b'\x1b[21~')
         code = session.exit()
         require(code in (None, 0), 'Reader failed orderly exit')
@@ -119,7 +120,7 @@ def run(args):
             (evidence / 'session.vt').write_bytes(session.raw)
             (evidence / 'final.txt').write_text(text(), encoding='utf-8')
             session.close()
-        (evidence / 'summary.json').write_text(json.dumps({'checks': checks, 'physical_pixels_verified': False}, indent=2) + '\n')
+        (evidence / 'summary.json').write_text(json.dumps({'checks': checks, 'physical_pixels_verified': False, 'host_capabilities': synthetic_graphics_profile()}, indent=2) + '\n')
 
 
 def main():

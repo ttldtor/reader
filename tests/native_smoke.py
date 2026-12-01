@@ -6,7 +6,9 @@
 Creates a hidden child attached to an owned Windows ConPTY, a private FB2 fixture,
 state directory, raw VT captures and JSON/screenshots-as-text evidence. Never
 opens a GUI or touches unrelated processes. Requires Windows 10 1809 or later.
-SIXEL assertions inspect transport framing, not physical pixels. Older inbox
+SIXEL assertions inspect transport framing, not physical pixels. DA1/SIXEL and
+DECRQM80 replies are explicit synthetic capabilities of this test host, not
+evidence that an attached physical terminal has those capabilities. Older inbox
 ConPTY versions filter SIXEL; use --conpty-dll with an existing modern runtime.
 Exit codes:
 0 passed/help, 1 assertion/native runtime failure, 2 invalid CLI arguments.
@@ -120,6 +122,8 @@ class Screen:
     def __init__(self, columns, rows):
         self.columns, self.rows = columns, rows
         self.grid = [[" "] * columns for _ in range(rows)]
+        self.styles = [[(None, None)] * columns for _ in range(rows)]
+        self.foreground = self.background = None
         self.x = self.y = 0
         self.state = "ground"
         self.sequence = ""
@@ -131,10 +135,19 @@ class Screen:
     def resize(self, columns, rows):
         self.columns, self.rows = columns, rows
         self.grid = [[" "] * columns for _ in range(rows)]
+        self.styles = [[(None, None)] * columns for _ in range(rows)]
         self.x = self.y = 0
 
     def text(self):
         return "\n".join("".join(row).rstrip() for row in self.grid)
+
+    def style_at(self, phrase):
+        """Observe emitted RGB presentation at one uniquely visible text token."""
+        matches = [(row, "".join(line).index(phrase)) for row, line in enumerate(self.grid)
+                   if phrase in "".join(line)]
+        require(len(matches) == 1, "Expected one visible style sample: " + phrase)
+        row, column = matches[0]
+        return self.styles[row][column]
 
     def csi(self, sequence):
         final, body = sequence[-1], sequence[:-1]
@@ -143,7 +156,25 @@ class Screen:
         values = [int(value or "0") if value.isdigit() or not value else 0
                   for value in body.split(";")]
         value = values[0] if values else 0
-        if final in "Hf":
+        if final == "m":
+            index = 0
+            while index < len(values):
+                item = values[index]
+                if item == 0:
+                    self.foreground = self.background = None
+                elif item in (38, 48) and values[index + 1:index + 2] == [2] and index + 4 < len(values):
+                    rgb = tuple(values[index + 2:index + 5])
+                    if item == 38:
+                        self.foreground = rgb
+                    else:
+                        self.background = rgb
+                    index += 4
+                elif item == 39:
+                    self.foreground = None
+                elif item == 49:
+                    self.background = None
+                index += 1
+        elif final in "Hf":
             self.y = min(self.rows - 1, max(0, value - 1))
             self.x = min(self.columns - 1, max(0, (values[1] if len(values) > 1 else 1) - 1))
         elif final == "G":
@@ -193,6 +224,7 @@ class Screen:
                     if unicodedata.combining(char):
                         continue
                     self.grid[self.y][self.x] = char
+                    self.styles[self.y][self.x] = (self.foreground, self.background)
                     width = 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
                     self.x = min(self.columns - 1, self.x + width)
             elif self.state == "escape":
@@ -218,6 +250,12 @@ class Screen:
 
 
 class ConPty:
+    """Owned transport with explicit synthetic SIXEL/DECSDM capability replies.
+
+    query_reply separately opts into a synthetic CSI16t cell response. Capability
+    emulation is required even with Reader's explicit --cell-size override.
+    """
+    SYNTHETIC_GRAPHICS = "DA1 ?62;4;6;22c + DECRQM80 reset (?80;2$y); no physical terminal qualification"
     MAX_CAPTURE = 64 * 1024 * 1024
 
     def __init__(self, command, columns=110, rows=34, conpty_dll=None, query_reply=False):
@@ -235,6 +273,7 @@ class ConPty:
         self.write_lock = threading.Lock()
         self.query_reply = query_reply
         self.query_count = 0
+        self.capability_queries = {"da1": 0, "decrqm80": 0}
         self.query_tail = bytearray()
         self.job = None
         self.closed = False
@@ -314,12 +353,21 @@ class ConPty:
                     break
                 data = buffer.raw[:count.value]
                 self.query_tail.extend(data)
-                if self.query_reply and b"\x1b[16t" in self.query_tail:
-                    self.query_count += self.query_tail.count(b"\x1b[16t")
-                    self.query_tail.clear()
-                    self.send(b"\x1b[6;20;10t")
-                else:
-                    self.query_tail[:] = self.query_tail[-32:]
+                consumed = 0
+                for query in re.finditer(rb"\x1b\[(?:16t|c|\?80\$p)", self.query_tail):
+                    consumed = query.end()
+                    if query.group(0) == b"\x1b[c":
+                        self.capability_queries["da1"] += 1
+                        self.send(b"\x1b[?62;4;6;22c")
+                    elif query.group(0) == b"\x1b[?80$p":
+                        self.capability_queries["decrqm80"] += 1
+                        self.send(b"\x1b[?80;2$y")
+                    elif self.query_reply:
+                        self.query_count += 1
+                        self.send(b"\x1b[6;20;10t")
+                # Consume complete queries once, retaining only enough suffix for
+                # a query split across arbitrary output reads or native reopen.
+                self.query_tail[:] = self.query_tail[consumed:][-32:]
                 with self.condition:
                     if len(self.raw) + len(data) > self.MAX_CAPTURE:
                         raise AssertionError("ConPTY capture exceeded 64 MiB")
@@ -458,9 +506,25 @@ def fixture(path, tall=False):
     path.write_text(data, encoding="utf-8")
 
 
-def reading_row(text):
-    match = re.search(r"row\s+(\d+)/(\d+)", text)
-    return int(match[1]) if match else None
+def synthetic_graphics_profile():
+    """Evidence label for emulated reports, independent of physical terminal pixels."""
+    return {"da1": "CSI ?62;4;6;22c (synthetic SIXEL)",
+            "decrqm80": "CSI ?80;2$y (synthetic reset DECSDM)",
+            "physical_terminal_qualified": False}
+
+
+def contents_visible(text):
+    """Observe the native contents frame and its own selection footer."""
+    return "Contents / F2 commands" in text and bool(re.search(r"\b\d+/\d+ \| Enter read \| F2 commands", text))
+
+
+def reading_mark(text):
+    """Observe logical (one-based block, byte/fraction) metadata, never a global visual row."""
+    match = re.search(r"\bblock\s+(\d+)/\d+\s*\|\s*(?:byte\s+(\d+)|image\s+([0-9.]+)%)", text)
+    if not match:
+        return None
+    offset = int(match[2]) if match[2] is not None else float(match[3])
+    return int(match[1]), offset
 
 
 def rasters(session):
@@ -500,17 +564,17 @@ def run_smoke(exe, evidence, conpty_dll=None):
     command = [exe, "--cell-size", "10x20", "--state-dir", state, book]
     results = {"exe": str(exe), "exe_sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
                "conpty_sha256": hashlib.sha256(conpty_dll.read_bytes()).hexdigest() if conpty_dll else None, "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-               "checks": [], "limitations": ["Transport/text observation only; no pixel rendering verdict.",
+               "checks": [], "host_capabilities": synthetic_graphics_profile(), "limitations": ["Transport/text observation only; no pixel rendering verdict.", ConPty.SYNTHETIC_GRAPHICS,
                 "Explicit graphic cell override; CSI16t preflight not exercised."]}
     session = None
 
     def record(name, text):
         (evidence / f"{len(results['checks']):02d}-{name}.txt").write_text(text, encoding="utf-8")
-        results["checks"].append({"name": name, "row": reading_row(text)})
+        results["checks"].append({"name": name, "source_mark": reading_mark(text)})
 
     try:
         session = ConPty(command, conpty_dll=conpty_dll)
-        initial = session.wait(lambda text: "BEGIN READING TEXT" in text and reading_row(text) == 1,
+        initial = session.wait(lambda text: "BEGIN READING TEXT" in text and reading_mark(text) == (1, 0),
                                "initial Reader frame")
         session.settle()
         require("Commands" in initial and "Reading" not in initial.splitlines()[1] and "Contents" in initial,
@@ -518,26 +582,26 @@ def run_smoke(exe, evidence, conpty_dll=None):
         record("initial", initial)
         require(len(rasters(session)) > 0, "Initial image did not emit a complete SIXEL DCS through ConPTY")
         session.send(b"\x1b[6~")
-        down = session.wait(lambda text: reading_row(text) is not None and reading_row(text) > 1, "PageDown")
+        down = session.wait(lambda text: reading_mark(text) is not None and reading_mark(text) > (1, 0), "PageDown")
         require("SCROLL LINE" in down and "BEGIN READING TEXT" not in down, "PageDown did not expose later text")
         record("page-down", down)
         session.send(b"\x1b[5~")
-        up = session.wait(lambda text: reading_row(text) == 1 and "BEGIN READING TEXT" in text, "PageUp")
+        up = session.wait(lambda text: reading_mark(text) == (1, 0) and "BEGIN READING TEXT" in text, "PageUp")
         record("page-up", up)
         session.send(b"\x1bOS")
-        contents = session.wait(lambda text: "| contents" in text and "SMOKE CHAPTER TWO" in text, "F4 contents")
+        contents = session.wait(lambda text: contents_visible(text) and "SMOKE CHAPTER TWO" in text, "F4 contents")
         record("contents", contents)
         session.send(b"\x1b[B\r")
         jump = session.wait(lambda text: "SECOND CHAPTER TARGET" in text and "| reading" in text, "contents Enter jump")
         record("contents-jump", jump)
         session.send(b"\x1b[H")
-        session.wait(lambda text: reading_row(text) == 1 and "NOTE-LINK" in text, "Home before link")
+        session.wait(lambda text: reading_mark(text) == (1, 0) and "NOTE-LINK" in text, "Home before link")
         session.send(b"\x1b[17~\r")
-        note = session.wait(lambda text: "FOOTNOTE TARGET ORIGINAL TEXT" in text and reading_row(text) > 1,
+        note = session.wait(lambda text: "FOOTNOTE TARGET ORIGINAL TEXT" in text and reading_mark(text) > (1, 0),
                             "F6 Enter footnote")
         record("footnote", note)
         session.send(b"\x1b[1;3D")
-        back = session.wait(lambda text: reading_row(text) == 1 and "BEGIN READING TEXT" in text, "Alt+Left back")
+        back = session.wait(lambda text: reading_mark(text) == (1, 0) and "BEGIN READING TEXT" in text, "Alt+Left back")
         record("back", back)
         session.send(b"\t")
         session.settle()
@@ -559,24 +623,24 @@ def run_smoke(exe, evidence, conpty_dll=None):
             record(f"tiny-{columns}x12", tiny)
         session.resize(110, 34)
         recovered = session.wait(lambda text: "BEGIN READING TEXT" in text and
-                                  "CJK WIDTH" in text and reading_row(text) == 1,
+                                  "CJK WIDTH" in text and reading_mark(text) == (1, 0),
                                   "readable frame after tiny CJK viewport")
         require(session.alive(), "Reader did not survive restoring a readable viewport")
         record("tiny-restored", recovered)
         session.send(b"\x1b[6~")
-        navigated = session.wait(lambda text: reading_row(text) is not None and reading_row(text) > 1,
+        navigated = session.wait(lambda text: reading_mark(text) is not None and reading_mark(text) > (1, 0),
                                  "navigation after tiny CJK viewport")
         record("tiny-restored-navigation", navigated)
         session.send(b"\x1b[H")
-        session.wait(lambda text: reading_row(text) == 1 and "CJK WIDTH" in text,
+        session.wait(lambda text: reading_mark(text) == (1, 0) and "CJK WIDTH" in text,
                      "Home after tiny CJK viewport")
         session.resize(82, 27)
-        resized = session.wait(lambda text: reading_row(text) is not None and "SCROLL LINE" in text,
+        resized = session.wait(lambda text: reading_mark(text) is not None and "SCROLL LINE" in text,
                                "resize repaint/reflow")
         record("resize", resized)
         session.send(b"\x1b[6~")
-        saved = session.wait(lambda text: reading_row(text) is not None and reading_row(text) > 1, "scroll before save")
-        saved_row = reading_row(saved)
+        saved = session.wait(lambda text: reading_mark(text) is not None and reading_mark(text) > (1, 0), "scroll before save")
+        saved_row = reading_mark(saved)
         record("save-position", saved)
         session.send(b"\x1b[21~")
         require(session.exit() == 0, "F10 Reader exit was nonzero")
@@ -590,7 +654,7 @@ def run_smoke(exe, evidence, conpty_dll=None):
         require(not session.forced, "Normal exit needed forced cleanup")
         require(state.exists() and list(state.glob("*.xml")), "Position state file was not created")
         session = ConPty(command, 82, 27, conpty_dll=conpty_dll)
-        restored = session.wait(lambda text: reading_row(text) == saved_row,
+        restored = session.wait(lambda text: reading_mark(text) == saved_row,
                                 "saved position on restart")
         record("restart-position", restored)
         session.send(b"\x1b[21~")
@@ -604,21 +668,24 @@ def run_smoke(exe, evidence, conpty_dll=None):
                          conpty_dll=conpty_dll)
         session.wait(lambda text: "BEGIN READING TEXT" in text and len(rasters(session)) > 0,
                      "tall image initial frame")
-        session.send(b"\x1b[17~")
-        notice = session.wait(lambda text: "No internal links on this page." in text,
-                              "tall image F6 notice")
         session.settle()
-        record("tall-image-notice", notice)
+        origin = reading_mark(session.text())
+        session.send(b"\x1b[17~")
+        time.sleep(0.3)
+        session.settle()
+        require(reading_mark(session.text()) == origin and "No internal links" not in session.text(),
+                "Inapplicable F6 changed the tall-image position or left a warning")
+        record("tall-image-noop-link", session.text())
         before = rasters(session)
         session.send(b"\x1b[6~")
-        scrolled = session.wait(lambda text: "No internal links on this page." in text and
-                                 len(rasters(session)) > len(before), "constant-notice image scroll")
+        scrolled = session.wait(lambda text: reading_mark(text) is not None and reading_mark(text) > origin and
+                                 len(rasters(session)) > len(before), "image-only scroll")
         require(rasters(session)[-1] != before[-1], "Scrolled tall image reused previous raster payload")
         record("tall-image-scroll", scrolled)
         count = len(rasters(session))
         session.resize(60, 24)
-        narrow = session.wait(lambda text: "No internal links" in text and
-                               len(rasters(session)) > count, "narrow constant-notice reflow")
+        narrow = session.wait(lambda text: reading_mark(text) is not None and
+                               len(rasters(session)) > count, "narrow tall-image reflow")
         record("tall-image-narrow", narrow)
         session.send(b"\x1b[21~")
         require(session.exit() == 0, "Tall-image exit was nonzero")
@@ -641,7 +708,8 @@ def run_smoke(exe, evidence, conpty_dll=None):
                 not modes["localappdata_present"],
                 "Native console modes/code pages were not restored")
         results["native_query"] = {"queries_replied": session.query_count, "modes": modes,
-                                   "cell_response": "CSI 6;20;10t (synthetic graphic units)"}
+                                   "cell_response": "CSI 6;20;10t (synthetic graphic units)",
+                                   "capability_queries": session.capability_queries, "capabilities": ConPty.SYNTHETIC_GRAPHICS}
         # A second private book proves Enter opens the new path rather than
         # merely committing the editor draft or reloading the current document.
         second = evidence / "Вторая книга with spaces.fb2"
@@ -656,15 +724,16 @@ def run_smoke(exe, evidence, conpty_dll=None):
         # Commands is a rendered input barrier: blur must finish before the
         # preserved document is asserted, rather than reading an old idle screen.
         session.send(b"\x1bOQ")
-        session.wait(lambda text: "Previous link" in text and "OPEN BY ENTER TARGET" not in text, "command barrier after path blur")
+        session.wait(lambda text: "Commands / Tab focus" in text and "Read book" in text and "OPEN BY ENTER TARGET" not in text, "command barrier after path blur")
         session.send(b"\x1b[H\r")
-        blurred = session.wait(lambda text: "OPEN BY ENTER TARGET" in text and reading_row(text) is not None,
+        blurred = session.wait(lambda text: "OPEN BY ENTER TARGET" in text and reading_mark(text) is not None,
                                 "same document after blur and command barrier")
         require("BEGIN READING TEXT" not in blurred, "Leaving the path editor opened a book without Enter")
         record("path-blur-keeps-book", blurred)
         missing = evidence / "missing-book.fb2"
         session.send(b"\x0f\x01" + str(missing).encode("utf-8") + b"\r")
-        failed_open = session.wait(lambda text: "Cannot open the local book" in text,
+        failed_open = session.wait(lambda text: any(message in text for message in
+                                      ("Cannot open the local book", "Cannot inspect book source size")),
                                    "invalid Enter path diagnostic")
         require(session.alive() and "OPEN BY ENTER TARGET" in failed_open,
                 "Invalid Enter path replaced the current readable document")
@@ -672,18 +741,18 @@ def run_smoke(exe, evidence, conpty_dll=None):
         # Deliberately put Enter and F2 into the same input batch. A deferred
         # open must not steal focus back after the later Commands intent.
         session.send(b"\x0f\x01" + str(second).encode("utf-8") + b"\r\x1bOQ")
-        rapid = session.wait(lambda text: "Previous link" in text and "OPEN BY ENTER TARGET" not in text,
+        rapid = session.wait(lambda text: "Commands / Tab focus" in text and "Read book" in text and "OPEN BY ENTER TARGET" not in text,
                              "rapid Enter followed by F2")
         record("rapid-enter-commands", rapid)
         session.send(b"\x1b[H\r")
-        portrait = session.wait(lambda text: "OPEN BY ENTER TARGET" in text and reading_row(text) is not None and
+        portrait = session.wait(lambda text: "OPEN BY ENTER TARGET" in text and reading_mark(text) is not None and
                                  "Cannot open" not in text, "valid Enter document after rapid commands")
         reading_border = portrait.splitlines()[1]
         require(reading_border.startswith("╭") and reading_border.rstrip().endswith("╮"),
                 "Portrait reading retained a fixed command sidebar")
         record("portrait-reading-width", portrait)
         session.send(b"\x1bOQ")
-        compact = session.wait(lambda text: "Previous link" in text and "OPEN BY ENTER TARGET" not in text,
+        compact = session.wait(lambda text: "Commands / Tab focus" in text and "Read book" in text and "OPEN BY ENTER TARGET" not in text,
                                "F2 compact command view")
         record("compact-commands", compact)
         session.resize(40, 10)
@@ -695,16 +764,18 @@ def run_smoke(exe, evidence, conpty_dll=None):
         menu_home = session.wait(lambda text: "Read book" in text, "first command revealed")
         record("commands-scroll-home", menu_home)
         session.send(b"\r")
-        returned = session.wait(lambda text: reading_row(text) is not None and "OPEN BY ENTER TARGET" in text,
+        returned = session.wait(lambda text: reading_mark(text) is not None and "OPEN BY ENTER TARGET" in text,
                                 "command activation returns to reading")
         record("commands-read", returned)
         session.resize(110, 34)
-        wide = session.wait(lambda text: "Contents" in text and "Previous link" in text and
+        wide = session.wait(lambda text: "Commands / Tab focus" in text and "Find text" in text and
                              "OPEN BY ENTER TARGET" in text, "wide sidebar commands")
-        require(wide.count("F4") == 1 and wide.count("F10") == 1, "Shortcuts duplicated across Reader panels")
+        require(wide.count("Ctrl+F") == 1 and wide.count("F10") == 1, "Shortcuts duplicated across Reader panels")
+        require("Contents" not in wide and "Previous link" not in wide,
+                "Inapplicable commands leaked into the second book's catalog")
         record("commands-single-catalog", wide)
         session.send(b"\x1bOQ")
-        hidden = session.wait(lambda text: "Contents" not in text and "OPEN BY ENTER TARGET" in text,
+        hidden = session.wait(lambda text: "Commands / Tab focus" not in text and "OPEN BY ENTER TARGET" in text,
                                "desktop sidebar hidden")
         record("desktop-hide-commands", hidden)
         session.send(b"\x1b[21~")
@@ -729,14 +800,27 @@ def run_smoke(exe, evidence, conpty_dll=None):
                 "Code indentation was lost in the Reader view")
         record("code-indentation-and-blank-line", code_screen)
         session.settle()
-        require(b"38;2;235;203;139" in session.raw and b"48;2;59;66;82" in session.raw,
-                "Code emphasis was not emitted to the native terminal")
+        prose_before = session.screen.style_at("PROSE BEFORE")
+        prose_after = session.screen.style_at("PROSE AFTER")
+        keyword = session.screen.style_at("return 42;")
+        number = session.screen.style_at("42;")
+        comment = session.screen.style_at("// CODE END")
+        require(prose_before == prose_after, "Code presentation leaked into following prose")
+        require(keyword[1] == number[1] == comment[1] and keyword[1] != prose_before[1],
+                "Code background was not emitted consistently or leaked into prose")
+        require(len({keyword[0], number[0], comment[0]}) == 3 and keyword[0] != prose_before[0],
+                "Code keyword, number and comment token colors were not distinguishable")
+        (evidence / "code-styles.json").write_text(json.dumps({
+            "prose_before": prose_before, "prose_after": prose_after,
+            "keyword": keyword, "number": number, "comment": comment,
+        }, indent=2) + "\n", encoding="utf-8")
         record("code-presentation", session.text())
         session.send(b"\x1b[21~")
         require(session.exit() == 0, "Code EPUB session exit failed")
         session.close()
         (evidence / "code.vt").write_bytes(session.raw)
         results["limitations"] = ["Transport/text observation only; no physical pixel rendering verdict.",
+                                  ConPty.SYNTHETIC_GRAPHICS,
                                   "Synthetic CSI16t reply verifies query handling, not physical WT dimensions."]
         results["conpty_dll"] = str(conpty_dll) if conpty_dll else "inbox Windows ConPTY"
         results["status"] = "passed"
