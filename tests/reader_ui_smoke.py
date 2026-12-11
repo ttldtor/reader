@@ -5,7 +5,7 @@
 Run: python tests/reader_ui_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY.
 Creates original fixtures and VT/text/color/JSON evidence in a new directory;
 starts and closes only owned hidden children, without user reading state or GUI.
---scenario selects commands, contents, themes, keymaps, library, opds, details, ux or all (default). --conpty-dll optionally
+--scenario selects commands, contents, themes, keymaps, library, opds, details, ux, settings or all (default). --conpty-dll optionally
 selects an existing Windows runtime. Python3 and a built Reader are required.
 Exit: 0 pass/help, 1 assertion/runtime/I/O failure, 2 invalid arguments.
 Color observations reconstruct VT cells; they are not physical terminal screenshots.
@@ -198,6 +198,14 @@ def fixtures(evidence):
     return plain, toc
 
 
+def menuAction(session, caption, label):
+    """Reach an existing action through the always-visible quiet-reading menu."""
+    if 'Menu / Tab focus' not in session.text():
+        clickCaption(session, '[ Menu')
+    session.wait(lambda t: 'Menu / Tab focus' in t and caption in t, label)
+    clickCaption(session, caption)
+
+
 def openFileDialog(session, label):
     session.send(b'\x0f')
     session.wait(lambda t: 'Open file' in t and 'Parent' in t, label)
@@ -229,7 +237,7 @@ def commands(args, evidence, plain, toc):
         require(screen.colors[footer_y][footer_x][1] != screen.colors[body_y][body_x][1], 'Status background merges into reading text')
         require(sum(c in '─━═-' for c in screen.grid[footer_y - 1]) >= 20, 'Status lacks a visible reading separator')
         s.send(b'\x1bOQ')
-        s.wait(lambda t: 'Commands / Tab focus' in t and 'Open book' in t, 'explicit-wide-commands')
+        s.wait(lambda t: 'Menu / Tab focus' in t and 'Open book' in t, 'explicit-wide-commands')
         text = s.text()
         columns = []
         for caption, key in [('Open book', 'Ctrl+O'), ('Find text', 'Ctrl+F'), ('Alignment', 'F5')]:
@@ -237,7 +245,7 @@ def commands(args, evidence, plain, toc):
             columns.append(row.index(key))
         require(len(set(columns)) == 1, 'Command shortcuts do not form one aligned column')
         s.send(b'\x1bOQ')
-        s.wait(lambda t: 'Commands / Tab focus' not in t and reading_mark(t) == (1, 0), 'explicit-wide-reading')
+        s.wait(lambda t: 'Menu / Tab focus' not in t and reading_mark(t) == (1, 0), 'explicit-wide-reading')
         s.send(b'\x1b[19~\x1b[1;5A\x1b[1;5B\x1b[17~\x1b[17;2~\x1b[18~')
         s.idle()
         require(reading_mark(s.text()) == (1, 0) and 'No internal links' not in s.text() and 'available for' not in s.text(),
@@ -286,7 +294,7 @@ def commands(args, evidence, plain, toc):
             require(caption not in s.text(), 'Text-only command remains for comics: ' + caption)
         require('Fit page/width' in s.text() and 'Zoom in' in s.text(), 'Comic image commands are unavailable')
         s.send(b'\x1bOQ')
-        s.wait(lambda t: 'Commands / Tab focus' not in t, 'comic-return-reading')
+        s.wait(lambda t: 'Menu / Tab focus' not in t, 'comic-return-reading')
         s.send(b'\x1b[17~\x1b[17;2~\x1b[15~')
         s.idle()
         require('page 1/3' in s.text() and 'No internal links' not in s.text(), 'Comic text shortcuts left a warning')
@@ -300,14 +308,14 @@ def commands(args, evidence, plain, toc):
         s.send(b'\x1bOQ')
         s.wait(lambda t: 'Find text' in t and 'Zoom in' not in t, 'comic-to-text-capabilities')
         s.send(b'\x1bOQ')
-        s.wait(lambda t: 'Commands / Tab focus' not in t, 'text-return-reading')
+        s.wait(lambda t: 'Menu / Tab focus' not in t, 'text-return-reading')
         s.resize(100, 32)
         s.wait(lambda t: 'TEXT START' in t, 'intermediate-width')
         openBook(s, toc, 'open-toc')
         s.wait(lambda t: 'READING CHAPTER 00' in t, 'open-contents-book')
         s.send(b'\x1bOS')
         s.wait(lambda t: contents_visible(t), 'contents-without-inline-links')
-        if 'Commands / Tab focus' in s.text():
+        if 'Menu / Tab focus' in s.text():
             require('Follow link' in s.text(), 'Visible commands omit applicable contents activation')
         s.send(b'\x1b[B\r')
         s.wait(lambda t: 'READING CHAPTER 01' in t and (reading_mark(t) or (0, 0)) > (1, 0), 'contents-activate-without-inline-links')
@@ -405,6 +413,7 @@ def themes(args, evidence, plain):
                 return screen.colors[y][text.index('TEXT START')][:2]
         raise AssertionError('The theme switch lost the reading anchor')
 
+    # Keep palette assertions independent of TXT auto-detection choosing literal code surfaces.
     cases = [('auto-light', 'auto', light, ('#202020', '#f4f4f4')),
              ('manual-dark', 'dark', light, dark),
              ('manual-light', 'light', {}, ('#4c4f69', '#eff1f5')),
@@ -414,7 +423,8 @@ def themes(args, evidence, plain):
              ('auto-low-contrast', 'auto', {10: b'\x1b]10;rgb:eee/eee/eee\x07',
                                             11: b'\x1b]11;rgb:eee/eee/eee\x07'}, ('#000000', '#eeeeee'))]
     for name, mode, replies, expected in cases:
-        with Session(args, evidence, name, plain, theme=mode, default_colors=replies) as s:
+        with Session(args, evidence, name, plain, theme=mode, default_colors=replies,
+                     extra_args=['--text-mode', 'reflow']) as s:
             s.wait(lambda t: 'TEXT START' in t, name + '-ready')
             require(body_colors(s.capture(name + '-colors')) == expected, 'Unexpected body colors in ' + name)
             require(s.child.color_queries == {10: 1, 11: 1}, 'Startup must observe each default color once')
@@ -456,7 +466,8 @@ def themes(args, evidence, plain):
     import xml.etree.ElementTree as ET
     require(ET.parse(state / 'preferences.xml').getroot().get('theme') == 'light',
             'F12 followed by quit in one input batch lost the selected theme')
-    with Session(args, evidence, 'theme-restored', plain, state=state, default_colors=light) as s:
+    with Session(args, evidence, 'theme-restored', plain, state=state, default_colors=light,
+                 extra_args=['--text-mode', 'reflow']) as s:
         s.wait(lambda t: 'TEXT START' in t, 'saved-theme-restored')
         require(body_colors(s.capture('restored-colors')) == ('#4c4f69', '#eff1f5'), 'Saved manual mode lost precedence')
         checks += s.checks
@@ -537,11 +548,11 @@ def keymaps(args, evidence, plain, toc):
         s.send(b'\x1b[23~')
         s.idle()
         s.send(b'\x1bOQ')
-        s.wait(lambda t: 'Commands / Tab focus' in t and 'Theme' in t, 'reload-explicit-commands')
+        s.wait(lambda t: 'Menu / Tab focus' in t and 'Theme' in t, 'reload-explicit-commands')
         require(any('Alt+Z' in row for row in s.text().splitlines() if 'Theme' in row),
                 'Reloaded shortcut missing from command catalog')
         s.send(b'\x1bOQ')
-        s.wait(lambda t: 'Commands / Tab focus' not in t, 'reload-return-reading')
+        s.wait(lambda t: 'Menu / Tab focus' not in t, 'reload-return-reading')
         s.send(b'\x1b')
         s.idle()
         before = reading_mark(s.text())
@@ -616,7 +627,7 @@ def library(args, evidence, plain):
         s.send(b'\x1b[A')
         s.wait(lambda t: 'Library 1/20 | Enter open' in t, 'library-selection-up')
         s.send(b'\x1bOQ')
-        s.wait(lambda t: 'Commands / Tab focus' in t and 'Library 1/20' not in t, 'library-f2-commands')
+        s.wait(lambda t: 'Menu / Tab focus' in t and 'Library 1/20' not in t, 'library-f2-commands')
         s.send(b'\x1bOP')
         s.wait(lambda t: 'Library 1/20 | Enter open' in t, 'library-f1-return')
         s.send(b'\x1bf')
@@ -1204,15 +1215,16 @@ def ux(args, evidence, plain, toc):
         name = f'ux-reading-{mode}-{columns}'
         with Session(args, evidence, name, plain, columns=columns, rows=rows, theme=mode) as s:
             s.wait(lambda t: 'TEXT START' in t and reading_mark(t) == (1, 0), 'ux-clean-start')
-            require('Commands / Tab focus' not in s.text() and 'Path ' not in s.text(),
+            require('Menu / Tab focus' not in s.text() and 'Path ' not in s.text(),
                     'Initial reading exposes administrative controls')
+            require('[ Menu' in s.text(), f'The reading menu is not discoverable at {columns} columns')
             for caption in ('Open', 'Library', 'Commands'):
-                require(f'[ {caption} ]' in s.text(), f'Primary navigation missing at {columns} columns: {caption}')
-            clickCaption(s, '[ Commands ]')
-            s.wait(lambda t: 'Commands / Tab focus' in t and 'Open book' in t, 'ux-mouse-commands')
+                require(f'[ {caption} ]' not in s.text(), f'Quiet reading retained a redundant header action: {caption}')
+            clickCaption(s, '[ Menu')
+            s.wait(lambda t: 'Menu / Tab focus' in t and 'Open book' in t, 'ux-mouse-commands')
             s.send(b'\x1bOQ')
-            s.wait(lambda t: 'Commands / Tab focus' not in t and reading_mark(t) == (1, 0), 'ux-command-return')
-            clickCaption(s, '[ Open ]')
+            s.wait(lambda t: 'Menu / Tab focus' not in t and reading_mark(t) == (1, 0), 'ux-command-return')
+            menuAction(s, 'Open book', 'ux-menu-open')
             s.wait(lambda t: 'Open file' in t and 'Parent' in t, 'ux-mouse-open')
             before = reading_mark(s.text())
             # Reader shortcuts and mouse wheel must stay inside the modal.
@@ -1239,7 +1251,7 @@ def ux(args, evidence, plain, toc):
             s.wait(lambda t: 'UX SECOND BOOK' in t and 'Open file' not in t,
                    'ux-open-unicode-native-path')
             s.resize(columns, rows)
-            s.wait(lambda t: 'UX SECOND BOOK' in t and 'Commands / Tab focus' not in t,
+            s.wait(lambda t: 'UX SECOND BOOK' in t and 'Menu / Tab focus' not in t,
                    'ux-resize-keeps-clean-reading')
             checks += s.checks
 
@@ -1295,7 +1307,7 @@ def ux(args, evidence, plain, toc):
     (browse_folder / 'parent.fb2').write_bytes(book_bytes().replace(b'Embedded Other Title', b'Parent Folder Book'))
     with Session(args, evidence, 'ux-folder-chooser', plain, columns=80, rows=32) as s:
         s.wait(lambda t: 'TEXT START' in t, 'ux-folder-start')
-        clickCaption(s, '[ Library ]')
+        menuAction(s, 'Library', 'ux-menu-library')
         s.wait(lambda t: '0 books | 0 folders | Ready' in t, 'ux-folder-empty')
         clickCaption(s, 'Folders')
         s.wait(lambda t: 'Folder ' in t and 'Browse' in t, 'ux-folder-controls')
@@ -1337,7 +1349,7 @@ def ux(args, evidence, plain, toc):
         with Session(args, evidence, 'ux-library-and-catalogues', plain, columns=80, rows=32,
                      theme='light', state=state) as s:
             s.wait(lambda t: 'TEXT START' in t, 'ux-library-reading')
-            clickCaption(s, '[ Library ]')
+            menuAction(s, 'Library', 'ux-menu-library')
             s.wait(lambda t: '0 books | 0 folders | Ready' in t, 'ux-library-empty')
             require('Folder ' not in s.text(),
                     'Library starts with folder administration exposed')
@@ -1438,6 +1450,138 @@ def ux(args, evidence, plain, toc):
     return checks
 
 
+def settings(args, evidence, plain):
+    """Check discoverable settings and native preview transactions through user input."""
+    from native_smoke import require, reading_mark
+    import xml.etree.ElementTree as ET
+
+    checks = []
+    for columns, mode in [(48, 'dark'), (144, 'light')]:
+        state = evidence / f'settings-state-{columns}'
+        state.mkdir()
+        preferences = state / 'preferences.xml'
+        changed = 'light' if mode == 'dark' else 'dark'
+
+        def saved_theme():
+            if not preferences.exists():
+                return None
+            return ET.parse(preferences).getroot().get('theme')
+
+        def settings_visible(text):
+            return 'Appearance...' in text and 'Theme: ' in text
+
+        def appearance_visible(text):
+            return 'Appearance' in text and '[ Apply ]' in text and '[ Cancel ]' in text
+
+        with Session(args, evidence, f'settings-{columns}', plain, columns=columns, rows=20 if columns == 48 else 32,
+                     theme=mode, state=state, extra_args=['--text-mode', 'reflow']) as session:
+            session.wait(lambda t: 'TEXT START' in t and reading_mark(t) == (1, 0), 'settings-reading')
+            def check_dialog_colors(expected_mode, label, anchor='Preview dialog colors.'):
+                screen = session.capture(label)
+                colors = ('#4c4f69', '#eff1f5') if expected_mode == 'light' else ('#d8dee9', '#2e3440')
+                row = next(y for y, cells in enumerate(screen.grid) if anchor in ''.join(cells))
+                column = ''.join(screen.grid[row]).index(anchor)
+                require(screen.colors[row][column][:2] == colors, 'Unexpected dialog palette: ' + label)
+
+            original = reading_mark(session.text())
+            original_preferences = preferences.read_bytes() if preferences.exists() else None
+            require('[ Menu (F2) ]' in session.text(), 'Menu omitted its keyboard discovery hint')
+            session.send(b'\x1bOQ')
+            session.wait(lambda t: 'Menu / Tab focus' in t and 'Settings' in t, 'settings-menu-keyboard')
+            session.send(b'\x1b[B\r')
+            session.wait(settings_visible, 'settings-keyboard-open')
+            require('Theme: ' + mode in session.text(), 'Settings does not describe the committed theme')
+            session.send(b'\x1bOS\x1b[20~\x1bOP\x1b[6~')
+            session.idle()
+            require(settings_visible(session.text()), 'Reader navigation escaped the settings modal')
+            clickCaption(session, '[ Appearance... ]')
+            session.wait(appearance_visible, 'settings-appearance')
+            clickCaption(session, 'Light' if changed == 'light' else 'Dark')
+            session.wait(lambda t: 'Preview dialog colors.' in t, 'settings-preview')
+            check_dialog_colors(changed, 'settings-preview-colors')
+            require((preferences.read_bytes() if preferences.exists() else None) == original_preferences,
+                    'Preview persisted the uncommitted theme')
+            clickCaption(session, '[ Cancel ]')
+            session.wait(lambda t: settings_visible(t) and 'Theme: ' + mode in t, 'settings-preview-cancel')
+            require((preferences.read_bytes() if preferences.exists() else None) == original_preferences,
+                    'Cancel persisted a draft theme')
+            session.send(b'\x1b')
+            session.wait(lambda t: not settings_visible(t) and 'Menu / Tab focus' in t, 'settings-close-restores-menu')
+            session.send(b'\x1b')
+            session.wait(lambda t: 'Menu / Tab focus' not in t and reading_mark(t) == original,
+                         'settings-cancel-preserves-book')
+
+            menuAction(session, 'Settings', 'settings-mouse-menu')
+            session.wait(settings_visible, 'settings-mouse-open')
+            clickCaption(session, '[ Appearance... ]')
+            session.wait(appearance_visible, 'settings-appearance-apply')
+            clickCaption(session, 'Light' if changed == 'light' else 'Dark')
+            session.wait(lambda t: 'Preview dialog colors.' in t, 'settings-preview-apply')
+            check_dialog_colors(changed, 'settings-preview-apply-colors')
+            clickCaption(session, '[ Apply ]')
+            session.wait(lambda t: settings_visible(t) and 'Theme: ' + changed in t and saved_theme() == changed,
+                         'settings-apply-persists')
+            session.send(b'\x1b')
+            session.wait(lambda t: not settings_visible(t), 'settings-close-after-apply')
+            session.send(b'\x1b')
+            session.wait(lambda t: 'Menu / Tab focus' not in t and 'TEXT START' in t,
+                         'settings-apply-returns-book')
+            screen = session.capture('settings-book-theme-applied')
+            row = next(y for y, cells in enumerate(screen.grid) if 'TEXT START' in ''.join(cells))
+            column = ''.join(screen.grid[row]).index('TEXT START')
+            expected_colors = ('#4c4f69', '#eff1f5') if changed == 'light' else ('#d8dee9', '#2e3440')
+            require(screen.colors[row][column][:2] == expected_colors,
+                    'Appearance Apply did not update the book colors')
+            # A theme notification temporarily replaces the progress status.
+            session.send(b'\x1b')
+            session.wait(lambda t: reading_mark(t) == original, 'settings-apply-preserves-book')
+
+            menuAction(session, 'Settings', 'settings-resize-menu')
+            session.wait(settings_visible, 'settings-before-resize')
+            clickCaption(session, '[ Appearance... ]')
+            session.wait(appearance_visible, 'settings-appearance-before-resize')
+            clickCaption(session, 'Dark' if changed == 'light' else 'Light')
+            session.wait(lambda t: 'Preview dialog colors.' in t, 'settings-resize-draft')
+            check_dialog_colors(mode, 'settings-resize-draft-colors')
+            # Queue successive geometry changes without waiting for a recreated
+            # scene's first layout, retaining the pending modal across restarts.
+            session.resize(80 if columns == 48 else 100, 24)
+            session.resize(100 if columns == 48 else 80, 22)
+            session.resize(80 if columns == 48 else 100, 20 if columns == 48 else 32)
+            session.wait(appearance_visible, 'settings-resize-restores-appearance')
+            check_dialog_colors(changed, 'settings-resize-discards-preview-colors')
+            session.send(b'\x1b')
+            session.wait(lambda t: settings_visible(t) and 'Theme: ' + changed in t,
+                         'settings-resize-cancel-keeps-committed')
+            require(saved_theme() == changed, 'Resize saved the discarded preview')
+
+            if columns == 144:
+                clickCaption(session, '[ Appearance... ]')
+                session.wait(appearance_visible, 'settings-recovery-open')
+                clickCaption(session, 'Dark' if changed == 'light' else 'Light')
+                session.wait(lambda t: 'Preview dialog colors.' in t, 'settings-recovery-preview')
+                check_dialog_colors(mode, 'settings-recovery-preview-colors')
+                clickCaption(session, 'Close (keep preview)')
+                session.wait(settings_visible, 'settings-recovery-close')
+                clickCaption(session, '[ Appearance... ]')
+                session.wait(appearance_visible, 'settings-recovery-reopen')
+                session.send(b'\x1b')
+                session.wait(lambda t: settings_visible(t) and 'Theme: ' + changed in t,
+                             'settings-recovery-cancel-no-stranded-preview')
+                require(saved_theme() == changed, 'Recovery close changed the persisted theme')
+
+            session.send(b'\x1b')
+            session.wait(lambda t: not settings_visible(t), 'settings-final-close')
+            session.send(b'\x1b')
+            session.wait(lambda t: 'Menu / Tab focus' not in t and reading_mark(t) == original,
+                         'settings-final-reading')
+            session.send(b'\x1b[B')
+            session.wait(lambda t: (reading_mark(t) or (0, 0)) > original,
+                         'settings-return-restores-reading-focus')
+            checks += session.checks
+    return checks
+
+
 def book_bytes():
     return (b'<?xml version="1.0" encoding="UTF-8"?>'
             b'<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'
@@ -1450,7 +1594,7 @@ def main():
     parser.add_argument('--exe', type=Path, required=True, help='Built native Reader executable.')
     parser.add_argument('--evidence-dir', type=Path, required=True, help='New directory for fixtures and VT/text/color/JSON results; must not exist.')
     parser.add_argument('--conpty-dll', type=Path, help='Windows only: existing ConPTY runtime; omitted uses system runtime.')
-    parser.add_argument('--scenario', choices=['commands', 'contents', 'themes', 'keymaps', 'library', 'opds', 'details', 'ux', 'all'], default='all', help='Interaction group to check; default all.')
+    parser.add_argument('--scenario', choices=['commands', 'contents', 'themes', 'keymaps', 'library', 'opds', 'details', 'ux', 'settings', 'all'], default='all', help='Interaction group to check; default all.')
     args = parser.parse_args()
     try:
         evidence = args.evidence_dir.resolve()
@@ -1473,6 +1617,8 @@ def main():
             checks += details(args, evidence, plain)
         if args.scenario in ('ux', 'all'):
             checks += ux(args, evidence, plain, toc)
+        if args.scenario in ('settings', 'all'):
+            checks += settings(args, evidence, plain)
         (evidence / 'summary.json').write_text(json.dumps({'passed': True, 'checks': checks, 'physical_pixels_verified': False, 'host_capabilities': synthetic_graphics_profile()}, indent=2) + '\n')
         print(f'Passed {len(checks)} Reader UI observations.')
     except Exception as error:

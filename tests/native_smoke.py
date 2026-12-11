@@ -522,7 +522,7 @@ def synthetic_graphics_profile():
 
 def contents_visible(text):
     """Observe the native contents frame and its own selection footer."""
-    return "Contents" in text and bool(re.search(r"\b\d+/\d+ \| [^|\n]* read \| [^|\n]* commands", text))
+    return "Contents" in text and bool(re.search(r"\b\d+/\d+ \| [^|\n]* read \| [^|\n]* menu", text))
 
 
 def reading_mark(text):
@@ -812,7 +812,7 @@ def run_smoke(exe, evidence, conpty_dll=None):
         # Commands is a rendered input barrier: blur must finish before the
         # preserved document is asserted, rather than reading an old idle screen.
         session.send(b"\x1bOQ")
-        session.wait(lambda text: "Commands / Tab focus" in text and "Read book" in text and "OPEN BY ENTER TARGET" not in text, "command barrier after path blur")
+        session.wait(lambda text: "Menu / Tab focus" in text and "Read book" in text and "OPEN BY ENTER TARGET" not in text, "command barrier after path blur")
         session.send(b"\x1b[H\r")
         blurred = session.wait(lambda text: "OPEN BY ENTER TARGET" in text and reading_mark(text) is not None,
                                 "same document after blur and command barrier")
@@ -829,7 +829,7 @@ def run_smoke(exe, evidence, conpty_dll=None):
         # Deliberately put Enter and F2 into the same input batch. A deferred
         # open must not steal focus back after the later Commands intent.
         session.send(b"\x0f\x01" + str(second).encode("utf-8") + b"\r\x1bOQ")
-        rapid = session.wait(lambda text: "Commands / Tab focus" in text and "Read book" in text and "OPEN BY ENTER TARGET" not in text,
+        rapid = session.wait(lambda text: "Menu / Tab focus" in text and "Read book" in text and "OPEN BY ENTER TARGET" not in text,
                              "rapid Enter followed by F2")
         record("rapid-enter-commands", rapid)
         session.send(b"\x1b[H\r")
@@ -840,7 +840,7 @@ def run_smoke(exe, evidence, conpty_dll=None):
                 "Portrait reading retained a fixed command sidebar")
         record("portrait-reading-width", portrait)
         session.send(b"\x1bOQ")
-        compact = session.wait(lambda text: "Commands / Tab focus" in text and "Read book" in text and "OPEN BY ENTER TARGET" not in text,
+        compact = session.wait(lambda text: "Menu / Tab focus" in text and "Read book" in text and "OPEN BY ENTER TARGET" not in text,
                                "F2 compact command view")
         record("compact-commands", compact)
         session.resize(40, 10)
@@ -856,17 +856,17 @@ def run_smoke(exe, evidence, conpty_dll=None):
                                 "command activation returns to reading")
         record("commands-read", returned)
         session.resize(110, 34)
-        session.wait(lambda text: "Commands / Tab focus" not in text and "OPEN BY ENTER TARGET" in text,
+        session.wait(lambda text: "Menu / Tab focus" not in text and "OPEN BY ENTER TARGET" in text,
                      "wide clean reading after resize")
         session.send(b"\x1bOQ")
-        wide = session.wait(lambda text: "Commands / Tab focus" in text and "Find text" in text and
+        wide = session.wait(lambda text: "Menu / Tab focus" in text and "Find text" in text and
                              "OPEN BY ENTER TARGET" in text, "explicit wide sidebar commands")
         require(wide.count("Ctrl+F") == 1 and wide.count("F10") == 1, "Shortcuts duplicated across Reader panels")
         require("Contents" not in wide and "Previous link" not in wide,
                 "Inapplicable commands leaked into the second book's catalog")
         record("commands-single-catalog", wide)
         session.send(b"\x1bOQ")
-        hidden = session.wait(lambda text: "Commands / Tab focus" not in text and "OPEN BY ENTER TARGET" in text,
+        hidden = session.wait(lambda text: "Menu / Tab focus" not in text and "OPEN BY ENTER TARGET" in text,
                                "desktop sidebar hidden")
         record("desktop-hide-commands", hidden)
         session.send(b"\x1b[21~")

@@ -61,6 +61,8 @@ constexpr int TEXT_WHEEL_LINES = 3;
 constexpr unsigned MAX_CONTENTS_DEPTH = 12;
 constexpr std::size_t COMMAND_CAPTION_COLUMNS = 14;
 constexpr std::size_t MAX_HISTORY = 128;
+constexpr SizePolicy SETTINGS_VIEWPORT_POLICY{.width = {.preferred = 38, .maximum = 38},
+                                              .height = {.preferred = 10, .maximum = 10}};
 
 std::string_view librarySortName(LibrarySort sort) {
   switch (sort) {
@@ -736,6 +738,8 @@ public:
   std::optional<std::filesystem::path> selectedLibraryRoot;
   std::string selectedLibraryRootDisplay;
   bool resumeBookChooser{}, resumeFolderChooser{};
+  bool resumeSettings{};   ///< Pending Settings restoration, consumed only after completed layout.
+  bool resumeAppearance{}; ///< Pending Appearance restoration, retained across interrupted scene recreation.
   std::optional<std::filesystem::path> textEncodingCandidate;
   std::optional<TextEncoding> textEncodingSuggestion;
   std::size_t libraryIndex{};
@@ -1177,7 +1181,7 @@ public:
         library_ ? libraryFooter
         : (recent_ && !model_->notice.empty())
           ? model_->notice
-          : std::format("{}/{} | {} {} | {} commands", total ? selection() + 1 : 0, total, model_->followHint,
+          : std::format("{}/{} | {} {} | {} menu", total ? selection() + 1 : 0, total, model_->followHint,
                         recent_ ? "open" : "read", model_->commandsHint),
         footerStyle, size.width);
   }
@@ -1384,6 +1388,14 @@ public:
   std::optional<std::filesystem::path> pendingOpen;
   ui::FileDialog bookChooser, folderChooser;
   ui::Ref<Dialog> textEncodingChooser;
+  ui::Ref<Dialog> settingsDialog;            ///< Observes the scene-owned Settings modal.
+  ui::Ref<Dialog> appearanceDialog;          ///< Observes the scene-owned native selector dialog.
+  ui::Ref<ThemeSelector> appearanceSelector; ///< Weak facade for the scene-owned native selector view.
+  ui::ThemeSelectionRef appearanceSelection; ///< Observes the native model to cancel previews after recovery close.
+  ui::Ref<Label> settingsTheme;              ///< Observes the committed-mode label in Settings.
+  bool appearanceRequested{};                ///< Defers native opening until layout and gates input in the meantime.
+  bool appearanceClosedPending{};            ///< Queues preview cleanup and Settings reopening after dismissal.
+  bool settingsRequested{};                  ///< Queues Settings opening after the current modal has closed.
   ui::Ref<Menu> encodingMenu;
   ui::Ref<ScrollArea> encodingScroll;
   ui::Ref<Button> encodingPreferredButton;
@@ -1392,10 +1404,12 @@ public:
   bool encodingMenuResetPending{};
   std::optional<std::size_t> lastEncodingSelected;
   std::uint64_t lastEncodingHeight{};
+
   struct EncodedOpen {
     std::filesystem::path path;
     TextEncoding encoding;
   };
+
   std::optional<EncodedOpen> pendingEncodedOpen;
   bool chooserFocusPending{};
   bool chooserFolderFocus{};
@@ -1412,7 +1426,40 @@ public:
   bool libraryFilterChanged{};
 
   bool chooserOpened() const {
-    return bookChooser.opened() || folderChooser.opened() || textEncodingChooser.opened().value_or(false);
+    return bookChooser.opened() || folderChooser.opened() || textEncodingChooser.opened().value_or(false) ||
+           settingsDialog.opened().value_or(false) || appearanceDialog.opened().value_or(false) || appearanceRequested;
+  }
+
+  /** @brief Dismiss Settings if open, preserving its deferred focus return.
+   * @throws ReaderError If Settings cannot be dismissed.
+   */
+  void closeSettings() {
+    if (settingsDialog.opened().value_or(false)) {
+      ReadingModel::require(settingsDialog.dismiss().result(), "Could not close Settings.");
+    }
+  }
+
+  /** @brief Restore pending modals after the host has valid arranged geometry.
+   * @throws ReaderError If Settings cannot be restored.
+   */
+  void restoreDialogs() {
+    if (model_->resumeAppearance || appearanceRequested) {
+      model_->resumeAppearance = false;
+      appearanceRequested = false;
+      chooserFocusPending = false;
+
+      // Dismissing Settings invalidates host geometry. Both a new request and
+      // resize restoration wait for the completed layout before native open.
+      if (!appearanceSelector.open()) {
+        model_->notice = "Appearance needs a larger terminal. Open Menu / Settings to retry.";
+        model_->resumeSettings = true;
+      }
+    }
+
+    if (model_->resumeSettings) {
+      model_->resumeSettings = false;
+      ReadingModel::require(settingsDialog.open().result(), "Could not restore Settings after resize.");
+    }
   }
 
   void layout(Application &app, CellSize size) {
@@ -1545,8 +1592,10 @@ public:
       compactCommands = !wide_;
     } else if (wide_) {
       sidebar = !sidebar;
+      compactCommands = sidebar;
     } else {
       compactCommands = !compactCommands;
+      sidebar = compactCommands;
     }
 
     layout(app, viewport_);
@@ -1587,6 +1636,29 @@ public:
     // must wait until the currently mounted modal has actually closed.
     if (chooserOpened())
       return;
+
+    if (appearanceClosedPending) {
+      appearanceClosedPending = false;
+      const auto snapshot =
+        ReadingModel::require(appearanceSelection.snapshot(), "Could not inspect appearance preview.");
+
+      if (snapshot->status == ui::ThemeSelectionStatus::ACTIVE) {
+        // The SDK's recovery close can retain a preview. Reader always returns
+        // to the committed mode before returning to its other surfaces.
+        ReadingModel::require(appearanceSelection.cancel(), "Could not restore Reader colors.");
+      }
+
+      settingsRequested = true;
+    }
+
+    if (settingsRequested) {
+      settingsRequested = false;
+      chooserFocusPending = false;
+      ReadingModel::require(settingsDialog.open().result(), "Could not open Settings.");
+
+      return;
+    }
+
     if (model_->textEncodingCandidate) {
       const auto preferred = model_->textEncodingSuggestion.value_or(TextEncoding::UTF8);
       auto metadata = ReadingModel::require(encodingPreferred.snapshot(), "Could not inspect encoding choice.");
@@ -1656,15 +1728,18 @@ public:
     }
     model_->libraryVisible = !model_->libraryVisible;
     model_->notice.clear();
-    layout(app, viewport_);
 
     if (model_->libraryVisible) {
+      layout(app, viewport_);
+
       if (model_->opdsVisible)
         model_->opds->start();
       else
         model_->library->start();
       checkFocus(libraryPane.focus());
     } else {
+      // Leaving the library also closes the compact menu that opened it.
+      read(app);
       checkFocus(pane.focus());
     }
   }
@@ -2170,6 +2245,9 @@ public:
         return true;
       }
 
+      if (chrome_->appearanceRequested)
+        return true;
+
       // Keep the selected row and viewport together: a generic scroll-only
       // page/wheel event can otherwise leave Enter targeting an invisible row.
       if (chrome_->textEncodingChooser.opened().value_or(false)) {
@@ -2412,7 +2490,14 @@ public:
   }
 
   std::expected<void, TreeError> completedLayout(Application &app) override {
-    return managed_.completedLayout(app);
+    auto result = managed_.completedLayout(app);
+
+    if (!result)
+      return result;
+
+    chrome_->restoreDialogs();
+
+    return {};
   }
 
   std::expected<void, TreeError> afterDispatch(Application &app) override try {
@@ -2433,6 +2518,10 @@ public:
                            : model_->document->title.empty() ? "Reader"
                                                              : model_->document->title;
       require(chrome_->bookHeading.text().set(sanitizeText(heading)).result(), "Could not update book heading.");
+    }
+    if (chrome_->settingsTheme.node() != Node<Label>{}) {
+      require(chrome_->settingsTheme.text().set("Theme: " + std::string(themeModeName(model_->themeMode))).result(),
+              "Could not update the appearance setting.");
     }
     if (model_->cardVisible) {
       const auto &state = *model_->cardState;
@@ -3193,6 +3282,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   };
 
   auto focusPane = [&] {
+    chrome->closeSettings();
     ReadingModel::require(application->tree().setVisible(pane.text.node(), !model->comic || !model->preference.images),
                           "Could not activate the text viewport.");
     ReadingModel::require(
@@ -3261,9 +3351,21 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     refresh();
   };
 
-  auto commands = actions.action("commands", ui::Action{{.caption = "Commands", .shortcut = "F2"}, toggleCommands});
+  auto commands = actions.action("commands", ui::Action{{.caption = "Menu", .shortcut = "F2"}, toggleCommands});
   auto read =
     actions.action("read", ui::Action{{.caption = commandCaption("Read book"), .shortcut = "F2"}, toggleCommands});
+  auto settings =
+    actions.action("settings", ui::Action{{.caption = commandCaption("Settings")}, [weak = std::weak_ptr(chrome)] {
+                                            if (const auto owner = weak.lock())
+                                              owner->settingsRequested = true;
+                                          }});
+  auto appearance =
+    actions.action("appearance", ui::Action{{.caption = "Appearance..."}, [weak = std::weak_ptr(chrome)] {
+                                              if (const auto owner = weak.lock()) {
+                                                owner->closeSettings();
+                                                owner->appearanceRequested = true;
+                                              }
+                                            }});
   auto contents = actions.action("contents", ui::Action{{.caption = commandCaption("Contents"), .shortcut = "F4"}, [&] {
                                                           chrome->showContents(*application);
                                                           refresh();
@@ -3286,12 +3388,14 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                         refresh();
                                                       }});
 
-  auto textEncoding = actions.action("text-encoding", ui::Action{{.caption = commandCaption("Text encoding"), .shortcut = "Alt+E"}, [&] {
-    if (model->document->textDecoding && !model->document->source.empty()) {
-      model->textEncodingCandidate = model->document->source;
-      model->textEncodingSuggestion = model->document->textDecoding->encoding;
-    }
-  }});
+  auto textEncoding = actions.action(
+    "text-encoding", ui::Action{{.caption = commandCaption("Text encoding"), .shortcut = "Alt+E"}, [&] {
+                                  chrome->closeSettings();
+                                  if (model->document->textDecoding && !model->document->source.empty()) {
+                                    model->textEncodingCandidate = model->document->source;
+                                    model->textEncodingSuggestion = model->document->textDecoding->encoding;
+                                  }
+                                }});
 
   auto images =
     actions.action("images", ui::Action{{.caption = commandCaption("Images on/off"), .shortcut = "F7"}, [&] {
@@ -3820,6 +3924,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
       updated.shortcut = keymap.keys.label(id);
 
+      if (id == "commands") {
+        updated.caption = updated.shortcut.empty() ? "Menu" : "Menu (" + updated.shortcut + ")";
+      }
+
       ReadingModel::require(action.set(std::move(updated)).result(), "Could not update Reader key labels.");
     }
   };
@@ -3841,10 +3949,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     }
   };
 
-  chrome->menuActions = {read,         open,   library, recent,       contents, find,         findNext,
-                         findPrevious, align,  images,  theme, textEncoding, nextLink, previousLink, follow,
-                         back,         up,     down,    previousPage, nextPage, beginning,    ending,
-                         fit,          zoomIn, zoomOut, reloadKeys,   quit};
+  chrome->menuActions = {read,         settings,     open,  library, recent,  contents,     find,
+                         findNext,     findPrevious, align, images,  theme,   textEncoding, nextLink,
+                         previousLink, follow,       back,  up,      down,    previousPage, nextPage,
+                         beginning,    ending,       fit,   zoomIn,  zoomOut, reloadKeys,   quit};
 
   updateKeyLabels();
 
@@ -3963,11 +4071,40 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     chooseEncoding(model->textEncodingSuggestion.value_or(TextEncoding::UTF8));
   }});
   for (const auto &info : textEncodings()) {
-    encodingActions.push_back(actions.action(std::string("encoding-") + std::string(info.name),
-      ui::Action{{.caption = std::string(info.label)}, [chooseEncoding, encoding = info.encoding] {
-        chooseEncoding(encoding);
-      }}));
+    encodingActions.push_back(
+      actions.action(std::string("encoding-") + std::string(info.name),
+                     ui::Action{{.caption = std::string(info.label)}, [chooseEncoding, encoding = info.encoding] {
+                                  chooseEncoding(encoding);
+                                }}));
   }
+
+  const auto themeChoice = [model](ThemeMode mode, std::string_view label) {
+    const auto palette = resolveReaderTheme(mode, model->terminalForeground, model->terminalBackground);
+
+    return ui::ThemeChoice(
+      themeModeName(mode), label,
+      [palette] {
+        return readerStyleSheet(palette);
+      },
+      TextValue{"Preview dialog colors. Apply updates the book."});
+  };
+
+  ui::ThemeSelectorOptions appearanceOptions;
+
+  appearanceOptions.title = TextValue{"Appearance"};
+  appearanceOptions.openingShortcut = std::nullopt;
+  appearanceOptions.onCommitted = [model](std::string_view id) -> std::expected<void, ManagedError> {
+    // The catalog owns the ID; this callback consumes the borrow synchronously.
+    // Dispatch updates document presentation before the next rendered frame.
+    const auto mode = parseThemeMode(id).value();
+
+    model->themeMode = mode;
+    model->palette = resolveReaderTheme(mode, model->terminalForeground, model->terminalBackground);
+    model->pendingThemeSave = true;
+    model->notice = "Theme: " + std::string(themeModeName(mode));
+
+    return {};
+  };
 
   auto scene = ui::scene([&](ManagedScene &managedScene, Application &app) {
     application = &app;
@@ -3976,8 +4113,6 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     // clang-format off
     auto body = ui::vbox(
       ui::hbox(ui::label(chrome->bookHeading, "Reader").flexX(1),
-               ui::button("Open", [&] { ReadingModel::require(open.invoke().result(), "Could not open path entry."); }).fitWidth(),
-               ui::button("Library", [&] { ReadingModel::require(library.invoke().result(), "Could not open library."); }).fitWidth(),
                ui::button(commands).fitWidth()),
       ui::hbox(chrome->pathEntry, ui::label("Path ").fitWidth(), ui::lineEdit(path, model->pathDraft).flexX(1),
                ui::button("Cancel", [&] { model->notice.clear(); focusPane(); })).visible(false),
@@ -4043,7 +4178,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
           ui::scrollArea(chrome->commandScroll,
             ui::menu(chrome->menu, chrome->menuActions).flexX(1),
             {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
-            .flexX(1).flexY(1).framed("rounded", "Commands / Tab focus"))
+            .flexX(1).flexY(1).framed("rounded", "Menu / Tab focus"))
           .flexX(1).flexY(1),
         ui::custom<ContentsPane>(chrome->contentsPane, model)
           .onEvent([&](ContentsPane &view, const RoutedEvent &event) -> std::expected<EventReply, TreeError> {
@@ -4110,54 +4245,93 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     FileDialogOptions folders;
     folders.mode = FileDialogMode::SELECT_DIRECTORY;
     folders.initialDirectory = books.initialDirectory;
-    return ui::overlayHost(std::move(body),
-                           ui::fileDialog(chrome->bookChooser, std::move(books),
-                                          [weak = std::weak_ptr(chrome)](FileDialogResult result) {
-                                            if (auto owner = weak.lock()) {
-                                              owner->chooserFocusPending = true;
-                                              owner->chooserFolderFocus = false;
-                                              if (result.path)
-                                                owner->pendingOpen = std::move(*result.path);
-                                            }
-                                          }),
-                           ui::fileDialog(chrome->folderChooser, std::move(folders),
-                                          [weak = std::weak_ptr(chrome), model](FileDialogResult result) {
-                                            if (auto owner = weak.lock()) {
-                                              owner->chooserFocusPending = true;
-                                              owner->chooserFolderFocus = true;
-                                              if (result.path) {
-                                                auto display = fileDialogDisplayPath(*result.path);
-                                                ReadingModel::require(owner->libraryRoot.text().set(display).result(),
-                                                                      "Could not publish the selected library folder.");
-                                                model->selectedLibraryRoot = *result.path;
-                                                model->selectedLibraryRootDisplay = std::move(display);
-                                              }
-                                            }
-                                          }),
-                           ui::dialog(chrome->textEncodingChooser, "Text encoding",
-                             ui::vbox(
-                               ui::label("Suggested first; Tab for full list."),
-                               ui::button(chrome->encodingPreferredButton, chrome->encodingPreferred),
-                               ui::scrollArea(chrome->encodingScroll, ui::menu(chrome->encodingMenu, encodingActions),
-                                              {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO,
-                                               .focusable = false}).height(9).flexX(1),
-                               ui::button("Cancel", [reference = chrome->textEncodingChooser, model] {
-                                 if (!reference.dismiss().result())
-                                   model->notice = "Could not cancel the encoding chooser. Retry or press Escape.";
-                               })))
-                             .onDismiss([model, weak = std::weak_ptr(chrome)](DialogDismissReason) {
-                               model->textEncodingCandidate.reset();
-                               model->textEncodingSuggestion.reset();
-                               model->notice.clear();
+    return ui::overlayHost(
+      std::move(body),
+      ui::fileDialog(chrome->bookChooser, std::move(books),
+                     [weak = std::weak_ptr(chrome)](FileDialogResult result) {
+                       if (auto owner = weak.lock()) {
+                         owner->chooserFocusPending = true;
+                         owner->chooserFolderFocus = false;
+                         if (result.path)
+                           owner->pendingOpen = std::move(*result.path);
+                       }
+                     }),
+      ui::fileDialog(chrome->folderChooser, std::move(folders),
+                     [weak = std::weak_ptr(chrome), model](FileDialogResult result) {
+                       if (auto owner = weak.lock()) {
+                         owner->chooserFocusPending = true;
+                         owner->chooserFolderFocus = true;
+                         if (result.path) {
+                           auto display = fileDialogDisplayPath(*result.path);
+                           ReadingModel::require(owner->libraryRoot.text().set(display).result(),
+                                                 "Could not publish the selected library folder.");
+                           model->selectedLibraryRoot = *result.path;
+                           model->selectedLibraryRootDisplay = std::move(display);
+                         }
+                       }
+                     }),
+      ui::dialog(
+        chrome->textEncodingChooser, "Text encoding",
+        ui::vbox(
+          ui::label("Suggested first; Tab for full list."),
+          ui::button(chrome->encodingPreferredButton, chrome->encodingPreferred),
+          ui::scrollArea(chrome->encodingScroll, ui::menu(chrome->encodingMenu, encodingActions),
+                         {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
+            .height(9)
+            .flexX(1),
+          ui::button("Cancel",
+                     [reference = chrome->textEncodingChooser, model] {
+                       if (!reference.dismiss().result())
+                         model->notice = "Could not cancel the encoding chooser. Retry or press Escape.";
+                     })))
+        .onDismiss([model, weak = std::weak_ptr(chrome)](DialogDismissReason) {
+          model->textEncodingCandidate.reset();
+          model->textEncodingSuggestion.reset();
+          model->notice.clear();
 
-                               if (const auto owner = weak.lock()) {
-                                 owner->chooserFocusPending = true;
-                                 owner->chooserFolderFocus = false;
-                               }
-                             }));
+          if (const auto owner = weak.lock()) {
+            owner->chooserFocusPending = true;
+            owner->chooserFolderFocus = false;
+          }
+        }),
+      ui::dialog(
+        chrome->settingsDialog, "Settings",
+        ui::vbox(ui::scrollArea(
+                   ui::vbox(ui::label(chrome->settingsTheme, "Theme: " + std::string(themeModeName(model->themeMode))),
+                            ui::button(appearance), ui::label("Reading options"), ui::button(align), ui::button(images),
+                            ui::button(textEncoding), ui::button(fit), ui::button(zoomIn), ui::button(zoomOut)),
+                   {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
+                   .setup([&app](ManagedScene &, Node<ScrollArea> node) -> std::expected<void, ManagedError> {
+                     // A modal's intrinsic measurement needs a finite viewport basis;
+                     // automatic axes still shrink to the available dialog panel.
+                     ReadingModel::require(setSizePolicy(app.tree(), node, SETTINGS_VIEWPORT_POLICY),
+                                           "Could not size the Settings viewport.");
+
+                     return {};
+                   }),
+                 ui::button("Close",
+                            [weak = std::weak_ptr(chrome)] {
+                              if (const auto owner = weak.lock())
+                                owner->closeSettings();
+                            })))
+        .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
+          if (const auto owner = weak.lock()) {
+            owner->chooserFocusPending = true;
+            owner->chooserFolderFocus = false;
+          }
+        }),
+      ui::themeSelector(chrome->appearanceSelector, chrome->appearanceSelection, std::move(appearanceOptions))
+        .reference(chrome->appearanceDialog)
+        .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
+          if (const auto owner = weak.lock())
+            owner->appearanceClosedPending = true;
+        }));
   });
 
   scene | ui::theme(readerStyleSheet(model->palette)) |
+    ui::themeSelection(chrome->appearanceSelection,
+                       {themeChoice(ThemeMode::AUTO, "Auto"), themeChoice(ThemeMode::LIGHT, "Light"),
+                        themeChoice(ThemeMode::DARK, "Dark")}) |
     ui::onEditingFinished(chrome->opdsUrl,
                           [&](const EditingFinishedEvent &event) {
                             if (event.reason == EditingFinishedReason::ENTER && event.result && event.result->commit &&
@@ -4225,7 +4399,11 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
   chrome->layout(*application, *size);
   search->resume();
-  if (model->cardVisible) {
+  if (model->resumeSettings || model->resumeAppearance) {
+    // The modal has no focus identity yet. Restore its visible return surface
+    // until completedLayout can reopen it with valid host geometry.
+    chrome->focusAfterChooser(*application);
+  } else if (model->cardVisible) {
     ReadingModel::require(chrome->cardText.focus(), "Could not restore book details focus.");
   } else if (model->libraryVisible) {
     if (model->opdsVisible)
@@ -4278,6 +4456,9 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   auto checkpoint = [&] {
     model->resumeBookChooser = chrome->bookChooser.opened();
     model->resumeFolderChooser = chrome->folderChooser.opened();
+    model->resumeSettings = model->resumeSettings || chrome->settingsDialog.opened().value_or(false);
+    model->resumeAppearance =
+      model->resumeAppearance || chrome->appearanceDialog.opened().value_or(false) || chrome->appearanceRequested;
     model->libraryRootDraft = chrome->libraryRoot.text().get().value_or("");
     model->opdsUrlDraft = chrome->opdsUrl.text().get().value_or("");
     model->opdsNameDraft = chrome->opdsName.text().get().value_or("");

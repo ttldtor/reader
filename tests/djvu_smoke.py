@@ -92,7 +92,7 @@ def interactive(exe, samples, evidence, state, dll, checks):
         require(contents.index('Color') < contents.index('Compound') < contents.index('Monochrome'),
                 'DjVu outline was incorrectly replaced with page-number order')
         session.send(F2)
-        session.wait(lambda text: 'Commands / Tab focus' in text, 'Leave contents for commands')
+        session.wait(lambda text: 'Menu / Tab focus' in text, 'Leave contents for commands')
         session.send(F2)
         session.wait(lambda text: page_ready(text, 1), 'Contents dismissal preserves current page')
         checks.append('F2 leaves authored contents without following its selected destination')
@@ -140,7 +140,7 @@ def interactive(exe, samples, evidence, state, dll, checks):
         session.resize(55, 20)
         session.wait(lambda text: page_ready(text, 2), 'Compact DjVu resize')
         session.send(F2)
-        session.wait(lambda text: 'Commands / Tab focus' in text and 'Open book' in text, 'Compact DjVu commands')
+        session.wait(lambda text: 'Menu / Tab focus' in text and 'Open book' in text, 'Compact DjVu commands')
         session.send(F2)
         session.wait(lambda text: page_ready(text, 2), 'Return from compact commands')
         checks.append('compact resize and command focus retain the DjVu page')

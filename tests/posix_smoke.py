@@ -253,9 +253,9 @@ def run(exe, evidence):
         session.resize(55, 20)
         session.wait(lambda text: reading_mark(text) is not None, "portrait resize")
         session.send(b"\x1bOQ")
-        session.wait(lambda text: "Commands / Tab focus" in text and "Open book" in text, "F2 narrow commands")
+        session.wait(lambda text: "Menu / Tab focus" in text and "Open book" in text, "F2 narrow commands")
         session.send(b"\x1bOQ")
-        session.wait(lambda text: reading_mark(text) is not None and "Commands / Tab focus" not in text, "F2 reading")
+        session.wait(lambda text: reading_mark(text) is not None and "Menu / Tab focus" not in text, "F2 reading")
         checks.append("resize and compact commands")
         before_save_row = reading_mark(session.screen.text())
         session.send(b"\x1b[6~")
@@ -288,7 +288,7 @@ def run(exe, evidence):
         session.save(evidence, "path")
         checks += ["no-state without home", "UTF-8 quoted path Enter", "Ctrl+Q orderly close"]
     with PtyReader([exe, "--no-state", book], query_prefix=b"\x1bOQ") as session:
-        session.wait(lambda text: "Commands / Tab focus" in text and "Open book" in text, "retained startup F2")
+        session.wait(lambda text: "Menu / Tab focus" in text and "Open book" in text, "retained startup F2")
         session.send(b"\x03")
         session.exit()
         session.save(evidence, "retained")

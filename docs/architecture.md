@@ -421,7 +421,7 @@ unused candidate; whole-feed input/tree/retained budgets still apply.
 
 ## Progressive Reader chrome
 
-Reading starts with a compact title/navigation row and closed command catalog.
+Reading starts with a title, an always-visible Menu button carrying its active key binding, and a closed command catalog. Settings is an early entry in that same catalog; existing action references are reused by the settings controls.
 Explicit commands reveal path input, search or navigation; Escape returns to a
 visible surface. Library folder administration and OPDS bookmark editing are
 separate, on-demand sections. Hidden sections retain drafts across ordinary
@@ -502,3 +502,21 @@ Lexilla, authored precedence and book language policy. The synchronous book pass
 checks region mappings before projecting roles into existing spans. The common
 Portals scanner and publication slot also support editable consumers without
 adding another layout or output owner; TextArea integration is a separate consumer.
+
+## Reading settings and appearance
+
+Settings and Appearance are native modal layers in the existing overlay host.
+Reader defers their transitions until the current modal has closed, confining
+background reading and library input. Appearance opens after completed layout:
+dismissing Settings invalidates host geometry, and the native selector requires
+a current arranged host before opening. Settings uses the existing reading actions;
+closing it restores the visible menu. Appearance uses the SDK theme-selection
+transaction: preview changes SDK styling, while only a successful committed
+choice updates the Reader model palette, document presentation and pending
+preference write. Preview/cancel performs no preference write. Returning from
+the SDK recovery-close path must retire the model transaction, not merely
+replace its stylesheet. The unchanged F12 action still cycles the same modes.
+
+A native geometry restart recreates an open settings/appearance layer after
+layout. The Reader model retains only which modal to reopen, never a borrowed
+widget or temporary preview. The new scene starts from the committed palette.
