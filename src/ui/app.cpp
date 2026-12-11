@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <concepts>
+#include <cstdlib>
 #include <format>
 #include <functional>
 #include <limits>
@@ -39,6 +40,10 @@
 namespace reader {
 namespace {
 using namespace portals;
+// Source-provider builds require the same paged chooser API as installed packages.
+static_assert(requires(FileDialogBrowser &browser, const FileDialogPageRequest &page) {
+  browser.requestPage(std::filesystem::path{}, page);
+});
 constexpr MixedDocumentViewConfig DOCUMENT_VIEW{.imageMaxWidth = 1280, .imageUpscale = false, .imageCentered = true};
 // Batch bounded projection quanta without UI round trips during page navigation.
 constexpr auto READING_VIEW = [] {
@@ -141,7 +146,62 @@ StyleSheet readerStyleSheet(const ThemePalette &palette) {
   status.declarations.background = palette.selection;
   sheet.rules.push_back(std::move(status));
 
+  // The chooser has its own surface; document presentation stays unchanged.
+  for (const auto name : {"file-dialog-body", "file-dialog-control", "file-dialog-input", "file-dialog-list"}) {
+    StyleRule surface;
+
+    surface.selector.classes = {name};
+    surface.declarations.foreground = palette.foreground;
+    surface.declarations.background =
+      std::string_view(name) == "file-dialog-input" ? palette.background : palette.codeSurface;
+    surface.declarations.bold = false;
+    sheet.rules.push_back(std::move(surface));
+  }
+
+  for (const auto state : {StyleState::FOCUSED, StyleState::SELECTED}) {
+    StyleRule selected;
+
+    selected.selector.classes = {"file-dialog-control"};
+    selected.selector.state = state;
+    selected.declarations.foreground = palette.background;
+    selected.declarations.background = palette.accent;
+    selected.declarations.bold = true;
+    selected.declarations.underline = false;
+    sheet.rules.push_back(selected);
+    selected.selector.classes = {"file-dialog-list"};
+    sheet.rules.push_back(std::move(selected));
+  }
+
   return sheet;
+}
+
+/** @brief Read the host's configured home path without filesystem access.
+ * @return An absolute native user-home path, or empty when no usable value is configured.
+ */
+std::filesystem::path readerHomeDirectory() {
+#ifdef _WIN32
+  std::size_t count{};
+
+  if (_wgetenv_s(&count, nullptr, 0, L"USERPROFILE") || count <= 1)
+    return {};
+
+  std::wstring home(count, L'\0');
+
+  if (_wgetenv_s(&count, home.data(), home.size(), L"USERPROFILE") || count <= 1)
+    return {};
+
+  home.resize(count - 1);
+#else
+  const auto *configured = std::getenv("HOME");
+
+  if (!configured || !*configured)
+    return {};
+
+  std::string home(configured);
+#endif
+  std::filesystem::path result(home);
+
+  return result.is_absolute() ? result : std::filesystem::path{};
 }
 
 ThemeMode nextThemeMode(ThemeMode mode) noexcept {
@@ -738,6 +798,8 @@ public:
   std::optional<std::filesystem::path> selectedLibraryRoot;
   std::string selectedLibraryRootDisplay;
   bool resumeBookChooser{}, resumeFolderChooser{};
+  std::optional<ui::FileDialogCheckpoint> bookChooserCheckpoint;   ///< Owning resize checkpoint without scene handles.
+  std::optional<ui::FileDialogCheckpoint> folderChooserCheckpoint; ///< Pending folder context across scene retirement.
   bool resumeSettings{};   ///< Pending Settings restoration, consumed only after completed layout.
   bool resumeAppearance{}; ///< Pending Appearance restoration, retained across interrupted scene recreation.
   std::optional<std::filesystem::path> textEncodingCandidate;
@@ -1427,7 +1489,8 @@ public:
 
   bool chooserOpened() const {
     return bookChooser.opened() || folderChooser.opened() || textEncodingChooser.opened().value_or(false) ||
-           settingsDialog.opened().value_or(false) || appearanceDialog.opened().value_or(false) || appearanceRequested;
+           settingsDialog.opened().value_or(false) || appearanceDialog.opened().value_or(false) ||
+           appearanceRequested || model_->resumeBookChooser || model_->resumeFolderChooser;
   }
 
   /** @brief Dismiss Settings if open, preserving its deferred focus return.
@@ -1440,9 +1503,36 @@ public:
   }
 
   /** @brief Restore pending modals after the host has valid arranged geometry.
-   * @throws ReaderError If Settings cannot be restored.
+   * @throws ReaderError If a pending modal cannot be restored.
    */
   void restoreDialogs() {
+    if (model_->resumeBookChooser) {
+      chooserFocusPending = false;
+
+      const auto restored =
+        model_->bookChooserCheckpoint ? bookChooser.resume(*model_->bookChooserCheckpoint) : bookChooser.open();
+
+      ReadingModel::require(restored, "Could not restore the book chooser after resize.");
+      model_->resumeBookChooser = false;
+      model_->bookChooserCheckpoint.reset();
+
+      return;
+    }
+
+    if (model_->resumeFolderChooser) {
+      chooserFocusPending = false;
+
+      const auto restored = model_->folderChooserCheckpoint
+                              ? folderChooser.resume(*model_->folderChooserCheckpoint)
+                              : folderChooser.open(model_->selectedLibraryRoot.value_or(std::filesystem::path{}));
+
+      ReadingModel::require(restored, "Could not restore the folder chooser after resize.");
+      model_->resumeFolderChooser = false;
+      model_->folderChooserCheckpoint.reset();
+
+      return;
+    }
+
     if (model_->resumeAppearance || appearanceRequested) {
       model_->resumeAppearance = false;
       appearanceRequested = false;
@@ -2245,7 +2335,7 @@ public:
         return true;
       }
 
-      if (chrome_->appearanceRequested)
+      if (chrome_->appearanceRequested || model_->resumeBookChooser || model_->resumeFolderChooser)
         return true;
 
       // Keep the selected row and viewport together: a generic scroll-only
@@ -4237,6 +4327,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     // clang-format on
     FileDialogOptions books;
     books.initialDirectory = model->document->source.parent_path();
+    books.homeDirectory = readerHomeDirectory();
     if (books.initialDirectory.empty())
       books.initialDirectory = ".";
     books.suffixes = {".epub", ".fb2",  ".fb2.zip", ".zip",      ".rar",  ".7z",  ".mobi",  ".azw",  ".azw3",
@@ -4245,11 +4336,14 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     FileDialogOptions folders;
     folders.mode = FileDialogMode::SELECT_DIRECTORY;
     folders.initialDirectory = books.initialDirectory;
+    folders.homeDirectory = books.homeDirectory;
     return ui::overlayHost(
       std::move(body),
       ui::fileDialog(chrome->bookChooser, std::move(books),
-                     [weak = std::weak_ptr(chrome)](FileDialogResult result) {
+                     [weak = std::weak_ptr(chrome), model](FileDialogResult result) {
                        if (auto owner = weak.lock()) {
+                         model->resumeBookChooser = false;
+                         model->bookChooserCheckpoint.reset();
                          owner->chooserFocusPending = true;
                          owner->chooserFolderFocus = false;
                          if (result.path)
@@ -4259,6 +4353,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
       ui::fileDialog(chrome->folderChooser, std::move(folders),
                      [weak = std::weak_ptr(chrome), model](FileDialogResult result) {
                        if (auto owner = weak.lock()) {
+                         model->resumeFolderChooser = false;
+                         model->folderChooserCheckpoint.reset();
                          owner->chooserFocusPending = true;
                          owner->chooserFolderFocus = true;
                          if (result.path) {
@@ -4399,11 +4495,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
   chrome->layout(*application, *size);
   search->resume();
-  if (model->resumeSettings || model->resumeAppearance) {
-    // The modal has no focus identity yet. Restore its visible return surface
-    // until completedLayout can reopen it with valid host geometry.
-    chrome->focusAfterChooser(*application);
-  } else if (model->cardVisible) {
+  if (model->cardVisible) {
     ReadingModel::require(chrome->cardText.focus(), "Could not restore book details focus.");
   } else if (model->libraryVisible) {
     if (model->opdsVisible)
@@ -4411,6 +4503,11 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     else
       model->library->start();
     ReadingModel::require(chrome->libraryPane.focus(), "Could not focus library results.");
+  } else if (model->resumeSettings || model->resumeAppearance || model->resumeBookChooser ||
+             model->resumeFolderChooser) {
+    // The modal has no focus identity yet. Restore its visible return surface
+    // until completedLayout can reopen it with valid host geometry.
+    chrome->focusAfterChooser(*application);
   } else
     switch (model->resumeFocus) {
     case ReadingModel::ResumeFocus::PATH:
@@ -4446,16 +4543,20 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
       break;
     }
 
-  if (model->resumeBookChooser) {
-    ReadingModel::require(chrome->bookChooser.open(), "Could not restore the book chooser after resize.");
-  } else if (model->resumeFolderChooser) {
-    ReadingModel::require(chrome->folderChooser.open(model->selectedLibraryRoot.value_or(std::filesystem::path{})),
-                          "Could not restore the folder chooser after resize.");
-  }
-
   auto checkpoint = [&] {
-    model->resumeBookChooser = chrome->bookChooser.opened();
-    model->resumeFolderChooser = chrome->folderChooser.opened();
+    // Keep an earlier intent if another resize retires this scene before its modal opens.
+    if (chrome->bookChooser.opened()) {
+      model->bookChooserCheckpoint =
+        ReadingModel::require(chrome->bookChooser.checkpoint(), "Could not retain the book chooser across resize.");
+      model->resumeBookChooser = true;
+    }
+
+    if (chrome->folderChooser.opened()) {
+      model->folderChooserCheckpoint =
+        ReadingModel::require(chrome->folderChooser.checkpoint(), "Could not retain the folder chooser across resize.");
+      model->resumeFolderChooser = true;
+    }
+
     model->resumeSettings = model->resumeSettings || chrome->settingsDialog.opened().value_or(false);
     model->resumeAppearance =
       model->resumeAppearance || chrome->appearanceDialog.opened().value_or(false) || chrome->appearanceRequested;

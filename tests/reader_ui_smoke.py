@@ -5,7 +5,7 @@
 Run: python tests/reader_ui_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY.
 Creates original fixtures and VT/text/color/JSON evidence in a new directory;
 starts and closes only owned hidden children, without user reading state or GUI.
---scenario selects commands, contents, themes, keymaps, library, opds, details, ux, settings or all (default). --conpty-dll optionally
+--scenario selects commands, contents, themes, keymaps, library, opds, details, ux, settings, chooser or all (default). --conpty-dll optionally
 selects an existing Windows runtime. Python3 and a built Reader are required.
 Exit: 0 pass/help, 1 assertion/runtime/I/O failure, 2 invalid arguments.
 Color observations reconstruct VT cells; they are not physical terminal screenshots.
@@ -208,7 +208,7 @@ def menuAction(session, caption, label):
 
 def openFileDialog(session, label):
     session.send(b'\x0f')
-    session.wait(lambda t: 'Open file' in t and 'Parent' in t, label)
+    session.wait(lambda t: 'Open file' in t and 'Up' in t, label)
 
 
 def replaceDialogPath(session, path):
@@ -530,7 +530,7 @@ def keymaps(args, evidence, plain, toc):
         s.send(b'\x10')
         s.wait(lambda t: reading_mark(t) == (1, 0), 'emacs-up')
         s.send(b'\x18\x06')
-        s.wait(lambda t: 'Open file' in t and 'Parent' in t, 'emacs-open-dialog')
+        s.wait(lambda t: 'Open file' in t and 'Up' in t, 'emacs-open-dialog')
         replaceDialogPath(s, 'jkgG')
         s.wait(lambda t: 'jkgG' in t, 'emacs-path-literal')
         s.send(b'\x1b[DZ')
@@ -1225,7 +1225,7 @@ def ux(args, evidence, plain, toc):
             s.send(b'\x1bOQ')
             s.wait(lambda t: 'Menu / Tab focus' not in t and reading_mark(t) == (1, 0), 'ux-command-return')
             menuAction(s, 'Open book', 'ux-menu-open')
-            s.wait(lambda t: 'Open file' in t and 'Parent' in t, 'ux-mouse-open')
+            s.wait(lambda t: 'Open file' in t and 'Up' in t, 'ux-mouse-open')
             before = reading_mark(s.text())
             # Reader shortcuts and mouse wheel must stay inside the modal.
             s.send(b'\x1bOS\x1b[20~\x1bOP\x1b[<65;2;10M')
@@ -1240,13 +1240,13 @@ def ux(args, evidence, plain, toc):
             s.wait(lambda t: (reading_mark(t) or (0, 0)) > (1, 0), 'ux-cancel-restores-reading-focus')
             before = reading_mark(s.text())
             s.send(b'\x0f')
-            s.wait(lambda t: 'Open file' in t and 'Parent' in t, 'ux-reopen-dialog')
+            s.wait(lambda t: 'Open file' in t and 'Up' in t, 'ux-reopen-dialog')
             s.resize(144 if columns < 144 else 80, rows)
             s.wait(lambda t: 'Open file' in t, 'ux-resize-open-dialog')
             s.send(b'\x1b')
             s.wait(lambda t: 'Open file' not in t and reading_mark(t) == before, 'ux-cancel-preserves-position')
             s.send(b'\x0f')
-            s.wait(lambda t: 'Open file' in t and 'Parent' in t, 'ux-reopen-for-selection')
+            s.wait(lambda t: 'Open file' in t and 'Up' in t, 'ux-reopen-for-selection')
             s.send(b'\x01' + b'\x1b[3~' * 512 + str(second.resolve()).encode('utf-8') + b'\r')
             s.wait(lambda t: 'UX SECOND BOOK' in t and 'Open file' not in t,
                    'ux-open-unicode-native-path')
@@ -1258,14 +1258,14 @@ def ux(args, evidence, plain, toc):
     with Session(args, evidence, 'ux-filesystem-roots', plain, columns=80, rows=24) as s:
         s.wait(lambda t: 'TEXT START' in t, 'ux-roots-start')
         s.send(b'\x0f')
-        s.wait(lambda t: 'Open file' in t and 'Parent' in t, 'ux-roots-open')
+        s.wait(lambda t: 'Open file' in t and 'Up' in t, 'ux-roots-open')
         clickCaption(s, '[ Drives ]' if os.name == 'nt' else '[ Root ]')
-        root_label = '[+] ' + (plain.resolve().anchor if os.name == 'nt' else '/')
+        root_label = 'dir  ' + (plain.resolve().anchor if os.name == 'nt' else '/')
         s.wait(lambda t: root_label in t, 'ux-roots-listed')
         clickCaption(s, root_label)
         s.send(b'\r')
         s.wait(lambda t: root_label not in t and 'Open file' in t, 'ux-root-entered')
-        clickCaption(s, '[ Parent ]')
+        clickCaption(s, '[ Up ]')
         s.wait(lambda t: root_label in t, 'ux-root-parent-locations')
         s.send(b'\x1b')
         s.wait(lambda t: 'Open file' not in t and 'TEXT START' in t, 'ux-roots-cancel-keeps-book')
@@ -1312,12 +1312,12 @@ def ux(args, evidence, plain, toc):
         clickCaption(s, 'Folders')
         s.wait(lambda t: 'Folder ' in t and 'Browse' in t, 'ux-folder-controls')
         clickCaption(s, 'Browse')
-        s.wait(lambda t: 'Select directory' in t and 'Parent' in t, 'ux-folder-browse')
+        s.wait(lambda t: 'Select directory' in t and 'Up' in t, 'ux-folder-browse')
         s.send(b'\x1b')
         s.wait(lambda t: 'Select directory' not in t and '0 books | 0 folders | Ready' in t,
                'ux-folder-cancel-no-root')
         clickCaption(s, 'Browse')
-        s.wait(lambda t: 'Select directory' in t and 'Parent' in t, 'ux-folder-reopen')
+        s.wait(lambda t: 'Select directory' in t and 'Up' in t, 'ux-folder-reopen')
         s.send(b'\x01' + b'\x1b[3~' * 512 + str(browse_folder.resolve()).encode('utf-8') + b'\r')
         s.wait(lambda t: 'Select directory' in t and 'BROWSE TARGET DIRECTORY' in t, 'ux-folder-navigate')
         clickCaption(s, '[ Current folder ]')
@@ -1582,6 +1582,146 @@ def settings(args, evidence, plain):
     return checks
 
 
+def chooser(args, evidence, plain):
+    """Exercise complete browsing and navigation with original large-folder fixtures."""
+    from native_smoke import require, reading_mark
+    from unittest.mock import patch
+
+    home = evidence / 'chooser-home'
+    home.mkdir()
+    (home / 'HOME-FIXTURE.fb2').write_bytes(book_bytes())
+    folder = evidence / 'chooser-fixtures'
+    folder.mkdir()
+    for index in range(2500):
+        (folder / f'folder-{index:05d}').mkdir()
+    # Exceed the legacy visit limit even when unsupported file types are hidden.
+    for index in range(17000):
+        (folder / f'noise-{index:05d}.bin').write_bytes(b'')
+    target = folder / 'Пушкин — полное имя.fb2'
+    target.write_bytes(book_bytes().replace(b'OPDS ORIGINAL READING BODY', b'CHOOSER TARGET BOOK'))
+    before = hashlib.sha256(target.read_bytes()).hexdigest()
+    checks = []
+
+    def field(session, label, value, commit=True):
+        rows = session.text().splitlines()
+        row = next(y for y, text in enumerate(rows) if re.search(r'(?:^|[│ ])' + label + r'\s', text))
+        column = rows[row].index(label) + len(label) + 2
+        session.send(f'\x1b[<0;{column + 1};{row + 1}M\x1b[<0;{column + 1};{row + 1}m'.encode())
+        session.idle()
+        session.send(b'\x01' + b'\x1b[3~' * 512 + value.encode('utf-8') + (b'\r' if commit else b''))
+
+    def path_shows(text, name):
+        return any('Path' in row and name in row for row in text.splitlines())
+
+    def selected_row(session, name, mode, label):
+        screen = session.capture(label)
+        row = next(y for y, cells in enumerate(screen.grid) if name in ''.join(cells) and 'Path' not in ''.join(cells))
+        column = ''.join(screen.grid[row]).index(name)
+        expected = ('#2e3440', '#88c0d0') if mode == 'dark' else ('#eff1f5', '#1e6699')
+        require(screen.colors[row][column][:2] == expected, 'Returning navigation lost its selected row')
+
+    for columns, rows, mode in [(144, 36, 'dark'), (48, 18, 'light')]:
+        with patch.dict(os.environ, {'USERPROFILE' if os.name == 'nt' else 'HOME': str(home.resolve())}), \
+             Session(args, evidence, f'chooser-{columns}', plain, columns=columns, rows=rows,
+                     theme=mode, extra_args=['--text-mode', 'reflow']) as session:
+            session.wait(lambda t: 'TEXT START' in t and reading_mark(t) == (1, 0), 'chooser-reading')
+            original = reading_mark(session.text())
+            openFileDialog(session, 'chooser-open')
+            replaceDialogPath(session, folder.resolve())
+            session.send(b'\r')
+            session.wait(lambda t: 'folder-00000' in t and 'Page 1' in t, 'chooser-large-first-page')
+            require('truncated' not in session.text().lower(), 'Large directory still loses entries')
+            for caption in ['Path', 'Back', 'Up', 'Drives' if os.name == 'nt' else 'Root', 'Home', 'Find', 'Clear',
+                            'First', 'Previous', 'Next', 'Types', 'Open', 'Cancel']:
+                require(caption in session.text(), 'Chooser control clipped at ' + str(columns) + ': ' + caption)
+            clickCaption(session, '[ Next ]')
+            session.wait(lambda t: 'folder-02048' in t and 'Page 2' in t, 'chooser-large-next-page')
+            clickCaption(session, 'folder-02048')
+            session.send(b'\r')
+            session.wait(lambda t: 'Rows 0-0 of 0' in t and 'folder-02049' not in t,
+                         'chooser-enter-child')
+            session.send(b'\x1b[1;3A')
+            session.wait(lambda t: 'folder-02048' in t and 'Page 2' in t and not path_shows(t, 'folder-02048'),
+                         'chooser-alt-up-restores-page')
+            selected_row(session, 'folder-02048', mode, 'chooser-up-restores-selection')
+            session.send(b'\r')
+            session.wait(lambda t: 'Rows 0-0 of 0' in t, 'chooser-enter-after-up')
+            session.send(b'\x1b[1;3D')
+            session.wait(lambda t: 'folder-02048' in t and 'Page 2' in t and not path_shows(t, 'folder-02048'),
+                         'chooser-alt-back-restores-page')
+            selected_row(session, 'folder-02048', mode, 'chooser-back-restores-selection')
+            clickCaption(session, 'folder-02049')
+            other_columns, other_rows = (48, 18) if columns == 144 else (144, 36)
+            session.resize(other_columns, other_rows)
+            session.wait(lambda t: 'Page 2' in t and 'folder-02049' in t,
+                         'chooser-resize-restores-page')
+            selected_row(session, 'folder-02049', mode, 'chooser-resize-restores-native-selection')
+            session.resize(columns, rows)
+            session.wait(lambda t: 'Page 2' in t and 'folder-02049' in t,
+                         'chooser-resize-back-restores-page')
+            selected_row(session, 'folder-02049', mode, 'chooser-resize-back-restores-selection')
+            clickCaption(session, '[ First ]')
+            session.wait(lambda t: 'Page 1' in t and 'folder-00000' in t, 'chooser-first-from-later-page')
+            field(session, 'Find', 'folder-')
+            session.wait(lambda t: 'Page 1' in t and 'folder-00000' in t, 'chooser-applied-query')
+            clickCaption(session, '[ Next ]')
+            session.wait(lambda t: 'of 452 | Page 2' in t and 'folder-02048' in t, 'chooser-query-next-page')
+            draft = 'UNSUBMITTED native path'
+            field(session, 'Path', draft, commit=False)
+            session.wait(lambda t: draft in t and 'Page 2' in t,
+                         'chooser-unsubmitted-draft-ready-before-resize')
+            session.resize(other_columns, other_rows)
+            session.wait(lambda t: draft in t and 'folder-' in t and 'Page 2' in t,
+                         'chooser-resize-preserves-draft-and-applied-query')
+            session.send(b'\x1b[F' + b'x')
+            session.wait(lambda t: draft + 'x' in t, 'chooser-resize-preserves-editor-focus')
+            session.resize(100, 24)
+            session.resize(columns, rows)
+            session.wait(lambda t: draft + 'x' in t and 'folder-' in t and 'Page 2' in t,
+                         'chooser-rapid-resize-retains-pending-context')
+            session.send(b'\x1b')
+            session.wait(lambda t: 'Open file' not in t and reading_mark(t) == original,
+                         'chooser-resize-cancel-keeps-book')
+            openFileDialog(session, 'chooser-open-after-resize-cancel')
+            replaceDialogPath(session, folder.resolve())
+            session.send(b'\r')
+            session.wait(lambda t: 'folder-00000' in t and 'Page 1' in t,
+                         'chooser-after-cancel-clean-query')
+            clickCaption(session, '[ First ]')
+            session.wait(lambda t: 'folder-00000' in t and 'Page 1' in t, 'chooser-first-page')
+            field(session, 'Find', 'noise-16999.bin')
+            session.wait(lambda t: 'Rows 0-0 of 0' in t, 'chooser-supported-types-hide-noise')
+            clickCaption(session, '[ Types ]')
+            session.wait(lambda t: 'noise-16999.bin' in t and 'All files' in t,
+                         'chooser-all-types-finds-native-tail')
+            clickCaption(session, '[ Types ]')
+            session.wait(lambda t: 'Rows 0-0 of 0' in t and 'Supported' in t,
+                         'chooser-supported-types-restored')
+            field(session, 'Find', 'пУШКИН')
+            session.wait(lambda t: target.name in t and 'folder-00000' not in t,
+                         'chooser-unicode-filter-scans-whole-folder')
+            session.send(b'\x1b')
+            session.wait(lambda t: 'Open file' not in t and reading_mark(t) == original,
+                         'chooser-cancel-preserves-reading')
+            session.send(b'\x1b[B')
+            session.wait(lambda t: (reading_mark(t) or (0, 0)) > original,
+                         'chooser-cancel-restores-focus')
+            openFileDialog(session, 'chooser-reopen')
+            clickCaption(session, '[ Home ]')
+            session.wait(lambda t: 'HOME-FIXTURE.fb2' in t, 'chooser-explicit-home')
+            field(session, 'Path', str(folder.resolve()))
+            session.wait(lambda t: 'folder-00000' in t and 'Page 1' in t, 'chooser-reopen-resets-filter')
+            field(session, 'Find', 'пушкин')
+            session.wait(lambda t: target.name in t and 'folder-00000' not in t, 'chooser-target-found')
+            clickCaption(session, target.name)
+            session.send(b'\r')
+            session.wait(lambda t: 'CHOOSER TARGET BOOK' in t and 'Open file' not in t,
+                         'chooser-opens-filtered-native-path')
+            require(hashlib.sha256(target.read_bytes()).hexdigest() == before, 'Chooser modified a book fixture')
+            checks += session.checks
+    return checks
+
+
 def book_bytes():
     return (b'<?xml version="1.0" encoding="UTF-8"?>'
             b'<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'
@@ -1594,7 +1734,7 @@ def main():
     parser.add_argument('--exe', type=Path, required=True, help='Built native Reader executable.')
     parser.add_argument('--evidence-dir', type=Path, required=True, help='New directory for fixtures and VT/text/color/JSON results; must not exist.')
     parser.add_argument('--conpty-dll', type=Path, help='Windows only: existing ConPTY runtime; omitted uses system runtime.')
-    parser.add_argument('--scenario', choices=['commands', 'contents', 'themes', 'keymaps', 'library', 'opds', 'details', 'ux', 'settings', 'all'], default='all', help='Interaction group to check; default all.')
+    parser.add_argument('--scenario', choices=['commands', 'contents', 'themes', 'keymaps', 'library', 'opds', 'details', 'ux', 'settings', 'chooser', 'all'], default='all', help='Interaction group to check; default all.')
     args = parser.parse_args()
     try:
         evidence = args.evidence_dir.resolve()
@@ -1619,6 +1759,8 @@ def main():
             checks += ux(args, evidence, plain, toc)
         if args.scenario in ('settings', 'all'):
             checks += settings(args, evidence, plain)
+        if args.scenario in ('chooser', 'all'):
+            checks += chooser(args, evidence, plain)
         (evidence / 'summary.json').write_text(json.dumps({'passed': True, 'checks': checks, 'physical_pixels_verified': False, 'host_capabilities': synthetic_graphics_profile()}, indent=2) + '\n')
         print(f'Passed {len(checks)} Reader UI observations.')
     except Exception as error:

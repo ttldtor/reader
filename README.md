@@ -93,7 +93,9 @@ The top row shows the book title and one always-visible **Menu** button with its
 
 **Settings** is near the top of Menu. **Appearance...** opens Auto, Light and Dark with a preview of interface colors. **Apply** updates the book palette and saves the chosen mode when state is enabled; **Cancel** or Escape discards the preview. Both return to Settings. Closing Settings returns to Menu; Escape returns to the book. Reading options invoke the same existing actions as their key bindings. Resizing an open appearance dialog restores it at the committed mode and discards its temporary preview.
 
-To open another book, press `Ctrl+O`. Enter a native path without shell quotes, or browse directories and select a file with Enter, double-click or **Open**. **Parent** goes up one directory; **All files / Filter** changes the listing filter. Unicode paths are supported. Directory metadata is read in the background with bounded listing size; a truncated list still accepts typed paths. The selected file is opened only after the chooser closes. If loading fails, the current book stays open. Book navigation and Reader shortcuts are suspended inside the modal; `F10` still exits.
+To open another book, press `Ctrl+O`. Enter a native path without shell quotes, or browse directories and select a file with Enter, double-click or **Open**. **Up** / `Alt+Up` goes to the parent; **Back** / `Alt+Left` restores recent navigation and selection. **Find** searches names across the whole folder; **First**, **Previous** and **Next** browse bounded pages. **Types** switches the extension policy independently. Unicode paths are supported. Directory metadata is read in the background with bounded listing size; large folders remain reachable through pages rather than a truncated prefix. The selected file is opened only after the chooser closes. If loading fails, the current book stays open. Book navigation and Reader shortcuts are suspended inside the modal; `F10` still exits.
+
+Resizing the open file chooser preserves its directory, page, selection, filter, unfinished Path/Find text and focus. Directory metadata is read again after resizing.
 
 | Key or input | Action |
 | --- | --- |
@@ -302,7 +304,7 @@ results as detected. The choice applies to that opening only and uses its codec'
 bookmark profile; the next book again uses the session's CLI policy.
 Binary NUL input and errors inside other book containers do not offer this retry.
 The file dialog's Drives button lists Windows drive letters. On POSIX, Root
-offers `/`. Parent at a Windows drive root returns to the drive list. Selecting
+offers `/`. Up at a Windows drive root returns to the drive list. Selecting
 a drive does not test other drives or change the current book.
 
 ## Markdown

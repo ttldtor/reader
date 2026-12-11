@@ -131,12 +131,19 @@ int main() {
   portals::ui::FileDialog chooser;
   portals::FileDialogOptions options;
   const auto locations = &portals::FileDialogBrowser::requestLocations;
+  auto volatile paged = &portals::readFileDialogPage;
+  portals::FileDialogPageRequest page;
+  page.filter.clear();
+  auto saved = chooser.checkpoint();
+  auto restored = chooser.resume(portals::ui::FileDialogCheckpoint{});
+  (void)saved;
+  (void)restored;
   (void)locations;
   auto recipe = portals::ui::fileDialog(chooser, options, [](portals::FileDialogResult) {});
-  return replace && format.rowBackground && !chooser.opened() ? 0 : 1;
+  return paged && replace && format.rowBackground && !chooser.opened() ? 0 : 1;
 }" READER_PORTALS_FILE_DIALOG_PRESENTATION_API)
     if(NOT READER_PORTALS_FILE_DIALOG_PRESENTATION_API)
-      message(FATAL_ERROR "The selected Portals SDK lacks full-row paragraph backgrounds, image frame retention or the common asynchronous file dialog. Install a coherent SDK with SIXEL enabled and configure again.")
+      message(FATAL_ERROR "The selected Portals SDK lacks full-row paragraph backgrounds, image frame retention or complete asynchronous file-dialog pagination with resize checkpoints. Install a coherent SDK with SIXEL enabled and configure again.")
     endif()
   endfunction()
   reader_check_portals_sdk()
