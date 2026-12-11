@@ -555,7 +555,19 @@ public:
     if (stop.stop_requested()) {
       return std::unexpected(SourceError::CANCELLED);
     }
-    return MixedAnchorResolution{*result, {state_->resource.identity, {block, 0}}};
+    auto last = blockAnchor(*state_, *presentation, state_->document->blocks.size() - 1, 0);
+    if (!last) {
+      return std::unexpected(last.error());
+    }
+    MixedBlockContext context{std::nullopt, *last};
+    if (block) {
+      auto previous = blockAnchor(*state_, *presentation, block - 1, 0);
+      if (!previous) {
+        return std::unexpected(previous.error());
+      }
+      context.previousBlockStart = *previous;
+    }
+    return MixedAnchorResolution{*result, {state_->resource.identity, {block, 0}}, context};
   }
 
 private:

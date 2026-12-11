@@ -43,6 +43,22 @@ int main() {
     if(NOT READER_PORTALS_SDK_API)
       message(FATAL_ERROR "The selected Portals SDK lacks mixed-document paragraph/image policy, link-selection, managed delegate-run or image-viewport APIs. Install a coherent SDK with SIXEL enabled and configure a fresh build directory.")
     endif()
+    unset(READER_PORTALS_LOCAL_CONTEXT_API CACHE)
+    check_cxx_source_compiles("#include <portals/mixed_document.hpp>
+#include <type_traits>
+int main() {
+  portals::MixedAnchorResolution resolution;
+  portals::MixedBlockContext context;
+  context.previousBlockStart.reset();
+  resolution.context = context;
+  static_assert(std::is_same_v<decltype(portals::MixedDocumentSlice{}.blockContext()),
+                               std::optional<portals::MixedBlockContext>>);
+  auto checked = portals::MixedDocumentSlice{}.blockContext();
+  return checked.has_value() ? 1 : 0;
+}" READER_PORTALS_LOCAL_CONTEXT_API)
+    if(NOT READER_PORTALS_LOCAL_CONTEXT_API)
+      message(FATAL_ERROR "The selected Portals SDK lacks mixed-document block context for local navigation. Install a coherent SDK with SIXEL enabled and configure a fresh build directory.")
+    endif()
   endfunction()
   reader_check_portals_sdk()
 

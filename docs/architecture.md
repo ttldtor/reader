@@ -17,6 +17,15 @@ XML, HTML and ZIP parser buffers are confined to loading. The returned document 
 
 `Document::anchors` maps canonical internal targets to source-block indices. `Span::link` retains internal links, and `Document::contents` carries explicit navigation or a heading fallback. EPUB targets include the source member path, so identical IDs in different chapters remain distinct. The UI resolves a target to a typed SDK block anchor; the SDK worker proves and reveals it. Back navigation records a logical reading location rather than relying on an old physical row number.
 
+
+For a resolved anchor, `PortalsDocument` also supplies the immediate preceding
+block and the final block as canonical starts in the same presentation revision.
+An absent predecessor proves the first block; hidden images use their text
+alternative's anchor kind. These owning hints come from the immutable ordered
+document and perform no image reads or decoding. The SDK uses them for local
+scrolling and end navigation, retaining exact viewport-row provenance within its
+bounded projection. Reader does not maintain a second rendered-row index.
+
 ## Compiled HTML Help
 
 The native CHM source validates the ITSF directory and keeps the input snapshot borrowed during synchronous loading. It provides bounded access to uncompressed section 0 and the LZX-compressed section 1; the first compressed-section read is cached within its independent budget. The loader selects default and contents topics, then visits remaining HTML topics, converting the selected text and assets through the shared markup pipeline into an owning `Document`. Topic order, internal navigation and authored/fallback contents are resolved before the source archive is released. No archive view escapes loading.

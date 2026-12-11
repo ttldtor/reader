@@ -551,6 +551,60 @@ void sourcePagesDeferOffscreenImageDecoding() {
   }
 }
 
+void orderedContextDoesNotDecodeOffscreenImages() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  book->resources["bad"].bytes = {1, 2, 3};
+  book->blocks.emplace_back(ImageBlock{"bad", "image alternative"});
+  book->blocks.emplace_back(Paragraph{{Span{"middle"}}});
+  book->blocks.emplace_back(Paragraph{{Span{"last"}}});
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(adapter.has_value());
+  auto source = adapter->source();
+  const auto initialPixels = resources.raster->usage().resident_bytes;
+  const auto first = adapter->anchor(0);
+  const auto middle = adapter->anchor(1);
+  const auto last = adapter->anchor(2);
+  check(first.has_value() && middle.has_value() && last.has_value());
+  auto reveal = [&](const MixedAnchor &anchor) {
+    auto request = source->begin(adapter->revision(), {}, anchor, {.maxFragments = 1});
+    check(request.has_value());
+    return worker([source, command = *request] {
+      return source->load(command);
+    });
+  };
+
+  auto middleSlice = reveal(*middle);
+  check(middleSlice.has_value());
+  auto context = middleSlice->blockContext();
+  check(context.has_value() && context->previousBlockStart == first && context->lastBlockStart == *last);
+  check(std::holds_alternative<MixedImagePosition>(context->previousBlockStart->position));
+  check(std::get<MixedImagePosition>(context->previousBlockStart->position).fraction == 0);
+  auto lastSlice = reveal(*last);
+  check(lastSlice.has_value());
+  context = lastSlice->blockContext();
+  check(context.has_value() && context->previousBlockStart == middle && context->lastBlockStart == *last);
+  check(!adapter->hasUnavailableImages() && resources.raster->usage().resident_bytes == initialPixels);
+
+  auto revision = adapter->setPresentation({.images = false});
+  check(revision.has_value() && *revision == 2);
+  auto hiddenFirst = adapter->anchor(0);
+  auto hiddenLast = adapter->anchor(2);
+  check(hiddenFirst.has_value() && hiddenLast.has_value());
+  auto firstSlice = reveal(*hiddenFirst);
+  check(firstSlice.has_value());
+  context = firstSlice->blockContext();
+  check(context.has_value() && !context->previousBlockStart && context->lastBlockStart == *hiddenLast);
+  check(firstSlice->revealedAnchor() == hiddenFirst);
+  check(std::holds_alternative<MixedTextPosition>(hiddenFirst->position));
+  check(std::get<MixedTextPosition>(hiddenFirst->position).byteOffset == 0);
+  check(context->lastBlockStart.revision == *revision);
+  check(middleSlice->blockContext()->previousBlockStart == first);
+  check(middleSlice->blockContext()->lastBlockStart == *last);
+  check(middleSlice->blockContext()->lastBlockStart.revision == 1);
+  check(!adapter->hasUnavailableImages() && resources.raster->usage().resident_bytes == initialPixels);
+}
+
 void coldPlaceholderAndCancellation() {
   Resources resources;
   auto empty = PortalsDocument::create(std::make_unique<Document>(), resources.root, resources.raster);
@@ -586,6 +640,7 @@ int main() {
     decoderAllocationFailureIsNotAnUnavailableImage();
     decoderCapacityRetainsItsTypedCause();
     sourcePagesDeferOffscreenImageDecoding();
+    orderedContextDoesNotDecodeOffscreenImages();
     coldPlaceholderAndCancellation();
     std::cout << "Reader SDK document checks passed\n";
     return 0;

@@ -10,7 +10,7 @@ MOBI6 и KF8 разбирает отдельное нативное [ядро MO
 
 ## Сборка
 
-Нужен установленный Portals SDK с SIXEL, смешанным документом, форматированием абзацев и image viewport. `Portals_DIR` указывает на каталог с `PortalsConfig.cmake`; приведённый путь — пример. Старый SDK без этих API отклоняется при конфигурации. Для разработки из исходников задайте `-DREADER_PORTALS_PROVIDER=SOURCE -DREADER_PORTALS_SOURCE_DIR=/path/to/portals`; эта проверка не заменяет сборку с установленным SDK.
+Нужен установленный Portals SDK с SIXEL, смешанным документом, форматированием абзацев, контекстом соседних блоков для локальной навигации и image viewport. `Portals_DIR` указывает на каталог с `PortalsConfig.cmake`; приведённый путь — пример. Старый SDK без этих API отклоняется при конфигурации. Для разработки из исходников задайте `-DREADER_PORTALS_PROVIDER=SOURCE -DREADER_PORTALS_SOURCE_DIR=/path/to/portals`; эта проверка не заменяет сборку с установленным SDK.
 
 
 Откройте Visual Studio Developer PowerShell. Нужны инструментарий C++ с поддержкой C++23, CMake с поддержкой схемы presets версии 6 и Ninja. CMake загружает закреплённые архивы зависимостей и проверяет их SHA-256; для первой конфигурации нужен доступ к сети.
