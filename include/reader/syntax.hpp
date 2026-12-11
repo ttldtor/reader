@@ -26,6 +26,7 @@ struct SyntaxOptions {
   std::size_t maxProbeBytes{16 * 1024};  ///< Prefix bound for heuristic language evidence.
   std::size_t maxTokenRuns{250000};      ///< Aggregate output-run cap; later regions retain author presentation.
   std::size_t maxAnnotationBytes{32 * 1024 * 1024}; ///< Aggregate staged run/text/link bytes; not total RSS.
+  std::size_t maxSharedBytes{64 * 1024 * 1024}; ///< Shared snapshot/result/bridge admission for highlightCode; not RSS.
 };
 
 /** @brief One supported lexer-backed language or conservative fallback family. */

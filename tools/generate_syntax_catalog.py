@@ -124,6 +124,9 @@ def generate(lexilla, scite):
     for name, keywords in SUPPLEMENTAL_KEYWORDS.items():
         lexer, words = records[name]
         words = list(words)
+        # Kotlin has no pinned SciTE profile; cpp fallback lists belong to other languages.
+        if name == 'kotlin':
+            words = [''] * 9
         words[0] = keywords
         records[name] = (lexer, words)
     # Explicit language aliases select their own canonical entry, not a broad lexer family.

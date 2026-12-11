@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "reader/text_encoding.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -39,26 +40,24 @@ enum class BookFormat {
   CHM       ///< Native compiled HTML help book.
 };
 
-/** @brief Explicit decoding policy for standalone text sources. */
-enum class TextEncoding {
-  AUTO,         ///< BOM-selected UTF-8/UTF-16, otherwise strict UTF-8.
-  UTF8,         ///< Strict UTF-8, optionally with its matching BOM.
-  UTF16_LE,     ///< UTF-16 little-endian; an optional BOM must agree.
-  UTF16_BE,     ///< UTF-16 big-endian; an optional BOM must agree.
-  WINDOWS_1251, ///< Explicit Windows Cyrillic; undefined bytes are errors.
-  WINDOWS_1252  ///< Explicit Windows Western; undefined bytes are errors.
-};
-
 /** @brief Paragraph construction for plain text files. */
 enum class TextMode {
-  REFLOW, ///< Join adjacent nonblank source lines into a paragraph.
-  LITERAL ///< Preserve each logical line, spaces and tabs; final LF is a terminator.
+  REFLOW,  ///< Join adjacent nonblank source lines into a paragraph.
+  LITERAL, ///< Preserve each logical line, spaces and tabs; final LF is a terminator.
+  AUTO     ///< Preserve source lines and whitespace, like LITERAL, with automatic provenance.
+};
+
+/** @brief Effective plain-text layout and whether it was chosen automatically. */
+struct TextLayoutInfo {
+  TextMode mode{TextMode::REFLOW}; ///< Effective REFLOW or LITERAL mode.
+  bool automatic{};                ///< True when the caller requested AUTO.
 };
 
 /** @brief Decoding and layout choices for standalone textual sources. */
 struct LoadOptions {
   TextEncoding textEncoding{TextEncoding::AUTO}; ///< TXT/Markdown/HTML; XHTML uses its XML encoding.
-  TextMode textMode{TextMode::REFLOW};           ///< Applies only to plain text files.
+  TextMode textMode{TextMode::AUTO};             ///< Applies only to plain text files.
+  TextDetectionOptions detection{};              ///< Used only by automatic standalone text decoding.
 };
 
 /** @brief Paragraph alignment in terminal cells. */
@@ -87,6 +86,21 @@ public:
   }
 
   ErrorCode code; ///< Category independent of the message text.
+};
+
+/** @brief Invalid text byte sequence or mismatched BOM; an explicit encoding may be retried.
+ * Binary NUL, invalid decoding options and resource failures use ReaderError instead.
+ */
+class TextEncodingError final : public ReaderError {
+public:
+  /** @param message Owning diagnostic for the failed decoding attempt.
+   * @param suggestion Optional candidate for explicit user review, never an automatic acceptance.
+   */
+  explicit TextEncodingError(std::string message, std::optional<TextEncoding> suggestion = {})
+      : ReaderError(ErrorCode::INVALID_DOCUMENT, std::move(message)), suggestion(suggestion) {
+  }
+
+  std::optional<TextEncoding> suggestion; ///< Optional detector candidate, not an asserted correct encoding.
 };
 
 /** @brief Theme-independent lexical roles; NONE means no syntax annotation. */
@@ -197,6 +211,8 @@ struct Document {
   std::unordered_map<std::string, Resource> resources;  ///< Only document-local resources.
   std::vector<ContentsEntry> contents;                  ///< Explicit contents when available; headings as fallback.
   std::unordered_map<std::string, std::size_t> anchors; ///< Canonical internal link -> source block index.
+  std::optional<TextLayoutInfo> textLayout;             ///< Effective TXT layout; absent for other formats.
+  std::optional<TextDecodingInfo> textDecoding; ///< Effective standalone TXT/Markdown/HTML decoding; absent for containers.
 };
 
 /** @brief Explicit loader/decoder resource limits, separate from process RSS. */

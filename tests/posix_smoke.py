@@ -43,7 +43,7 @@ class PtyReader:
 
     def __init__(self, command, *, columns=90, rows=30, geometry=True,
                  query_prefix=b"", query_suffix=b"", native_prefix=b"", native_suffix=b"",
-                 mode_replies=True, environment=None):
+                 mode_replies=True, environment=None, default_colors=None):
         self.master, self.slave = pty.openpty()
         self.columns, self.rows = columns, rows
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
@@ -60,6 +60,8 @@ class PtyReader:
         self.mode_replies = mode_replies
         self.replied = set()
         self.query_count = 0
+        self.default_colors = default_colors or {}
+        self.color_queries = {10: 0, 11: 0}
         self.native_count = 0
         self.closed = False
         self.forced = False
@@ -128,6 +130,18 @@ class PtyReader:
                     response += self.native_suffix
                     self.native_suffix = b""
                 self.wire[-1]["reply_hex"] = response.hex()
+                self.send(response)
+
+        for match in re.finditer(rb"\x1b\](10|11);\?(?:\x07|\x1b\\)", self.raw):
+            if match.start() in self.replied:
+                continue
+            self.replied.add(match.start())
+            selector = int(match.group(1))
+            self.color_queries[selector] += 1
+            response = self.default_colors.get(selector, b"")
+            self.wire.append({"query_offset": match.start(), "query_hex": match.group(0).hex(),
+                              "reply_hex": response.hex()})
+            if response:
                 self.send(response)
 
     def wait(self, predicate, message, timeout=8):

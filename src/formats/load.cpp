@@ -110,33 +110,45 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
 
   auto bytes = formats::readFile(path, limits);
 
-  if (format == BookFormat::FB2)
-    document = formats::loadFb2(bytes, limits);
-  else if (format == BookFormat::CHM)
-    document = formats::loadChm(path, bytes, limits);
-  else if (format == BookFormat::DOC)
-    document = formats::loadDoc(bytes, limits);
-  else if (format == BookFormat::RTF)
-    document = formats::loadRtf(bytes, limits);
-  else if (format == BookFormat::MOBI)
-    document = formats::loadMobi(bytes, limits);
-  else if (format == BookFormat::DOCX || format == BookFormat::ODT)
-    document = formats::loadOfficeBook(std::move(bytes), format, limits);
-  else if (format == BookFormat::HTML || format == BookFormat::XHTML)
-    document = formats::loadStandaloneMarkup(path, bytes, format, options, limits);
-  else if (format == BookFormat::MARKDOWN) {
-    const auto text = formats::decodeText(bytes, options.textEncoding, limits);
+  try {
+    if (format == BookFormat::FB2)
+      document = formats::loadFb2(bytes, limits);
+    else if (format == BookFormat::CHM)
+      document = formats::loadChm(path, bytes, limits);
+    else if (format == BookFormat::DOC)
+      document = formats::loadDoc(bytes, limits);
+    else if (format == BookFormat::RTF)
+      document = formats::loadRtf(bytes, limits);
+    else if (format == BookFormat::MOBI)
+      document = formats::loadMobi(bytes, limits);
+    else if (format == BookFormat::DOCX || format == BookFormat::ODT)
+      document = formats::loadOfficeBook(std::move(bytes), format, limits);
+    else if (format == BookFormat::HTML || format == BookFormat::XHTML)
+      document = formats::loadStandaloneMarkup(path, bytes, format, options, limits);
+    else if (format == BookFormat::MARKDOWN) {
+      const auto decoded = formats::decodeTextDetailed(bytes, options.textEncoding, limits, options.detection);
+      const auto &text = decoded.text;
 
-    document = formats::loadMarkdown(text, limits);
+      document = formats::loadMarkdown(text, limits);
+      document.textDecoding = decoded.info;
 
-    formats::LocalSource local(path, limits);
+      formats::LocalSource local(path, limits);
 
-    local.reserveContent(text.size());
-    local.resolveImages(document);
-  } else if (format == BookFormat::TEXT)
-    document = formats::loadText(bytes, options, limits);
-  else
-    document = formats::loadArchive(std::move(bytes), format, limits);
+      local.reserveContent(text.size());
+      local.resolveImages(document);
+    } else if (format == BookFormat::TEXT)
+      document = formats::loadText(bytes, options, limits);
+    else
+      document = formats::loadArchive(std::move(bytes), format, limits);
+  } catch (const TextEncodingError &error) {
+    // Only standalone text encodings can be selected by the reader. A renamed
+    // container may internally decode text, but retrying its outer file under
+    // another standalone encoding would not repair the container.
+    if (format == BookFormat::TEXT || format == BookFormat::MARKDOWN || format == BookFormat::HTML)
+      throw;
+
+    throw ReaderError(error.code, error.what());
+  }
 
   formats::resolveBookLinks(document);
 

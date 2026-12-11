@@ -258,7 +258,7 @@ class ConPty:
     SYNTHETIC_GRAPHICS = "DA1 ?62;4;6;22c + DECRQM80 reset (?80;2$y); no physical terminal qualification"
     MAX_CAPTURE = 64 * 1024 * 1024
 
-    def __init__(self, command, columns=110, rows=34, conpty_dll=None, query_reply=False):
+    def __init__(self, command, columns=110, rows=34, conpty_dll=None, query_reply=False, default_colors=None):
         self.api = kernel_api(conpty_dll)
         self.handles = []
         self.console = w.HANDLE()
@@ -273,6 +273,8 @@ class ConPty:
         self.write_lock = threading.Lock()
         self.query_reply = query_reply
         self.query_count = 0
+        self.default_colors = default_colors or {}
+        self.color_queries = {10: 0, 11: 0}
         self.capability_queries = {"da1": 0, "decrqm80": 0}
         self.query_tail = bytearray()
         self.job = None
@@ -354,9 +356,14 @@ class ConPty:
                 data = buffer.raw[:count.value]
                 self.query_tail.extend(data)
                 consumed = 0
-                for query in re.finditer(rb"\x1b\[(?:16t|c|\?80\$p)", self.query_tail):
+                for query in re.finditer(rb"\x1b\[(?:16t|c|\?80\$p)|\x1b\](?:10|11);\?(?:\x07|\x1b\\)", self.query_tail):
                     consumed = query.end()
-                    if query.group(0) == b"\x1b[c":
+                    if query.group(0).startswith(b"\x1b]"):
+                        selector = int(query.group(0)[2:4])
+                        self.color_queries[selector] += 1
+                        if selector in self.default_colors:
+                            self.send(self.default_colors[selector])
+                    elif query.group(0) == b"\x1b[c":
                         self.capability_queries["da1"] += 1
                         self.send(b"\x1b[?62;4;6;22c")
                     elif query.group(0) == b"\x1b[?80$p":
@@ -515,7 +522,7 @@ def synthetic_graphics_profile():
 
 def contents_visible(text):
     """Observe the native contents frame and its own selection footer."""
-    return "Contents / F2 commands" in text and bool(re.search(r"\b\d+/\d+ \| Enter read \| F2 commands", text))
+    return "Contents" in text and bool(re.search(r"\b\d+/\d+ \| [^|\n]* read \| [^|\n]* commands", text))
 
 
 def reading_mark(text):
@@ -557,6 +564,86 @@ after = snapshot()
 Path(sys.argv[1]).write_text(json.dumps({'before': before, 'after': after, 'reader_exit': result.returncode, 'localappdata_present': 'LOCALAPPDATA' in os.environ}), encoding='utf-8')
 raise SystemExit(result.returncode if before == after else 96)
 """
+class ResizeDuringProbe(ConPty):
+    """Hold one cell reply so the owner can resize during raster negotiation."""
+
+    def __init__(self, *args, **kwargs):
+        self.probe_held = threading.Event()
+        self.probe_release = threading.Event()
+        self.probe_delayed = False
+        super().__init__(*args, **kwargs)
+
+    def send(self, data):
+        if data == b"\x1b[6;20;10t" and self.query_count == 2 and not self.probe_delayed:
+            self.probe_delayed = True
+            self.probe_held.set()
+            require(self.probe_release.wait(1), "Resize owner did not release the cell reply")
+        return super().send(data)
+
+
+def plain_text_resize(exe, evidence, conpty_dll=None):
+    """Check preserved TXT wrap/scroll and a restored startup geometry race.
+
+    Uses only original fixtures and owned hidden sessions. Synthetic graphics
+    reports do not qualify physical Windows Terminal pixels or timing.
+    """
+    source = evidence / "preserved-resize.txt"
+    line = "WIDTH_BEGIN " + "0123456789" * 7 + " WIDTH_END"
+    source.write_text(line + "\nAFTER_RESIZE_LINE\n" +
+                      "".join(f"RESIZE_ROW_{row:03d}\n" for row in range(120)), encoding="utf-8")
+    command = [exe, "--no-state", "--columns", "110", source]
+    results = []
+    for initial in (140, 50):
+        session = None
+        try:
+            session = ConPty(command, initial, 32, conpty_dll=conpty_dll, query_reply=True)
+            session.wait(lambda text: "AFTER_RESIZE_LINE" in text, "preserved TXT initial frame")
+            for index, width in enumerate((50 if initial == 140 else 140, 40, 120, 50, 140)):
+                queries = session.query_count
+                session.resize(width, 32)
+                frame = session.wait(lambda text: session.query_count > queries and
+                                     "WIDTH_END" in text and "AFTER_RESIZE_LINE" in text,
+                                     "preserved TXT resize without keyboard input")
+                require((line in frame) == (width >= 120), "Preserved TXT did not wrap to the new width")
+                (evidence / f"txt-resize-{initial}-{index}-{width}.txt").write_text(frame, encoding="utf-8")
+            session.resize(50, 32)
+            session.wait(lambda text: "AFTER_RESIZE_LINE" in text, "narrow TXT before navigation")
+            origin = reading_mark(session.text())
+            session.send(b"\x1b[6~")
+            session.wait(lambda text: reading_mark(text) is not None and reading_mark(text) > origin and
+                         "AFTER_RESIZE_LINE" not in text, "preserved TXT PageDown after resize")
+            session.send(b"\x1b[21~")
+            require(session.exit() == 0, "Preserved TXT resize exit was nonzero")
+            require(not session.forced, "Preserved TXT resize required forced cleanup")
+            results.append({"initial_columns": initial, "resize_count": 6, "navigation": "PageDown", "exit": 0})
+        finally:
+            if session:
+                (evidence / f"txt-resize-{initial}.vt").write_bytes(session.raw)
+                session.close()
+    session = None
+    try:
+        session = ResizeDuringProbe(command, 140, 32, conpty_dll=conpty_dll, query_reply=True)
+        session.wait(lambda text: "AFTER_RESIZE_LINE" in text, "TXT before negotiation race")
+        session.resize(70, 32)
+        require(session.probe_held.wait(5), "Reader did not renegotiate cell metrics after resize")
+        session.resize(50, 32)
+        session.probe_release.set()
+        frame = session.wait(lambda text: session.query_count >= 3 and "WIDTH_END" in text and
+                             "AFTER_RESIZE_LINE" in text, "TXT after geometry change during native open")
+        require(line not in frame, "Recovered TXT retained the wide layout")
+        (evidence / "txt-resize-during-open.txt").write_text(frame, encoding="utf-8")
+        session.send(b"\x1b[21~")
+        require(session.exit() == 0, "Geometry change during native open exited nonzero")
+        require(not session.forced, "Geometry change during native open required forced cleanup")
+        results.append({"case": "resize-during-open", "cell_queries": session.query_count, "exit": 0})
+    finally:
+        if session:
+            session.probe_release.set()
+            (evidence / "txt-resize-during-open.vt").write_bytes(session.raw)
+            session.close()
+    return results
+
+
 def run_smoke(exe, evidence, conpty_dll=None):
     book = evidence / "smoke-book.fb2"
     fixture(book)
@@ -565,7 +652,7 @@ def run_smoke(exe, evidence, conpty_dll=None):
     results = {"exe": str(exe), "exe_sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
                "conpty_sha256": hashlib.sha256(conpty_dll.read_bytes()).hexdigest() if conpty_dll else None, "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                "checks": [], "host_capabilities": synthetic_graphics_profile(), "limitations": ["Transport/text observation only; no pixel rendering verdict.", ConPty.SYNTHETIC_GRAPHICS,
-                "Explicit graphic cell override; CSI16t preflight not exercised."]}
+                "Main book uses explicit cell metrics; preserved TXT resize additionally negotiates synthetic CSI16t metrics."]}
     session = None
 
     def record(name, text):
@@ -573,6 +660,7 @@ def run_smoke(exe, evidence, conpty_dll=None):
         results["checks"].append({"name": name, "source_mark": reading_mark(text)})
 
     try:
+        results["preserved_txt_resize"] = plain_text_resize(exe, evidence, conpty_dll)
         session = ConPty(command, conpty_dll=conpty_dll)
         initial = session.wait(lambda text: "BEGIN READING TEXT" in text and reading_mark(text) == (1, 0),
                                "initial Reader frame")
@@ -768,8 +856,11 @@ def run_smoke(exe, evidence, conpty_dll=None):
                                 "command activation returns to reading")
         record("commands-read", returned)
         session.resize(110, 34)
+        session.wait(lambda text: "Commands / Tab focus" not in text and "OPEN BY ENTER TARGET" in text,
+                     "wide clean reading after resize")
+        session.send(b"\x1bOQ")
         wide = session.wait(lambda text: "Commands / Tab focus" in text and "Find text" in text and
-                             "OPEN BY ENTER TARGET" in text, "wide sidebar commands")
+                             "OPEN BY ENTER TARGET" in text, "explicit wide sidebar commands")
         require(wide.count("Ctrl+F") == 1 and wide.count("F10") == 1, "Shortcuts duplicated across Reader panels")
         require("Contents" not in wide and "Previous link" not in wide,
                 "Inapplicable commands leaked into the second book's catalog")

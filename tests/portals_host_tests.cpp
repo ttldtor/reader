@@ -4,6 +4,7 @@
 // Exercise the private domain controller without exporting a production testing API.
 // Link the same dependencies as reader_app, but compile app.cpp only through this test.
 #include "../src/ui/app.cpp"
+#include "../src/ui/reader_raster_profile.hpp"
 
 #include <chrono>
 #include <fstream>
@@ -22,6 +23,20 @@ void check(bool condition, const char *message) {
 
 void managedRunnerFailures() {
   const TerminalError geometry{TerminalErrorKind::INPUT_PROTOCOL, 0, 0, TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED};
+  check(reopenForGeometryChange(geometry), "A restored startup geometry change must reopen");
+  auto startup = geometry;
+  startup.restoration_code = 71;
+  check(!reopenForGeometryChange(startup), "Startup restoration failure must prohibit a silent reopen");
+  startup = geometry;
+  startup.native_code = 9;
+  check(!reopenForGeometryChange(startup), "Native failure must not be hidden by a geometry classification");
+  startup = geometry;
+  startup.kind = TerminalErrorKind::SYSTEM;
+  check(!reopenForGeometryChange(startup), "Other startup failures must remain terminal errors");
+  startup = geometry;
+  startup.protocol_issue = TerminalProtocolIssue::NONE;
+  check(!reopenForGeometryChange(startup), "Other protocol failures must not reopen");
+
   const ApplicationError runner{ApplicationPhase::INPUT, geometry};
   ManagedError failure{ManagedPhase::RUN, {}, runner, runner};
 
@@ -48,6 +63,108 @@ void managedRunnerFailures() {
         "Managed failure text must retain terminal restoration failure");
   failure.cause = ApplicationError{ApplicationPhase::INPUT, TerminalError{TerminalErrorKind::SYSTEM, 9}};
   check(!reopenForGeometryChange(failure), "Other native failures must remain terminal errors");
+}
+
+// Observe real writer bytes outside complete SIXEL/CSI envelopes. Cell glyphs
+// and erase commands erase graphics under the qualified native profile.
+class RasterUpdateCapture final : public FrameOutput {
+public:
+  std::size_t cellWrites{}, images{};
+
+  std::expected<void, TerminalError> submit(std::string bytes) override {
+    check(pending_.empty(), "Native raster oracle received overlapping output");
+    pending_ = std::move(bytes);
+    return {};
+  }
+
+  TerminalWrite flush(TerminalDeadline, std::stop_token stop) override {
+    if (stop.stop_requested())
+      return {TerminalStatus::STOPPED, 0, pending_.size(), {}};
+    auto bytes = std::string_view(pending_);
+    while (!bytes.empty()) {
+      if (bytes.starts_with("\x1bP")) {
+        const auto end = bytes.find("\x1b\\");
+        check(end != std::string_view::npos, "Native raster oracle received a partial SIXEL envelope");
+        ++images;
+        bytes.remove_prefix(end + 2);
+      } else if (bytes.starts_with("\x1b[")) {
+        std::size_t end = 2;
+        while (end < bytes.size() && !(bytes[end] >= '@' && bytes[end] <= '~'))
+          ++end;
+        check(end < bytes.size(), "Native raster oracle received a partial CSI envelope");
+        if (bytes[end] == 'J' || bytes[end] == 'K' || bytes[end] == 'X')
+          ++cellWrites;
+        bytes.remove_prefix(end + 1);
+      } else {
+        check(bytes.front() != '\x1b', "Native raster oracle received an unknown escape");
+        if (static_cast<unsigned char>(bytes.front()) >= ' ')
+          ++cellWrites;
+        bytes.remove_prefix(1);
+      }
+    }
+    const auto count = pending_.size();
+    pending_.clear();
+    return {TerminalStatus::PROGRESS, count, 0, {}};
+  }
+
+private:
+  std::string pending_;
+};
+
+void nativeRasterUpdates() {
+  auto resources = ReadingModel::require(RasterContext::create(), "native raster resources");
+  const RasterPaintGeometry geometry{{2, 3}, 1, RasterGeometryProvenance::EXPLICIT_OVERRIDE, resources.domainId()};
+  const auto viewport = ReadingModel::require(CellRect::from({}, {6, 4}), "native raster viewport");
+  auto domain = ReadingModel::require(RasterPreparationDomain::create(), "native raster preparation");
+  const auto image = [&](std::uint8_t color) {
+    auto buffer = ReadingModel::require(resources.makeBuffer({5, 7}), "native raster pixels");
+    std::ranges::fill(buffer.pixels(), color);
+    return ReadingModel::require(std::move(buffer).seal(), "native raster image");
+  };
+  const auto first = image(64), second = image(192);
+
+  for (const bool conservative : {true, false}) {
+    RasterUpdateCapture output;
+    SceneFrameWriterOptions options;
+    auto renderer = ReadingModel::require(reader::detail::configureReaderRaster(options, {12, 12}), "Reader encoder");
+    check(renderer->profile() == options.profile, "Reader encoder/writer qualifications diverged");
+    if (conservative) {
+      options.profile.opaque_raster_updates = false;
+      renderer = ReadingModel::require(createSixelRenderer(options.profile, {{12, 12}}), "conservative encoder");
+    }
+    options.geometry = geometry;
+    options.preparation = domain;
+    options.output_capacity_bytes = options.limits.max_output_bytes;
+    const SceneStamp stamp{1, 1, 1, options.profile.capability_revision, options.profile.identity};
+    const auto prepared = [&](RasterImage tile) {
+      auto scene = ReadingModel::require(SceneFrame::from({6, 4}, {}, geometry, stamp), "native raster scene");
+      // Odd final band and non-cell-aligned margins exercise transparent padding.
+      ReadingModel::require(
+        scene.submit(RasterCommand{std::move(tile), {0, 0, 5, 7}, {3, 1, 5, 7}, {4, 2, 3, 5}, viewport, geometry}),
+        "native raster command");
+      return ReadingModel::require(
+        prepareSceneOutput(ReadingModel::require(prepareSceneFrame(scene), "native raster composition"), renderer,
+                           domain),
+        "native raster encoding");
+    };
+    SceneFrameWriter writer(output, options);
+    ReadingModel::require(writer.submit(prepared(first), stamp), "native raster baseline");
+    check(writer.flush(TerminalDeadline::max()).status == TerminalStatus::PROGRESS, "Native baseline did not flush");
+    const auto writes = output.cellWrites, images = output.images;
+    ReadingModel::require(writer.submit(prepared(second), stamp), "native raster replacement");
+    check(writer.flush(TerminalDeadline::max()).status == TerminalStatus::PROGRESS, "Native replacement did not flush");
+    check(output.images > images, "Changed Reader tile did not produce real SIXEL");
+    check(conservative ? output.cellWrites > writes : output.cellWrites == writes,
+          "Reader native profile must omit preliminary cell erasure; conservative control must retain it");
+
+    auto mismatched = options;
+    mismatched.profile.opaque_raster_updates = !options.profile.opaque_raster_updates;
+    RasterUpdateCapture rejectedOutput;
+    SceneFrameWriter incompatible(rejectedOutput, mismatched);
+    const auto rejected = incompatible.submit(prepared(second), stamp);
+    check(!rejected && rejected.error().kind == SceneWriterErrorKind::STALE_SCENE,
+          "A mismatched renderer/writer qualification must reject the prepared output");
+  }
 }
 
 class ColdPages final : public PageSource {
@@ -88,6 +205,11 @@ private:
 
 class SolidPages final : public PageSource {
 public:
+  explicit SolidPages(BookFormat format = BookFormat::CBZ) : format_(format) {
+  }
+
+  mutable bool fail{};
+
   const std::filesystem::path &sourcePath() const noexcept override {
     return path_;
   }
@@ -97,7 +219,7 @@ public:
   }
 
   BookFormat format() const noexcept override {
-    return BookFormat::CBZ;
+    return format_;
   }
 
   std::span<const PageInfo> pages() const noexcept override {
@@ -110,6 +232,8 @@ public:
 
   std::shared_ptr<const RgbImage> renderPage(std::size_t, const Limits &, const PagePixelAdmission &admit,
                                              std::stop_token) const override {
+    if (fail)
+      throw ReaderError(ErrorCode::IO_ERROR, "Synthetic PDF decode failure");
     admit(100 * 1000 * 3);
     auto result = std::make_shared<RgbImage>();
     result->size = {100, 1000};
@@ -118,6 +242,7 @@ public:
   }
 
 private:
+  BookFormat format_;
   std::filesystem::path path_{"solid.cbz"};
   std::string title_{"Solid pages"};
   std::vector<PageInfo> pages_{{"first.png", 1}, {"second.png", 1}, {"last.png", 1}};
@@ -176,21 +301,23 @@ struct ModelFixture {
   std::shared_ptr<ReadingModel> model;
 
   ModelFixture(const std::filesystem::path &fixture, const std::filesystem::path &state = {},
-               std::optional<int> columns = {}) {
-    root = ReadingModel::require(SourceBudget::create({.maxBytes = 128 * 1024 * 1024}), "fixture budget");
+               std::optional<int> columns = {}, std::optional<ThemeMode> theme = {}, bool stateEnabled = true) {
+    root = ReadingModel::require(
+      SourceBudget::create({.maxBytes = 128 * 1024 * 1024, .maxConsumers = READER_SOURCE_CONSUMERS}), "fixture budget");
     raster =
       std::make_shared<RasterContext>(ReadingModel::require(RasterContext::create({.budget = root}), "fixture raster"));
     ReaderOptions options;
     options.book = fixture;
     options.columns = columns;
-    options.state = !state.empty();
+    options.state = stateEnabled && !state.empty();
     options.stateDirectory = state;
+    options.theme = theme;
     options.syntax.mode = SyntaxMode::OFF;
     model = std::make_shared<ReadingModel>(options, root, raster);
   }
 
-  void paged() {
-    model->comic = std::make_shared<SolidPages>();
+  void paged(BookFormat format = BookFormat::CBZ) {
+    model->comic = std::make_shared<SolidPages>(format);
     model->comicPage = 1;
     model->comicView.fit = PageFit::WIDTH;
     model->comicView.zoomPercent = 100;
@@ -213,7 +340,9 @@ struct SceneFixture {
   CellSize size{80, 24};
   std::string imageGeometry;
 
-  explicit SceneFixture(ModelFixture &fixture) : book(fixture) {
+  explicit SceneFixture(ModelFixture &fixture, ReaderKeymap *keys = nullptr,
+                        std::function<void(std::string_view)> command = {}, bool withChoosers = false)
+      : book(fixture) {
     ApplicationOptions options;
     options.backgroundExecutor = &executor;
     options.raster.emplace();
@@ -230,54 +359,71 @@ struct SceneFixture {
     search = std::make_shared<BookSearch>(book.model, chrome);
     search->attach(*managed, *app);
     const auto pane = chrome->pane;
-    ReadingModel::require(
-      ui::mount(
-        *managed,
+    auto body = ui::vbox(
+      ui::vbox(
+        chrome->cardContainer,
+        ui::mixedDocument(chrome->cardText, book.model->cardTextSdk->source(), book.model->cardTextSdk->revision()),
+        ui::mixedDocument(chrome->cardCover, book.model->cardCoverSdk->source(), book.model->cardCoverSdk->revision()),
+        ui::label(chrome->cardStatus, "fixture details"))
+        .visible(false),
+      ui::findBar(search->bar, search->source(), BookSearchProjection{}, "", search->configuration()).visible(false),
+      ui::hbox(
+        ui::vbox(chrome->commandContainer,
+                 ui::scrollArea(chrome->commandScroll, ui::menu(chrome->menu, chrome->menuActions).flexX(1)).flexY(1)),
+        ui::custom<ContentsPane>(chrome->contentsPane, book.model)
+          .onEvent([](ContentsPane &view, const RoutedEvent &event) -> std::expected<EventReply, TreeError> {
+            return view.event(event) == ContentsInput::IGNORED ? EventReply::IGNORED : EventReply::HANDLED;
+          })
+          .flexX(1)
+          .flexY(1)
+          .framed(chrome->contentsFrame, "rounded")
+          .visible(false),
+        ui::custom<ContentsPane>(chrome->recentPane, book.model, true)
+          .onEvent([](ContentsPane &view, const RoutedEvent &event) -> std::expected<EventReply, TreeError> {
+            return view.event(event) == ContentsInput::IGNORED ? EventReply::IGNORED : EventReply::HANDLED;
+          })
+          .flexX(1)
+          .flexY(1)
+          .framed(chrome->recentFrame, "rounded")
+          .visible(false),
         ui::vbox(
-          ui::findBar(search->bar, search->source(), BookSearchProjection{}, "", search->configuration())
-            .visible(false),
-          ui::hbox(
-            ui::vbox(
-              chrome->commandContainer,
-              ui::scrollArea(chrome->commandScroll, ui::menu(chrome->menu, chrome->menuActions).flexX(1)).flexY(1)),
-            ui::custom<ContentsPane>(chrome->contentsPane, book.model)
-              .onEvent([](ContentsPane &view, const RoutedEvent &event) -> std::expected<EventReply, TreeError> {
-                return view.event(event) == ContentsInput::IGNORED ? EventReply::IGNORED : EventReply::HANDLED;
-              })
-              .flexX(1)
-              .flexY(1)
-              .framed(chrome->contentsFrame, "rounded")
-              .visible(false),
-            ui::custom<ContentsPane>(chrome->recentPane, book.model, true)
-              .onEvent([](ContentsPane &view, const RoutedEvent &event) -> std::expected<EventReply, TreeError> {
-                return view.event(event) == ContentsInput::IGNORED ? EventReply::IGNORED : EventReply::HANDLED;
-              })
-              .flexX(1)
-              .flexY(1)
-              .framed(chrome->recentFrame, "rounded")
-              .visible(false),
-            ui::vbox(pane.body,
-                     ui::overlay(ui::mixedDocument(pane.text, book.model->sdk->source(), book.model->sdk->revision())
-                                   .flex(1)
-                                   .visible(!book.model->comic),
-                                 ui::imageViewport(pane.image, book.model->pageSource)
-                                   .flex(1)
-                                   .visible(static_cast<bool>(book.model->comic)))
-                       .flex(1),
-                     ui::label(pane.status, "fixture")
-                       .framed(FrameOptions{.sides = {.top = true, .right = false, .bottom = false, .left = false}})
-                       .height(2))
+          pane.body,
+          ui::overlay(
+            ui::mixedDocument(pane.text, book.model->sdk->source(), book.model->sdk->revision(), READING_VIEW)
               .flex(1)
-              .framed(chrome->readingFrame, "rounded"))
-            .flex(1))),
-      "fixture widgets");
+              .visible(!book.model->comic),
+            ui::imageViewport(pane.image, book.model->pageSource).flex(1).visible(static_cast<bool>(book.model->comic)))
+            .flex(1),
+          ui::label(pane.status, "fixture")
+            .framed(FrameOptions{.sides = {.top = true, .right = false, .bottom = false, .left = false}})
+            .height(2))
+          .flex(1)
+          .framed(chrome->readingFrame, "rounded"))
+        .flex(1));
+    if (withChoosers) {
+      FileDialogOptions options;
+      options.initialDirectory = fixture.model->document->source.parent_path();
+      auto folderOptions = options;
+      folderOptions.mode = FileDialogMode::SELECT_DIRECTORY;
+      ReadingModel::require(ui::mount(*managed, ui::overlayHost(std::move(body),
+                                                                ui::fileDialog(chrome->bookChooser, options,
+                                                                               [](FileDialogResult) {
+                                                                               }),
+                                                                ui::fileDialog(chrome->folderChooser, folderOptions,
+                                                                               [](FileDialogResult) {
+                                                                               }))),
+                            "fixture chooser layers");
+    } else {
+      ReadingModel::require(ui::mount(*managed, std::move(body)), "fixture widgets");
+    }
     scene = std::make_unique<ReaderScene>(
       *managed, pane, book.model, chrome, search,
       [] {
       },
       PixelSize{1, 2},
       [] {
-      });
+      },
+      keys, std::move(command));
   }
 
   ~SceneFixture() {
@@ -355,6 +501,134 @@ struct StateDirectory {
     throw std::runtime_error("Fixture position was not saved");
   }
 };
+
+class ThemePaintCapture final : public PaintContext {
+public:
+  std::vector<std::pair<std::string, CellStyle>> runs;
+
+  std::expected<void, TreeError> submit(std::span<const RenderCommand> commands) override {
+    for (const auto &command : commands) {
+      if (const auto *text = std::get_if<TextCommand>(&command)) {
+        runs.emplace_back(std::string(text->text.bytes()), text->style);
+      }
+    }
+
+    return {};
+  }
+
+  bool contains(std::string_view text) const {
+    return std::ranges::any_of(runs, [&](const auto &run) {
+      return run.first.find(text) != std::string::npos;
+    });
+  }
+};
+
+void pendingThemeFrame() {
+  StateDirectory fixture;
+  const auto file = fixture.path / "theme.txt";
+  {
+    std::ofstream output(file);
+    for (unsigned index = 0; index != 40; ++index)
+      output << "THEME CONTENT paragraph " << index << ". Original text for a retained reading mark.\n\n";
+  }
+
+  ModelFixture book(file);
+  SceneFixture scene(book);
+  ReadingModel::require(scene.managed->theme(readerStyleSheet(book.model->palette)), "fixture dark theme");
+  ReadingModel::require(scene.chrome->pane.text.focus(), "fixture document focus");
+  scene.settle();
+  ReadingModel::require(scrollMixedDocument(*scene.managed, scene.chrome->pane.text.node(), 3), "fixture scroll");
+  scene.settle();
+
+  const auto before = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
+                                            "fixture committed mark");
+  check(before.anchor && !before.preparing, "Theme fixture must have an accepted frame");
+  const auto paint = [&] {
+    ThemePaintCapture capture;
+    ReadingModel::require(scene.app->tree().frame([&] {
+      ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.text.node(), capture), "fixture text paint");
+    }),
+                          "fixture paint frame");
+    return capture;
+  };
+  check(paint().contains("THEME CONTENT"), "Theme fixture did not paint its accepted text");
+
+  book.model->themeMode = ThemeMode::LIGHT;
+  book.model->palette = resolveReaderTheme(ThemeMode::LIGHT);
+  ReadingModel::require(scene.managed->theme(readerStyleSheet(book.model->palette)), "fixture light theme");
+  // pump() prepares activities but deliberately does not run the queued worker.
+  scene.pump();
+  check(!paint().contains("THEME CONTENT"), "Theme transition painted an accepted frame from the old palette");
+  check(scene.app->router().focused() == scene.chrome->pane.text.node(), "Theme transition moved keyboard focus");
+
+  scene.settle();
+  const auto after = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
+                                           "fixture replacement mark");
+  check(after.anchor && after.anchor->position == before.anchor->position, "Theme transition moved the reading mark");
+  const auto fresh = paint();
+  check(fresh.contains("THEME CONTENT"), "Replacement theme did not publish its text");
+  for (const auto &[text, style] : fresh.runs) {
+    if (text.find("THEME CONTENT") != std::string::npos)
+      check(style.foreground == book.model->palette.foreground && style.background == book.model->palette.background,
+            "Replacement frame retained old body colors");
+  }
+}
+
+void themePreferences(const std::filesystem::path &book) {
+  StateDirectory fixture;
+  ThemePreferenceStore preferences(fixture.path);
+  preferences.save(ThemeMode::LIGHT);
+  const auto file = fixture.path / "preferences.xml";
+  const auto savedAt = std::filesystem::last_write_time(file);
+
+  {
+    ModelFixture restored(book, fixture.path);
+    check(restored.model->themeMode == ThemeMode::LIGHT, "Saved theme must override AUTO");
+    check(restored.model->palette == resolveReaderTheme(ThemeMode::LIGHT), "Restored palette disagrees with mode");
+    check(restored.model->sdk->presentation().palette == restored.model->palette,
+          "Opening the book must capture the chosen palette");
+    restored.model->open(book);
+    check(restored.model->themeMode == ThemeMode::LIGHT, "Opening another book must preserve the global theme");
+  }
+  {
+    ModelFixture overridden(book, fixture.path, {}, ThemeMode::DARK);
+    check(overridden.model->themeMode == ThemeMode::DARK, "CLI override must beat saved theme");
+    check(std::filesystem::last_write_time(file) == savedAt, "CLI override must not rewrite saved preference");
+    check(preferences.load() == ThemeMode::LIGHT, "CLI override is session-only");
+  }
+  {
+    ModelFixture changed(book, fixture.path);
+    SceneFixture scene(changed);
+    changed.model->themeMode = ThemeMode::DARK;
+    changed.model->pendingThemeSave = true;
+    scene.scene->stop(*scene.app);
+    check(preferences.load() == ThemeMode::DARK, "Shutdown before afterDispatch must preserve the accepted theme");
+  }
+  {
+    std::ofstream output(file, std::ios::trunc);
+    output << "not preference XML";
+  }
+  {
+    ModelFixture disabled(book, fixture.path, {}, {}, false);
+    check(disabled.model->themeMode == ThemeMode::AUTO && disabled.model->notice.empty(),
+          "No-state must not read malformed preferences");
+    disabled.model->themeMode = ThemeMode::DARK;
+    disabled.model->pendingThemeSave = true;
+    disabled.model->saveThemePreference();
+    std::ifstream input(file);
+    const std::string bytes((std::istreambuf_iterator<char>(input)), {});
+    check(bytes == "not preference XML", "No-state must not write theme preferences");
+  }
+  {
+    ModelFixture malformed(book, fixture.path);
+    check(malformed.model->themeMode == ThemeMode::AUTO &&
+            malformed.model->notice.starts_with("Theme preference ignored:"),
+          "Malformed preference must warn and fall back to AUTO");
+  }
+  check(nextThemeMode(ThemeMode::AUTO) == ThemeMode::LIGHT && nextThemeMode(ThemeMode::LIGHT) == ThemeMode::DARK &&
+          nextThemeMode(ThemeMode::DARK) == ThemeMode::AUTO,
+        "Theme cycle must return to AUTO");
+}
 
 void requestedTextColumns() {
   check(documentViewportColumns(std::numeric_limits<int>::max()) == std::numeric_limits<int>::max(),
@@ -471,6 +745,148 @@ void scenePageIntents(const std::filesystem::path &fixture) {
   check(model.comicPage == 1 && !model.comicReady, "Zoom left stale top-edge navigation eligible");
 }
 
+class PagePaintCapture final : public PaintContext, public RasterPaintContext {
+public:
+  explicit PagePaintCapture(RasterPaintGeometry geometry) : geometry_(geometry) {
+  }
+
+  std::vector<RasterResourceId> images;
+
+  std::expected<void, TreeError> submit(std::span<const RenderCommand>) override {
+    return {};
+  }
+
+  RasterPaintContext *rasterPaint() noexcept override {
+    return this;
+  }
+
+  RasterPaintGeometry geometry() const noexcept override {
+    return geometry_;
+  }
+
+  std::expected<void, RasterError> submit(RasterCommand command) override {
+    images.push_back(command.image.id());
+    return {};
+  }
+
+private:
+  RasterPaintGeometry geometry_;
+};
+
+PagePaintCapture paintPage(SceneFixture &scene) {
+  PagePaintCapture capture(*scene.app->rasterGeometry());
+  ReadingModel::require(scene.app->tree().frame([&] {
+    ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.image.node(), capture), "fixture page paint");
+  }),
+                        "fixture page frame");
+  return capture;
+}
+
+void pendingPdfPage(const std::filesystem::path &fixture) {
+  for (const bool clearNotice : {false, true}) {
+    ModelFixture book(fixture);
+    book.paged(BookFormat::PDF);
+    SceneFixture scene(book);
+    scene.settle();
+    auto &model = *book.model;
+    model.move(10);
+    scene.settle();
+    check(model.bookmark().anchor.fraction > 0, "PDF old page must have a nonzero saved pan");
+    const auto old = paintPage(scene);
+    check(old.images.size() == 1, "PDF baseline page did not paint");
+    const auto previous = ReadingModel::require(imageViewportStatus(scene.app->tree(), scene.chrome->pane.image.node()),
+                                                "PDF baseline status")
+                            .committedResource;
+    auto pages = std::dynamic_pointer_cast<const SolidPages>(model.comic);
+    check(static_cast<bool>(pages), "PDF fixture provider is not controllable");
+    pages->fail = true;
+    model.comicPageBy(1);
+    scene.pump();
+    auto state = ReadingModel::require(imageViewportStatus(scene.app->tree(), scene.chrome->pane.image.node()),
+                                       "PDF pending status");
+    check(state.requestedResource == model.pageSource->resource() && state.committedResource == previous &&
+            state.preparing,
+          "PDF pending request must retain distinct committed page identity");
+    check(paintPage(scene).images == old.images, "PDF old pixels must remain visible while replacement prepares");
+    ThemePaintCapture status;
+    ReadingModel::require(scene.app->tree().frame([&] {
+      ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.status.node(), status),
+                            "PDF loading status paint");
+    }),
+                          "PDF loading status frame");
+    check(status.contains("Loading page 3/3"), "PDF pending pixels must carry an explicit target loading status");
+    check(!model.comicReady && model.bookmark().anchor.block == 2 && model.bookmark().anchor.fraction == 0,
+          "PDF old placement must not overwrite the new page's intended bookmark");
+    scene.settle();
+    check(!model.comicReady, "PDF replacement failure must not grant target readiness");
+    ThemePaintCapture errorStatus;
+    ReadingModel::require(scene.app->tree().frame([&] {
+      ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.status.node(), errorStatus),
+                            "PDF initial failure status paint");
+    }),
+                          "PDF initial failure status frame");
+    check(errorStatus.contains("Page preparation failed"), "PDF replacement failure must remain observable");
+    check(paintPage(scene).images == old.images, "PDF replacement failure must preserve permitted last-good pixels");
+    check(model.bookmark().anchor.fraction == 0, "Failed PDF page inherited an unrelated old page's progress");
+    if (clearNotice) {
+      model.comicPageBy(1);
+      scene.pump();
+      ThemePaintCapture failedStatus;
+      ReadingModel::require(scene.app->tree().frame([&] {
+        ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.status.node(), failedStatus),
+                              "PDF failure status paint");
+      }),
+                            "PDF failure status frame");
+      check(failedStatus.contains("Page preparation failed") && !failedStatus.contains("Loading"),
+            "A no-op next-page command must not turn a persistent PDF error into false loading");
+    }
+    pages->fail = false;
+    model.pageChanged = true;
+    scene.pump();
+    ThemePaintCapture retryLoading;
+    ReadingModel::require(scene.app->tree().frame([&] {
+      ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.status.node(), retryLoading),
+                            "PDF retry loading status paint");
+    }),
+                          "PDF retry loading status frame");
+    check(retryLoading.contains("Loading page 3/3") && !retryLoading.contains("failed"),
+          "PDF retry admission must replace its old error status with real loading");
+    scene.settle();
+    check(model.comicReady && paintPage(scene).images != old.images && model.comicView.offsetY == 0,
+          "PDF retry must commit its own pixels and top anchor");
+    check(model.notice.empty(), "Successful PDF retry retained a stale preparation failure notice");
+    ThemePaintCapture retriedStatus;
+    ReadingModel::require(scene.app->tree().frame([&] {
+      ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.status.node(), retriedStatus),
+                            "PDF retry status paint");
+    }),
+                          "PDF retry status frame");
+    check(retriedStatus.contains("page 3/3") && !retriedStatus.contains("failed") && !retriedStatus.contains("Loading"),
+          "Committed PDF retry must show its current page without stale loading/failure");
+    model.notice = "Unrelated reader notice";
+    model.pageChanged = true;
+    scene.settle();
+    check(model.notice == "Unrelated reader notice", "A page commit must preserve unrelated Reader notices");
+    model.notice.clear();
+
+    // A new book invalidates the old visible owner even if the user requests its
+    // second page before its first preparation finishes.
+    ++model.bookGeneration;
+    model.comicPage = 0;
+    model.pageSource =
+      ReadingModel::require(createPortalsPage(model.comic, 0, book.root, book.raster), "new book page");
+    model.pageChanged = true;
+    model.comicReady = false;
+    scene.pump();
+    check(paintPage(scene).images.empty(), "New book must discard old-book pixels before its first commit");
+    model.comicPageBy(1);
+    scene.pump();
+    check(paintPage(scene).images.empty(), "A same-book follow-up must not revive discarded previous-book pixels");
+    scene.settle();
+    check(model.comicReady && paintPage(scene).images.size() == 1, "New book follow-up page did not commit");
+  }
+}
+
 void fitReturnsToTop(const std::filesystem::path &fixture) {
   ModelFixture book(fixture);
   book.paged();
@@ -512,6 +928,105 @@ void textShortcutsStayInReadingViewport(const std::filesystem::path &fixture) {
   check(ReadingModel::require(scene.scene->input(*scene.app, TextInputEvent{U' '}), "Reading space input") &&
           book.model->pendingPan.y > 0,
         "Existing Space shortcut no longer scrolls the reading viewport");
+}
+
+void keymapFocusAndSequences(const std::filesystem::path &fixture) {
+  ModelFixture book(fixture);
+  ReaderKeymap keys(KeymapProfile::VIM);
+  std::vector<std::string> invoked;
+  SceneFixture scene(book, &keys, [&](std::string_view command) {
+    invoked.emplace_back(command);
+  });
+  scene.settle();
+  ReadingModel::require(scene.chrome->pane.focus(), "Focus keymap fixture");
+  const auto input = [&](InputEvent event) {
+    const auto consumed = ReadingModel::require(scene.scene->input(*scene.app, event), "Keymap scene input");
+
+    if (!consumed) {
+      ReadingModel::require(scene.app->router().dispatch(event), "Keymap editor routing");
+    }
+
+    return consumed;
+  };
+
+  check(input(TextInputEvent{U'j'}) && invoked == std::vector<std::string>{"down"},
+        "Vim reading key did not invoke the semantic action");
+  input(TextInputEvent{U'g'});
+  input(TextInputEvent{U'g'});
+  check(invoked.back() == "beginning" && invoked.size() == 2, "Vim gg did not execute exactly once");
+  input(TextInputEvent{U'G', {.shift = true}});
+  check(invoked.back() == "ending", "Native uppercase G lost its case distinction");
+
+  input(TextInputEvent{U'g'});
+  scene.search->show();
+  check(!input(TextInputEvent{U'g'}), "Pending reading prefix swallowed search text after a focus change");
+  for (const auto ch : {U'j', U'k', U'n', U'N', U'G'})
+    input(TextInputEvent{ch});
+  check(scene.search->bar.text().get().value_or("") == "gjknNG", "Navigation bindings corrupted search text");
+  check(input(KeyEvent{.key = InputKey::ESCAPE}), "Search Escape did not retain its editor behavior");
+
+  ReadingModel::require(scene.chrome->pane.focus(), "Restore keymap fixture focus");
+  input(TextInputEvent{U'g'});
+  scene.size = {82, 25};
+  scene.pump();
+  const auto beforeResize = invoked.size();
+  input(TextInputEvent{U'g'});
+  check(invoked.size() == beforeResize, "Resize completed a stale key sequence");
+  input(KeyEvent{.key = InputKey::ESCAPE});
+  input(TextInputEvent{U'g'});
+  input(TextInputEvent{U'j'});
+  check(invoked.size() == beforeResize, "Mismatching key escaped a cancelled prefix");
+
+  scene.chrome->showContents(*scene.app);
+  scene.settle();
+  book.model->tocIndex = 0;
+  input(TextInputEvent{U'j'});
+  check(book.model->tocIndex == 1, "Vim list key did not route to the focused contents list");
+  input(TextInputEvent{U'k'});
+  check(book.model->tocIndex == 0, "Vim list key moved the reading viewport instead of the list");
+  check(input(KeyEvent{.key = InputKey::DOWN, .modifiers = {.shift = true}}) && book.model->tocIndex == 0,
+        "A modified navigation key escaped the keymap and reached a widget default");
+  input(TextInputEvent{U'g'});
+  check(!input(KeyEvent{.key = InputKey::TAB}), "Pending navigation consumed focus traversal");
+}
+
+void keymapReloadAndRecovery(const std::filesystem::path &fixture) {
+  StateDirectory state;
+  ModelFixture book(fixture);
+  ReaderOptions options;
+  options.stateDirectory = state.path;
+  const auto file = state.path / "keymap.xml";
+  const auto write = [&](std::string_view bytes) {
+    std::ofstream(file) << bytes;
+  };
+
+  write("<keymap version=\"1\" profile=\"vim\"/>");
+  KeymapSelection selection(options);
+  selection.reload(*book.model, false);
+  check(selection.keys.profile() == KeymapProfile::VIM, "Implicit keymap did not select its profile");
+  selection.keys.feed(TextInputEvent{U'g'}, KeymapContext::READING);
+  write("<keymap version=\"1\" profile=\"emacs\"/>");
+  selection.reload(*book.model);
+  check(selection.keys.profile() == KeymapProfile::EMACS &&
+          !selection.keys.feed(TextInputEvent{U'g'}, KeymapContext::READING).consumed,
+        "Reload retained the old profile or pending prefix");
+  write("<keymap version=\"1\" profile=\"vim\"><bind command=\"typo\" context=\"reading\" keys=\"z\"/></keymap>");
+  selection.reload(*book.model);
+  check(selection.keys.profile() == KeymapProfile::STANDARD && book.model->notice.find("fallback") != std::string::npos,
+        "Invalid reload did not publish a recoverable Standard fallback");
+  options.keymap = KeymapProfile::EMACS;
+  KeymapSelection explicitProfile(options);
+  explicitProfile.reload(*book.model);
+  check(explicitProfile.keys.profile() == KeymapProfile::EMACS, "Explicit profile did not bypass the invalid file");
+  options.keymap.reset();
+  options.state = false;
+  KeymapSelection disabledState(options);
+  disabledState.reload(*book.model);
+  check(disabledState.keys.profile() == KeymapProfile::STANDARD && disabledState.file.empty(),
+        "No-state still inspected implicit keymap.xml");
+  options.keymapFile = file;
+  KeymapSelection explicitFile(options);
+  check(explicitFile.file == file && !explicitFile.implicit, "No-state discarded the explicit input file");
 }
 
 void narrowContentsCommandsFocus(const std::filesystem::path &fixture) {
@@ -651,22 +1166,162 @@ void navigation(const std::filesystem::path &fixture) {
           "Failed explicit loading must preserve the previously readable book");
   }
 }
+
+void cardAdmissionFallback(const std::filesystem::path &path) {
+  ModelFixture book(path);
+  const auto originalDocument = book.model->document;
+  const auto oldCardSource = book.model->cardTextSdk->source();
+  auto state = std::make_shared<BookCardState>();
+  state->generation = 1;
+  state->details.metadata.title = "Budget admission card";
+  state->details.description = "Metadata remains readable when the optional cover cannot be admitted.";
+  state->details.cover = Resource{{1, 2, 3}, "image/png"};
+  book.model->cardState = state;
+  book.model->cardVisible = true;
+  const auto usage = book.root->usage();
+  const auto capacity = book.root->options().maxConsumers;
+  check(capacity > usage.consumers, "No remaining admission capacity in fixture");
+  auto pressure = ReadingModel::require(book.root->reserve({.consumers = capacity - usage.consumers - 1}),
+                                        "controlled card admission pressure");
+  book.model->rebuildCard();
+  check(!book.model->cardCoverError.empty(), "Cover admission failure was not reported");
+  check(book.model->cardCoverSdk->source() == book.model->emptyCardSdk->source(),
+        "Cover fallback did not reuse the admitted empty source");
+  check(book.model->cardTextSdk->document()->blocks.size() > 2 && book.model->document == originalDocument,
+        "Cover admission failure lost metadata or replaced the reading book");
+  book.model->closeCard();
+  book.model->rebuildCard();
+  check(book.model->cardTextSdk->source() == book.model->emptyCardSdk->source() &&
+          book.model->cardCoverSdk->source() == book.model->emptyCardSdk->source(),
+        "Closing details allocated another source instead of releasing both models");
+  check(book.root->usage().consumers <= capacity, "Card source consumer capacity was exceeded");
+}
 } // namespace
+
+void catalogueSaveCompletionIdentity(const std::filesystem::path &path) {
+  ModelFixture fixture(path);
+  auto &model = *fixture.model;
+  model.catalogueEditor = true;
+  model.catalogueSavePending = true;
+  model.catalogueSaveTicket = 2;
+
+  OpdsState oldFailure;
+  oldFailure.saveTicket = 1;
+  oldFailure.error = "Old invalid URL";
+  check(!model.completeCatalogueSave(oldFailure) && model.catalogueSavePending && model.catalogueEditor,
+        "Old failed Save dismissed a newer draft");
+  oldFailure.error.clear();
+  oldFailure.savedCatalogueId = 1;
+  check(!model.completeCatalogueSave(oldFailure) && model.catalogueSavePending && model.catalogueEditor,
+        "Old successful Save dismissed a newer draft");
+
+  OpdsState completed;
+  completed.saveTicket = 2;
+  completed.savedCatalogueId = 42;
+  completed.busy = true;
+  check(!model.completeCatalogueSave(completed) && model.catalogueEditor, "Busy Save closed its editor");
+  completed.busy = false;
+  check(model.completeCatalogueSave(completed) && !model.catalogueEditor && !model.catalogueSavePending,
+        "Matching Save did not complete its own editor");
+}
+
+void chooserBatchIntents(const std::filesystem::path &path) {
+  ModelFixture book(path);
+  SceneFixture scene(book, nullptr, {}, true);
+  scene.settle();
+  ReadingModel::require(scene.chrome->pane.focus(), "fixture reading focus");
+  ReadingModel::require(scene.chrome->bookChooser.open(), "fixture first chooser");
+  ReadingModel::require(scene.chrome->bookChooser.cancel(), "fixture chooser Escape");
+  scene.chrome->chooserFocusPending = true;
+  // The next Ctrl+O may be dispatched before afterDispatch services the close.
+  ReadingModel::require(scene.chrome->bookChooser.open(), "fixture next chooser");
+  int opened{};
+  scene.chrome->openBook = [&](const std::filesystem::path &selected) {
+    check(selected == path, "Deferred chooser intent lost its owning native path");
+    ++opened;
+  };
+  scene.chrome->pendingOpen = path;
+  scene.chrome->serviceInput(*scene.app);
+  check(scene.chrome->bookChooser.opened() && scene.chrome->chooserFocusPending && opened == 0,
+        "A previous close applied focus/book intents inside a newer modal");
+  ReadingModel::require(scene.chrome->bookChooser.cancel(), "fixture next chooser cancel");
+  scene.chrome->serviceInput(*scene.app);
+  check(!scene.chrome->chooserFocusPending && opened == 1 && !scene.chrome->pendingOpen,
+        "Closing the last modal did not service deferred intents exactly once");
+  check(ReadingModel::require(scene.app->router().focused(), "fixture restored focus") ==
+          Node<Widget>(scene.chrome->pane.node()),
+        "Chooser cancellation did not restore reading focus");
+  ReadingModel::require(scene.chrome->bookChooser.open(), "fixture surface chooser");
+  ReadingModel::require(scene.chrome->bookChooser.cancel(), "fixture surface chooser cancel");
+  scene.chrome->chooserFocusPending = true;
+  scene.chrome->toggle(*scene.app);
+  scene.chrome->serviceInput(*scene.app);
+  check(scene.chrome->commandsVisible() &&
+          ReadingModel::require(scene.app->router().focused(), "fixture changed surface focus") ==
+            Node<Widget>(scene.chrome->menu.node()),
+        "A previous chooser close focused a hidden reading pane after a later command");
+}
+
+void explicitTextEncoding(const std::filesystem::path &fixture) {
+  StateDirectory files;
+  StateDirectory state;
+  const auto legacy = files.path / "legacy.txt";
+  const auto unicode = files.path / "unicode.txt";
+
+  std::ofstream(legacy, std::ios::binary) << "\x8f\xe0\xa8\xa2\xa5\xe2\n\nDOS text";
+  std::ofstream(unicode, std::ios::binary) << "UTF8 ordinary text";
+  ModelFixture book(fixture, state.path);
+  const auto oldSource = book.model->document->source;
+
+  try {
+    book.model->open(legacy);
+    check(false, "Strict AUTO accepted legacy bytes");
+  } catch (const TextEncodingError &) {
+    check(book.model->document->source == oldSource, "Encoding failure replaced the current book");
+  }
+
+  book.model->open(legacy, TextEncoding::CP866);
+  book.model->unsaved = true;
+  book.model->save();
+  const auto base = PositionStore(state.path).directory();
+  const auto profile = "text-v1-" + std::to_string(static_cast<unsigned>(TextEncoding::CP866)) + "-1";
+
+  check(PositionStore(base / profile).load(legacy).has_value(), "Chosen encoding bookmark used another profile");
+  book.model->open(unicode);
+  book.model->unsaved = true;
+  book.model->save();
+  check(PositionStore(base / "text-v1-0-1").load(unicode).has_value(), "Encoding leaked into the next book");
+
+  ModelFixture startup(legacy, {}, {}, {}, false);
+
+  check(startup.model->textEncodingCandidate == legacy && startup.model->document->source.empty(),
+        "A legacy startup file must preserve its native candidate and show a usable empty document");
+}
 
 int main(int argc, char **argv) {
   try {
     check(argc == 2, "Expected the original demo FB2 fixture path");
+    themePreferences(argv[1]);
+    pendingThemeFrame();
     requestedTextColumns();
     managedRunnerFailures();
+    nativeRasterUpdates();
+    cardAdmissionFallback(argv[1]);
+    catalogueSaveCompletionIdentity(argv[1]);
+    chooserBatchIntents(argv[1]);
+    explicitTextEncoding(argv[1]);
     std::cout << "Cold navigation\n";
     navigation(argv[1]);
     invalidSavedByteDoesNotBlockOpening();
     std::cout << "Scene page intents\n";
     scenePageIntents(argv[1]);
+    pendingPdfPage(argv[1]);
     std::cout << "Fit returns to top\n";
     fitReturnsToTop(argv[1]);
     std::cout << "Scoped character shortcuts\n";
     textShortcutsStayInReadingViewport(argv[1]);
+    keymapFocusAndSequences(argv[1]);
+    keymapReloadAndRecovery(argv[1]);
     std::cout << "Narrow contents commands focus\n";
     narrowContentsCommandsFocus(argv[1]);
     std::cout << "Idle position writes\n";

@@ -10,7 +10,7 @@ The reflowable text layout is monospaced. It preserves paragraph boundaries, hea
 
 ## Build
 
-Install a coherent Portals SDK with SIXEL, mixed-document paragraphs and the image viewport before configuring Reader. `Portals_DIR` selects the directory containing `PortalsConfig.cmake`; the path below is an example. Configuration rejects an older SDK missing these APIs. Source development is explicit: `-DREADER_PORTALS_PROVIDER=SOURCE -DREADER_PORTALS_SOURCE_DIR=/path/to/portals`. It does not replace installed-package qualification.
+Install a coherent Portals SDK with SIXEL, mixed-document paragraphs, local block navigation context and the image viewport before configuring Reader. `Portals_DIR` selects the directory containing `PortalsConfig.cmake`; the path below is an example. Configuration rejects an older SDK missing these APIs. Source development is explicit: `-DREADER_PORTALS_PROVIDER=SOURCE -DREADER_PORTALS_SOURCE_DIR=/path/to/portals`. It does not replace installed-package qualification.
 
 
 Use a Visual Studio Developer PowerShell with the C++ toolset, a CMake version that reads preset schema 6, and Ninja. The compiler must support C++23. This dependency configuration supports Windows x64 and Linux x64; other architectures are not supplied by the pinned PDFium package. CMake downloads pinned dependency archives and verifies their SHA-256 hashes; the first configure needs network access.
@@ -72,23 +72,26 @@ Use `--no-images` for text-only reading. Format inspection does not enter the in
 | `--cell-size WxH` | Explicit terminal cell width and height, each 1–256 pixels. |
 | `--columns N` | Requested reading width, 10–200 terminal columns; default 90. |
 | `--alignment left\|center\|right\|justify` | Default paragraph alignment; default `left`. |
+| `--theme auto\|light\|dark` | Appearance for this session; default is the saved choice or `auto`. |
 | `--memory-mib N` | Shared SDK/document/image admission budget, 64–4096 MiB; default 512. Includes retained owners and decoder overlap; not a process RSS limit. |
 | `--cache-mib N` | Paged-source RGB budget, 16–1024 MiB; default 128. Includes retained pixel owners, not total process memory. |
 | `--page-mib N` | Encoded comic page limit, 1–128 MiB; default 32. |
 | `--no-images` | Hide illustrations and complete PDF/comic page images; navigation remains available. |
 | `--pdf-dpi N` | PDF source raster resolution, 36–300 DPI; default 144. Independent of view zoom. |
 | `--djvu-subsample N` | DjVu source pixel reduction: `auto` or 1–16; default `auto`, which fits output to the decoded-pixel limit when possible (otherwise reports an error). Independent of view zoom. |
-| `--state-dir DIR` | Store reading state in the selected directory. |
-| `--no-state` | Disable positions and recent-book history. |
+| `--state-dir DIR` | Store positions, recent books and the global theme preference in the selected directory. |
+| `--no-state` | Disable position, recent-book and theme-preference reads and writes. |
+| `--keymap standard\|vim\|emacs` | Select a session profile without reading the implicit file. |
+| `--keymap-file FILE` | Read an explicit keymap file; mutually exclusive with `--keymap`. |
 | `--help` | Show built-in help without a book or terminal session. |
 
 Saved preferences are restored unless an explicit command-line option overrides them. Exit codes are `0` for successful reading, help or inspection, `2` for usage errors, `3` for book errors, and `4` for runtime failures.
 
 ## Read and navigate
 
-The top row contains the current book path and a **Commands** button. `F2` or the button toggles the command catalog. At 100 or more columns and 18 or more rows, the catalog appears in a 35-column sidebar when enabled. In a smaller window it is hidden initially; toggling it replaces the reading pane with a full-width catalog. The catalog scrolls through all commands with arrow keys, the mouse wheel or page keys. The document frame has no fixed title; a separated status band shows progress and the current `reading` or `contents` mode. Command captions and shortcuts use aligned columns. The catalog and shortcuts expose the current book's capabilities: image fitting/zoom for fixed pages, search for text, links where the book has internal targets, and illustrations where present. Unavailable shortcuts are harmless. `Escape` dismisses a status notice while retaining the focused editor's normal cancellation behavior; reading navigation clears notices too. `Tab` moves focus between controls.
+The top row shows the book title with **Open**, **Library** and **Commands**. Reading starts with the command catalog closed at every window size. **Open** or `Ctrl+O` opens a modal file chooser; Escape/Cancel returns without changing the book or reading position. `F2` or **Commands** explicitly opens the aligned command catalog: a sidebar at 100+ columns and 18+ rows, otherwise a full-width surface. `F2` or Escape closes it. `F1` opens the library, `F4` the contents and `Ctrl+F` search. Commands remain capability-aware, preserve configured keymaps, and scroll with keys or the wheel. The separated status band keeps reading progress visible. `Tab`/`Shift+Tab` move focus between visible controls.
 
-To open another book, press `Ctrl+O` to focus the path field, paste or type a path (quoted paths with Unicode characters are accepted), then press `Enter`. Leaving the field does not open it. If loading fails, the current book stays open.
+To open another book, press `Ctrl+O`. Enter a native path without shell quotes, or browse directories and select a file with Enter, double-click or **Open**. **Parent** goes up one directory; **All files / Filter** changes the listing filter. Unicode paths are supported. Directory metadata is read in the background with bounded listing size; a truncated list still accepts typed paths. The selected file is opened only after the chooser closes. If loading fails, the current book stays open. Book navigation and Reader shortcuts are suspended inside the modal; `F10` still exits.
 
 | Key or input | Action |
 | --- | --- |
@@ -103,8 +106,58 @@ To open another book, press `Ctrl+O` to focus the path field, paste or type a pa
 | `Alt+Left` | Return from a contents or note jump. |
 | `F7` | Toggle illustrations. |
 | `F10` | Quit. |
+| `F12` | Cycle the appearance through `auto`, `light` and `dark`. |
 
 On Windows, state is stored under `%LOCALAPPDATA%\Reader\positions`. A saved position belongs to the canonical book path and is restored only when file size and modification time still match. State includes a source-block position and reading preferences. `--no-state` avoids these reads and writes.
+
+## Keymaps
+
+Choose `--keymap standard`, `--keymap vim`, or `--keymap emacs` for one session. Without either keymap option, Reader reads `keymap.xml` from the state directory when state is enabled. `--no-state` skips that implicit file; an explicit `--keymap-file` still works. Help and inspection neither load keymaps nor create state. Reader never writes the keymap file.
+
+| Profile | Reading and list navigation | Other shortcuts |
+| --- | --- | --- |
+| Standard | Arrows, page keys, Home and End | Existing command shortcuts |
+| Vim | `j`/`k`, `g,g`/`G`; `Ctrl+F`/`Ctrl+B` page | `/` find, `n`/`N` next/previous match |
+| Emacs | `Ctrl+N`/`Ctrl+P`, `Ctrl+V`/`Alt+V`, `Alt+<`/`Alt+>` | `Ctrl+S` find, `Ctrl+R` previous match, `Ctrl+X,Ctrl+F` open, `Ctrl+X,Ctrl+C` quit |
+
+These are navigation profiles, not full Vim or Emacs editing modes. List navigation applies to contents and other lists; text fields retain printable keys, navigation and paste. The command catalog shows the active shortcuts. Terminals may intercept or encode some shortcuts identically, so availability depends on the terminal.
+
+For example, save this as `keymap.xml` in the state directory or pass its path with `--keymap-file`:
+
+```xml
+<keymap version="1" profile="vim" timeout-ms="1000">
+  <bind command="down" context="reading" keys="j | Down"/>
+  <unbind command="theme" context="global"/>
+</keymap>
+```
+
+Command IDs: `commands` (`read` is an alias), `open`, `recent`, `contents`, `alignment`, `images`, `theme`, `next-link`, `previous-link`, `follow`, `back`, `up`, `down`, `previous-page`, `next-page`, `scroll-page`, `beginning`, `ending`, `page-fit`, `zoom-in`, `zoom-out`, `quit`, `find`, `find-next`, `find-previous`, `reload-keymap`, `library`, `library-add`, `library-filter`, `library-rescan`, `library-cancel`, `library-sort`, `library-next`, `library-previous`, `opds`, `opds-local`, `opds-connect`, `opds-search`, `opds-home`, `opds-back`, `opds-next`, `opds-previous`, `opds-cancel`, `opds-new`, `opds-edit`, `opds-save`, `opds-remove`, `opds-open`, `book-details`, `book-card-back`, `book-card-open`, `library-folders`, `opds-close-editor`. Contexts are `global`, `reading` and `list`. `scroll-page` scrolls a viewport; page commands select the previous/next comic page.
+
+A binding replaces all alternatives for that command and context. `|` separates alternatives and commas separate strokes, such as `g,g` or `Ctrl+X,Ctrl+F`. Use `Space` for a space; literal ASCII letters and punctuation are single strokes. `Tab`, `Shift+Tab` and `Escape` are reserved; `Ctrl+H`, `Ctrl+I`, `Ctrl+M` and `Ctrl+[` are rejected because terminals alias them; `Ctrl+J` remains available. Global bindings cannot use plain printable keys or editor navigation keys, so custom maps preserve editor input. `F10` is a fixed emergency quit and cannot be overridden.
+
+Press `F11` to reload the same source. Invalid or unreadable configuration produces a notice and falls back to Standard as a whole; fix the file and reload. Unknown, duplicate, conflicting or prefix-overlapping bindings are errors. Files are limited to 64 KiB, 128 entries, 8 alternatives per binding and 4 strokes per sequence; timeout is 100–5000 ms. Escape cancels a pending prefix, and a mismatching stroke is consumed without an action. Timeout is checked on the next event; there is no delayed action or timer. Mouse input, UI focus, book replacement, resize and stop reset a pending prefix.
+
+## Appearance
+
+The theme is shared between books. `--theme` overrides the saved choice for the
+current session; changing the theme with `F12` saves the new choice in
+`preferences.xml` in the state directory. With `--no-state`, the choice applies
+only to the current session. If the preference file is invalid or unreadable,
+Reader reports a notice and uses `auto` unless `--theme` was supplied.
+
+At the start of each native session, Reader asks the terminal for its default
+text and background colors, with a bounded 100 ms color wait. In `auto`, it uses
+the pair to choose a coordinated palette and adjusts the foreground when needed
+for readable text and selection. If either color is unavailable, it uses the dark fallback.
+The manual `light` and `dark` modes ignore the observed colors; returning to
+`auto` with `F12` uses the session's saved observation. Reader does not change
+the terminal palette or continually poll for theme changes. Book images keep
+their source colors.
+
+The terminal and its font render text ligatures. Reader does not switch OpenType
+features itself. In Windows Terminal, the profile's `font.features` settings can
+enable or disable features such as `liga` and `calt`; the effect depends on the
+font. See [Windows Terminal font features](https://learn.microsoft.com/en-us/windows/terminal/customize-settings/profile-appearance#font-features).
 
 EPUB XHTML is parsed as XML, so empty tags retain their boundaries. Actual HTML uses the tolerant HTML path. See [XHTML input rules](docs/formats.md) for namespace, entity and validation limits.
 
@@ -125,7 +178,8 @@ precedence over that context. Python transcripts distinguish input, prompts and
 output. Unified diffs distinguish added/removed lines and headers. Ambiguous
 input can use a family or remain plain.
 Reader also recognizes a bounded publisher CSS subset for block whitespace and
-monospace source hints. A monospace font alone does not identify code. In Ruby
+monospace source hints, including the named Courier and Courier New families.
+These names are hints only; a monospace font alone does not identify code. In Ruby
 books, complete balanced definitions spread across ordinary paragraphs can form
 conservative code regions; unsupported fragments may remain plain.
 The catalogue includes languages, formats and lexer modes; its size does not
@@ -226,15 +280,28 @@ Reader's original code is distributed under the [Boost Software License 1.0](LIC
 
 ## Plain text
 
-Open `.txt` or `.text` with the normal Reader command. `--encoding auto` accepts a UTF-8/UTF-16 BOM or otherwise requires valid UTF-8. Old encodings must be selected explicitly with `--encoding windows-1251` or `windows-1252`; undefined bytes, malformed Unicode and NUL-containing binary input are rejected. Explicit `utf-8`, `utf-16le` and `utf-16be` are also available.
+Open `.txt` or `.text` with the normal Reader command. The default `--encoding auto` honors a Unicode BOM, validates UTF-8, and attempts detection for legacy text. Detection is heuristic and may need a manual correction. `--encoding strict` accepts a Unicode BOM or valid UTF-8 without statistical detection. `--list-encodings` lists explicit choices; malformed sequences, undefined bytes and binary NUL are rejected.
 
-The default `--text-mode reflow` joins neighboring nonblank lines into paragraphs. Use `--text-mode literal` to keep source lines, empty lines, spaces and tabs. A final line terminator does not invent another empty line. Bookmarks are separate for each text decoding/paragraph policy, so changing mode does not restore an incompatible block number.
+The default `--text-mode auto` preserves the decoded TXT source layout: logical lines, blank lines, leading/trailing spaces, repeated spaces and tabs. Long source lines wrap to the available viewport without removing their authored line boundaries. Plain text uses the normal reading colors. AUTO does not infer a literary genre or reconstruct paragraphs; encoding detection remains independent.
+
+Use explicit `--text-mode reflow` to join adjacent nonblank lines into paragraphs, trimming their outer ASCII spaces. Explicit `--text-mode literal` uses the same source-preserving layout as AUTO. A final line terminator does not invent another empty line. These choices apply to each TXT opened during the session. Bookmarks use the effective decoding/layout policy, so AUTO and explicit literal share compatible positions. Older heuristic reflow positions remain separate.
 
 ```powershell
 & 'C:\w\Reader\build\windows-release\reader.exe' --encoding windows-1251 --text-mode literal 'X:\books\notes.txt'
 ```
 
 These options apply to plain text opened during the session; existing e-book containers keep their own encoding rules. Text files have no inferred heading hierarchy or hyperlinks.
+
+If an interactive TXT, Markdown or HTML open cannot be decoded confidently,
+Reader offers a scrollable encoding chooser. Alt+E or Text encoding in Commands
+also lets you correct an already opened text. Use arrows, wheel or Enter; Cancel
+keeps the current book. The status shows the effective codec and marks heuristic
+results as detected. The choice applies to that opening only and uses its codec's
+bookmark profile; the next book again uses the session's CLI policy.
+Binary NUL input and errors inside other book containers do not offer this retry.
+The file dialog's Drives button lists Windows drive letters. On POSIX, Root
+offers `/`. Parent at a Windows drive root returns to the drive list. Selecting
+a drive does not test other drives or change the current book.
 
 ## Markdown
 
@@ -262,7 +329,7 @@ XHTML uses the existing namespace-aware XML path. Malformed XHTML reports an
 error and is never retried as HTML. The existing menus, contents, notes, search,
 positions, alignment, code highlighting and SIXEL path are shared with e-books.
 
-`--encoding` also controls standalone HTML (BOM or strict UTF-8 by default;
+`--encoding` also controls standalone HTML (BOM, validated UTF-8 or detection by default;
 `--encoding windows-1251` for an explicitly selected legacy file). HTML meta
 charset declarations are not used for encoding detection. XHTML keeps its XML
 encoding declarations/BOM rules; `--encoding` does not override them. HTML
@@ -384,3 +451,108 @@ Concurrent Reader instances use last-writer-wins history, not a shared database.
 Contents selection uses a full-row contrasting band and an ASCII cursor, including
 when the reading pane has focus. Its frame/footer advertise `F2 commands`, which
 returns to the command catalog without following the selected chapter/page.
+
+## Local library
+
+Only one process can scan a catalogue at a time; other sessions can still query it.
+The empty `.scan.lock` sidecar is persistent: its presence alone does not mean
+a scan is running. Existing custom keymaps that use the new F1 or Alt shortcuts
+must explicitly unbind or remap the conflicting command.
+
+Start with `reader --library` to open the catalogue without a book, or use
+`reader --library-root "C:/Books"` to add and scan an explicit folder in the
+background. The option can be repeated up to eight times and implies
+`--library`; an optional book can still be supplied. In a normal reading session
+F1 opens the library on demand and returns to the book. A normal start does not
+open the catalogue database or scan folders. Help and `--inspect BOOK` do not
+open the catalogue or scan the supplied library roots.
+
+Choose **Folders**, then enter a folder in the Folder field or use **Browse** to choose it. Confirm with **Add folder**, Enter in the field or Alt+A; choosing or cancelling the browser alone does not add a root or start a scan. Search
+live by title or author (Alt+F, or Ctrl+F in the standard keymap); use Up/Down
+and Enter to open a result, Escape from the list or F1 to return. Tab and
+Shift+Tab move focus. Alt+R rescans; Cancel scan requests cooperative
+cancellation. Alt+S cycles title, author, format and recent insertion order;
+Alt+P and Alt+N move through pages of 100 results. Searches can wait for an
+ongoing scan to finish. Matching folds ASCII, Latin-1 and Cyrillic case, but
+does not perform full Unicode normalization.
+
+The catalogue is `library.sqlite` in the state directory. `--no-state` uses an
+in-memory catalogue and does not persist catalogue, positions, recent books or
+preferences; explicitly supplied folders are still read. FB2, FB2.ZIP, EPUB,
+DOCX and ODT provide bounded metadata; other supported files use filename and
+format fallback. Metadata is a hint, not proof of identity. Overlapping roots
+are rejected and nested symlinks are not followed. An incomplete, failed or
+cancelled scan does not mark unseen files missing. Missing entries remain and
+a file returning to the same path restores its catalogue identity. A rename or
+new path creates a new entry: positions and recent history remain path-based,
+with no automatic migration or ISBN merge.
+
+Default limits include 64 roots, 100,000 visited entries per scan and catalogue
+entries, 64 directory levels and a 256 MiB main database (bounded WAL overhead
+is separate). The local catalogue does not access the network unless you explicitly open OPDS.
+
+
+## Book details
+
+In the local library or an OPDS book list, select a publication and choose
+Details (Alt+I by default), or right-click its row. The card shows the title,
+authors, series, language, identifiers, available formats and description, with
+an optional cover alongside the text. Local entries show their indexed format;
+OPDS entries show supported direct acquisition formats. Different files or
+editions are not merged by title or ISBN.
+
+Up/Down, Page Up/Down and Space scroll the card; Tab/Shift+Tab move focus.
+Escape, F1 or Back to list returns to the same catalogue without opening a book.
+Open book opens a local copy. Choose format returns to the OPDS format list;
+a card opened for an already selected format offers an explicitly named Download
+action. Viewing a card alone does not download the book or change its reading
+position or recent-books history.
+
+Descriptions and covers are read on demand, not during indexing, hover or paint.
+Embedded details are supported for FB2, FB2.ZIP and EPUB; other formats show their
+available bibliographic metadata. Local optional detail reads are bounded to
+32 MiB, descriptions to 16 KiB and encoded covers to 4 MiB by default. A cover
+beyond the scan limit of a large FB2 may be unavailable while metadata remains
+readable. OPDS summary/content is shown as plain text; opening its card may fetch
+the advertised cover over the existing verified HTTP(S) transport. `--no-images`
+skips cover fetching and output. Covers remain transient in memory rather than
+being written into the library. Missing, malformed or over-budget covers keep
+the textual card available. Admission failure of the card itself returns to the
+list with a diagnostic and preserves the current reading book.
+
+## OPDS catalogues
+
+Press Alt+O to open your saved catalogue list. Choose New, enter a Name and
+HTTP(S) URL, then Save (Enter in the URL field also saves). Saving works offline;
+up to 32 named catalogues persist in the library database across restarts. Select
+a row with the mouse or Up/Down, then press Enter or Open to connect.
+New/Edit reveals the bookmark form; Escape or **Cancel edit** closes it.
+Successful Save returns to the list; a validation error keeps the form available.
+Closing a form does not undo a Save already accepted by the worker. Editing a field while Save runs keeps the newer draft open.
+Edit changes its name or address;
+Remove deletes only the bookmark, keeping downloaded books and their source data.
+Your chosen name survives later connections. With `--no-state`, this list lasts
+only for the current process. Connect opens the URL field directly; successful
+connections also remember new URLs. `reader --opds URL` opens a feed directly.
+
+Navigate entries with Up/Down and Enter; an entry with supported direct downloads
+shows the available formats. Enter downloads the selected format and opens the
+local copy. To search, press Alt+F or Ctrl+F in an open catalogue, type an author
+or title in Search books and press Enter (or Find). Search uses the catalogue's
+advertised OpenSearch or Atom link; unavailable page actions are hidden.
+Previous and Next follow page links; Back returns to the previous page.
+Catalogues returns to your saved list without a network request. Local books
+returns to the local catalogue. Cancel requests cancellation of active work.
+
+Reader never contacts an OPDS server on ordinary startup or during folder scans.
+Downloads go to the `downloads` folder in the state directory, unless
+`--download-dir DIR` supplies another location. With `--no-state`, explicitly
+supply `--download-dir` to download; the catalogue itself is temporary. Download
+filenames are generated independently of the title; the library keeps provider
+metadata alongside the local file. No ISBN/title-based automatic merge occurs.
+
+This first implementation supports Atom OPDS 1.2 and OpenSearch, HTTP(S),
+public feeds and supported direct acquisition links. OPDS 2.0, logins, purchases,
+lending and DRM are not implemented. TLS certificate and hostname verification
+stay enabled. Fetches, parsed feeds and downloads have finite limits; cancellation
+is cooperative and some DNS/filesystem calls may delay it.

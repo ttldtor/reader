@@ -1,0 +1,108 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+
+include(FetchContent)
+
+set(READER_HTTP_CA_BUNDLE "" CACHE FILEPATH "Optional non-Windows CA bundle; empty uses platform detection")
+
+# Keep dependency choices in this scope: no automatic system crypto/codecs/IDN libraries.
+# Mbed TLS is selected under its Apache-2.0 alternative, never its GPL alternative.
+function(reader_configure_http_dependencies)
+  set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+  set(PICKY_COMPILER OFF)
+  set(BUILD_SHARED_LIBS OFF)
+  set(BUILD_STATIC_LIBS ON)
+  set(BUILD_CURL_EXE OFF)
+  set(BUILD_STATIC_CURL OFF)
+  set(BUILD_TESTING OFF)
+  set(BUILD_LIBCURL_DOCS OFF)
+  set(ENABLE_CURL_MANUAL OFF)
+  set(CURL_DISABLE_INSTALL ON)
+  set(CURL_ENABLE_EXPORT_TARGET OFF)
+  set(CURL_USE_PKGCONFIG OFF)
+  set(CURL_USE_CMAKECONFIG OFF)
+  set(CURL_ZLIB OFF CACHE STRING "Disabled in Reader HTTP transport" FORCE)
+  set(CURL_BROTLI OFF CACHE STRING "Disabled in Reader HTTP transport" FORCE)
+  set(CURL_ZSTD OFF CACHE STRING "Disabled in Reader HTTP transport" FORCE)
+  set(USE_NGHTTP2 OFF)
+  set(USE_NGTCP2 OFF)
+  set(USE_NGHTTP3 OFF)
+  set(USE_LIBIDN2 OFF)
+  set(USE_WIN32_IDN OFF)
+  set(CURL_USE_LIBPSL OFF)
+  set(CURL_USE_LIBSSH OFF)
+  set(CURL_USE_LIBSSH2 OFF)
+  set(CURL_USE_GSASL OFF)
+  set(CURL_USE_GSSAPI OFF)
+  set(CURL_USE_OPENSSL OFF)
+  set(CURL_USE_GNUTLS OFF)
+  set(CURL_USE_WOLFSSL OFF)
+  set(CURL_USE_RUSTLS OFF)
+  set(CURL_USE_LIBUV OFF)
+  set(CURL_USE_LIBBACKTRACE OFF)
+  set(CURL_ENABLE_SSL ON)
+  set(ENABLE_ARES OFF)
+  set(ENABLE_THREADED_RESOLVER ON)
+  set(CURL_ENABLE_NTLM OFF)
+  foreach(feature IN ITEMS ALTSVC COOKIES BASIC_AUTH BEARER_AUTH DIGEST_AUTH KERBEROS_AUTH
+      NEGOTIATE_AUTH AWS DICT DOH FILE FTP GOPHER HSTS HTTP_AUTH IMAP LDAP LDAPS MIME MQTT
+      NETRC POP3 PROXY IPFS RTSP SMTP TELNET TFTP WEBSOCKETS)
+    set(CURL_DISABLE_${feature} ON)
+  endforeach()
+
+  if(WIN32)
+    if(READER_HTTP_CA_BUNDLE)
+      message(FATAL_ERROR "READER_HTTP_CA_BUNDLE is non-Windows only; Schannel uses the Windows trust store")
+    endif()
+    set(CURL_USE_SCHANNEL ON)
+    set(CURL_USE_MBEDTLS OFF)
+  else()
+    set(ENABLE_PROGRAMS OFF)
+    set(ENABLE_TESTING OFF)
+    set(USE_SHARED_MBEDTLS_LIBRARY OFF)
+    set(USE_STATIC_MBEDTLS_LIBRARY ON)
+    set(MBEDTLS_FATAL_WARNINGS OFF)
+    FetchContent_Declare(reader_mbedtls
+      URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.6/mbedtls-3.6.6.tar.bz2
+      URL_HASH SHA256=8fb65fae8dcae5840f793c0a334860a411f884cc537ea290ce1c52bb64ca007a)
+    FetchContent_MakeAvailable(reader_mbedtls)
+    set(MBEDTLS_INCLUDE_DIR "${reader_mbedtls_SOURCE_DIR}/include")
+    set(MBEDTLS_LIBRARY mbedtls)
+    set(MBEDX509_LIBRARY mbedx509)
+    set(MBEDCRYPTO_LIBRARY mbedcrypto)
+    set(MBEDTLS_USE_STATIC_LIBS ON)
+    set(CURL_USE_MBEDTLS ON)
+    set(CURL_USE_SCHANNEL OFF)
+    # Use the platform CA bundle detected by curl; never embed an unverified downloaded trust store.
+    # curl retains *_SET cache entries across configurations. Reset both cached selection
+    # and normal variables so repeated configuration never emits a literal "auto" filename.
+    unset(CURL_CA_BUNDLE)
+    unset(CURL_CA_PATH)
+    unset(CURL_CA_BUNDLE_SET CACHE)
+    unset(CURL_CA_PATH_SET CACHE)
+    if(READER_HTTP_CA_BUNDLE)
+      if(NOT EXISTS "${READER_HTTP_CA_BUNDLE}" OR IS_DIRECTORY "${READER_HTTP_CA_BUNDLE}")
+        message(FATAL_ERROR "READER_HTTP_CA_BUNDLE must name an existing CA bundle file")
+      endif()
+      set(CURL_CA_BUNDLE "${READER_HTTP_CA_BUNDLE}" CACHE STRING "Reader explicit CA bundle" FORCE)
+      set(CURL_CA_PATH "none" CACHE STRING "Reader explicit CA bundle disables directory fallback" FORCE)
+    else()
+      set(CURL_CA_BUNDLE "auto" CACHE STRING "Reader platform CA bundle detection" FORCE)
+      set(CURL_CA_PATH "auto" CACHE STRING "Reader platform CA directory detection" FORCE)
+    endif()
+  endif()
+
+  FetchContent_Declare(reader_curl_source
+    URL https://curl.se/download/curl-8.23.0.tar.xz
+    URL_HASH SHA256=8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5)
+  FetchContent_MakeAvailable(reader_curl_source)
+  add_library(reader_curl INTERFACE)
+  target_link_libraries(reader_curl INTERFACE CURL::libcurl)
+  # Expose source locations for notice packaging without searching global caches.
+  set(READER_CURL_SOURCE_DIR "${reader_curl_source_SOURCE_DIR}" PARENT_SCOPE)
+  if(NOT WIN32)
+    set(READER_MBEDTLS_SOURCE_DIR "${reader_mbedtls_SOURCE_DIR}" PARENT_SCOPE)
+  endif()
+endfunction()
+
+reader_configure_http_dependencies()

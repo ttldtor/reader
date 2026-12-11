@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSL-1.0
 
 include(FetchContent)
+include("${CMAKE_CURRENT_LIST_DIR}/EncodingDependencies.cmake")
 set(PORTALS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(PORTALS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(PORTALS_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
@@ -25,6 +26,21 @@ if(READER_PORTALS_PROVIDER STREQUAL "PACKAGE")
   include(CheckCXXSourceCompiles)
   function(reader_check_portals_sdk)
     set(CMAKE_REQUIRED_LIBRARIES portals::core)
+    unset(READER_PORTALS_TEXT_ANNOTATIONS_API CACHE)
+    check_cxx_source_compiles("#include <portals/text_annotations.hpp>
+int main() {
+  auto budget = portals::SourceBudget::create();
+  if (!budget) return 1;
+  auto slot = portals::TextAnnotationSlot::create(*budget);
+  if (!slot) return 1;
+  portals::TextAnnotationKey key;
+  auto current = slot->current(key);
+  auto capacity = portals::TextAnnotationBuilder::storageBytes(1, 32, 1);
+  return current && capacity ? 0 : 1;
+}" READER_PORTALS_TEXT_ANNOTATIONS_API)
+    if(NOT READER_PORTALS_TEXT_ANNOTATIONS_API)
+      message(FATAL_ERROR "The selected Portals SDK lacks the shared text-annotation snapshot, builder and qualified publication APIs. Install a coherent SDK containing those headers and libraries, then configure again.")
+    endif()
     check_cxx_source_compiles("#include <portals/ui_mixed_document.hpp>
 #include <portals/ui_image_viewport.hpp>
 #include <portals/managed.hpp>
@@ -43,6 +59,85 @@ int main() {
     if(NOT READER_PORTALS_SDK_API)
       message(FATAL_ERROR "The selected Portals SDK lacks mixed-document paragraph/image policy, link-selection, managed delegate-run or image-viewport APIs. Install a coherent SDK with SIXEL enabled and configure a fresh build directory.")
     endif()
+    unset(READER_PORTALS_SYNCHRONIZED_OUTPUT_API CACHE)
+    check_cxx_source_compiles("#include <portals/scene_writer.hpp>
+#include <portals/terminal.hpp>
+int main() {
+  portals::SceneFrameWriterOptions writer;
+  portals::TerminalOptions terminal;
+  writer.synchronized_updates = true;
+  terminal.own_synchronized_output = true;
+  return writer.synchronized_updates && terminal.own_synchronized_output ? 0 : 1;
+}" READER_PORTALS_SYNCHRONIZED_OUTPUT_API)
+    if(NOT READER_PORTALS_SYNCHRONIZED_OUTPUT_API)
+      message(FATAL_ERROR "The selected Portals SDK lacks synchronized scene output and native cleanup ownership. Install a coherent SDK with SIXEL enabled and configure a fresh build directory.")
+    endif()
+    unset(READER_PORTALS_DEFAULT_COLORS_API CACHE)
+    check_cxx_source_compiles("#include <portals/input.hpp>
+#include <portals/terminal.hpp>
+int main() {
+  portals::NativeRasterProbeOptions probe;
+  probe.query_default_colors = true;
+  probe.default_color_timeout = std::chrono::milliseconds{100};
+  portals::TerminalRasterCapabilities capabilities;
+  capabilities.default_colors = portals::TerminalDefaultColors{{1, 2, 3}, {4, 5, 6}};
+  portals::InputStep step;
+  step.protocol_extent = portals::InputProtocolExtent{0, 1};
+  return capabilities.default_colors && step.protocol_extent ? 0 : 1;
+}" READER_PORTALS_DEFAULT_COLORS_API)
+    if(NOT READER_PORTALS_DEFAULT_COLORS_API)
+      message(FATAL_ERROR "The selected Portals SDK lacks bounded native default-color observations and protocol extents. Install a coherent SDK with SIXEL enabled and configure a fresh build directory.")
+    endif()
+    unset(READER_PORTALS_PRESENTATION_RETIRE_API CACHE)
+    check_cxx_source_compiles("#include <portals/managed.hpp>
+#include <portals/mixed_document_view.hpp>
+int main() {
+  using Update = std::expected<void, portals::ManagedError> (*)(portals::ManagedScene &,
+    portals::Node<portals::MixedDocumentView>, std::shared_ptr<portals::MixedDocumentSource>,
+    std::uint64_t, portals::MixedDocumentFrameRetention);
+  auto replace = static_cast<Update>(&portals::setMixedDocumentModel);
+  return replace ? 0 : 1;
+}" READER_PORTALS_PRESENTATION_RETIRE_API)
+    if(NOT READER_PORTALS_PRESENTATION_RETIRE_API)
+      message(FATAL_ERROR "The selected Portals SDK lacks mixed-document presentation retirement. Install a coherent SDK with SIXEL enabled and configure a fresh build directory.")
+    endif()
+    unset(READER_PORTALS_LOCAL_CONTEXT_API CACHE)
+    check_cxx_source_compiles("#include <portals/mixed_document.hpp>
+#include <type_traits>
+int main() {
+  portals::MixedAnchorResolution resolution;
+  portals::MixedBlockContext context;
+  context.previousBlockStart.reset();
+  resolution.context = context;
+  static_assert(std::is_same_v<decltype(portals::MixedDocumentSlice{}.blockContext()),
+                               std::optional<portals::MixedBlockContext>>);
+  auto checked = portals::MixedDocumentSlice{}.blockContext();
+  return checked.has_value() ? 1 : 0;
+}" READER_PORTALS_LOCAL_CONTEXT_API)
+    if(NOT READER_PORTALS_LOCAL_CONTEXT_API)
+      message(FATAL_ERROR "The selected Portals SDK lacks mixed-document block context for local navigation. Install a coherent SDK with SIXEL enabled and configure a fresh build directory.")
+    endif()
+    unset(READER_PORTALS_FILE_DIALOG_PRESENTATION_API CACHE)
+    check_cxx_source_compiles("#include <portals/ui_file_dialog.hpp>
+#include <portals/ui_image_viewport.hpp>
+#include <portals/mixed_document.hpp>
+int main() {
+  portals::MixedParagraphFormat format;
+  format.rowBackground = portals::RgbColor{1, 2, 3};
+  using Replace = std::expected<void, portals::ManagedError> (*)(portals::ManagedScene &,
+    portals::Node<portals::ImageViewport>, std::shared_ptr<portals::ImageViewportSource>,
+    std::uint64_t, portals::ImageViewportFrameRetention);
+  auto replace = static_cast<Replace>(&portals::setImageViewportSource);
+  portals::ui::FileDialog chooser;
+  portals::FileDialogOptions options;
+  const auto locations = &portals::FileDialogBrowser::requestLocations;
+  (void)locations;
+  auto recipe = portals::ui::fileDialog(chooser, options, [](portals::FileDialogResult) {});
+  return replace && format.rowBackground && !chooser.opened() ? 0 : 1;
+}" READER_PORTALS_FILE_DIALOG_PRESENTATION_API)
+    if(NOT READER_PORTALS_FILE_DIALOG_PRESENTATION_API)
+      message(FATAL_ERROR "The selected Portals SDK lacks full-row paragraph backgrounds, image frame retention or the common asynchronous file dialog. Install a coherent SDK with SIXEL enabled and configure again.")
+    endif()
   endfunction()
   reader_check_portals_sdk()
 
@@ -50,6 +145,9 @@ elseif(READER_PORTALS_PROVIDER STREQUAL "SOURCE")
   set(PORTALS_ENABLE_SIXEL ON CACHE BOOL "" FORCE)
   if(NOT READER_PORTALS_SOURCE_DIR)
     message(FATAL_ERROR "SOURCE requires READER_PORTALS_SOURCE_DIR containing the mixed-document and image-viewport APIs")
+  endif()
+  if(NOT EXISTS "${READER_PORTALS_SOURCE_DIR}/include/portals/text_annotations.hpp")
+    message(FATAL_ERROR "The selected Portals source checkout lacks the shared text-annotation APIs")
   endif()
   FetchContent_Declare(portals SOURCE_DIR "${READER_PORTALS_SOURCE_DIR}")
 else()
@@ -85,8 +183,21 @@ if(READER_PORTALS_PROVIDER STREQUAL "SOURCE")
 endif()
 FetchContent_MakeAvailable(pugixml lexbor miniz stb)
 
+# Only the public-domain C amalgamation is built, without shell/build-system scripts.
+FetchContent_Declare(reader_sqlite_source
+  URL https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip
+  URL_HASH SHA256=0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9
+  SOURCE_SUBDIR reader-no-cmake-subdirectory)
+FetchContent_MakeAvailable(reader_sqlite_source)
+add_library(reader_sqlite STATIC "${reader_sqlite_source_SOURCE_DIR}/sqlite3.c")
+target_include_directories(reader_sqlite SYSTEM PUBLIC "${reader_sqlite_source_SOURCE_DIR}")
+target_compile_definitions(reader_sqlite PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION SQLITE_DQS=0
+  SQLITE_DEFAULT_MEMSTATUS=0 SQLITE_TEMP_STORE=3)
+set_target_properties(reader_sqlite PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
+
+set(READER_LEXILLA_REVISION "4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8")
 FetchContent_Declare(lexilla
-  URL https://codeload.github.com/ScintillaOrg/lexilla/tar.gz/4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8
+  URL https://codeload.github.com/ScintillaOrg/lexilla/tar.gz/${READER_LEXILLA_REVISION}
   URL_HASH SHA256=00f322c3240b709e8c123866acc9d9c421fb56744f8eba821b290116cd686a4c
   SOURCE_SUBDIR reader-no-cmake-subdirectory)
 

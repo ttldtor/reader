@@ -1,0 +1,163 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
+#include "reader/preferences.hpp"
+#include "reader/position.hpp"
+#include "state_file.hpp"
+#include <fstream>
+#include <new>
+#include <pugixml.hpp>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+namespace reader {
+namespace {
+constexpr std::size_t MAX_PREFERENCE_BYTES = 4096;
+constexpr auto FILE_NAME = "preferences.xml";
+
+[[noreturn]] void ioError(const char *message) {
+  throw ReaderError(ErrorCode::IO_ERROR, message);
+}
+
+[[noreturn]] void invalid() {
+  throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid theme preferences file");
+}
+} // namespace
+
+ThemePreferenceStore::ThemePreferenceStore(std::filesystem::path directory)
+    : directory_(PositionStore(std::move(directory)).directory()) {
+}
+
+const std::filesystem::path &ThemePreferenceStore::directory() const noexcept {
+  return directory_;
+}
+
+std::optional<ThemeMode> ThemePreferenceStore::load() const {
+  const auto path = directory_ / FILE_NAME;
+  std::error_code error;
+  const auto size = std::filesystem::file_size(path, error);
+
+  if (error == std::errc::no_such_file_or_directory) {
+    return std::nullopt;
+  }
+
+  if (error) {
+    ioError("Cannot inspect theme preferences file");
+  }
+
+  if (size > MAX_PREFERENCE_BYTES) {
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Theme preferences file exceeds the configured limit");
+  }
+
+  std::ifstream input(path, std::ios::binary);
+
+  if (!input) {
+    ioError("Cannot open theme preferences file");
+  }
+
+  std::string data(static_cast<std::size_t>(size), '\0');
+
+  input.read(data.data(), static_cast<std::streamsize>(data.size()));
+
+  if (input.bad() || input.gcount() != static_cast<std::streamsize>(data.size())) {
+    ioError("Cannot read theme preferences file");
+  }
+
+  if (input.peek() != std::char_traits<char>::eof()) {
+    ioError("Theme preferences file changed while reading");
+  }
+
+  if (input.bad()) {
+    ioError("Cannot read theme preferences file");
+  }
+
+  pugi::xml_document xml;
+  const auto parsed =
+    xml.load_buffer(data.data(), data.size(), pugi::parse_default | pugi::parse_fragment | pugi::parse_ws_pcdata);
+
+  if (parsed.status == pugi::status_out_of_memory) {
+    throw std::bad_alloc{};
+  }
+
+  if (!parsed) {
+    invalid();
+  }
+
+  const auto whitespace = [](std::string_view text) {
+    for (const auto ch : text) {
+      if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
+        return false;
+      }
+    }
+
+    return true;
+  };
+  pugi::xml_node root;
+
+  for (const auto node : xml.children()) {
+    if (node.type() == pugi::node_pcdata && whitespace(node.value())) {
+      continue;
+    }
+
+    if (node.type() != pugi::node_element || root || std::string_view(node.name()) != "preferences") {
+      invalid();
+    }
+
+    root = node;
+  }
+
+  if (!root || std::string_view(root.attribute("version").value()) != "1") {
+    invalid();
+  }
+
+  for (const auto node : root.children()) {
+    if (node.type() != pugi::node_pcdata || !whitespace(node.value())) {
+      invalid();
+    }
+  }
+
+  unsigned versionCount{}, themeCount{};
+
+  for (const auto attribute : root.attributes()) {
+    const std::string_view name = attribute.name();
+
+    if (name == "version") {
+      ++versionCount;
+    } else if (name == "theme") {
+      ++themeCount;
+    } else {
+      invalid();
+    }
+  }
+
+  const auto mode = parseThemeMode(root.attribute("theme").value());
+
+  if (versionCount != 1 || themeCount != 1 || !mode) {
+    invalid();
+  }
+
+  return mode;
+}
+
+void ThemePreferenceStore::save(ThemeMode mode) const {
+  if (mode != ThemeMode::AUTO && mode != ThemeMode::LIGHT && mode != ThemeMode::DARK) {
+    invalid();
+  }
+
+  const std::string data = "<preferences version=\"1\" theme=\"" + std::string(themeModeName(mode)) + "\"/>";
+  std::error_code error;
+
+  std::filesystem::create_directories(directory_, error);
+
+  if (error) {
+    ioError("Cannot create theme preferences directory");
+  }
+
+  detail::atomicWrite(directory_ / FILE_NAME, data,
+                      {"Cannot create temporary theme preferences file",
+                       "Cannot allocate temporary theme preferences file",
+                       "Cannot write or replace theme preferences file"});
+}
+} // namespace reader

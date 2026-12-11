@@ -1,7 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
-#include <portals/sixel.hpp>
+#include "reader_raster_profile.hpp"
 #include <reader/portals_terminal.hpp>
 
 #include <limits>
@@ -20,7 +20,6 @@ constexpr std::size_t OUTPUT_BYTES = 32 * 1024 * 1024;
 constexpr std::size_t WORK_PER_PIXEL = 256;
 constexpr std::size_t WORK_PER_ROW = 2048;
 constexpr auto MODE_TIMEOUT = std::chrono::milliseconds{2000};
-constexpr RasterWriterProfile READER_PROFILE{1, 1, true, true, true, true};
 
 NativeTerminalHandles nativeHandles() {
 #ifdef _WIN32
@@ -62,19 +61,27 @@ RasterPreparationLimits preparationLimits(CanvasPixelSize pixels, std::shared_pt
 }
 } // namespace
 
-PortalsTerminal openPortalsTerminal(const ReaderOptions &preferences, const RasterContext &resources,
+std::expected<PortalsTerminal, TerminalError>
+openPortalsTerminal(const ReaderOptions &preferences, const RasterContext &resources,
                                     std::shared_ptr<SourceBudget> budget, BackgroundExecutor &executor) {
   TerminalOptions options;
   NativeRasterProbeOptions probe;
+  probe.query_default_colors = true;
   options.max_output_bytes = OUTPUT_BYTES;
+  options.own_synchronized_output = true;
 
   if (preferences.cell) {
     probe.units_per_cell_override = TerminalGraphicsCellSize{static_cast<std::uint32_t>(preferences.cell->width),
                                                              static_cast<std::uint32_t>(preferences.cell->height)};
   }
 
-  auto native = require(openNativeRasterApplicationTerminal(nativeHandles(), options, probe, MODE_TIMEOUT, true),
-                        "Could not open the native Portals graphics terminal.");
+  auto opened = openNativeRasterApplicationTerminal(nativeHandles(), options, probe, MODE_TIMEOUT, true);
+
+  if (!opened) {
+    return std::unexpected(opened.error());
+  }
+
+  auto native = std::move(*opened);
   const auto &capabilities = native.capabilities;
 
   if (capabilities.status != TerminalStatus::PROGRESS || !capabilities.sixel || !capabilities.screen_origin ||
@@ -104,8 +111,9 @@ PortalsTerminal openPortalsTerminal(const ReaderOptions &preferences, const Rast
   session.application.raster.emplace();
 
   auto &raster = *session.application.raster;
-  raster.renderer = require(createSixelRenderer(READER_PROFILE, {pixels}), "Could not create the SIXEL renderer.");
-  raster.writer.profile = READER_PROFILE;
+  raster.renderer =
+    require(detail::configureReaderRaster(raster.writer, pixels), "Could not create the SIXEL renderer.");
+  raster.writer.synchronized_updates = true;
   raster.writer.geometry = {cell, 1,
                             capabilities.geometry_overridden ? RasterGeometryProvenance::EXPLICIT_OVERRIDE
                                                              : RasterGeometryProvenance::NEGOTIATED,
@@ -115,6 +123,7 @@ PortalsTerminal openPortalsTerminal(const ReaderOptions &preferences, const Rast
   raster.writer.output_capacity_bytes = OUTPUT_BYTES;
   raster.writer.limits.max_output_bytes = OUTPUT_BYTES;
   session.cell = {cell.width, cell.height};
+  session.defaultColors = capabilities.default_colors;
   session.terminal = std::move(native.terminal);
 
   return session;

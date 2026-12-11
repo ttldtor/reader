@@ -3,6 +3,7 @@
 
 #include "lexer_document.hpp"
 #include "reader/syntax.hpp"
+#include "reader/syntax_annotations.hpp"
 #include "registry.hpp"
 #include "transcript.hpp"
 #include <ILexer.h>
@@ -15,6 +16,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <portals/text_annotations.hpp>
 #include <string>
 #include <vector>
 
@@ -216,11 +218,11 @@ std::vector<CodeToken> prepareTranscript(std::string_view text, const LanguageRe
   return overlay;
 }
 
-std::vector<CodeToken> lexicalTokens(std::string_view text, const LanguageRecord &language) {
-  std::vector<CodeToken> tokens(text.size(), CodeToken::TEXT);
+bool lexicalTokens(std::string_view text, const LanguageRecord &language, std::vector<CodeToken> &tokens) {
+  tokens.assign(text.size(), CodeToken::TEXT);
 
   if (language.lexer == "null" || text.empty()) {
-    return tokens;
+    return true;
   }
 
   // Lexilla's global catalogue is populated lazily. Complete that mutation once
@@ -235,7 +237,7 @@ std::vector<CodeToken> lexicalTokens(std::string_view text, const LanguageRecord
   Lexer lexer(CreateLexer(lexerName.c_str()));
 
   if (!lexer) {
-    return tokens;
+    return false;
   }
 
   for (std::size_t index = 0; index < language.keywords.size(); ++index) {
@@ -256,11 +258,16 @@ std::vector<CodeToken> lexicalTokens(std::string_view text, const LanguageRecord
     lexer->PropertySet("lexer.cpp.triplequoted.strings", "1");
   }
 
+  if (language.name == "kotlin") {
+    lexer->PropertySet("lexer.cpp.digit.separator", "_");
+  }
+
   // Some upstream lexers (notably Caml) treat EOF NUL as an operator
   // terminator and advance past EOF without a final line separator. Provide
   // a private terminal LF and retain styles only for the original byte prefix.
   std::string lexerText(text);
-  const auto overlay = prepareTranscript(text, language, lexerText);
+  normalizeCodeSpaces(lexerText);
+  const auto overlay = prepareTranscript(lexerText, language, lexerText);
 
   if (lexerText.back() != '\n' && lexerText.back() != '\r') {
     lexerText += '\n';
@@ -303,7 +310,7 @@ std::vector<CodeToken> lexicalTokens(std::string_view text, const LanguageRecord
     index += width;
   }
 
-  return tokens;
+  return true;
 }
 
 struct Region {
@@ -383,7 +390,9 @@ Selection selectLanguage(const Region &region, std::string_view heading, const S
     return {};
   }
 
-  return syntax::detectLanguage(region.text.substr(0, options.maxProbeBytes), heading, region.candidate, bookContext);
+  auto probe = region.text.substr(0, options.maxProbeBytes);
+  normalizeCodeSpaces(probe);
+  return syntax::detectLanguage(probe, heading, region.candidate, bookContext);
 }
 
 struct StyledParagraph {
@@ -391,11 +400,47 @@ struct StyledParagraph {
   std::vector<Span> spans;
 };
 
-bool stageRegion(const Document &document, const Region &region, const std::vector<CodeToken> &tokens,
+bool checkedRegionMapping(const Document &document, const Region &region,
+                          const portals::TextAnnotationSnapshot &snapshot) {
+  if (snapshot.text() != region.text || region.paragraphStarts.size() != region.end - region.first) {
+    return false;
+  }
+  for (auto index = region.first; index < region.end; ++index) {
+    auto position = region.paragraphStarts[index - region.first];
+    if (!snapshot.scalarBoundary(position)) {
+      return false;
+    }
+    for (const auto &span : std::get<Paragraph>(document.blocks[index]).spans) {
+      if (position > region.text.size() || span.text.size() > region.text.size() - position ||
+          std::string_view(region.text).substr(position, span.text.size()) != span.text) {
+        return false;
+      }
+      position += span.text.size();
+    }
+    // Authored spans may divide one scalar. They remain byte fragments; common runs do not split it.
+    if (!snapshot.scalarBoundary(position)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool stageRegion(const Document &document, const Region &region, const portals::TextAnnotations &annotations,
                  std::size_t availableRuns, std::size_t availableBytes, std::vector<StyledParagraph> &staged,
                  std::size_t &usedRuns, std::size_t &usedBytes) {
   usedRuns = 0;
   usedBytes = 0;
+  const auto runs = annotations.runs();
+  const auto roles = annotations.roles();
+  std::size_t nextRun{};
+  const auto roleAt = [&](std::size_t offset) {
+    while (nextRun < runs.size() && runs[nextRun].byteOffset + runs[nextRun].byteLength <= offset) {
+      ++nextRun;
+    }
+    return nextRun < runs.size() && runs[nextRun].byteOffset <= offset
+             ? codeAnnotationToken(roles[runs[nextRun].role].key)
+             : CodeToken::NONE;
+  };
 
   for (auto index = region.first; index < region.end; ++index) {
     const auto &paragraph = std::get<Paragraph>(document.blocks[index]);
@@ -450,13 +495,13 @@ bool stageRegion(const Document &document, const Region &region, const std::vect
       std::size_t start{};
 
       while (start < original.text.size()) {
-        const auto role = original.authoredToken != CodeToken::NONE ? original.authoredToken : tokens[position + start];
+        const auto role = original.authoredToken != CodeToken::NONE ? original.authoredToken : roleAt(position + start);
         auto end = start;
 
         do {
           end += syntax::characterWidth(original.text, end);
         } while (end < original.text.size() &&
-                 (original.authoredToken != CodeToken::NONE ? original.authoredToken : tokens[position + end]) == role);
+                 (original.authoredToken != CodeToken::NONE ? original.authoredToken : roleAt(position + end)) == role);
 
         if (!append(original, std::string_view(original.text).substr(start, end - start), role)) {
           return false;
@@ -486,11 +531,135 @@ void publishRegion(Document &document, const Selection &selection, std::vector<S
   }
 }
 
+std::expected<std::shared_ptr<const portals::TextAnnotationSnapshot>, portals::SourceError>
+annotationSnapshot(std::string_view text, const LanguageRecord &language, const CodeAnnotationContext &context,
+                   const std::shared_ptr<portals::SourceBudget> &budget, const CodeAnnotationOptions &options) {
+  portals::TextAnnotationKey key;
+  key.resource = context.resource;
+  key.session = context.session;
+  key.revision = context.revision;
+  key.region = std::to_string(context.region);
+  key.sourceLength = text.size();
+  key.representation = "reader.logical-code-region.utf8";
+  key.language = language.name;
+  key.options = "reader-region-v1;nbsp=byte-preserving;transcript=overlay;cpp-preprocessor=off";
+  key.backend = "reader.lexilla";
+  key.backendVersion = READER_LEXILLA_REVISION;
+
+  portals::TextAnnotationLimits limits;
+  limits.maxSnapshotBytes = options.maxSourceBytes;
+  limits.maxRoles = static_cast<std::size_t>(CodeToken::DIFF_HEADER);
+  limits.maxRoleBytes = 512;
+  limits.maxRuns = std::min(options.maxRuns, std::max(std::size_t{1}, text.size()));
+  limits.maxResultBytes = options.maxResultBytes;
+  return portals::TextAnnotationSnapshot::create(key, text, budget, limits);
+}
+
+std::expected<portals::SourceCredit, portals::SourceError>
+reserveLexicalBridge(const std::shared_ptr<portals::SourceBudget> &budget, std::size_t sourceBytes,
+                     std::size_t maxBytes) {
+  // Admission covers this adapter's bounded bridge buffers, not all upstream allocator calls or RSS.
+  constexpr std::size_t BYTES_PER_SOURCE_BYTE = 64;
+  constexpr std::size_t METADATA_BYTES = 64 * 1024;
+  if (sourceBytes > (std::numeric_limits<std::size_t>::max() - METADATA_BYTES) / BYTES_PER_SOURCE_BYTE) {
+    return std::unexpected(portals::SourceError::PAGE_TOO_LARGE);
+  }
+  const auto workBytes = METADATA_BYTES + sourceBytes * BYTES_PER_SOURCE_BYTE;
+  if (workBytes > maxBytes) {
+    return std::unexpected(portals::SourceError::PAGE_TOO_LARGE);
+  }
+  return budget->reserve({workBytes, 0, 1, 0});
+}
+
+std::expected<void, portals::SourceError> appendSemanticRuns(portals::TextAnnotationBuilder &builder,
+                                                             std::string_view text, std::span<const CodeToken> tokens,
+                                                             std::stop_token stop) {
+  std::array<std::optional<std::uint32_t>, static_cast<std::size_t>(CodeToken::DIFF_HEADER) + 1> interned{};
+  for (std::size_t begin = 0; begin < text.size();) {
+    if (stop.stop_requested()) {
+      return std::unexpected(portals::SourceError::CANCELLED);
+    }
+    const auto role = tokens[begin];
+    auto end = begin + syntax::characterWidth(text, begin);
+    while (end < text.size() && tokens[end] == role) {
+      end += syntax::characterWidth(text, end);
+    }
+    const auto semantic = codeAnnotationRole(role);
+    if (!semantic.key.empty()) {
+      auto &index = interned[static_cast<std::size_t>(role)];
+      if (!index) {
+        auto admitted = builder.internRole(semantic.key, semantic.fallback);
+        if (!admitted) {
+          return std::unexpected(admitted.error());
+        }
+        index = *admitted;
+      }
+      auto appended = builder.append({begin, end - begin, *index});
+      if (!appended) {
+        return std::unexpected(appended.error());
+      }
+    }
+    begin = end;
+  }
+  return {};
+}
+
 } // namespace
+
+std::expected<std::shared_ptr<const portals::TextAnnotations>, portals::SourceError>
+annotateCodeRegion(std::string_view text, std::string_view languageName, const CodeAnnotationContext &context,
+                   std::shared_ptr<portals::SourceBudget> budget, const CodeAnnotationOptions &options,
+                   std::stop_token stop) {
+  using portals::SourceError;
+  const auto *language = syntax::findLanguage(languageName);
+  if (!budget || !language || context.region == 0 || options.maxSourceBytes == 0 || options.maxRuns == 0 ||
+      options.maxResultBytes == 0 || options.maxBridgeBytes == 0 ||
+      options.maxSourceBytes >= static_cast<std::size_t>(std::numeric_limits<Sci_Position>::max())) {
+    return std::unexpected(SourceError::INVALID_ARGUMENT);
+  }
+  if (text.size() > options.maxSourceBytes) {
+    return std::unexpected(SourceError::PAGE_TOO_LARGE);
+  }
+  if (stop.stop_requested()) {
+    return std::unexpected(SourceError::CANCELLED);
+  }
+  try {
+    auto work = reserveLexicalBridge(budget, text.size(), options.maxBridgeBytes);
+    if (!work) {
+      return std::unexpected(work.error());
+    }
+    auto snapshot = annotationSnapshot(text, *language, context, budget, options);
+    if (!snapshot) {
+      return std::unexpected(snapshot.error());
+    }
+    if (stop.stop_requested()) {
+      return std::unexpected(SourceError::CANCELLED);
+    }
+    std::vector<CodeToken> tokens;
+    if (!lexicalTokens((*snapshot)->text(), *language, tokens)) {
+      return std::unexpected(SourceError::UNSUPPORTED);
+    }
+    if (stop.stop_requested()) {
+      return std::unexpected(SourceError::CANCELLED);
+    }
+    auto builder = portals::TextAnnotationBuilder::create(*snapshot);
+    if (!builder) {
+      return std::unexpected(builder.error());
+    }
+    if (auto appended = appendSemanticRuns(*builder, (*snapshot)->text(), tokens, stop); !appended) {
+      return std::unexpected(appended.error());
+    }
+    return builder->finish({0, text.size(), portals::DocumentSyntaxAccuracy::EXACT, true});
+  } catch (const std::bad_alloc &) {
+    return std::unexpected(SourceError::NO_MEMORY);
+  } catch (const ReaderError &) {
+    return std::unexpected(SourceError::CALLBACK_FAILED);
+  }
+}
 
 void highlightCode(Document &document, const SyntaxOptions &options) {
   if (options.maxBlockBytes == 0 || options.maxProbeBytes == 0 || options.maxTokenRuns == 0 ||
-      options.maxAnnotationBytes == 0 ||
+      options.maxAnnotationBytes == 0 || options.maxSharedBytes == 0 ||
       options.maxBlockBytes >= static_cast<std::size_t>(std::numeric_limits<Sci_Position>::max()) ||
       (options.mode != SyntaxMode::AUTO && options.mode != SyntaxMode::AUTHOR && options.mode != SyntaxMode::OFF) ||
       (!options.language.empty() && !syntax::findLanguage(options.language))) {
@@ -507,6 +676,23 @@ void highlightCode(Document &document, const SyntaxOptions &options) {
   const auto bookContext = syntax::bookLanguage(std::string_view(document.title).substr(0, MAX_TITLE_BYTES));
   auto remainingRuns = options.maxTokenRuns;
   auto remainingBytes = options.maxAnnotationBytes;
+  const auto resource = portals::ModelResource::create();
+  if (!resource) {
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Syntax source identity exhausted");
+  }
+  portals::SourceBudgetOptions sharedOptions;
+  sharedOptions.maxBytes = options.maxSharedBytes;
+  std::shared_ptr<portals::SourceBudget> budget;
+  if (options.mode == SyntaxMode::AUTO) {
+    auto admitted = portals::SourceBudget::create(sharedOptions);
+    if (!admitted) {
+      if (admitted.error() == portals::SourceError::NO_MEMORY) {
+        throw std::bad_alloc{};
+      }
+      return;
+    }
+    budget = *admitted;
+  }
 
   for (std::size_t index = 0; index < document.blocks.size();) {
     const auto *paragraph = std::get_if<Paragraph>(&document.blocks[index]);
@@ -545,8 +731,6 @@ void highlightCode(Document &document, const SyntaxOptions &options) {
       continue;
     }
 
-    normalizeCodeSpaces(region.text);
-
     const auto selection = selectLanguage(region, heading, options, bookContext);
 
     if (!selection.language) {
@@ -564,12 +748,32 @@ void highlightCode(Document &document, const SyntaxOptions &options) {
       continue;
     }
 
-    const auto tokens = lexicalTokens(region.text, *selection.language);
+    CodeAnnotationOptions regionOptions;
+    regionOptions.maxSourceBytes = options.maxBlockBytes;
+    regionOptions.maxResultBytes = options.maxSharedBytes;
+    regionOptions.maxBridgeBytes = options.maxSharedBytes;
+    // The global published-span limit is checked by stageRegion, after synthetic separators are skipped.
+    regionOptions.maxRuns = std::max(std::size_t{1}, region.text.size());
+    const CodeAnnotationContext context{*resource, resource->identity, 1, region.first + 1};
+    const auto annotations = annotateCodeRegion(region.text, selection.language->name, context, budget, regionOptions);
+    if (!annotations) {
+      if (annotations.error() == portals::SourceError::NO_MEMORY) {
+        throw std::bad_alloc{};
+      }
+      if (annotations.error() == portals::SourceError::CALLBACK_FAILED) {
+        throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Syntax lexer failed to classify the bounded code region");
+      }
+      continue;
+    }
+    // Synthetic separators and malformed cross-span scalar boundaries never become book ranges.
+    if (!checkedRegionMapping(document, region, *(*annotations)->snapshot())) {
+      continue;
+    }
 
     std::vector<StyledParagraph> staged;
     std::size_t usedRuns{}, usedBytes{};
 
-    if (!stageRegion(document, region, tokens, remainingRuns, remainingBytes, staged, usedRuns, usedBytes)) {
+    if (!stageRegion(document, region, **annotations, remainingRuns, remainingBytes, staged, usedRuns, usedBytes)) {
       remainingRuns = 0;
       remainingBytes = 0;
 
