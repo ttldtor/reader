@@ -146,32 +146,6 @@ StyleSheet readerStyleSheet(const ThemePalette &palette) {
   status.declarations.background = palette.selection;
   sheet.rules.push_back(std::move(status));
 
-  // The chooser has its own surface; document presentation stays unchanged.
-  for (const auto name : {"file-dialog-body", "file-dialog-control", "file-dialog-input", "file-dialog-list"}) {
-    StyleRule surface;
-
-    surface.selector.classes = {name};
-    surface.declarations.foreground = palette.foreground;
-    surface.declarations.background =
-      std::string_view(name) == "file-dialog-input" ? palette.background : palette.codeSurface;
-    surface.declarations.bold = false;
-    sheet.rules.push_back(std::move(surface));
-  }
-
-  for (const auto state : {StyleState::FOCUSED, StyleState::SELECTED}) {
-    StyleRule selected;
-
-    selected.selector.classes = {"file-dialog-control"};
-    selected.selector.state = state;
-    selected.declarations.foreground = palette.background;
-    selected.declarations.background = palette.accent;
-    selected.declarations.bold = true;
-    selected.declarations.underline = false;
-    sheet.rules.push_back(selected);
-    selected.selector.classes = {"file-dialog-list"};
-    sheet.rules.push_back(std::move(selected));
-  }
-
   return sheet;
 }
 

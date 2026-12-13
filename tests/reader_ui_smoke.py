@@ -212,7 +212,7 @@ def openFileDialog(session, label):
 
 
 def replaceDialogPath(session, path):
-    session.send(b'\x01' + b'\x1b[3~' * 512 + str(path).encode('utf-8'))
+    session.send(b'\x0c\x01' + b'\x1b[3~' * 512 + str(path).encode('utf-8'))
 
 
 def openBook(session, path, label):
@@ -836,6 +836,28 @@ def clickCaption(session, caption, line_contains=None):
     session.idle()
 
 
+def clickDialogControl(session, caption, line_contains=None):
+    """Click an undecorated SDK chooser control inside the visible modal."""
+    session.idle()
+    rows = session.text().splitlines()
+    start = next((index for index, row in enumerate(rows)
+                  if 'Open file' in row or 'Select directory' in row), None)
+    if start is None:
+        raise AssertionError('Chooser title is missing\n' + session.text())
+    end = next((index for index in range(start + 1, len(rows)) if 'Cancel' in rows[index]), None)
+    if end is None:
+        raise AssertionError('Chooser action row is missing\n' + session.text())
+    pattern = re.compile(r'(?<!\w)' + re.escape(caption) + r'(?!\w)')
+    for row in range(start + 1, end + 1):
+        match = pattern.search(rows[row])
+        if match and (line_contains is None or line_contains in rows[row]):
+            column = match.start() + len(caption) // 2
+            session.send(f'\x1b[<0;{column + 1};{row + 1}M\x1b[<0;{column + 1};{row + 1}m'.encode())
+            session.idle()
+            return
+    raise AssertionError('Missing chooser control: ' + caption + '\n' + session.text())
+
+
 def editField(session, label, value, old=''):
     rows = session.text().splitlines()
     row = next(index for index, text in enumerate(rows)
@@ -1232,7 +1254,7 @@ def ux(args, evidence, plain, toc):
             s.idle()
             require('Open file' in s.text() and reading_mark(s.text()) == before,
                     'Modal allowed background navigation or library shortcuts')
-            s.send(b'\x01' + b'\x1b[3~' * 512 + b'UNSAVED UX PATH')
+            replaceDialogPath(s, 'UNSAVED UX PATH')
             s.wait(lambda t: 'UNSAVED UX PATH' in t, 'ux-path-draft')
             s.send(b'\x1b')
             s.wait(lambda t: 'Open file' not in t and reading_mark(t) == (1, 0), 'ux-path-cancel')
@@ -1247,7 +1269,8 @@ def ux(args, evidence, plain, toc):
             s.wait(lambda t: 'Open file' not in t and reading_mark(t) == before, 'ux-cancel-preserves-position')
             s.send(b'\x0f')
             s.wait(lambda t: 'Open file' in t and 'Up' in t, 'ux-reopen-for-selection')
-            s.send(b'\x01' + b'\x1b[3~' * 512 + str(second.resolve()).encode('utf-8') + b'\r')
+            replaceDialogPath(s, second.resolve())
+            s.send(b'\r')
             s.wait(lambda t: 'UX SECOND BOOK' in t and 'Open file' not in t,
                    'ux-open-unicode-native-path')
             s.resize(columns, rows)
@@ -1259,13 +1282,13 @@ def ux(args, evidence, plain, toc):
         s.wait(lambda t: 'TEXT START' in t, 'ux-roots-start')
         s.send(b'\x0f')
         s.wait(lambda t: 'Open file' in t and 'Up' in t, 'ux-roots-open')
-        clickCaption(s, '[ Drives ]' if os.name == 'nt' else '[ Root ]')
-        root_label = 'dir  ' + (plain.resolve().anchor if os.name == 'nt' else '/')
+        clickDialogControl(s, 'Drives' if os.name == 'nt' else 'Root')
+        root_label = '+ ' + (plain.resolve().anchor if os.name == 'nt' else '/')
         s.wait(lambda t: root_label in t, 'ux-roots-listed')
         clickCaption(s, root_label)
         s.send(b'\r')
         s.wait(lambda t: root_label not in t and 'Open file' in t, 'ux-root-entered')
-        clickCaption(s, '[ Up ]')
+        clickDialogControl(s, 'Up')
         s.wait(lambda t: root_label in t, 'ux-root-parent-locations')
         s.send(b'\x1b')
         s.wait(lambda t: 'Open file' not in t and 'TEXT START' in t, 'ux-roots-cancel-keeps-book')
@@ -1295,7 +1318,7 @@ def ux(args, evidence, plain, toc):
         s.send(b'\x0f')
         s.wait(lambda t: 'Open file' in t and list_second.name in t, 'ux-list-visible')
         clickCaption(s, list_second.name)
-        clickCaption(s, '[ Open ]', line_contains='Cancel')
+        clickDialogControl(s, 'Open', line_contains='Cancel')
         s.wait(lambda t: 'UX SECOND BOOK' in t and 'Open file' not in t, 'ux-list-open')
         checks += s.checks
 
@@ -1318,9 +1341,10 @@ def ux(args, evidence, plain, toc):
                'ux-folder-cancel-no-root')
         clickCaption(s, 'Browse')
         s.wait(lambda t: 'Select directory' in t and 'Up' in t, 'ux-folder-reopen')
-        s.send(b'\x01' + b'\x1b[3~' * 512 + str(browse_folder.resolve()).encode('utf-8') + b'\r')
+        replaceDialogPath(s, browse_folder.resolve())
+        s.send(b'\r')
         s.wait(lambda t: 'Select directory' in t and 'BROWSE TARGET DIRECTORY' in t, 'ux-folder-navigate')
-        clickCaption(s, '[ Current folder ]')
+        clickDialogControl(s, 'Current folder')
         s.wait(lambda t: 'Select directory' not in t and '0 books | 0 folders | Ready' in t,
                'ux-folder-selected-not-added')
         clickCaption(s, 'Add folder')
@@ -1605,7 +1629,9 @@ def chooser(args, evidence, plain):
     def field(session, label, value, commit=True):
         rows = session.text().splitlines()
         row = next(y for y, text in enumerate(rows) if re.search(r'(?:^|[│ ])' + label + r'\s', text))
-        column = rows[row].index(label) + len(label) + 2
+        # SDK chooser labels occupy six cells followed by a one-cell gap.
+        field_label_columns = 6
+        column = rows[row].index(label) + field_label_columns + 1
         session.send(f'\x1b[<0;{column + 1};{row + 1}M\x1b[<0;{column + 1};{row + 1}m'.encode())
         session.idle()
         session.send(b'\x01' + b'\x1b[3~' * 512 + value.encode('utf-8') + (b'\r' if commit else b''))
@@ -1632,20 +1658,20 @@ def chooser(args, evidence, plain):
             session.wait(lambda t: 'folder-00000' in t and 'Page 1' in t, 'chooser-large-first-page')
             require('truncated' not in session.text().lower(), 'Large directory still loses entries')
             for caption in ['Path', 'Back', 'Up', 'Drives' if os.name == 'nt' else 'Root', 'Home', 'Find', 'Clear',
-                            'First', 'Previous', 'Next', 'Types', 'Open', 'Cancel']:
+                            'First', 'Previous', 'Next', 'File types: Supported', 'Open', 'Cancel']:
                 require(caption in session.text(), 'Chooser control clipped at ' + str(columns) + ': ' + caption)
-            clickCaption(session, '[ Next ]')
+            clickDialogControl(session, 'Next', line_contains='First')
             session.wait(lambda t: 'folder-02048' in t and 'Page 2' in t, 'chooser-large-next-page')
             clickCaption(session, 'folder-02048')
             session.send(b'\r')
-            session.wait(lambda t: 'Rows 0-0 of 0' in t and 'folder-02049' not in t,
+            session.wait(lambda t: '0 items' in t and 'folder-02049' not in t,
                          'chooser-enter-child')
             session.send(b'\x1b[1;3A')
             session.wait(lambda t: 'folder-02048' in t and 'Page 2' in t and not path_shows(t, 'folder-02048'),
                          'chooser-alt-up-restores-page')
             selected_row(session, 'folder-02048', mode, 'chooser-up-restores-selection')
             session.send(b'\r')
-            session.wait(lambda t: 'Rows 0-0 of 0' in t, 'chooser-enter-after-up')
+            session.wait(lambda t: '0 items' in t, 'chooser-enter-after-up')
             session.send(b'\x1b[1;3D')
             session.wait(lambda t: 'folder-02048' in t and 'Page 2' in t and not path_shows(t, 'folder-02048'),
                          'chooser-alt-back-restores-page')
@@ -1660,12 +1686,13 @@ def chooser(args, evidence, plain):
             session.wait(lambda t: 'Page 2' in t and 'folder-02049' in t,
                          'chooser-resize-back-restores-page')
             selected_row(session, 'folder-02049', mode, 'chooser-resize-back-restores-selection')
-            clickCaption(session, '[ First ]')
+            clickDialogControl(session, 'First', line_contains='Next')
             session.wait(lambda t: 'Page 1' in t and 'folder-00000' in t, 'chooser-first-from-later-page')
             field(session, 'Find', 'folder-')
-            session.wait(lambda t: 'Page 1' in t and 'folder-00000' in t, 'chooser-applied-query')
-            clickCaption(session, '[ Next ]')
-            session.wait(lambda t: 'of 452 | Page 2' in t and 'folder-02048' in t, 'chooser-query-next-page')
+            session.wait(lambda t: re.search(r'Find\s+folder-', t) and 'Page 1' in t and 'folder-00000' in t,
+                         'chooser-applied-query')
+            clickDialogControl(session, 'Next', line_contains='First')
+            session.wait(lambda t: 'Page 2' in t and '/ 452' in t and 'folder-02048' in t, 'chooser-query-next-page')
             draft = 'UNSUBMITTED native path'
             field(session, 'Path', draft, commit=False)
             session.wait(lambda t: draft in t and 'Page 2' in t,
@@ -1687,15 +1714,15 @@ def chooser(args, evidence, plain):
             session.send(b'\r')
             session.wait(lambda t: 'folder-00000' in t and 'Page 1' in t,
                          'chooser-after-cancel-clean-query')
-            clickCaption(session, '[ First ]')
+            clickDialogControl(session, 'First', line_contains='Next')
             session.wait(lambda t: 'folder-00000' in t and 'Page 1' in t, 'chooser-first-page')
             field(session, 'Find', 'noise-16999.bin')
-            session.wait(lambda t: 'Rows 0-0 of 0' in t, 'chooser-supported-types-hide-noise')
-            clickCaption(session, '[ Types ]')
-            session.wait(lambda t: 'noise-16999.bin' in t and 'All files' in t,
+            session.wait(lambda t: '0 items' in t, 'chooser-supported-types-hide-noise')
+            clickDialogControl(session, 'File types: Supported')
+            session.wait(lambda t: 'noise-16999.bin' in t and 'File types: All' in t,
                          'chooser-all-types-finds-native-tail')
-            clickCaption(session, '[ Types ]')
-            session.wait(lambda t: 'Rows 0-0 of 0' in t and 'Supported' in t,
+            clickDialogControl(session, 'File types: All')
+            session.wait(lambda t: '0 items' in t and 'File types: Supported' in t,
                          'chooser-supported-types-restored')
             field(session, 'Find', 'пУШКИН')
             session.wait(lambda t: target.name in t and 'folder-00000' not in t,
@@ -1707,7 +1734,7 @@ def chooser(args, evidence, plain):
             session.wait(lambda t: (reading_mark(t) or (0, 0)) > original,
                          'chooser-cancel-restores-focus')
             openFileDialog(session, 'chooser-reopen')
-            clickCaption(session, '[ Home ]')
+            clickDialogControl(session, 'Home')
             session.wait(lambda t: 'HOME-FIXTURE.fb2' in t, 'chooser-explicit-home')
             field(session, 'Path', str(folder.resolve()))
             session.wait(lambda t: 'folder-00000' in t and 'Page 1' in t, 'chooser-reopen-resets-filter')
