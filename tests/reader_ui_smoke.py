@@ -837,7 +837,7 @@ def clickCaption(session, caption, line_contains=None):
 
 
 def clickDialogControl(session, caption, line_contains=None):
-    """Click an undecorated SDK chooser control inside the visible modal."""
+    """Click an SDK chooser control inside the visible modal."""
     session.idle()
     rows = session.text().splitlines()
     start = next((index for index, row in enumerate(rows)
@@ -1646,9 +1646,10 @@ def chooser(args, evidence, plain):
         expected = ('#2e3440', '#88c0d0') if mode == 'dark' else ('#eff1f5', '#1e6699')
         require(screen.colors[row][column][:2] == expected, 'Returning navigation lost its selected row')
 
-    for columns, rows, mode in [(144, 36, 'dark'), (48, 18, 'light')]:
+    for columns, rows, mode in [(144, 36, 'dark'), (48, 18, 'light'),
+                                (48, 18, 'dark'), (144, 36, 'light')]:
         with patch.dict(os.environ, {'USERPROFILE' if os.name == 'nt' else 'HOME': str(home.resolve())}), \
-             Session(args, evidence, f'chooser-{columns}', plain, columns=columns, rows=rows,
+             Session(args, evidence, f'chooser-{mode}-{columns}', plain, columns=columns, rows=rows,
                      theme=mode, extra_args=['--text-mode', 'reflow']) as session:
             session.wait(lambda t: 'TEXT START' in t and reading_mark(t) == (1, 0), 'chooser-reading')
             original = reading_mark(session.text())
@@ -1657,9 +1658,12 @@ def chooser(args, evidence, plain):
             session.send(b'\r')
             session.wait(lambda t: 'folder-00000' in t and 'Page 1' in t, 'chooser-large-first-page')
             require('truncated' not in session.text().lower(), 'Large directory still loses entries')
-            for caption in ['Path', 'Back', 'Up', 'Drives' if os.name == 'nt' else 'Root', 'Home', 'Find', 'Clear',
+            for caption in ['Path', 'Find']:
+                require(caption in session.text(), 'Chooser field clipped at ' + str(columns) + ': ' + caption)
+            for caption in ['Back', 'Up', 'Drives' if os.name == 'nt' else 'Root', 'Home', 'Clear',
                             'First', 'Previous', 'Next', 'File types: Supported', 'Open', 'Cancel']:
-                require(caption in session.text(), 'Chooser control clipped at ' + str(columns) + ': ' + caption)
+                require(re.search(r'\[ *' + re.escape(caption) + r' *\]', session.text()) is not None,
+                        'Chooser button contour or caption clipped at ' + str(columns) + ': ' + caption)
             clickDialogControl(session, 'Next', line_contains='First')
             session.wait(lambda t: 'folder-02048' in t and 'Page 2' in t, 'chooser-large-next-page')
             clickCaption(session, 'folder-02048')
