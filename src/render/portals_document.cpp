@@ -111,72 +111,55 @@ bool canonicalize(std::string &text, bool preformatted) {
   return true;
 }
 
-CellStyle paper() {
-  return {.foreground = RgbColor{216, 222, 233}, .background = RgbColor{46, 52, 64}};
+CellStyle paper(const ThemePalette &palette) {
+  return {.foreground = palette.foreground, .background = palette.background};
 }
 
-std::optional<RgbColor> syntaxColor(CodeToken token) {
-  switch (token) {
-  case CodeToken::NONE:
-    return {};
-  case CodeToken::KEYWORD:
-  case CodeToken::PREPROCESSOR:
-    return RgbColor{180, 142, 173};
-  case CodeToken::TYPE:
-  case CodeToken::TAG:
-    return RgbColor{129, 161, 193};
-  case CodeToken::FUNCTION:
-  case CodeToken::ATTRIBUTE:
-  case CodeToken::DIFF_HEADER:
-    return RgbColor{136, 192, 208};
-  case CodeToken::STRING:
-  case CodeToken::DIFF_ADDED:
-    return RgbColor{163, 190, 140};
-  case CodeToken::NUMBER:
-    return RgbColor{208, 135, 112};
-  case CodeToken::COMMENT:
-    return RgbColor{146, 156, 175};
-  case CodeToken::VARIABLE:
-    return RgbColor{235, 203, 139};
-  case CodeToken::PROMPT:
-    return RgbColor{143, 188, 187};
-  case CodeToken::ERROR:
-  case CodeToken::DIFF_REMOVED:
-    return RgbColor{191, 97, 106};
-  default:
-    return RgbColor{216, 222, 233};
-  }
-}
+CellStyle spanStyle(const Paragraph &paragraph, const Span &span, bool selected, const ThemePalette &palette,
+                    BookFormat format) {
+  auto style = paper(palette);
 
-CellStyle spanStyle(const Paragraph &paragraph, const Span &span, bool selected) {
-  auto style = paper();
-  if (paragraph.preformatted || !paragraph.syntaxLanguage.empty() || span.code || span.token != CodeToken::NONE) {
-    style.background = RgbColor{59, 66, 82};
+  if ((paragraph.preformatted && format != BookFormat::TEXT) || !paragraph.syntaxLanguage.empty() || span.code ||
+      span.token != CodeToken::NONE) {
+    style.background = palette.codeSurface;
   }
+
   if (span.code) {
-    style.foreground = RgbColor{235, 203, 139};
+    style.foreground = palette.inlineCode;
   }
-  if (auto color = syntaxColor(span.token)) {
-    style.foreground = *color;
+
+  const auto token = static_cast<std::size_t>(span.token);
+
+  if (span.token != CodeToken::NONE && token < palette.codeColors.size()) {
+    style.foreground = palette.codeColors[token];
   }
+
   style.bold = span.bold;
   style.italic = span.italic;
   style.underline = span.underline || !span.link.empty();
+
   if (!span.link.empty()) {
-    style.foreground = RgbColor{136, 192, 208};
+    style.foreground = palette.accent;
   }
+
   if (selected) {
-    style.foreground = RgbColor{46, 52, 64};
-    style.background = RgbColor{235, 203, 139};
+    style.foreground = palette.searchForeground;
+    style.background = palette.searchBackground;
     style.bold = true;
   }
+
   return style;
 }
 
-MixedParagraphFormat paragraphFormat(const Paragraph &paragraph, Alignment fallback) {
+MixedParagraphFormat paragraphFormat(const Paragraph &paragraph, BookFormat format, Alignment fallback,
+                                     const ThemePalette &palette) {
   MixedParagraphFormat result;
   result.wrap = paragraph.preformatted ? MixedParagraphWrap::PREFORMATTED : MixedParagraphWrap::WORD;
   result.spanPolicy = MixedSpanPolicy::CLUSTER_FIRST;
+  if (paragraph.codeGroup != 0 || !paragraph.syntaxLanguage.empty() ||
+      (paragraph.preformatted && format != BookFormat::TEXT)) {
+    result.rowBackground = palette.codeSurface;
+  }
   switch (paragraph.preformatted ? Alignment::LEFT
                                  : paragraph.alignment.value_or(paragraph.heading ? Alignment::CENTER : fallback)) {
   case Alignment::LEFT:
@@ -445,9 +428,10 @@ public:
         return std::unexpected(SourceError::INVALID_CURSOR);
       }
       if (offset == length) {
-        auto append =
-          out.text(row, offset, {}, true, {}, paper(),
-                   paragraph ? paragraphFormat(*paragraph, presentation->value.alignment) : MixedParagraphFormat{});
+        auto append = out.text(row, offset, {}, true, {}, paper(presentation->value.palette),
+                               paragraph ? paragraphFormat(*paragraph, state_->document->format,
+                                                           presentation->value.alignment, presentation->value.palette)
+                                         : MixedParagraphFormat{});
         if (!append) {
           return std::unexpected(append.error());
         }
@@ -486,7 +470,11 @@ public:
           count = std::min(count, selection->end - offset);
         }
       }
-      MixedTextSpan style{0, count, piece ? spanStyle(*paragraph, *piece, selected) : paper(), {}};
+      MixedTextSpan style{0,
+                          count,
+                          piece ? spanStyle(*paragraph, *piece, selected, presentation->value.palette, state_->document->format)
+                                : paper(presentation->value.palette),
+                          {}};
       if (piece && !piece->link.empty()) {
         if (const auto found = state_->document->anchors.find(piece->link); found != state_->document->anchors.end()) {
           auto link = blockAnchor(*state_, *presentation, found->second, 0);
@@ -495,9 +483,11 @@ public:
           }
         }
       }
-      auto append = out.text(
-        row, offset, bytes.substr(inPiece, count), offset + count == length, std::span<const MixedTextSpan>(&style, 1),
-        paper(), paragraph ? paragraphFormat(*paragraph, presentation->value.alignment) : MixedParagraphFormat{});
+      auto append = out.text(row, offset, bytes.substr(inPiece, count), offset + count == length,
+                             std::span<const MixedTextSpan>(&style, 1), paper(presentation->value.palette),
+                             paragraph ? paragraphFormat(*paragraph, state_->document->format,
+                                                         presentation->value.alignment, presentation->value.palette)
+                                       : MixedParagraphFormat{});
       if (!append) {
         return std::unexpected(append.error());
       }
@@ -623,7 +613,7 @@ std::expected<PortalsDocument, SourceError> PortalsDocument::create(std::unique_
     if (!stateCredit) {
       return std::unexpected(stateCredit.error());
     }
-    auto presentationCredit = budget->reserve({OWNER_ALLOWANCE});
+    auto presentationCredit = budget->reserve({std::max(OWNER_ALLOWANCE, sizeof(PresentationOwner))});
     if (!presentationCredit) {
       return std::unexpected(presentationCredit.error());
     }
@@ -685,7 +675,7 @@ std::expected<std::uint64_t, SourceError> PortalsDocument::setPresentation(Porta
   if (current->revision == std::numeric_limits<std::uint64_t>::max()) {
     return std::unexpected(SourceError::IDENTITY_EXHAUSTED);
   }
-  auto credit = state_->root->reserve({OWNER_ALLOWANCE});
+  auto credit = state_->root->reserve({std::max(OWNER_ALLOWANCE, sizeof(PresentationOwner))});
   if (!credit) {
     return std::unexpected(credit.error());
   }

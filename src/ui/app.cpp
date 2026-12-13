@@ -1,17 +1,26 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "book_card_service.hpp"
+#include "catalogue_frame.hpp"
+#include "library_service.hpp"
+#include "opds_service.hpp"
 #include "search_source.hpp"
+#include <random>
+#include <sstream>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <concepts>
+#include <cstdlib>
 #include <format>
 #include <functional>
 #include <limits>
 #include <portals/background.hpp>
 #include <portals/layout_snapshot.hpp>
 #include <portals/ui.hpp>
+#include <portals/ui_file_dialog.hpp>
 #include <portals/ui_image_viewport.hpp>
 #include <portals/ui_mixed_document.hpp>
 #include <portals/ui_model_find.hpp>
@@ -24,13 +33,32 @@
 #include <reader/portals_document.hpp>
 #include <reader/portals_page.hpp>
 #include <reader/portals_terminal.hpp>
+#include <reader/preferences.hpp>
 #include <reader/recent.hpp>
 #include <type_traits>
 
 namespace reader {
 namespace {
 using namespace portals;
+// Source-provider builds require the same paged chooser API as installed packages.
+static_assert(requires(FileDialogBrowser &browser, const FileDialogPageRequest &page) {
+  browser.requestPage(std::filesystem::path{}, page);
+});
 constexpr MixedDocumentViewConfig DOCUMENT_VIEW{.imageMaxWidth = 1280, .imageUpscale = false, .imageCentered = true};
+// Batch bounded projection quanta without UI round trips during page navigation.
+constexpr auto READING_VIEW = [] {
+  auto config = DOCUMENT_VIEW;
+
+  config.workerQuanta = 16;
+
+  return config;
+}();
+constexpr int BOOK_CARD_MAX_TEXT_COLUMNS = 80;
+constexpr int BOOK_CARD_MIN_COVER_COLUMNS = 16;
+constexpr int BOOK_CARD_MAX_COVER_COLUMNS = 36;
+constexpr int BOOK_CARD_COVER_COLUMN_DIVISOR = 3;
+// Reading/search and both card views may retain old sources while replacements are admitted.
+constexpr std::size_t READER_SOURCE_CONSUMERS = 16;
 // MixedDocumentView reserves one widget column for its keyboard-focus gutter.
 constexpr int DOCUMENT_FOCUS_GUTTER = 1;
 constexpr int PAGE_OVERLAP = 2;
@@ -38,6 +66,23 @@ constexpr int TEXT_WHEEL_LINES = 3;
 constexpr unsigned MAX_CONTENTS_DEPTH = 12;
 constexpr std::size_t COMMAND_CAPTION_COLUMNS = 14;
 constexpr std::size_t MAX_HISTORY = 128;
+constexpr SizePolicy SETTINGS_VIEWPORT_POLICY{.width = {.preferred = 38, .maximum = 38},
+                                              .height = {.preferred = 10, .maximum = 10}};
+
+std::string_view librarySortName(LibrarySort sort) {
+  switch (sort) {
+  case LibrarySort::TITLE:
+    return "Title";
+  case LibrarySort::AUTHOR:
+    return "Author";
+  case LibrarySort::FORMAT:
+    return "Format";
+  case LibrarySort::RECENT:
+    return "Added";
+  }
+
+  return "Title";
+}
 
 constexpr int documentViewportColumns(int textColumns) {
   const auto maxTextColumns = std::numeric_limits<int>::max() - DOCUMENT_FOCUS_GUTTER;
@@ -83,12 +128,67 @@ CellRect rect(CellPoint origin, CellSize size) {
   return *value;
 }
 
-CellStyle paperStyle() {
-  return {.foreground = RgbColor{216, 222, 233}, .background = RgbColor{46, 52, 64}};
+CellStyle paperStyle(const ThemePalette &palette) {
+  return {.foreground = palette.foreground, .background = palette.background};
 }
 
-CellStyle navigationSelectionStyle() {
-  return {.foreground = RgbColor{46, 52, 64}, .background = RgbColor{136, 192, 208}, .bold = true};
+CellStyle navigationSelectionStyle(const ThemePalette &palette) {
+  return {.foreground = palette.foreground, .background = palette.selection, .bold = true};
+}
+
+StyleSheet readerStyleSheet(const ThemePalette &palette) {
+  auto sheet = themeFromTokens(readerThemeTokens(palette));
+  StyleRule status;
+
+  status.selector.type = "Label";
+  status.selector.classes = {"reader-status"};
+  status.declarations.foreground = palette.foreground;
+  status.declarations.background = palette.selection;
+  sheet.rules.push_back(std::move(status));
+
+  return sheet;
+}
+
+/** @brief Read the host's configured home path without filesystem access.
+ * @return An absolute native user-home path, or empty when no usable value is configured.
+ */
+std::filesystem::path readerHomeDirectory() {
+#ifdef _WIN32
+  std::size_t count{};
+
+  if (_wgetenv_s(&count, nullptr, 0, L"USERPROFILE") || count <= 1)
+    return {};
+
+  std::wstring home(count, L'\0');
+
+  if (_wgetenv_s(&count, home.data(), home.size(), L"USERPROFILE") || count <= 1)
+    return {};
+
+  home.resize(count - 1);
+#else
+  const auto *configured = std::getenv("HOME");
+
+  if (!configured || !*configured)
+    return {};
+
+  std::string home(configured);
+#endif
+  std::filesystem::path result(home);
+
+  return result.is_absolute() ? result : std::filesystem::path{};
+}
+
+ThemeMode nextThemeMode(ThemeMode mode) noexcept {
+  switch (mode) {
+  case ThemeMode::AUTO:
+    return ThemeMode::LIGHT;
+  case ThemeMode::LIGHT:
+    return ThemeMode::DARK;
+  case ThemeMode::DARK:
+    return ThemeMode::AUTO;
+  }
+
+  return ThemeMode::AUTO;
 }
 
 std::string_view alignmentName(Alignment value) {
@@ -117,11 +217,25 @@ class ReadingModel {
 public:
   ReadingModel(const ReaderOptions &options, std::shared_ptr<SourceBudget> budget,
                std::shared_ptr<RasterContext> raster)
-      : budget_(std::move(budget)), raster_(std::move(raster)), options_(options) {
+      : budget_(std::move(budget)), raster_(std::move(raster)), options_(options), activeLoad_(options.load) {
+    std::string themeWarning;
+
     if (options.state) {
       store_.emplace(options.stateDirectory);
       recentStore_.emplace(options.stateDirectory);
+      preferencesStore_.emplace(options.stateDirectory);
+
+      if (!options.theme) {
+        try {
+          themeMode = preferencesStore_->load().value_or(ThemeMode::AUTO);
+        } catch (const ReaderError &error) {
+          themeWarning = error.what();
+        }
+      }
     }
+
+    themeMode = options.theme.value_or(themeMode);
+    palette = resolveReaderTheme(themeMode);
 
     auto metadata =
       require(budget_->reserve({.bytes = SourceBudget::ROOT_METADATA_BYTES}), "Could not admit the page-cache ledger.");
@@ -132,14 +246,62 @@ public:
     decodedBudget_ = std::shared_ptr<SourceBudget>(owner, owner->budget.get());
 
     pathDraft = pathText(options.book);
-    open(options.book);
+    try {
+      open(options.book);
+    } catch (const TextEncodingError &error) {
+      open({});
+      textEncodingCandidate = options.book;
+      textEncodingSuggestion = error.suggestion;
+      notice = error.what();
+    }
+    const auto database =
+      options.state ? PositionStore(options.stateDirectory).directory() / "library.sqlite" : std::filesystem::path([] {
+        std::random_device random;
+        std::string key = ":memory:reader-";
+        for (unsigned i = 0; i != 4; ++i)
+          key += std::to_string(random()) + "-";
+        return key;
+      }());
+
+    library = std::make_shared<LibraryService>(database);
+    const auto downloads = !options.downloadDirectory.empty() ? options.downloadDirectory
+                           : options.state ? PositionStore(options.stateDirectory).directory() / "downloads"
+                                           : std::filesystem::path{};
+    opds = std::make_shared<OpdsService>(database, downloads);
+    rebuildCard();
+    opdsVisible = !options.opds.empty();
+    if (opdsVisible) {
+      opdsUrlDraft = options.opds;
+      opds->connect(options.opds);
+    }
+
+    for (const auto &root : options.libraryRoots)
+      library->addRoot(root);
+
+    libraryVisible = options.library;
+
+    if (!themeWarning.empty()) {
+      notice = "Theme preference ignored: " + themeWarning;
+    }
   }
 
-  void open(const std::filesystem::path &path) {
+  void open(const std::filesystem::path &path, std::optional<TextEncoding> encoding = {}) {
+    auto nextLoad = options_.load;
+
+    if (encoding)
+      nextLoad.textEncoding = *encoding;
+
     std::shared_ptr<const PageSource> nextComic;
     auto next = std::make_unique<Document>();
 
-    if (isPagedPath(path)) {
+    if (path.empty()) {
+      next->title = "Reader library";
+      next->format = BookFormat::TEXT;
+      Paragraph welcome;
+
+      welcome.spans.push_back({.text = "F1 Library: add a folder, search by title or author, then open a book."});
+      next->blocks.emplace_back(std::move(welcome));
+    } else if (isPagedPath(path)) {
       ComicLimits comicLimits;
       comicLimits.maxPageBytes = options_.pageMiB * 1024 * 1024;
       nextComic = openPagedBook(path, comicLimits, options_.pdf, options_.djvu);
@@ -147,16 +309,25 @@ public:
       next->title = nextComic->title();
       next->format = nextComic->format();
     } else {
-      *next = loadBook(path, {}, options_.load);
+      *next = loadBook(path, {}, nextLoad);
       highlightCode(*next, options_.syntax);
     }
+
+    // Detection is an effective codec, not a global policy for later books.
+    // Keep historical AUTO bookmark IDs for BOM/validated UTF-8 while sharing
+    // the explicit-codec position profile for a heuristic legacy result.
+    if (nextLoad.textEncoding == TextEncoding::AUTO && next->textDecoding &&
+        next->textDecoding->origin == TextEncodingOrigin::DETECTED)
+      nextLoad.textEncoding = next->textDecoding->encoding;
+    else if (nextLoad.textEncoding == TextEncoding::STRICT_AUTO)
+      nextLoad.textEncoding = TextEncoding::AUTO;
 
     std::optional<ReadingPosition> restored;
     std::string warning;
 
-    if (options_.state) {
+    if (options_.state && !next->source.empty()) {
       try {
-        restored = positionStoreFor(*next).load(next->source);
+        restored = positionStoreFor(*next, nextLoad).load(next->source);
       } catch (const ReaderError &error) {
         warning = error.what();
       }
@@ -183,7 +354,7 @@ public:
     }
 
     auto nextSdk = require(PortalsDocument::create(std::move(next), budget_, raster_), "Could not admit the book.");
-    require(nextSdk.setPresentation({nextPreference.alignment, nextPreference.images, {}}),
+    require(nextSdk.setPresentation({nextPreference.alignment, nextPreference.images, {}, palette}),
             "Could not set book presentation.");
     auto nextPageSource =
       require(createPortalsPage(nextComic, nextPage, budget_, raster_, pageLimits(), tileLimits(), decodedBudget_),
@@ -210,6 +381,9 @@ public:
     }
 
     save();
+    activeLoad_ = nextLoad;
+    textEncodingCandidate.reset();
+    textEncodingSuggestion.reset();
     comic = std::move(nextComic);
     comicPage = nextPage;
     sdk = std::move(nextSdk);
@@ -256,7 +430,7 @@ public:
       }
     }
 
-    if (recentStore_) {
+    if (recentStore_ && !document->source.empty()) {
       try {
         recentStore_->remember(document->source, document->title, document->format);
         recentBooks = recentStore_->load();
@@ -547,10 +721,10 @@ public:
   }
 
   void save() {
-    if (!document || !options_.state || !unsaved)
+    if (!document || document->source.empty() || !options_.state || !unsaved)
       return;
     try {
-      positionStoreFor(*document).save(document->source, bookmark());
+      positionStoreFor(*document, activeLoad_).save(document->source, bookmark());
       unsaved = false;
     } catch (const ReaderError &error) {
       notice = std::string("Position not saved: ") + error.what();
@@ -570,6 +744,10 @@ public:
   std::optional<double> pendingComicFraction;
   ImageViewportPan pendingPan;
   ReadingPosition preference;
+  ThemeMode themeMode{ThemeMode::AUTO};
+  ThemePalette palette{resolveReaderTheme(ThemeMode::AUTO)};
+  std::optional<RgbColor> terminalForeground, terminalBackground;
+  bool pendingThemeSave{};
   std::optional<MixedAnchor> currentText, pendingReveal;
   std::int64_t pendingRows{};
   std::optional<bool> selectLink;
@@ -579,8 +757,178 @@ public:
   bool hasText{}, hasIllustrations{}, hasInternalLinks{};
   std::vector<RecentBook> recentBooks;
   std::vector<ReadingPosition> history;
-  std::string selectedLink, notice, pathDraft, lastSearchQuery;
-  bool resumeSearch{}, commandSidebar{true}, compactCommands{};
+  std::string selectedLink, notice, pathDraft, lastSearchQuery, failureDetail;
+  std::shared_ptr<OpdsService> opds;
+  std::shared_ptr<const OpdsState> opdsState{std::make_shared<OpdsState>()};
+  std::string opdsUrlDraft{"https://flibusta.is/opds"}, opdsNameDraft, opdsSearchDraft;
+  std::uint64_t opdsAcquisitionSeen{}, opdsEditingId{};
+  CatalogueFrame libraryFrame;
+  bool opdsVisible{};
+  std::shared_ptr<LibraryService> library;
+  std::shared_ptr<const LibraryState> libraryState{std::make_shared<LibraryState>()};
+  LibraryQuery libraryQuery;
+  std::uint64_t libraryQueryGeneration{};
+  std::string libraryRootDraft;
+  std::optional<std::filesystem::path> selectedLibraryRoot;
+  std::string selectedLibraryRootDisplay;
+  bool resumeBookChooser{}, resumeFolderChooser{};
+  std::optional<ui::FileDialogCheckpoint> bookChooserCheckpoint;   ///< Owning resize checkpoint without scene handles.
+  std::optional<ui::FileDialogCheckpoint> folderChooserCheckpoint; ///< Pending folder context across scene retirement.
+  bool resumeSettings{};   ///< Pending Settings restoration, consumed only after completed layout.
+  bool resumeAppearance{}; ///< Pending Appearance restoration, retained across interrupted scene recreation.
+  std::optional<std::filesystem::path> textEncodingCandidate;
+  std::optional<TextEncoding> textEncodingSuggestion;
+  std::size_t libraryIndex{};
+  bool libraryVisible{};
+  bool libraryFilterValid{true};
+  std::shared_ptr<BookCardService> cards{std::make_shared<BookCardService>()};
+  std::shared_ptr<const BookCardState> emptyCardState{std::make_shared<BookCardState>()};
+  std::shared_ptr<const BookCardState> cardState{emptyCardState}, preparedCard, coverOwner;
+  std::shared_ptr<const OpdsState> cardOriginRemote;
+  std::optional<PortalsDocument> cardTextSdk, cardCoverSdk, emptyCardSdk;
+  std::uint64_t cardRequest{}, cardOriginLocal{};
+  std::size_t cardOriginIndex{};
+  std::string cardTextKey, cardCoverError;
+  bool cardVisible{}, cardFocusPending{}, cardDirty{}, cardTextRebind{}, cardCoverRebind{};
+
+  void closeCard() {
+    if (!cardVisible && !cardRequest)
+      return;
+    cards->cancel();
+    cardVisible = false;
+    cardRequest = 0;
+    preparedCard.reset();
+    cardState = emptyCardState;
+    cardDirty = true;
+    cardFocusPending = false;
+    cardOriginRemote.reset();
+    cardOriginLocal = 0;
+  }
+
+  void rebuildCard() {
+    if (!cardVisible && emptyCardSdk) {
+      cardTextSdk = *emptyCardSdk;
+      cardCoverSdk = *emptyCardSdk;
+      coverOwner.reset();
+      cardTextKey.clear();
+      cardCoverError.clear();
+      cardTextRebind = cardCoverRebind = true;
+      cardDirty = false;
+      return;
+    }
+    auto text = std::make_unique<Document>();
+    auto cover = std::make_unique<Document>();
+    std::string key;
+    const auto add = [&](std::string value, unsigned heading = 0) {
+      Paragraph paragraph;
+      paragraph.heading = heading;
+      paragraph.spans.push_back({.text = std::move(value)});
+      key += paragraph.spans.front().text;
+      key += '\0';
+      text->blocks.emplace_back(std::move(paragraph));
+    };
+    const auto &metadata = cardState->details.metadata;
+    add(metadata.title.empty() ? "Book details" : metadata.title, 1);
+    for (const auto &author : metadata.authors)
+      add("Author: " + author);
+    if (!metadata.series.empty())
+      add("Series: " + metadata.series + (metadata.volume.empty() ? "" : " / " + metadata.volume));
+    if (!metadata.language.empty())
+      add("Language: " + metadata.language);
+    std::string formats;
+    for (const auto &format : cardState->formats)
+      formats += (formats.empty() ? "" : ", ") + format;
+    add("Formats: " + (formats.empty() ? "No supported direct format advertised" : formats));
+    for (const auto &identifier : metadata.identifiers)
+      add((identifier.scheme.empty() ? "Identifier" : identifier.scheme) + ": " + identifier.value);
+    add("Description", 2);
+    if (cardState->details.description.empty())
+      add(cardState->busy ? "Reading book details..." : "No description available.");
+    else {
+      std::istringstream paragraphs(cardState->details.description);
+      for (std::string paragraph; std::getline(paragraphs, paragraph);)
+        if (!paragraph.empty())
+          add(std::move(paragraph));
+    }
+
+    if (!cardTextSdk || key != cardTextKey) {
+      auto source = PortalsDocument::create(std::move(text), budget_, raster_);
+      if (!source)
+        throw ReaderError(ErrorCode::IO_ERROR,
+                          std::format("Could not admit book details (source error {}, bytes {}, consumers {}/{}).",
+                                      static_cast<int>(source.error()), budget_->usage().bytes,
+                                      budget_->usage().consumers, budget_->options().maxConsumers));
+      cardTextSdk = std::move(*source);
+      cardTextKey = std::move(key);
+      cardTextRebind = true;
+    }
+    if (!cardCoverSdk || (coverOwner ? &*coverOwner->details.cover : nullptr) !=
+                           (cardState->details.cover ? &*cardState->details.cover : nullptr)) {
+      cardCoverError.clear();
+      if (!cardState->details.cover && emptyCardSdk) {
+        cardCoverSdk = *emptyCardSdk;
+        coverOwner.reset();
+      } else {
+        try {
+          if (cardState->details.cover) {
+            cover->resources.emplace("cover", *cardState->details.cover);
+            cover->blocks.emplace_back(ImageBlock{"cover", "Cover unavailable."});
+          }
+          auto source = PortalsDocument::create(std::move(cover), budget_, raster_);
+          if (!source)
+            throw ReaderError(ErrorCode::IO_ERROR, "Cover preview exceeds the current resource budget.");
+          cardCoverSdk = std::move(*source);
+          coverOwner = cardState->details.cover ? cardState : nullptr;
+        } catch (const std::exception &) {
+          if (!emptyCardSdk)
+            throw;
+          cardCoverSdk = *emptyCardSdk;
+          coverOwner.reset();
+          cardCoverError = "Cover preview unavailable within the current resource budget.";
+        }
+      }
+      if (!emptyCardSdk)
+        emptyCardSdk = *cardCoverSdk;
+      cardCoverRebind = true;
+    }
+    cardDirty = false;
+  }
+
+  /** @return Whether the selected publication can supply a card in the current catalogue snapshot. */
+  bool bookDetailsAvailable() const {
+    if (!opdsVisible)
+      return !libraryState->page->books.empty();
+
+    const auto &remote = *opdsState;
+    if (remote.manager || remote.busy || libraryIndex >= remote.rows.size() || !remote.feed)
+      return false;
+
+    const auto &row = remote.rows[libraryIndex];
+    return row.entry < remote.feed->entries.size() &&
+           std::ranges::any_of(remote.feed->entries[row.entry].links, isOpdsAcquisition);
+  }
+
+  /** @brief Match Save operations independently of page revisions, which failures do not advance.
+   * @param state Owning worker publication being delivered on the UI thread.
+   * @return True only when this terminal success closes the current editor request.
+   */
+  bool completeCatalogueSave(const OpdsState &state) {
+    if (!catalogueSavePending || state.busy || state.saveTicket != catalogueSaveTicket)
+      return false;
+
+    catalogueSavePending = false;
+    if (!state.manager || !state.error.empty() || !state.savedCatalogueId)
+      return false;
+
+    catalogueEditor = false;
+    return true;
+  }
+
+  int libraryPageIntent{};
+  std::string commandsHint{"F2"}, followHint{"Enter"}, libraryHint{"F1"}, detailsHint{"Alt+I"};
+  bool resumeSearch{}, commandSidebar{}, compactCommands{};
+  bool pathEditor{}, folderControls{}, catalogueEditor{}, catalogueSavePending{};
+  std::uint64_t catalogueSaveTicket{};
   std::optional<ReadingPosition> searchOrigin;
   bool searchOriginContents{};
   bool unavailableImagesWarned{};
@@ -596,16 +944,36 @@ public:
   FindMatch searchMatch;
   bool pendingSearchJump{};
 
+  void saveThemePreference() {
+    if (!pendingThemeSave) {
+      return;
+    }
+
+    pendingThemeSave = false;
+
+    if (preferencesStore_) {
+      try {
+        preferencesStore_->save(themeMode);
+      } catch (const ReaderError &error) {
+        notice = "Theme changed, but preference was not saved: " + std::string(error.what());
+      }
+    }
+  }
+
 private:
-  PositionStore positionStoreFor(const Document &book) const {
+  PositionStore positionStoreFor(const Document &book, const LoadOptions &load) const {
     auto directory = store_->directory();
     if (book.format == BookFormat::HTML)
-      directory /= "html-v1-" + std::to_string(static_cast<unsigned>(options_.load.textEncoding));
+      directory /= "html-v1-" + std::to_string(static_cast<unsigned>(load.textEncoding));
     else if (book.format == BookFormat::MARKDOWN)
-      directory /= "markdown-v1-" + std::to_string(static_cast<unsigned>(options_.load.textEncoding));
-    else if (book.format == BookFormat::TEXT)
-      directory /= std::format("text-v1-{}-{}", static_cast<unsigned>(options_.load.textEncoding),
-                               static_cast<unsigned>(options_.load.textMode));
+      directory /= "markdown-v1-" + std::to_string(static_cast<unsigned>(load.textEncoding));
+    else if (book.format == BookFormat::TEXT) {
+      const auto mode = book.textLayout                   ? book.textLayout->mode
+                        : load.textMode == TextMode::AUTO ? TextMode::LITERAL
+                                                          : load.textMode;
+
+      directory /= std::format("text-v1-{}-{}", static_cast<unsigned>(load.textEncoding), static_cast<unsigned>(mode));
+    }
     return PositionStore(std::move(directory));
   }
 
@@ -627,8 +995,10 @@ private:
   std::shared_ptr<SourceBudget> decodedBudget_;
   std::shared_ptr<RasterContext> raster_;
   ReaderOptions options_;
+  LoadOptions activeLoad_;
   std::optional<PositionStore> store_;
   std::optional<RecentStore> recentStore_;
+  std::optional<ThemePreferenceStore> preferencesStore_;
 };
 
 struct PaintRun {
@@ -664,14 +1034,16 @@ enum class ContentsInput {
   IGNORED,
   CHANGED,
   RETURN_TO_BOOK,
-  OPEN_RECENT
+  OPEN_RECENT,
+  OPEN_LIBRARY,
+  BOOK_DETAILS
 };
 
 // Only the visible viewport is retained; a large contents list creates no actions.
 class ContentsPane final : public SizedWidget {
 public:
-  explicit ContentsPane(std::shared_ptr<ReadingModel> model, bool recent = false)
-      : SizedWidget(DEFAULT_VIEWPORT_POLICY), recent_(recent), model_(std::move(model)) {
+  explicit ContentsPane(std::shared_ptr<ReadingModel> model, bool recent = false, bool library = false)
+      : SizedWidget(DEFAULT_VIEWPORT_POLICY), recent_(recent), library_(library), model_(std::move(model)) {
   }
 
   std::expected<CellSize, TreeError> measure(CellSize available) override {
@@ -686,10 +1058,12 @@ public:
 
   void prepare(const NodeGeometry &geometry, WidthPolicy policy) {
     runs_.clear();
+    catalogueFrame_.prepare(model_->bookGeneration, model_->opdsVisible, model_->opdsState->revision,
+                            model_->libraryState->page);
     selected_ = {};
     visible_ = geometry.valid ? geometry.surface.intersection(geometry.clip) : CellRect{};
-    background_ = computedStyle() ? computedStyle()->normal : paperStyle();
-    selectedStyle_ = navigationSelectionStyle();
+    background_ = computedStyle() ? computedStyle()->normal : paperStyle(model_->palette);
+    selectedStyle_ = navigationSelectionStyle(model_->palette);
 
     if (generation_ != model_->bookGeneration) {
       generation_ = model_->bookGeneration;
@@ -744,13 +1118,35 @@ public:
       first_ = 0;
     }
 
+    if (library_)
+      model_->libraryFrame.prepare(model_->bookGeneration, model_->opdsVisible, model_->opdsState->revision,
+                                   model_->libraryState->page, selection());
+
     for (std::size_t row = 0; row < rows_ && first_ + row < total; ++row) {
       const auto index = first_ + row;
       std::string comicTitle;
       std::string_view title;
       unsigned depth{};
 
-      if (recent_) {
+      if (library_ && model_->opdsVisible) {
+        const auto &remote = model_->opdsState->rows[index];
+        comicTitle = remote.title;
+        if (remote.kind == OpdsRow::Kind::CATALOGUE)
+          comicTitle += " | " + remote.url;
+        title = comicTitle;
+      } else if (library_) {
+        const auto &book = model_->libraryState->page->books[index];
+        const bool available = std::ranges::any_of(book.locations, &LibraryLocation::available);
+
+        comicTitle = available ? "" : "[missing] ";
+        comicTitle += book.metadata.title;
+
+        if (!book.metadata.authors.empty())
+          comicTitle += " — " + book.metadata.authors.front();
+
+        comicTitle += " | " + book.metadata.format;
+        title = comicTitle;
+      } else if (recent_) {
         const auto &entry = model_->recentBooks[index];
         const auto bytes = entry.path.generic_u8string();
 
@@ -780,18 +1176,50 @@ public:
     }
 
     if (recent_ && total == 0) {
-      add(origin, "No recent books. F2 commands; Esc back.", background_, size.width);
+      add(origin, "No recent books. " + model_->commandsHint + " commands; Esc back.", background_, size.width);
+    }
+
+    if (library_ && model_->opdsVisible && total == 0) {
+      add(origin,
+          model_->opdsState->manager ? "No catalogues yet. Choose New to add a name and URL."
+                                     : "No books here. Try Search books or return to Catalogues.",
+          background_, size.width);
+    }
+    if (library_ && !model_->opdsVisible && total == 0) {
+      add(origin,
+          model_->libraryQuery.text.empty() ? "No books. Use Folders to add a folder."
+                                            : "No matches. Change Search or choose Folders.",
+          background_, size.width);
+    }
+
+    std::string libraryFooter;
+    if (library_) {
+      const auto position = !total                ? 0
+                            : model_->opdsVisible ? selection() + 1
+                                                  : model_->libraryQuery.offset + selection() + 1;
+      const auto count = model_->opdsVisible ? total : model_->libraryState->page->total;
+      libraryFooter = std::format("{} {}/{}", model_->opdsVisible ? "OPDS" : "Library", position, count);
+      if (total) {
+        const auto verb = !model_->opdsVisible         ? "open"
+                          : model_->opdsState->manager ? "open catalogue"
+                                                       : "browse / choose";
+        libraryFooter += std::format(" | {} {}", model_->followHint, verb);
+      }
+      if (model_->bookDetailsAvailable())
+        libraryFooter += std::format(" | {} details", model_->detailsHint);
+      libraryFooter += std::format(" | {} back", model_->libraryHint);
     }
 
     auto footerStyle = background_;
 
-    footerStyle.foreground = RgbColor{136, 192, 208};
-    add(
-      {origin.x, origin.y + size.height - 1},
-      (recent_ && !model_->notice.empty())
-        ? model_->notice
-        : std::format("{}/{} | Enter {} | F2 commands", total ? selection() + 1 : 0, total, recent_ ? "open" : "read"),
-      footerStyle, size.width);
+    footerStyle.foreground = model_->palette.accent;
+    add({origin.x, origin.y + size.height - 1},
+        library_ ? libraryFooter
+        : (recent_ && !model_->notice.empty())
+          ? model_->notice
+          : std::format("{}/{} | {} {} | {} menu", total ? selection() + 1 : 0, total, model_->followHint,
+                        recent_ ? "open" : "read", model_->commandsHint),
+        footerStyle, size.width);
   }
 
   std::expected<void, TreeError> paint(PaintContext &context) override {
@@ -821,8 +1249,13 @@ public:
   }
 
   ContentsInput event(const RoutedEvent &event) {
+    if (library_ && !catalogueFrame_.accepts(model_->bookGeneration, model_->opdsVisible, model_->opdsState->revision,
+                                             model_->opdsState->busy, model_->libraryState->page))
+      return ContentsInput::IGNORED;
     // Prepared coordinates/rows belong to exactly one owning book generation.
-    if (generation_ != model_->bookGeneration || (recent_ ? !model_->recentVisible : !model_->contents)) {
+    if (generation_ != model_->bookGeneration || (library_  ? !model_->libraryVisible
+                                                  : recent_ ? !model_->recentVisible
+                                                            : !model_->contents)) {
       return ContentsInput::IGNORED;
     }
 
@@ -849,6 +1282,9 @@ public:
 
         return ContentsInput::CHANGED;
       case Action::ACTIVATE:
+        if (library_)
+          return count() ? ContentsInput::OPEN_LIBRARY : ContentsInput::CHANGED;
+
         if (recent_) {
           return count() ? ContentsInput::OPEN_RECENT : ContentsInput::CHANGED;
         }
@@ -857,7 +1293,9 @@ public:
 
         return ContentsInput::RETURN_TO_BOOK;
       case Action::CANCEL:
-        if (recent_) {
+        if (library_) {
+          model_->libraryVisible = false;
+        } else if (recent_) {
           model_->recentVisible = false;
         } else {
           model_->dismissContents();
@@ -895,11 +1333,22 @@ public:
         return ContentsInput::CHANGED;
       }
 
-      if (mouse->action == MouseAction::PRESS && mouse->button == MouseButton::LEFT) {
+      if (mouse->action == MouseAction::PRESS &&
+          (mouse->button == MouseButton::LEFT || (library_ && mouse->button == MouseButton::RIGHT))) {
         const auto row = static_cast<std::size_t>(mouse->row - visible_.origin().y);
 
         if (row < rows_ && first_ + row < count()) {
           selection() = first_ + row;
+
+          if (mouse->button == MouseButton::RIGHT)
+            return ContentsInput::BOOK_DETAILS;
+
+          if (library_ && model_->opdsVisible && model_->opdsState->manager)
+            return ContentsInput::CHANGED;
+
+          if (library_)
+            return count() ? ContentsInput::OPEN_LIBRARY : ContentsInput::CHANGED;
+
           if (recent_) {
             return count() ? ContentsInput::OPEN_RECENT : ContentsInput::CHANGED;
           }
@@ -916,11 +1365,14 @@ public:
 
 private:
   std::size_t &selection() {
-    return recent_ ? model_->recentIndex : model_->tocIndex;
+    return library_ ? model_->libraryIndex : recent_ ? model_->recentIndex : model_->tocIndex;
   }
 
   std::size_t count() const {
-    return recent_ ? model_->recentBooks.size() : model_->contentsCount();
+    return library_ && model_->opdsVisible ? model_->opdsState->rows.size()
+           : library_                      ? model_->libraryState->page->books.size()
+           : recent_                       ? model_->recentBooks.size()
+                                           : model_->contentsCount();
   }
 
   void move(long long amount) {
@@ -931,9 +1383,11 @@ private:
   }
 
   bool recent_{};
+  bool library_{};
+  CatalogueFrame catalogueFrame_;
   std::shared_ptr<ReadingModel> model_;
   CellRect bounds_, visible_, selected_;
-  CellStyle background_{paperStyle()}, selectedStyle_{paperStyle()};
+  CellStyle background_{}, selectedStyle_{};
   std::vector<PaintRun> runs_;
   std::size_t first_{}, rows_{};
   std::uint64_t generation_{};
@@ -948,23 +1402,155 @@ public:
     compactCommands = model_->compactCommands;
   }
 
+  ui::Ref<portals::Row> pathEntry;
+  ui::Ref<Label> bookHeading;
+  ui::Ref<Column> folderPanel, catalogueForm;
   ui::Ref<Border> readingFrame;
   ui::Ref<Column> commandContainer;
   ui::Ref<Border> contentsFrame;
   ui::Ref<ContentsPane> contentsPane;
   ui::Ref<ContentsPane> recentPane;
   ui::Ref<Border> recentFrame;
+  ui::Ref<portals::Row> mainBody;
+  ui::Ref<Column> libraryContainer;
+  ui::Ref<Column> cardContainer;
+  ui::Ref<MixedDocumentView> cardText, cardCover;
+  ui::Ref<Label> cardStatus;
+  ui::Ref<ContentsPane> libraryPane;
+  ui::Ref<LineEdit> libraryFilter, libraryRoot;
+  ui::Ref<Label> libraryStatus;
+  ui::Ref<Column> localLibraryControls, opdsControls, opdsManagerControls, opdsBrowseControls;
+  ui::Ref<LineEdit> opdsUrl, opdsName, opdsSearch;
   std::optional<std::filesystem::path> pendingOpen;
+  ui::FileDialog bookChooser, folderChooser;
+  ui::Ref<Dialog> textEncodingChooser;
+  ui::Ref<Dialog> settingsDialog;            ///< Observes the scene-owned Settings modal.
+  ui::Ref<Dialog> appearanceDialog;          ///< Observes the scene-owned native selector dialog.
+  ui::Ref<ThemeSelector> appearanceSelector; ///< Weak facade for the scene-owned native selector view.
+  ui::ThemeSelectionRef appearanceSelection; ///< Observes the native model to cancel previews after recovery close.
+  ui::Ref<Label> settingsTheme;              ///< Observes the committed-mode label in Settings.
+  bool appearanceRequested{};                ///< Defers native opening until layout and gates input in the meantime.
+  bool appearanceClosedPending{};            ///< Queues preview cleanup and Settings reopening after dismissal.
+  bool settingsRequested{};                  ///< Queues Settings opening after the current modal has closed.
+  ui::Ref<Menu> encodingMenu;
+  ui::Ref<ScrollArea> encodingScroll;
+  ui::Ref<Button> encodingPreferredButton;
+  ui::ActionRef encodingPreferred;
+  bool encodingResetPending{};
+  bool encodingMenuResetPending{};
+  std::optional<std::size_t> lastEncodingSelected;
+  std::uint64_t lastEncodingHeight{};
+
+  struct EncodedOpen {
+    std::filesystem::path path;
+    TextEncoding encoding;
+  };
+
+  std::optional<EncodedOpen> pendingEncodedOpen;
+  bool chooserFocusPending{};
+  bool chooserFolderFocus{};
   std::function<void(const std::filesystem::path &)> openBook;
+  std::function<void(const std::filesystem::path &, TextEncoding)> openEncodedBook;
+  std::function<void(bool)> showBookDetails;
   ui::Ref<ScrollArea> commandScroll;
   ui::Ref<Menu> menu;
   ReaderPane pane;
   std::vector<ui::ActionRef> menuActions;
-  bool sidebar{true};
+  bool sidebar{};
   bool compactCommands{};
   bool returnToBook{};
+  bool libraryFilterChanged{};
+
+  bool chooserOpened() const {
+    return bookChooser.opened() || folderChooser.opened() || textEncodingChooser.opened().value_or(false) ||
+           settingsDialog.opened().value_or(false) || appearanceDialog.opened().value_or(false) ||
+           appearanceRequested || model_->resumeBookChooser || model_->resumeFolderChooser;
+  }
+
+  /** @brief Dismiss Settings if open, preserving its deferred focus return.
+   * @throws ReaderError If Settings cannot be dismissed.
+   */
+  void closeSettings() {
+    if (settingsDialog.opened().value_or(false)) {
+      ReadingModel::require(settingsDialog.dismiss().result(), "Could not close Settings.");
+    }
+  }
+
+  /** @brief Restore pending modals after the host has valid arranged geometry.
+   * @throws ReaderError If a pending modal cannot be restored.
+   */
+  void restoreDialogs() {
+    if (model_->resumeBookChooser) {
+      chooserFocusPending = false;
+
+      const auto restored =
+        model_->bookChooserCheckpoint ? bookChooser.resume(*model_->bookChooserCheckpoint) : bookChooser.open();
+
+      ReadingModel::require(restored, "Could not restore the book chooser after resize.");
+      model_->resumeBookChooser = false;
+      model_->bookChooserCheckpoint.reset();
+
+      return;
+    }
+
+    if (model_->resumeFolderChooser) {
+      chooserFocusPending = false;
+
+      const auto restored = model_->folderChooserCheckpoint
+                              ? folderChooser.resume(*model_->folderChooserCheckpoint)
+                              : folderChooser.open(model_->selectedLibraryRoot.value_or(std::filesystem::path{}));
+
+      ReadingModel::require(restored, "Could not restore the folder chooser after resize.");
+      model_->resumeFolderChooser = false;
+      model_->folderChooserCheckpoint.reset();
+
+      return;
+    }
+
+    if (model_->resumeAppearance || appearanceRequested) {
+      model_->resumeAppearance = false;
+      appearanceRequested = false;
+      chooserFocusPending = false;
+
+      // Dismissing Settings invalidates host geometry. Both a new request and
+      // resize restoration wait for the completed layout before native open.
+      if (!appearanceSelector.open()) {
+        model_->notice = "Appearance needs a larger terminal. Open Menu / Settings to retry.";
+        model_->resumeSettings = true;
+      }
+    }
+
+    if (model_->resumeSettings) {
+      model_->resumeSettings = false;
+      ReadingModel::require(settingsDialog.open().result(), "Could not restore Settings after resize.");
+    }
+  }
 
   void layout(Application &app, CellSize size) {
+    if (pathEntry.node() != Node<portals::Row>{}) {
+      check(app.tree().setVisible(pathEntry.node(), model_->pathEditor));
+      check(app.tree().setVisible(folderPanel.node(), model_->folderControls));
+      check(app.tree().setVisible(catalogueForm.node(), model_->catalogueEditor));
+    }
+
+    if (mainBody.node() != Node<portals::Row>{}) {
+      check(app.tree().setVisible(mainBody.node(), !model_->libraryVisible));
+      check(app.tree().setVisible(libraryContainer.node(), model_->libraryVisible && !model_->cardVisible));
+      check(app.tree().setVisible(cardContainer.node(), model_->cardVisible));
+      check(app.tree().setVisible(localLibraryControls.node(), !model_->opdsVisible));
+      check(app.tree().setVisible(opdsControls.node(), model_->opdsVisible));
+      check(app.tree().setVisible(opdsManagerControls.node(), model_->opdsState->manager));
+      check(app.tree().setVisible(opdsBrowseControls.node(), !model_->opdsState->manager));
+      check(app.tree().setVisible(cardCover.node(), model_->preference.images &&
+                                                      model_->cardState->details.cover.has_value() &&
+                                                      model_->cardCoverError.empty()));
+      SizePolicy coverPolicy = DEFAULT_VIEWPORT_POLICY;
+      const auto coverColumns = std::clamp(size.width / BOOK_CARD_COVER_COLUMN_DIVISOR, BOOK_CARD_MIN_COVER_COLUMNS,
+                                           BOOK_CARD_MAX_COVER_COLUMNS);
+      coverPolicy.width = {.preferred = coverColumns, .maximum = coverColumns, .mode = SizeMode::FIXED};
+      check(setSizePolicy(app.tree(), cardCover.node(), coverPolicy));
+    }
+
     const bool wasFullPageContents = model_->fullPageContents();
     const auto focused = app.router().focused();
     const bool contentsHadFocus = focused && *focused == contentsPane.node();
@@ -1000,7 +1586,7 @@ public:
       checkFocus(showRecent ? recentPane.focus() : showCommands ? menu.focus() : pane.focus());
     }
 
-    commandsVisible_ = showCommands;
+    commandsVisible_ = showCommands && !model_->libraryVisible;
   }
 
   bool commandsVisible() const noexcept {
@@ -1008,12 +1594,19 @@ public:
   }
 
   void read(Application &app) {
+    model_->closeCard();
+    model_->pathEditor = false;
+    model_->libraryVisible = false;
     model_->recentVisible = false;
+    sidebar = false;
     compactCommands = false;
     layout(app, viewport_);
   }
 
   void showRecent(Application &app) {
+    model_->pathEditor = false;
+    model_->closeCard();
+    model_->libraryVisible = false;
     model_->reloadRecent();
     model_->notice.clear();
     model_->recentVisible = true;
@@ -1022,6 +1615,9 @@ public:
   }
 
   void showContents(Application &app) {
+    model_->pathEditor = false;
+    model_->closeCard();
+    model_->libraryVisible = false;
     model_->recentVisible = false;
     if (model_->contentsCount() == 0) {
       return;
@@ -1036,6 +1632,19 @@ public:
   }
 
   void toggle(Application &app) {
+    model_->pathEditor = false;
+    model_->closeCard();
+    if (model_->libraryVisible) {
+      model_->libraryVisible = false;
+      sidebar = true;
+      compactCommands = !wide_;
+      layout(app, viewport_);
+      checkFocus(menu.focus());
+
+      return;
+    }
+
+    model_->libraryVisible = false;
     if (model_->recentVisible) {
       model_->recentVisible = false;
       model_->contents = false;
@@ -1047,20 +1656,121 @@ public:
       compactCommands = !wide_;
     } else if (wide_) {
       sidebar = !sidebar;
+      compactCommands = sidebar;
     } else {
       compactCommands = !compactCommands;
+      sidebar = compactCommands;
     }
 
     layout(app, viewport_);
     checkFocus(commandsVisible_ ? menu.focus() : pane.focus());
   }
 
+  void focusAfterChooser(Application &app) {
+    // A later command in the same batch may already have changed surfaces.
+    if (model_->resumeSearch)
+      return;
+    const auto focused = app.router().focused();
+    if (model_->contents && focused && *focused == contentsPane.node())
+      return;
+    if (model_->cardVisible) {
+      if (focused && *focused == cardCover.node())
+        return;
+      checkFocus(cardText.focus());
+    } else if (model_->libraryVisible) {
+      const std::array<Node<Widget>, 5> editors{libraryFilter.node(), libraryRoot.node(), opdsSearch.node(),
+                                                opdsName.node(), opdsUrl.node()};
+      if (focused && std::ranges::find(editors, *focused) != editors.end())
+        return;
+      checkFocus(chooserFolderFocus && model_->folderControls && !model_->opdsVisible ? libraryRoot.focus()
+                                                                                      : libraryPane.focus());
+    } else if (model_->recentVisible) {
+      checkFocus(recentPane.focus());
+    } else if (model_->fullPageContents()) {
+      checkFocus(contentsPane.focus());
+    } else if (commandsVisible_) {
+      checkFocus(menu.focus());
+    } else {
+      checkFocus(pane.focus());
+    }
+  }
+
   void serviceInput(Application &app) {
+    // A close and another open can share one input batch. Domain/focus intents
+    // must wait until the currently mounted modal has actually closed.
+    if (chooserOpened())
+      return;
+
+    if (appearanceClosedPending) {
+      appearanceClosedPending = false;
+      const auto snapshot =
+        ReadingModel::require(appearanceSelection.snapshot(), "Could not inspect appearance preview.");
+
+      if (snapshot->status == ui::ThemeSelectionStatus::ACTIVE) {
+        // The SDK's recovery close can retain a preview. Reader always returns
+        // to the committed mode before returning to its other surfaces.
+        ReadingModel::require(appearanceSelection.cancel(), "Could not restore Reader colors.");
+      }
+
+      settingsRequested = true;
+    }
+
+    if (settingsRequested) {
+      settingsRequested = false;
+      chooserFocusPending = false;
+      ReadingModel::require(settingsDialog.open().result(), "Could not open Settings.");
+
+      return;
+    }
+
+    if (model_->textEncodingCandidate) {
+      const auto preferred = model_->textEncodingSuggestion.value_or(TextEncoding::UTF8);
+      auto metadata = ReadingModel::require(encodingPreferred.snapshot(), "Could not inspect encoding choice.");
+      auto updated = *metadata;
+
+      updated.caption = std::string(model_->textEncodingSuggestion ? "Suggested: " : "UTF-8: ") +
+                        std::string(textEncodingName(preferred));
+      ReadingModel::require(encodingPreferred.set(std::move(updated)).result(), "Could not update encoding choice.");
+      ReadingModel::require(textEncodingChooser.open().result(), "Could not open the text encoding chooser.");
+      encodingResetPending = true;
+      return;
+    }
+    if (chooserFocusPending) {
+      chooserFocusPending = false;
+      layout(app, viewport_);
+      focusAfterChooser(app);
+    }
+    if (model_->cardFocusPending) {
+      model_->cardFocusPending = false;
+      layout(app, viewport_);
+      checkFocus(cardText.focus());
+    }
+    if (libraryFilterChanged) {
+      libraryFilterChanged = false;
+      auto text = libraryFilter.text().get().value_or("");
+
+      if (text.size() <= 512) {
+        model_->libraryFilterValid = true;
+        model_->libraryQuery.text = std::move(text);
+        model_->libraryQuery.offset = 0;
+        queryLibrary();
+      } else {
+        model_->libraryFilterValid = false;
+        model_->notice = "Library search is limited to 512 UTF-8 bytes.";
+      }
+    }
+
     if (pendingOpen) {
       auto path = std::move(*pendingOpen);
 
       pendingOpen.reset();
+      pendingEncodedOpen.reset();
       openBook(path);
+    } else if (pendingEncodedOpen) {
+      auto request = std::move(*pendingEncodedOpen);
+
+      pendingEncodedOpen.reset();
+      openEncodedBook(request.path, request.encoding);
     }
 
     if (!returnToBook) {
@@ -1074,7 +1784,122 @@ public:
     checkFocus(pane.focus());
   }
 
+  void showLibrary(Application &app) {
+    model_->pathEditor = false;
+    if (model_->cardVisible) {
+      closeBookDetails(app);
+      return;
+    }
+    model_->libraryVisible = !model_->libraryVisible;
+    model_->notice.clear();
+
+    if (model_->libraryVisible) {
+      layout(app, viewport_);
+
+      if (model_->opdsVisible)
+        model_->opds->start();
+      else
+        model_->library->start();
+      checkFocus(libraryPane.focus());
+    } else {
+      // Leaving the library also closes the compact menu that opened it.
+      read(app);
+      checkFocus(pane.focus());
+    }
+  }
+
+  void closeBookDetails(Application &app) {
+    if (model_->cardOriginRemote && model_->opdsState->revision == model_->cardOriginRemote->revision)
+      model_->libraryIndex = model_->cardOriginIndex;
+    else if (!model_->opdsVisible) {
+      const auto &books = model_->libraryState->page->books;
+      for (std::size_t i = 0; i < books.size(); ++i)
+        if (books[i].id == model_->cardOriginLocal)
+          model_->libraryIndex = i;
+    }
+    model_->closeCard();
+    layout(app, viewport_);
+    checkFocus(libraryPane.focus());
+  }
+
+  void queryLibrary() {
+    if (!model_->libraryFilterValid) {
+      model_->notice = "Library search is limited to 512 UTF-8 bytes.";
+
+      return;
+    }
+    model_->libraryIndex = 0;
+    model_->notice.clear();
+    model_->libraryQueryGeneration = model_->library->requestQuery(model_->libraryQuery);
+  }
+
+  void libraryPage(int direction) {
+    const auto limit = model_->libraryQuery.limit;
+
+    if (direction < 0) {
+      model_->libraryQuery.offset = model_->libraryQuery.offset > limit ? model_->libraryQuery.offset - limit : 0;
+    } else if (model_->libraryQuery.offset + limit < model_->libraryState->page->total) {
+      model_->libraryQuery.offset += limit;
+    } else {
+      return;
+    }
+
+    queryLibrary();
+  }
+
+  void activateLibrary() {
+    if (model_->opdsVisible) {
+      model_->opds->activate(model_->libraryIndex, model_->opdsState->revision);
+      return;
+    }
+    if (!model_->libraryFilterValid || model_->libraryState->queryGeneration != model_->libraryQueryGeneration ||
+        model_->libraryIndex >= model_->libraryState->page->books.size())
+      return;
+
+    const auto &book = model_->libraryState->page->books[model_->libraryIndex];
+
+    if (book.locations.empty()) {
+      model_->notice = "No local copy of this publication.";
+
+      return;
+    }
+
+    const auto available = std::ranges::find_if(book.locations, &LibraryLocation::available);
+
+    pendingOpen = available == book.locations.end() ? book.locations.front().path : available->path;
+  }
+
   std::expected<void, TreeError> revealSelection(Application &app, const LayoutSnapshot &snapshot) {
+    if (textEncodingChooser.opened().value_or(false)) {
+      const auto area = snapshot.geometry(encodingScroll.node());
+
+      if (!area)
+        return std::unexpected(area.error());
+      if (!area->scrollArea || !area->visible)
+        return {};
+
+      std::optional<std::size_t> selected;
+      if (auto result = app.tree().read(encodingMenu.node(), [&](const Menu &value) { selected = value.selectedIndex(); });
+          !result)
+        return result;
+
+      const auto height = static_cast<std::uint64_t>(area->scrollArea->placement.viewport.height);
+      if (selected && height && (selected != lastEncodingSelected || height != lastEncodingHeight)) {
+        lastEncodingSelected = selected;
+        lastEncodingHeight = height;
+        const auto old = area->scrollArea->verticalOffset.raster;
+        const auto next = *selected < old ? *selected : *selected - old >= height ? *selected - height + 1 : old;
+
+        if (next != old) {
+          const auto moved = encodingScroll.setOffset(ScrollAxis::VERTICAL, {next, 0});
+          if (!moved)
+            return std::unexpected(TreeError::CALLBACK_FAILED);
+        }
+      }
+    } else {
+      lastEncodingSelected.reset();
+      lastEncodingHeight = 0;
+    }
     if (!commandsVisible_) {
       lastSelected_.reset();
 
@@ -1343,12 +2168,6 @@ public:
       return false;
     }
 
-    if (key->key == InputKey::F3 && !key->modifiers.alt && !key->modifiers.control) {
-      navigate(key->modifiers.shift);
-
-      return true;
-    }
-
     if (key->key == InputKey::ESCAPE) {
       close(true);
 
@@ -1460,14 +2279,19 @@ class ReaderScene final : public ApplicationScene {
 public:
   ReaderScene(ManagedScene &managed, ReaderPane pane, std::shared_ptr<ReadingModel> model,
               std::shared_ptr<ReaderChrome> chrome, std::shared_ptr<BookSearch> search,
-              std::function<void()> synchronizeCommands, PixelSize cell, std::function<void()> checkpoint)
+              std::function<void()> synchronizeCommands, PixelSize cell, std::function<void()> checkpoint,
+              ReaderKeymap *keys = nullptr, std::function<void(std::string_view)> command = {})
       : managed_(managed), pane_(std::move(pane)), model_(std::move(model)), chrome_(std::move(chrome)),
         search_(std::move(search)), synchronizeCommands_(std::move(synchronizeCommands)),
-        checkpoint_(std::move(checkpoint)) {
+        checkpoint_(std::move(checkpoint)), keys_(keys ? keys : &defaultKeys_), command_(std::move(command)) {
     model_->comicCell = cell;
   }
 
   std::expected<void, TreeError> prepare(Application &app, CellSize size) override {
+    if (keySize_ != size) {
+      keys_->reset();
+      keySize_ = size;
+    }
     chrome_->layout(app, size);
     service(app);
     synchronizeCommands_();
@@ -1475,61 +2299,189 @@ public:
   }
 
   std::expected<bool, TreeError> input(Application &app, const InputEvent &event) override {
-    if (search_->input(event))
-      return true;
+    if (chrome_->chooserOpened()) {
+      keys_->reset();
+      if (const auto *key = std::get_if<KeyEvent>(&event); key && key->action != KeyAction::RELEASE &&
+                                                           key->key == InputKey::F10 && !key->modifiers.alt &&
+                                                           !key->modifiers.control && !key->modifiers.super) {
+        if (command_)
+          command_("quit");
+        return true;
+      }
+
+      if (chrome_->appearanceRequested || model_->resumeBookChooser || model_->resumeFolderChooser)
+        return true;
+
+      // Keep the selected row and viewport together: a generic scroll-only
+      // page/wheel event can otherwise leave Enter targeting an invisible row.
+      if (chrome_->textEncodingChooser.opened().value_or(false)) {
+        const auto focused = app.router().focused();
+        const auto *key = std::get_if<KeyEvent>(&event);
+        const auto *mouse = std::get_if<MouseInputEvent>(&event);
+        const bool page = key && focused && *focused == chrome_->encodingMenu.node() &&
+                          key->action != KeyAction::RELEASE && !key->modifiers.alt && !key->modifiers.control &&
+                          !key->modifiers.super && (key->key == InputKey::PAGE_UP || key->key == InputKey::PAGE_DOWN);
+        const bool wheel = mouse && mouse->action == MouseAction::SCROLL &&
+                           (mouse->button == MouseButton::WHEEL_UP || mouse->button == MouseButton::WHEEL_DOWN);
+
+        if (page || wheel) {
+          if (wheel) {
+            if (auto result = chrome_->encodingMenu.focus(); !result)
+              return std::unexpected(TreeError::CALLBACK_FAILED);
+          }
+
+          if (chrome_->encodingMenuResetPending) {
+            chrome_->encodingMenuResetPending = false;
+            auto reset = routeEncodingInput(app, KeyEvent{.key = InputKey::HOME});
+
+            if (!reset)
+              return reset;
+          }
+
+          const bool forward = page ? key->key == InputKey::PAGE_DOWN : mouse->button == MouseButton::WHEEL_DOWN;
+          constexpr int ENCODING_PAGE_STEPS = 8;
+          constexpr int ENCODING_WHEEL_STEPS = 3;
+          const int steps = page ? ENCODING_PAGE_STEPS : ENCODING_WHEEL_STEPS;
+
+          for (int step = 0; step < steps; ++step) {
+            auto result = routeEncodingInput(app, KeyEvent{.key = forward ? InputKey::DOWN : InputKey::UP});
+
+            if (!result)
+              return result;
+          }
+
+          return true;
+        }
+
+        if (key && key->key == InputKey::TAB && key->action != KeyAction::RELEASE) {
+          auto moved = routeEncodingInput(app, event);
+
+          if (!moved)
+            return moved;
+
+          const auto after = app.router().focused();
+          if (chrome_->encodingMenuResetPending && after && *after == chrome_->encodingMenu.node()) {
+            chrome_->encodingMenuResetPending = false;
+            auto reset = routeEncodingInput(app, KeyEvent{.key = InputKey::HOME});
+
+            if (!reset)
+              return reset;
+          }
+
+          return moved;
+        }
+      }
+      return managed_.input(app, event);
+    }
     const auto focused = app.router().focused();
     const bool bookFocus = focused && *focused == pane_.node();
-
-    if (bookFocus) {
-      if (const auto *text = std::get_if<TextInputEvent>(&event);
-          text && !text->modifiers.alt && !text->modifiers.control) {
-        if (model_->comic && (text->scalar == U'+' || text->scalar == U'=' || text->scalar == U'-')) {
-          model_->zoomComic(text->scalar == U'-' ? -1 : 1);
-          return true;
-        }
-        if (text->scalar == U' ') {
-          model_->move(static_cast<long long>(
-            std::max<std::size_t>(1, model_->pageRows > PAGE_OVERLAP ? model_->pageRows - PAGE_OVERLAP : 1)));
-          return true;
-        }
+    const bool cardFocus =
+      model_->cardVisible && focused && (*focused == chrome_->cardText.node() || *focused == chrome_->cardCover.node());
+    if (const auto *key = std::get_if<KeyEvent>(&event); key && key->action != KeyAction::RELEASE &&
+                                                         key->key == InputKey::ESCAPE && !key->modifiers.alt &&
+                                                         !key->modifiers.control && !key->modifiers.super) {
+      if (model_->pathEditor) {
+        model_->notice.clear();
+        chrome_->read(app);
+        ReadingModel::require(model_->fullPageContents() ? chrome_->contentsPane.focus() : pane_.focus(),
+                              "Could not return from book path.");
+        return true;
       }
+      if (model_->libraryVisible && !model_->cardVisible && model_->opdsVisible && model_->catalogueEditor) {
+        model_->catalogueEditor = false;
+        model_->catalogueSavePending = false;
+        chrome_->layout(app, keySize_);
+        ReadingModel::require(chrome_->libraryPane.focus(), "Could not return to catalogues.");
+        return true;
+      }
+      if (model_->libraryVisible && !model_->cardVisible && !model_->opdsVisible && model_->folderControls) {
+        model_->folderControls = false;
+        chrome_->layout(app, keySize_);
+        ReadingModel::require(chrome_->libraryPane.focus(), "Could not return to library.");
+        return true;
+      }
+      if (model_->resumeSearch && search_->input(event))
+        return true;
+      if (chrome_->commandsVisible()) {
+        chrome_->toggle(app);
+        return true;
+      }
+    }
+    if (model_->cardVisible) {
       if (const auto *key = std::get_if<KeyEvent>(&event); key && key->action != KeyAction::RELEASE &&
-                                                           !key->modifiers.alt && !key->modifiers.control &&
-                                                           !key->modifiers.shift) {
-        switch (key->key) {
-        case InputKey::UP:
-          model_->move(-1);
-          return true;
-        case InputKey::DOWN:
-          model_->move(1);
-          return true;
-        case InputKey::PAGE_UP:
-          if (model_->comic)
-            model_->comicPageBy(-1);
-          else
-            model_->move(-static_cast<long long>(
-              std::max<std::size_t>(1, model_->pageRows > PAGE_OVERLAP ? model_->pageRows - PAGE_OVERLAP : 1)));
-          return true;
-        case InputKey::PAGE_DOWN:
-          if (model_->comic)
-            model_->comicPageBy(1);
-          else
-            model_->move(static_cast<long long>(
-              std::max<std::size_t>(1, model_->pageRows > PAGE_OVERLAP ? model_->pageRows - PAGE_OVERLAP : 1)));
-          return true;
-        case InputKey::HOME:
-          model_->edge(false);
-          return true;
-        case InputKey::END:
-          model_->edge(true);
-          return true;
-        case InputKey::ENTER:
-          model_->activate();
-          return true;
-        default:
-          break;
+                                                           key->key == InputKey::ESCAPE && !key->modifiers.alt &&
+                                                           !key->modifiers.control) {
+        chrome_->closeBookDetails(app);
+        return true;
+      }
+    }
+    const bool listFocus =
+      focused && (*focused == chrome_->contentsPane.node() || *focused == chrome_->recentPane.node() ||
+                  *focused == chrome_->libraryPane.node() ||
+                  app.tree().contains(chrome_->commandScroll.node(), *focused).value_or(false));
+    const auto context = bookFocus || cardFocus ? KeymapContext::READING
+                         : listFocus            ? KeymapContext::LIST
+                                                : KeymapContext::GLOBAL;
+
+    const auto focusNode = focused.value_or(Node<Widget>{});
+
+    const auto *keyInput = std::get_if<KeyEvent>(&event);
+
+    if (keyFocus_ != focusNode || keyGeneration_ != model_->bookGeneration ||
+        (keyInput && keyInput->key == InputKey::TAB && !keyInput->modifiers.control && !keyInput->modifiers.alt &&
+         !keyInput->modifiers.super)) {
+      keys_->reset();
+      keyFocus_ = focusNode;
+      keyGeneration_ = model_->bookGeneration;
+    }
+
+    const auto matched = keys_->feed(event, context);
+
+    if (matched.consumed) {
+      if (!matched.command.empty()) {
+        if (cardFocus) {
+          if (matched.command == "scroll-page") {
+            if (auto result = app.router().dispatch(KeyEvent{.key = InputKey::PAGE_DOWN}); !result)
+              return std::unexpected(result.error());
+            return true;
+          }
+          if (matched.command == "follow") {
+            if (command_)
+              command_("book-card-open");
+            return true;
+          }
+          if (const auto key = listCommandKey(matched.command)) {
+            if (auto result = app.router().dispatch(KeyEvent{.key = *key}); !result)
+              return std::unexpected(result.error());
+            return true;
+          }
+        }
+        if (listFocus) {
+          if (const auto key = listCommandKey(matched.command)) {
+            if (auto result = app.router().dispatch(KeyEvent{.key = *key}); !result)
+              return std::unexpected(result.error());
+
+            return true;
+          }
+        }
+
+        if (command_) {
+          command_(matched.command);
+        } else if (bookFocus) {
+          navigateBook(matched.command);
         }
       }
+
+      return true;
+    }
+
+    if (search_->input(event))
+      return true;
+
+    // Navigation keys are owned by the active keymap, including unbound ones.
+    // Do not let a view's built-in defaults resurrect a removed binding.
+    if ((bookFocus || listFocus || cardFocus) && navigationKey(event)) {
+      return true;
     }
 
     if (const auto *mouse = std::get_if<MouseInputEvent>(&event);
@@ -1572,7 +2524,9 @@ public:
       return result;
     search_->validate();
 
-    for (const auto node : {chrome_->recentPane.node(), chrome_->contentsPane.node()}) {
+    for (const auto node : {chrome_->recentPane.node(), chrome_->contentsPane.node(), chrome_->libraryPane.node()}) {
+      if (node == Node<ContentsPane>{})
+        continue;
       const auto geometry = snapshot.geometry(node);
       if (!geometry)
         return std::unexpected(geometry.error());
@@ -1591,20 +2545,100 @@ public:
       return std::unexpected(geometry.error());
     readingBounds_ = geometry->visible ? geometry->geometry.surface.intersection(geometry->geometry.clip) : CellRect{};
     model_->pageRows = static_cast<std::size_t>(std::max(1, readingBounds_.size().height));
+    const auto cardGeometry = snapshot.geometry(chrome_->cardContainer.node());
+    if (!cardGeometry)
+      return std::unexpected(cardGeometry.error());
+    if (model_->cardVisible && cardGeometry->visible)
+      model_->preparedCard = model_->cardState;
     return {};
   }
 
   std::expected<void, TreeError> completedLayout(Application &app) override {
-    return managed_.completedLayout(app);
+    auto result = managed_.completedLayout(app);
+
+    if (!result)
+      return result;
+
+    chrome_->restoreDialogs();
+
+    return {};
   }
 
-  std::expected<void, TreeError> afterDispatch(Application &app) override {
+  std::expected<void, TreeError> afterDispatch(Application &app) override try {
     chrome_->serviceInput(app);
+    if (chrome_->encodingResetPending && chrome_->textEncodingChooser.opened().value_or(false)) {
+      chrome_->encodingResetPending = false;
+      chrome_->encodingMenuResetPending = true;
+      if (auto result = chrome_->encodingPreferredButton.focus(); !result)
+        return std::unexpected(TreeError::CALLBACK_FAILED);
+    }
     synchronize(app);
     search_->service();
     service(app);
+    model_->saveThemePreference();
     model_->save();
-    return managed_.afterDispatch(app);
+    if (chrome_->bookHeading.node() != Node<Label>{}) {
+      const auto heading = model_->libraryVisible            ? (model_->opdsVisible ? "OPDS" : "Library")
+                           : model_->document->title.empty() ? "Reader"
+                                                             : model_->document->title;
+      require(chrome_->bookHeading.text().set(sanitizeText(heading)).result(), "Could not update book heading.");
+    }
+    if (chrome_->settingsTheme.node() != Node<Label>{}) {
+      require(chrome_->settingsTheme.text().set("Theme: " + std::string(themeModeName(model_->themeMode))).result(),
+              "Could not update the appearance setting.");
+    }
+    if (model_->cardVisible) {
+      const auto &state = *model_->cardState;
+      std::string status = state.busy             ? "Loading optional details..."
+                           : state.notice.empty() ? "Book details"
+                                                  : state.notice;
+      if (model_->cardCoverSdk->hasUnavailableImages())
+        status = "Cover unavailable; book details remain readable.";
+      if (!model_->cardCoverError.empty())
+        status = model_->cardCoverError;
+      require(chrome_->cardStatus.text().set(sanitizeText(status)).result(), "Could not update book details status.");
+    }
+    if (model_->libraryVisible && chrome_->libraryStatus.node() != Node<Label>{}) {
+      const auto &state = *model_->libraryState;
+      auto status = !model_->notice.empty() ? model_->notice
+                    : !state.error.empty()
+                      ? state.error
+                      : std::format("{} books | {} folders | {} | indexed {} / unchanged {} / errors {} | sort {}",
+                                    state.page->total, state.roots.size(),
+                                    state.scanning                                                ? "Scanning"
+                                    : state.busy                                                  ? "Loading"
+                                    : state.progress.cancelled                                    ? "Cancelled"
+                                    : !state.progress.complete && !state.progress.message.empty() ? "Incomplete"
+                                                                                                  : "Ready",
+                                    state.progress.indexed, state.progress.unchanged, state.progress.errors,
+                                    librarySortName(model_->libraryQuery.sort));
+
+      if (model_->notice.empty() && state.error.empty() && !state.busy && !state.progress.complete &&
+          !state.progress.message.empty()) {
+        status += " | " + state.progress.message;
+      }
+
+      if (model_->opdsVisible && model_->notice.empty()) {
+        const auto &remote = *model_->opdsState;
+        status = "OPDS | " + remote.title + " | " +
+                 (remote.busy            ? std::string("Loading")
+                  : remote.error.empty() ? remote.status
+                                         : remote.error);
+      }
+      status = sanitizeText(status);
+
+      if (status != libraryStatus_) {
+        require(chrome_->libraryStatus.text().set(status).result(), "Could not update library status.");
+        libraryStatus_ = std::move(status);
+      }
+    }
+    auto result = managed_.afterDispatch(app);
+    if (!result)
+      model_->failureDetail = "Managed after-dispatch error " + std::to_string(static_cast<int>(result.error()));
+    return result;
+  } catch (const std::exception &error) {
+    model_->failureDetail = error.what();
+    throw;
   }
 
   bool hasPendingLayout() const noexcept override {
@@ -1612,14 +2646,92 @@ public:
   }
 
   void stop(Application &app) override {
+    keys_->reset();
     checkpoint_();
     search_->checkpoint();
     synchronize(app);
+    model_->saveThemePreference();
     model_->save();
     managed_.stop(app);
   }
 
 private:
+  std::expected<bool, TreeError> routeEncodingInput(Application &app, const InputEvent &event) {
+    auto handled = managed_.input(app, event);
+
+    if (!handled || *handled)
+      return handled;
+
+    // Managed input is the pre-router interceptor. Synthesized navigation must
+    // also take Application's ordinary fallback to reach the focused control.
+    auto routed = app.router().dispatch(event);
+
+    if (!routed)
+      return std::unexpected(routed.error());
+
+    return true;
+  }
+
+  static std::optional<InputKey> listCommandKey(std::string_view command) {
+    if (command == "up")
+      return InputKey::UP;
+    if (command == "down")
+      return InputKey::DOWN;
+    if (command == "previous-page")
+      return InputKey::PAGE_UP;
+    if (command == "next-page")
+      return InputKey::PAGE_DOWN;
+    if (command == "beginning")
+      return InputKey::HOME;
+    if (command == "ending")
+      return InputKey::END;
+    if (command == "follow")
+      return InputKey::ENTER;
+
+    return std::nullopt;
+  }
+
+  static bool navigationKey(const InputEvent &event) {
+    if (const auto *text = std::get_if<TextInputEvent>(&event); text && text->scalar == U' ') {
+      return true;
+    }
+
+    const auto *key = std::get_if<KeyEvent>(&event);
+
+    return key && key->action != KeyAction::RELEASE &&
+           (key->key == InputKey::UP || key->key == InputKey::DOWN || key->key == InputKey::PAGE_UP ||
+            key->key == InputKey::PAGE_DOWN || key->key == InputKey::HOME || key->key == InputKey::END ||
+            key->key == InputKey::ENTER || key->key == InputKey::F6 ||
+            (key->key == InputKey::CHARACTER && key->scalar == U' '));
+  }
+
+  void navigateBook(std::string_view command) {
+    const auto page = static_cast<long long>(
+      std::max<std::size_t>(1, model_->pageRows > PAGE_OVERLAP ? model_->pageRows - PAGE_OVERLAP : 1));
+
+    if (command == "up")
+      model_->move(-1);
+    else if (command == "down")
+      model_->move(1);
+    else if (command == "previous-page" || command == "next-page") {
+      const auto direction = command == "previous-page" ? -1 : 1;
+
+      if (model_->comic)
+        model_->comicPageBy(direction);
+      else
+        model_->move(direction * page);
+    } else if (command == "beginning" || command == "ending")
+      model_->edge(command == "ending");
+    else if (command == "follow")
+      model_->activate();
+    else if (command == "scroll-page")
+      model_->move(page);
+    else if (command == "zoom-in" || command == "zoom-out") {
+      if (model_->comic)
+        model_->zoomComic(command == "zoom-in" ? 1 : -1);
+    }
+  }
+
   template <class T, class E> static T require(std::expected<T, E> value, const char *message) {
     return ReadingModel::require(std::move(value), message);
   }
@@ -1647,6 +2759,32 @@ private:
   }
 
   void service(Application &app) {
+    if (model_->cardDirty) {
+      try {
+        model_->rebuildCard();
+      } catch (const ReaderError &) {
+        chrome_->closeBookDetails(app);
+        model_->notice =
+          "Book details could not be prepared within the current resource budget. Retry after other work finishes.";
+        model_->rebuildCard();
+      }
+    }
+    const auto bindCard = [&](PortalsDocument &source, const ui::Ref<MixedDocumentView> &view, bool &rebind) {
+      PortalsDocumentPresentation presentation{Alignment::LEFT, model_->preference.images, {}, model_->palette};
+      const auto retention = source.presentation().palette == presentation.palette
+                               ? MixedDocumentFrameRetention::PRESERVE
+                               : MixedDocumentFrameRetention::DISCARD;
+      const bool changed = source.presentation() != presentation;
+      if (changed)
+        require(source.setPresentation(presentation), "Could not update book details colors.");
+      if (changed || rebind) {
+        require(setMixedDocumentModel(managed_, view.node(), source.source(), source.revision(), retention),
+                "Could not bind book details viewport.");
+        rebind = false;
+      }
+    };
+    bindCard(*model_->cardTextSdk, chrome_->cardText, model_->cardTextRebind);
+    bindCard(*model_->cardCoverSdk, chrome_->cardCover, model_->cardCoverRebind);
     const bool newBook = generation_ != model_->bookGeneration;
     if (newBook) {
       // Fluent frame sizing belongs to the outer Border. The inner Column must
@@ -1664,19 +2802,23 @@ private:
       require(setSizePolicy(app.tree(), pane_.text.node(), textPolicy), "Could not update the reading width.");
       generation_ = model_->bookGeneration;
       lastDocumentError_.reset();
-      lastPageError_.reset();
       wheel_ = 0;
       model_->pageChanged = true;
     }
 
-    PortalsDocumentPresentation presentation{model_->preference.alignment, model_->preference.images, {}};
+    PortalsDocumentPresentation presentation{
+      model_->preference.alignment, model_->preference.images, {}, model_->palette};
     if (model_->searchMatch)
       presentation.selection = PortalsTextSelection{static_cast<std::size_t>(model_->searchMatch.rowId().value - 1),
                                                     model_->searchMatch.begin(), model_->searchMatch.end()};
-    if (model_->sdk->presentation() != presentation) {
+    const auto previousPresentation = model_->sdk->presentation();
+    if (previousPresentation != presentation) {
       const auto anchor = model_->pendingReveal ? model_->pendingReveal : model_->currentText;
+      const auto retention = previousPresentation.palette == presentation.palette
+                               ? MixedDocumentFrameRetention::PRESERVE
+                               : MixedDocumentFrameRetention::DISCARD;
       const auto revision = require(model_->sdk->setPresentation(presentation), "Could not update book presentation.");
-      require(setMixedDocumentModel(managed_, pane_.text.node(), model_->sdk->source(), revision),
+      require(setMixedDocumentModel(managed_, pane_.text.node(), model_->sdk->source(), revision, retention),
               "Could not update the book viewport.");
       if (anchor)
         model_->pendingReveal = currentRevision(*anchor);
@@ -1717,7 +2859,8 @@ private:
       model_->pendingRows = 0;
     }
     if (model_->pageChanged) {
-      require(setImageViewportSource(managed_, pane_.image.node(), model_->pageSource),
+      const auto retention = newBook ? ImageViewportFrameRetention::DISCARD : ImageViewportFrameRetention::PRESERVE;
+      require(setImageViewportSource(managed_, pane_.image.node(), model_->pageSource, 1, retention),
               "Could not bind the page viewport.");
       require(setImageViewportMode(managed_, pane_.image.node(), pageMode(model_->comicView.fit)),
               "Could not restore page fitting.");
@@ -1742,7 +2885,7 @@ private:
       model_->pendingPan = {};
     }
 
-    const auto textStatus = model_->notice.empty() ? status() : model_->notice;
+    const auto textStatus = model_->notice.empty() ? status(app) : model_->notice;
     if (textStatus != status_) {
       const auto changed = pane_.status.text().set(textStatus);
       require(changed.result(), "Could not update reading status.");
@@ -1750,9 +2893,17 @@ private:
     }
   }
 
-  std::string status() const {
-    if (model_->comic)
-      return std::format("page {}/{} | {} {}% | {}", model_->comicPage + 1, model_->comic->pages().size(),
+  std::string status(Application &app) const {
+    if (model_->comic) {
+      const auto state = require(imageViewportStatus(app.tree(), pane_.image.node()), "Could not inspect page status.");
+      const bool currentRequest =
+        state.requestedResource == model_->pageSource->resource() && state.requestedRevision == 1;
+      if (model_->preference.images && currentRequest && state.error)
+        return std::format("Page preparation failed ({}).", static_cast<int>(*state.error));
+      const bool loading = model_->preference.images && currentRequest && state.preparing &&
+                           state.committedResource != std::optional(model_->pageSource->resource());
+      return std::format("{}page {}/{} | {} {}% | {}", loading ? "Loading " : "", model_->comicPage + 1,
+                         model_->comic->pages().size(),
                          model_->comicView.fit == PageFit::PAGE    ? "fit-page"
                          : model_->comicView.fit == PageFit::WIDTH ? "fit-width"
                                                                    : "actual",
@@ -1761,14 +2912,32 @@ private:
                          : model_->comic->format() == BookFormat::PDF  ? "PDF"
                          : model_->comic->format() == BookFormat::DJVU ? "DjVu"
                                                                        : "comic");
+    }
     const auto position = model_->bookmark();
     const auto block = model_->document->blocks.empty() ? 0 : position.anchor.block + 1;
-    if (position.textByteOffset) {
-      return std::format("block {}/{} | byte {} | {} | reading", block, model_->document->blocks.size(),
-                         *position.textByteOffset, alignmentName(model_->preference.alignment));
+    std::string encoding;
+
+    if (model_->document->textDecoding) {
+      const auto &info = *model_->document->textDecoding;
+      const auto origin = info.origin == TextEncodingOrigin::DETECTED         ? "detected"
+                          : info.origin == TextEncodingOrigin::BOM            ? "BOM"
+                          : info.origin == TextEncodingOrigin::UTF8_VALIDATED ? "validated"
+                                                                              : "explicit";
+
+      encoding = std::format(" | {} ({})", textEncodingName(info.encoding), origin);
     }
-    return std::format("block {}/{} | image {:.1f}% | {} | reading", block, model_->document->blocks.size(),
-                       position.anchor.fraction * 100, alignmentName(model_->preference.alignment));
+    if (model_->document->textLayout) {
+      const auto &info = *model_->document->textLayout;
+      const auto mode = info.mode == TextMode::LITERAL ? "literal" : "reflow";
+
+      encoding += std::format(" | {} ({})", mode, info.automatic ? "auto" : "explicit");
+    }
+    if (position.textByteOffset) {
+      return std::format("block {}/{} | byte {} | {} | reading{}", block, model_->document->blocks.size(),
+                         *position.textByteOffset, alignmentName(model_->preference.alignment), encoding);
+    }
+    return std::format("block {}/{} | image {:.1f}% | {} | reading{}", block, model_->document->blocks.size(),
+                       position.anchor.fraction * 100, alignmentName(model_->preference.alignment), encoding);
   }
 
   void synchronize(Application &app) {
@@ -1841,10 +3010,6 @@ private:
           model_->comicPlacement = state.committed;
         }
       }
-      if (state.error && state.error != lastPageError_) {
-        model_->notice = std::format("Page preparation failed ({}).", static_cast<int>(*state.error));
-      }
-      lastPageError_ = state.error;
     }
   }
 
@@ -1855,15 +3020,27 @@ private:
   std::shared_ptr<BookSearch> search_;
   std::function<void()> synchronizeCommands_;
   std::function<void()> checkpoint_;
-  std::optional<SourceError> lastDocumentError_, lastPageError_;
+  ReaderKeymap defaultKeys_;
+  ReaderKeymap *keys_{};
+  std::function<void(std::string_view)> command_;
+  Node<Widget> keyFocus_;
+  std::uint64_t keyGeneration_{};
+  CellSize keySize_{};
+  std::optional<SourceError> lastDocumentError_;
   CellRect readingBounds_;
   std::uint64_t generation_{};
   double wheel_{};
   std::string status_;
+  std::string libraryStatus_;
 };
 } // namespace
 
 namespace {
+bool reopenForGeometryChange(const TerminalError &error) {
+  return error.kind == TerminalErrorKind::INPUT_PROTOCOL && error.native_code == 0 && error.restoration_code == 0 &&
+         error.protocol_issue == TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED;
+}
+
 bool reopenForGeometryChange(const ManagedError &error) {
   const auto *runner = std::get_if<ApplicationError>(&error.cause);
   if (error.phase != ManagedPhase::RUN || error.cleanup || !runner || runner->restoration ||
@@ -1873,8 +3050,7 @@ bool reopenForGeometryChange(const ManagedError &error) {
 
   const auto *terminal = std::get_if<TerminalError>(&runner->cause);
 
-  return terminal && terminal->kind == TerminalErrorKind::INPUT_PROTOCOL &&
-         terminal->protocol_issue == TerminalProtocolIssue::RASTER_GEOMETRY_CHANGED;
+  return terminal && reopenForGeometryChange(*terminal);
 }
 
 std::string applicationFailureText(const ApplicationError &error) {
@@ -1930,13 +3106,227 @@ std::string managedFailureText(const ManagedError &error) {
   return std::format("Reader session failed (managed phase {}, {}).", static_cast<int>(error.phase), detail);
 }
 
+struct KeymapSelection {
+  ReaderKeymap keys;
+  std::filesystem::path file;
+  KeymapProfile profile{KeymapProfile::STANDARD};
+  bool implicit{};
+
+  explicit KeymapSelection(const ReaderOptions &options) : profile(options.keymap.value_or(KeymapProfile::STANDARD)) {
+    if (options.keymap && !options.keymapFile.empty()) {
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Use either --keymap or --keymap-file");
+    }
+
+    file = options.keymapFile;
+
+    if (file.empty() && !options.keymap && options.state) {
+      file = PositionStore(options.stateDirectory).directory() / "keymap.xml";
+      implicit = true;
+    }
+  }
+
+  void reload(ReadingModel &model, bool announce = true) {
+    try {
+      bool loadFile = !file.empty();
+
+      if (loadFile && implicit) {
+        std::error_code error;
+
+        loadFile = std::filesystem::exists(file, error);
+
+        if (error) {
+          throw ReaderError(ErrorCode::IO_ERROR, "Cannot inspect keymap.xml");
+        }
+      }
+
+      auto candidate = loadFile ? ReaderKeymap::load(file) : ReaderKeymap(profile);
+
+      keys = std::move(candidate);
+      if (announce) {
+        model.notice = "Keymap: " + std::string(keymapProfileName(keys.profile()));
+      }
+    } catch (const ReaderError &error) {
+      keys = ReaderKeymap(KeymapProfile::STANDARD);
+      model.notice = std::string("Keymap: Standard fallback: ") + error.what();
+    }
+  }
+};
+
+// Only this UI-owned binding sees nodes; the worker retains a copyable Publisher.
+class LibraryBinding {
+public:
+  LibraryBinding(Application &app, std::shared_ptr<ReadingModel> model, std::shared_ptr<ReaderChrome> chrome)
+      : service_(model->library) {
+    scope_ = ReadingModel::require(app.scheduler().makeScope(), "Could not scope library delivery.");
+    auto connection = ReadingModel::require(
+      app.scheduler().connect<LibraryState>(
+        scope_,
+        [model, chrome, &app](std::shared_ptr<const LibraryState> state) {
+          const auto old = model->libraryState;
+          std::uint64_t selection{};
+
+          if (model->libraryIndex < old->page->books.size())
+            selection = old->page->books[model->libraryIndex].id;
+
+          model->libraryState = std::move(state);
+
+          if (old->page != model->libraryState->page && !model->opdsVisible) {
+            const auto &books = model->libraryState->page->books;
+            const auto selected = std::ranges::find(books, selection, &LibraryBook::id);
+
+            model->libraryIndex = selected == books.end() ? 0 : static_cast<std::size_t>(selected - books.begin());
+          }
+
+          if (model->libraryVisible && !model->opdsVisible)
+            ReadingModel::require(app.tree().invalidate(chrome->libraryPane.node(), Invalidation::PAINT),
+                                  "Could not repaint library results.");
+        },
+        SchedulerLane::DATA, SchedulerOverflow::REPLACE_LATEST),
+      "Could not connect library delivery.");
+
+    subscription_ = std::move(connection.subscription);
+    service_->observe([publisher = std::move(connection.publisher)](std::shared_ptr<const LibraryState> state) {
+      (void)publisher.publish(std::move(state));
+    });
+  }
+
+  ~LibraryBinding() {
+    service_->observe({});
+    (void)scope_.close();
+  }
+
+private:
+  std::shared_ptr<LibraryService> service_;
+  UiScope scope_;
+  Subscription subscription_;
+};
+
+class OpdsBinding {
+public:
+  OpdsBinding(Application &app, std::shared_ptr<ReadingModel> model, std::shared_ptr<ReaderChrome> chrome)
+      : service_(model->opds) {
+    scope_ = ReadingModel::require(app.scheduler().makeScope(), "Could not scope OPDS delivery.");
+    auto connection = ReadingModel::require(
+      app.scheduler().connect<OpdsState>(
+        scope_,
+        [model, chrome, &app](std::shared_ptr<const OpdsState> state) {
+          const auto old = model->opdsState;
+          model->opdsState = std::move(state);
+          const auto &result = *model->opdsState;
+          if (model->completeCatalogueSave(result)) {
+            // A completion must not steal focus from a later navigation action.
+            const auto focused = app.router().focused();
+            if (model->libraryVisible && model->opdsVisible && !model->cardVisible && focused &&
+                app.tree().contains(chrome->catalogueForm.node(), *focused).value_or(false))
+              ReadingModel::require(chrome->libraryPane.focus(), "Could not focus saved catalogue.");
+          }
+          if (old->revision != model->opdsState->revision) {
+            model->libraryIndex = 0;
+            const auto &remote = *model->opdsState;
+            for (std::size_t i = 0; i < remote.rows.size(); ++i)
+              if (remote.savedCatalogueId && remote.rows[i].catalogueId == remote.savedCatalogueId)
+                model->libraryIndex = i;
+          }
+          if (model->opdsState->acquisition > model->opdsAcquisitionSeen) {
+            model->opdsAcquisitionSeen = model->opdsState->acquisition;
+            model->libraryQueryGeneration = model->library->requestQuery(model->libraryQuery);
+            if (model->libraryVisible && model->opdsVisible)
+              chrome->pendingOpen = model->opdsState->acquired;
+          }
+          if (model->libraryVisible && model->opdsVisible)
+            ReadingModel::require(app.tree().invalidate(chrome->libraryPane.node(), Invalidation::PAINT),
+                                  "Could not repaint OPDS results.");
+        },
+        SchedulerLane::DATA, SchedulerOverflow::REPLACE_LATEST),
+      "Could not connect OPDS delivery.");
+    subscription_ = std::move(connection.subscription);
+    service_->observe([publisher = std::move(connection.publisher)](std::shared_ptr<const OpdsState> state) {
+      (void)publisher.publish(std::move(state));
+    });
+  }
+
+  ~OpdsBinding() {
+    service_->observe({});
+    (void)scope_.close();
+  }
+
+private:
+  std::shared_ptr<OpdsService> service_;
+  UiScope scope_;
+  Subscription subscription_;
+};
+
+class BookCardBinding {
+public:
+  BookCardBinding(Application &app, std::shared_ptr<ReadingModel> model, std::shared_ptr<ReaderChrome> chrome)
+      : service_(model->cards) {
+    scope_ = ReadingModel::require(app.scheduler().makeScope(), "Could not scope book details.");
+    auto connection = ReadingModel::require(
+      app.scheduler().connect<BookCardState>(
+        scope_,
+        [model, chrome, &app](std::shared_ptr<const BookCardState> state) {
+          if (model->cardVisible && state->generation == model->cardRequest) {
+            model->cardState = std::move(state);
+            model->cardDirty = true;
+            ReadingModel::require(app.tree().invalidate(chrome->cardContainer.node(), Invalidation::LAYOUT),
+                                  "Could not refresh book details.");
+          }
+        },
+        SchedulerLane::DATA, SchedulerOverflow::REPLACE_LATEST),
+      "Could not connect book details.");
+    subscription_ = std::move(connection.subscription);
+    service_->observe([publisher = std::move(connection.publisher)](std::shared_ptr<const BookCardState> state) {
+      (void)publisher.publish(std::move(state));
+    });
+  }
+
+  ~BookCardBinding() {
+    service_->observe({});
+    (void)scope_.close();
+  }
+
+private:
+  std::shared_ptr<BookCardService> service_;
+  UiScope scope_;
+  Subscription subscription_;
+};
+
 bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<ReadingModel> &model, BackgroundPool &pool,
-                      const std::shared_ptr<RasterContext> &resources, const std::shared_ptr<SourceBudget> &budget) {
+                      const std::shared_ptr<RasterContext> &resources, const std::shared_ptr<SourceBudget> &budget,
+                      KeymapSelection &keymap) {
   if (!model->comic && model->currentText && !model->pendingReveal)
     model->pendingReveal = model->currentText;
   model->searchMatch = {};
   model->pendingSearchJump = false;
-  auto native = openPortalsTerminal(options, *resources, budget, pool);
+  auto opened = openPortalsTerminal(options, *resources, budget, pool);
+
+  if (!opened) {
+    const auto &error = opened.error();
+
+    if (reopenForGeometryChange(error)) {
+      return true;
+    }
+
+    throw ReaderError(ErrorCode::IO_ERROR,
+                      std::format("Could not open the native Portals graphics terminal (error {}, native {}, "
+                                  "restoration {}, protocol {}).",
+                                  static_cast<int>(error.kind), error.native_code, error.restoration_code,
+                                  static_cast<int>(error.protocol_issue)));
+  }
+
+  auto native = std::move(*opened);
+  model->terminalForeground.reset();
+  model->terminalBackground.reset();
+
+  if (native.defaultColors) {
+    const auto &colors = *native.defaultColors;
+
+    model->terminalForeground = RgbColor{colors.foreground.red, colors.foreground.green, colors.foreground.blue};
+    model->terminalBackground = RgbColor{colors.background.red, colors.background.green, colors.background.blue};
+  }
+
+  model->palette = resolveReaderTheme(model->themeMode, model->terminalForeground, model->terminalBackground);
+
   auto &terminal = native.terminal;
   auto chrome = std::make_shared<ReaderChrome>(model);
   auto search = std::make_shared<BookSearch>(model, chrome);
@@ -1944,6 +3334,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   ReaderPane pane = chrome->pane;
   ui::Ref<LineEdit> path;
   Application *application{};
+  ManagedScene *themeScene{};
   ui::ActionSet actions;
 
   auto refresh = [&] {
@@ -1955,6 +3346,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   };
 
   auto focusPane = [&] {
+    chrome->closeSettings();
     ReadingModel::require(application->tree().setVisible(pane.text.node(), !model->comic || !model->preference.images),
                           "Could not activate the text viewport.");
     ReadingModel::require(
@@ -1967,11 +3359,15 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     }
   };
 
-  auto openPath = [&](std::string_view submitted) {
+  auto attemptOpen = [&](const std::filesystem::path &submitted, std::optional<TextEncoding> encoding) {
     try {
-      model->open(textPath(submitted));
+      model->open(submitted, encoding);
       search->resetBook();
       focusPane();
+    } catch (const TextEncodingError &error) {
+      model->textEncodingCandidate = submitted;
+      model->textEncodingSuggestion = error.suggestion;
+      model->notice = error.what();
     } catch (const ReaderError &error) {
       model->notice = error.what();
     }
@@ -1979,10 +3375,21 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     refresh();
   };
 
-  chrome->openBook = [&](const std::filesystem::path &book) {
-    const auto bytes = book.u8string();
+  auto openNativePath = [&](const std::filesystem::path &submitted) {
+    attemptOpen(submitted, {});
+  };
 
-    openPath(std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+  auto openPath = [&](std::string_view submitted) {
+    try {
+      openNativePath(textPath(submitted));
+    } catch (const ReaderError &error) {
+      model->notice = error.what();
+      refresh();
+    }
+  };
+  chrome->openBook = openNativePath;
+  chrome->openEncodedBook = [&](const std::filesystem::path &submitted, TextEncoding encoding) {
+    attemptOpen(submitted, encoding);
   };
 
   const auto commandCaption = [](std::string_view caption) {
@@ -1994,23 +3401,35 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     return padded;
   };
 
-  auto open =
-    actions.action("open", ui::Action{{.caption = commandCaption("Open book"), .shortcut = "Ctrl+O"}, [&] {
-                                        chrome->read(*application);
-
-                                        if (!path.focus()) {
-                                          throw ReaderError(ErrorCode::IO_ERROR, "Could not focus book path.");
-                                        }
-                                      }});
+  auto open = actions.action(
+    "open", ui::Action{{.caption = commandCaption("Open book"), .shortcut = "Ctrl+O"}, [&] {
+                         search->input(KeyEvent{.key = InputKey::ESCAPE});
+                         chrome->read(*application);
+                         chrome->layout(*application, terminal->size().value());
+                         if (auto result = chrome->bookChooser.open(model->document->source.parent_path()); !result)
+                           model->notice = "Could not start the book chooser. Retry Open.";
+                       }});
 
   auto toggleCommands = [&] {
     chrome->toggle(*application);
     refresh();
   };
 
-  auto commands = actions.action("commands", ui::Action{{.caption = "Commands", .shortcut = "F2"}, toggleCommands});
+  auto commands = actions.action("commands", ui::Action{{.caption = "Menu", .shortcut = "F2"}, toggleCommands});
   auto read =
     actions.action("read", ui::Action{{.caption = commandCaption("Read book"), .shortcut = "F2"}, toggleCommands});
+  auto settings =
+    actions.action("settings", ui::Action{{.caption = commandCaption("Settings")}, [weak = std::weak_ptr(chrome)] {
+                                            if (const auto owner = weak.lock())
+                                              owner->settingsRequested = true;
+                                          }});
+  auto appearance =
+    actions.action("appearance", ui::Action{{.caption = "Appearance..."}, [weak = std::weak_ptr(chrome)] {
+                                              if (const auto owner = weak.lock()) {
+                                                owner->closeSettings();
+                                                owner->appearanceRequested = true;
+                                              }
+                                            }});
   auto contents = actions.action("contents", ui::Action{{.caption = commandCaption("Contents"), .shortcut = "F4"}, [&] {
                                                           chrome->showContents(*application);
                                                           refresh();
@@ -2033,12 +3452,38 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                         refresh();
                                                       }});
 
+  auto textEncoding = actions.action(
+    "text-encoding", ui::Action{{.caption = commandCaption("Text encoding"), .shortcut = "Alt+E"}, [&] {
+                                  chrome->closeSettings();
+                                  if (model->document->textDecoding && !model->document->source.empty()) {
+                                    model->textEncodingCandidate = model->document->source;
+                                    model->textEncodingSuggestion = model->document->textDecoding->encoding;
+                                  }
+                                }});
+
   auto images =
     actions.action("images", ui::Action{{.caption = commandCaption("Images on/off"), .shortcut = "F7"}, [&] {
                                           model->toggleImages();
                                           focusPane();
                                           refresh();
                                         }});
+
+  auto theme = actions.action("theme", ui::Action{{.caption = commandCaption("Theme"), .shortcut = "F12"}, [&] {
+                                                    const auto nextMode = nextThemeMode(model->themeMode);
+                                                    const auto nextPalette = resolveReaderTheme(
+                                                      nextMode, model->terminalForeground, model->terminalBackground);
+                                                    auto sheet = readerStyleSheet(nextPalette);
+
+                                                    ReadingModel::require(themeScene->theme(std::move(sheet)),
+                                                                          "Could not change the Reader theme.");
+                                                    // Dispatch completes the document revision before any new frame.
+                                                    // A failed source update ends the session without publishing it.
+                                                    model->themeMode = nextMode;
+                                                    model->palette = nextPalette;
+                                                    model->pendingThemeSave = true;
+                                                    model->notice = "Theme: " + std::string(themeModeName(nextMode));
+                                                    refresh();
+                                                  }});
 
   auto link = [&](bool reverse) {
     model->selectLink = reverse;
@@ -2148,9 +3593,316 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                   application->requestStop();
                                                 }});
 
+  auto library = actions.action("library", ui::Action{{.caption = commandCaption("Library")}, [&] {
+                                                        if (!model->libraryVisible)
+                                                          search->input(KeyEvent{.key = InputKey::ESCAPE});
+                                                        chrome->showLibrary(*application);
+                                                        refresh();
+                                                      }});
+  const auto showOpds = [&] {
+    model->closeCard();
+    model->opdsVisible = true;
+    model->libraryVisible = true;
+    model->libraryIndex = 0;
+    model->notice.clear();
+    model->opds->home();
+    model->opds->start();
+    chrome->layout(*application, terminal->size().value());
+    ReadingModel::require(chrome->libraryPane.focus(), "Could not focus OPDS results.");
+    refresh();
+  };
+  auto opds = actions.action("opds", ui::Action{{.caption = "OPDS"}, showOpds});
+  auto opdsLocal = actions.action("opds-local", ui::Action{{.caption = "Local books"}, [&] {
+                                                             model->opdsVisible = false;
+                                                             model->libraryIndex = 0;
+                                                             model->notice.clear();
+                                                             model->library->start();
+                                                             chrome->layout(*application, terminal->size().value());
+                                                             ReadingModel::require(chrome->libraryPane.focus(),
+                                                                                   "Could not focus local library.");
+                                                             refresh();
+                                                           }});
+  const auto connectOpds = [&](std::string text) {
+    model->notice.clear();
+    model->opds->connect(std::move(text));
+    model->opds->start();
+    ReadingModel::require(chrome->libraryPane.focus(), "Could not focus OPDS.");
+    refresh();
+  };
+  const auto searchOpds = [&](std::string text) {
+    model->notice.clear();
+    model->opds->search(std::move(text));
+    ReadingModel::require(chrome->libraryPane.focus(), "Could not focus OPDS.");
+    refresh();
+  };
+  auto opdsConnect = actions.action("opds-connect", ui::Action{{.caption = "Connect"}, [&] {
+                                                                 connectOpds(chrome->opdsUrl.text().get().value_or(""));
+                                                               }});
+  auto opdsSearch = actions.action("opds-search", ui::Action{{.caption = "Find"}, [&] {
+                                                               searchOpds(chrome->opdsSearch.text().get().value_or(""));
+                                                             }});
+  auto opdsHome = actions.action("opds-home", ui::Action{{.caption = "Catalogues"}, [&] {
+                                                           model->notice.clear();
+                                                           model->opds->home();
+                                                         }});
+  const auto selectedCatalogue = [&]() -> const OpdsRow * {
+    const auto &state = *model->opdsState;
+    if (!state.manager || model->libraryIndex >= state.rows.size() ||
+        !model->libraryFrame.acceptsSelection(model->bookGeneration, true, state.revision, state.busy,
+                                              model->libraryState->page, model->libraryIndex))
+      return nullptr;
+    const auto &row = state.rows[model->libraryIndex];
+    return row.kind == OpdsRow::Kind::CATALOGUE ? &row : nullptr;
+  };
+  const auto editCatalogue = [&](const OpdsRow *row) {
+    model->catalogueEditor = true;
+    model->catalogueSavePending = false;
+    chrome->layout(*application, terminal->size().value());
+    model->opdsEditingId = row ? row->catalogueId : 0;
+    model->opdsNameDraft = row ? row->title : "";
+    model->opdsUrlDraft = row ? row->url : "";
+    ReadingModel::require(chrome->opdsName.text().set(model->opdsNameDraft).result(), "Could not set catalogue name.");
+    ReadingModel::require(chrome->opdsUrl.text().set(model->opdsUrlDraft).result(), "Could not set catalogue URL.");
+    ReadingModel::require(chrome->opdsName.focus(), "Could not focus catalogue name.");
+  };
+  const auto saveCatalogue = [&](std::string url) {
+    model->notice.clear();
+    if (const auto accepted = model->opds->saveCatalogue(chrome->opdsName.text().get().value_or(""), std::move(url),
+                                                         model->opdsEditingId)) {
+      model->catalogueSavePending = true;
+      model->catalogueSaveTicket = *accepted;
+    }
+    ReadingModel::require(chrome->libraryPane.focus(), "Could not focus catalogues.");
+    refresh();
+  };
+  auto opdsNew = actions.action("opds-new", ui::Action{{.caption = "New"}, [&] {
+                                                         editCatalogue(nullptr);
+                                                       }});
+  auto opdsEdit = actions.action("opds-edit", ui::Action{{.caption = "Edit"}, [&] {
+                                                           if (const auto row = selectedCatalogue())
+                                                             editCatalogue(row);
+                                                         }});
+  auto opdsCloseEditor =
+    actions.action("opds-close-editor", ui::Action{{.caption = "Cancel edit"}, [&] {
+                                                     model->catalogueEditor = false;
+                                                     model->catalogueSavePending = false;
+                                                     chrome->layout(*application, terminal->size().value());
+                                                     ReadingModel::require(chrome->libraryPane.focus(),
+                                                                           "Could not return to catalogues.");
+                                                     refresh();
+                                                   }});
+  auto opdsSave = actions.action("opds-save", ui::Action{{.caption = "Save"}, [&] {
+                                                           saveCatalogue(chrome->opdsUrl.text().get().value_or(""));
+                                                         }});
+  auto opdsRemove = actions.action("opds-remove", ui::Action{{.caption = "Remove"}, [&] {
+                                                               if (selectedCatalogue())
+                                                                 model->opds->removeCatalogue(
+                                                                   model->libraryIndex, model->opdsState->revision);
+                                                             }});
+  auto opdsOpen = actions.action("opds-open", ui::Action{{.caption = "Open"}, [&] {
+                                                           if (selectedCatalogue())
+                                                             chrome->activateLibrary();
+                                                         }});
+  auto opdsBack = actions.action("opds-back", ui::Action{{.caption = "Back"}, [&] {
+                                                           model->notice.clear();
+                                                           model->opds->back();
+                                                         }});
+  auto opdsNext = actions.action("opds-next", ui::Action{{.caption = "Next"}, [&] {
+                                                           model->notice.clear();
+                                                           model->opds->page(1);
+                                                         }});
+  auto opdsPrevious = actions.action("opds-previous", ui::Action{{.caption = "Previous"}, [&] {
+                                                                   model->notice.clear();
+                                                                   model->opds->page(-1);
+                                                                 }});
+  auto opdsCancel = actions.action("opds-cancel", ui::Action{{.caption = "Cancel"}, [&] {
+                                                               model->opds->cancel();
+                                                             }});
+  auto libraryFilter = actions.action(
+    "library-filter",
+    ui::Action{{.caption = "Search"}, [&] {
+                 if (model->libraryVisible && (!model->opdsVisible || model->opdsState->canSearch))
+                   ReadingModel::require((model->opdsVisible ? chrome->opdsSearch : chrome->libraryFilter).focus(),
+                                         "Could not focus library search.");
+               }});
+  const auto addLibraryRoot = [&](std::string_view text) {
+    try {
+      const auto root = model->selectedLibraryRoot && text == model->selectedLibraryRootDisplay
+                          ? *model->selectedLibraryRoot
+                          : textPath(text);
+      model->library->addRoot(root);
+      model->library->start();
+      model->notice.clear();
+      ReadingModel::require(chrome->libraryPane.focus(), "Could not focus the library.");
+    } catch (const ReaderError &error) {
+      model->notice = error.what();
+    }
+    refresh();
+  };
+  auto libraryFolders = actions.action(
+    "library-folders", ui::Action{{.caption = "Folders"}, [&] {
+                                    model->folderControls = !model->folderControls;
+                                    chrome->layout(*application, terminal->size().value());
+                                    ReadingModel::require(model->folderControls ? chrome->libraryRoot.focus()
+                                                                                : chrome->libraryPane.focus(),
+                                                          "Could not focus library folders.");
+                                    refresh();
+                                  }});
+  auto libraryAdd =
+    actions.action("library-add", ui::Action{{.caption = "Add folder"}, [&] {
+                                               if (model->libraryVisible)
+                                                 addLibraryRoot(chrome->libraryRoot.text().get().value_or(""));
+                                             }});
+  auto libraryBrowse = actions.action(
+    "library-browse", ui::Action{{.caption = "Browse"}, [&] {
+                                   std::filesystem::path start = model->document->source.parent_path();
+                                   const auto draft = chrome->libraryRoot.text().get().value_or("");
+                                   if (model->selectedLibraryRoot && draft == model->selectedLibraryRootDisplay) {
+                                     start = *model->selectedLibraryRoot;
+                                   } else if (!draft.empty()) {
+                                     try {
+                                       start = textPath(draft);
+                                     } catch (const ReaderError &) {
+                                       // An invalid draft does not prevent browsing from the current book.
+                                     }
+                                   }
+                                   if (auto result = chrome->folderChooser.open(start); !result)
+                                     model->notice = "Could not start the folder chooser. Retry Browse.";
+                                 }});
+  auto libraryRescan = actions.action("library-rescan", ui::Action{{.caption = "Rescan"}, [&] {
+                                                                     if (model->libraryVisible)
+                                                                       model->library->rescan();
+                                                                   }});
+  auto libraryCancel = actions.action("library-cancel", ui::Action{{.caption = "Cancel scan"}, [&] {
+                                                                     if (model->libraryVisible) {
+                                                                       model->library->cancel();
+                                                                       model->notice =
+                                                                         "Library scan cancellation requested.";
+                                                                       refresh();
+                                                                     }
+                                                                   }});
+  auto librarySort = actions.action("library-sort", ui::Action{{.caption = "Sort"}, [&] {
+                                                                 if (!model->libraryVisible)
+                                                                   return;
+                                                                 switch (model->libraryQuery.sort) {
+                                                                 case LibrarySort::TITLE:
+                                                                   model->libraryQuery.sort = LibrarySort::AUTHOR;
+                                                                   break;
+                                                                 case LibrarySort::AUTHOR:
+                                                                   model->libraryQuery.sort = LibrarySort::FORMAT;
+                                                                   break;
+                                                                 case LibrarySort::FORMAT:
+                                                                   model->libraryQuery.sort = LibrarySort::RECENT;
+                                                                   break;
+                                                                 case LibrarySort::RECENT:
+                                                                   model->libraryQuery.sort = LibrarySort::TITLE;
+                                                                   break;
+                                                                 }
+                                                                 model->libraryQuery.offset = 0;
+                                                                 chrome->queryLibrary();
+                                                               }});
+  auto libraryPrevious = actions.action("library-previous", ui::Action{{.caption = "Previous"}, [&] {
+                                                                         if (model->libraryVisible)
+                                                                           chrome->libraryPage(-1);
+                                                                       }});
+  auto libraryNext = actions.action("library-next", ui::Action{{.caption = "Next"}, [&] {
+                                                                 if (model->libraryVisible)
+                                                                   chrome->libraryPage(1);
+                                                               }});
+
+  chrome->showBookDetails = [&](bool pointer) {
+    if (!model->libraryVisible || model->cardVisible)
+      return;
+    const auto &remote = *model->opdsState;
+    const bool ready =
+      pointer ? model->libraryFrame.accepts(model->bookGeneration, model->opdsVisible, remote.revision, remote.busy,
+                                            model->libraryState->page)
+              : model->libraryFrame.acceptsSelection(model->bookGeneration, model->opdsVisible, remote.revision,
+                                                     remote.busy, model->libraryState->page, model->libraryIndex);
+    if (!ready)
+      return;
+    auto initial = std::make_shared<BookCardState>();
+    initial->busy = true;
+    model->cardOriginIndex = model->libraryIndex;
+    if (model->opdsVisible) {
+      if (remote.manager || model->libraryIndex >= remote.rows.size() || !remote.feed)
+        return;
+      const auto &row = remote.rows[model->libraryIndex];
+      if (row.kind == OpdsRow::Kind::CATALOGUE || row.entry >= remote.feed->entries.size())
+        return;
+      const auto &entry = remote.feed->entries[row.entry];
+      if (!std::ranges::any_of(entry.links, isOpdsAcquisition))
+        return;
+      initial->details.metadata = entry.metadata;
+      initial->details.description = entry.description;
+      model->cardRequest = model->cards->remote(entry, model->preference.images);
+      model->cardOriginRemote = model->opdsState;
+      model->cardOriginLocal = 0;
+    } else {
+      const auto &state = *model->libraryState;
+      if (state.busy || state.queryGeneration != model->libraryQueryGeneration ||
+          model->libraryIndex >= state.page->books.size())
+        return;
+      const auto &book = state.page->books[model->libraryIndex];
+      initial->details.metadata = book.metadata;
+      for (const auto &location : book.locations)
+        if (location.available) {
+          initial->local = location.path;
+          break;
+        }
+      model->cardRequest = model->cards->local(book, model->preference.images);
+      model->cardOriginLocal = book.id;
+      model->cardOriginRemote.reset();
+    }
+    initial->generation = model->cardRequest;
+    model->cardState = std::move(initial);
+    model->preparedCard.reset();
+    model->cardVisible = model->cardDirty = model->cardFocusPending = true;
+    model->notice.clear();
+    refresh();
+  };
+  auto bookDetails = actions.action("book-details", ui::Action{{.caption = "Details"}, [&] {
+                                                                 chrome->showBookDetails(false);
+                                                               }});
+  auto cardBack = actions.action("book-card-back", ui::Action{{.caption = "Back to list"}, [&] {
+                                                                if (model->cardVisible)
+                                                                  chrome->closeBookDetails(*application);
+                                                                refresh();
+                                                              }});
+  auto cardOpen = actions.action(
+    "book-card-open", ui::Action{{.caption = "Open book"}, [&] {
+                                   if (!model->cardVisible || model->preparedCard != model->cardState ||
+                                       model->cardState->generation != model->cardRequest)
+                                     return;
+                                   if (model->cardOriginRemote) {
+                                     const auto origin = model->cardOriginRemote;
+                                     const auto row = model->cardOriginIndex;
+                                     if (model->opdsState->revision != origin->revision || model->opdsState->busy)
+                                       return;
+                                     chrome->closeBookDetails(*application);
+                                     model->opds->activate(row, origin->revision);
+                                   } else if (!model->cardState->local.empty()) {
+                                     const auto path = model->cardState->local;
+                                     model->closeCard();
+                                     chrome->pendingOpen = path;
+                                   }
+                                   refresh();
+                                 }});
+
   auto find =
-    actions.action("find", ui::Action{{.caption = commandCaption("Find text"), .shortcut = "Ctrl+F"}, [search] {
-                                        search->show();
+    actions.action("find", ui::Action{{.caption = commandCaption("Find text"), .shortcut = "Ctrl+F"}, [&] {
+                                        if (model->libraryVisible) {
+                                          if (model->cardVisible)
+                                            return;
+                                          if (!model->opdsVisible || model->opdsState->canSearch)
+                                            ReadingModel::require(
+                                              (model->opdsVisible ? chrome->opdsSearch : chrome->libraryFilter).focus(),
+                                              "Could not focus library search.");
+                                        } else {
+                                          model->pathEditor = false;
+                                          chrome->layout(*application, terminal->size().value());
+                                          search->show();
+                                        }
                                       }});
 
   auto findNext =
@@ -2163,9 +3915,110 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                   search->navigate(true);
                                 }});
 
-  chrome->menuActions = {read,     open,      recent,       contents, find,   findNext, findPrevious, align,
-                         images,   nextLink,  previousLink, follow,   back,   up,       down,         previousPage,
-                         nextPage, beginning, ending,       fit,      zoomIn, zoomOut,  quit};
+  std::function<void()> updateKeyLabels;
+  auto reloadKeys = actions.action("reload-keymap", ui::Action{{.caption = commandCaption("Reload keys")}, [&] {
+                                                                 keymap.reload(*model);
+                                                                 updateKeyLabels();
+                                                                 refresh();
+                                                               }});
+  const std::vector<std::pair<std::string_view, ui::ActionRef>> keyActions{{"commands", commands},
+                                                                           {"read", read},
+                                                                           {"open", open},
+                                                                           {"library", library},
+                                                                           {"opds", opds},
+                                                                           {"opds-local", opdsLocal},
+                                                                           {"opds-connect", opdsConnect},
+                                                                           {"opds-search", opdsSearch},
+                                                                           {"opds-home", opdsHome},
+                                                                           {"opds-back", opdsBack},
+                                                                           {"opds-next", opdsNext},
+                                                                           {"opds-previous", opdsPrevious},
+                                                                           {"opds-cancel", opdsCancel},
+                                                                           {"opds-new", opdsNew},
+                                                                           {"opds-edit", opdsEdit},
+                                                                           {"opds-save", opdsSave},
+                                                                           {"opds-remove", opdsRemove},
+                                                                           {"opds-open", opdsOpen},
+                                                                           {"library-filter", libraryFilter},
+                                                                           {"book-details", bookDetails},
+                                                                           {"book-card-back", cardBack},
+                                                                           {"book-card-open", cardOpen},
+                                                                           {"library-add", libraryAdd},
+                                                                           {"library-folders", libraryFolders},
+                                                                           {"opds-close-editor", opdsCloseEditor},
+                                                                           {"library-rescan", libraryRescan},
+                                                                           {"library-cancel", libraryCancel},
+                                                                           {"library-sort", librarySort},
+                                                                           {"library-next", libraryNext},
+                                                                           {"library-previous", libraryPrevious},
+                                                                           {"recent", recent},
+                                                                           {"contents", contents},
+                                                                           {"alignment", align},
+                                                                           {"images", images},
+                                                                           {"theme", theme},
+                                                                           {"text-encoding", textEncoding},
+                                                                           {"next-link", nextLink},
+                                                                           {"previous-link", previousLink},
+                                                                           {"follow", follow},
+                                                                           {"back", back},
+                                                                           {"up", up},
+                                                                           {"down", down},
+                                                                           {"previous-page", previousPage},
+                                                                           {"next-page", nextPage},
+                                                                           {"beginning", beginning},
+                                                                           {"ending", ending},
+                                                                           {"page-fit", fit},
+                                                                           {"zoom-in", zoomIn},
+                                                                           {"zoom-out", zoomOut},
+                                                                           {"quit", quit},
+                                                                           {"find", find},
+                                                                           {"find-next", findNext},
+                                                                           {"find-previous", findPrevious},
+                                                                           {"reload-keymap", reloadKeys}};
+
+  updateKeyLabels = [&] {
+    model->libraryHint = keymap.keys.label("library", KeymapContext::LIST);
+    model->commandsHint = keymap.keys.label("commands", KeymapContext::LIST);
+    model->followHint = keymap.keys.label("follow", KeymapContext::LIST);
+    model->detailsHint = keymap.keys.label("book-details", KeymapContext::LIST);
+
+    for (const auto &[id, action] : keyActions) {
+      auto metadata = ReadingModel::require(action.snapshot(), "Could not read Reader key labels.");
+      auto updated = *metadata;
+
+      updated.shortcut = keymap.keys.label(id);
+
+      if (id == "commands") {
+        updated.caption = updated.shortcut.empty() ? "Menu" : "Menu (" + updated.shortcut + ")";
+      }
+
+      ReadingModel::require(action.set(std::move(updated)).result(), "Could not update Reader key labels.");
+    }
+  };
+
+  const auto invokeCommand = [&](std::string_view id) {
+    if (id == "scroll-page") {
+      move(static_cast<long long>(
+        std::max<std::size_t>(1, model->pageRows > PAGE_OVERLAP ? model->pageRows - PAGE_OVERLAP : 1)));
+
+      return;
+    }
+
+    for (const auto &[command, action] : keyActions) {
+      if (command == id) {
+        ReadingModel::require(action.invoke().result(), "Could not invoke Reader command.");
+
+        return;
+      }
+    }
+  };
+
+  chrome->menuActions = {read,         settings,     open,  library, recent,  contents,     find,
+                         findNext,     findPrevious, align, images,  theme,   textEncoding, nextLink,
+                         previousLink, follow,       back,  up,      down,    previousPage, nextPage,
+                         beginning,    ending,       fit,   zoomIn,  zoomOut, reloadKeys,   quit};
+
+  updateKeyLabels();
 
   auto synchronizeCommands = [&] {
     const auto update = [](const ui::ActionRef &action, bool visible, bool enabled = true) {
@@ -2190,6 +4043,48 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     };
 
     const bool comic = static_cast<bool>(model->comic);
+    update(textEncoding, model->document->textDecoding.has_value(), !model->document->source.empty());
+
+    for (const auto &action : {libraryAdd, libraryRescan, libraryCancel, librarySort, libraryNext, libraryPrevious})
+      update(action, model->libraryVisible && !model->cardVisible && !model->opdsVisible);
+    const auto &remote = *model->opdsState;
+    const bool remoteVisible = model->libraryVisible && !model->cardVisible && model->opdsVisible;
+    const bool manager = remoteVisible && remote.manager;
+    const bool browsing = remoteVisible && !remote.manager;
+    update(opdsLocal, remoteVisible);
+    update(opdsNew, manager, !remote.busy);
+    for (const auto &action : {opdsSave, opdsConnect, opdsCloseEditor})
+      update(action, manager && model->catalogueEditor, !remote.busy);
+    for (const auto &action : {opdsOpen, opdsEdit, opdsRemove})
+      update(action, manager && !remote.rows.empty(), !remote.busy);
+    update(opdsHome, browsing);
+    update(opdsBack, browsing, !remote.busy && remote.canBack);
+    update(opdsNext, browsing && remote.canNext, !remote.busy);
+    update(opdsPrevious, browsing && remote.canPrevious, !remote.busy);
+    update(opdsSearch, browsing, !remote.busy && remote.canSearch);
+    update(opdsCancel, remoteVisible && remote.busy);
+    update(libraryFolders, model->libraryVisible && !model->cardVisible && !model->opdsVisible);
+    update(libraryCancel, model->libraryVisible && !model->opdsVisible && model->libraryState->scanning);
+    update(libraryPrevious, model->libraryVisible && !model->opdsVisible && model->libraryQuery.offset != 0);
+    update(libraryNext, model->libraryVisible && !model->opdsVisible &&
+                          model->libraryQuery.offset + model->libraryQuery.limit < model->libraryState->page->total);
+    update(libraryFilter, model->libraryVisible && !model->cardVisible,
+           !model->opdsVisible || (!remote.busy && remote.canSearch));
+    update(bookDetails, model->libraryVisible && !model->cardVisible && model->bookDetailsAvailable());
+    update(cardBack, model->cardVisible);
+    update(cardOpen, model->cardVisible, model->cardOriginRemote || !model->cardState->local.empty());
+    auto cardMetadata = ReadingModel::require(cardOpen.snapshot(), "Could not inspect book details action.");
+    std::string cardCaption = model->cardOriginRemote ? "Choose format" : "Open book";
+    if (model->cardOriginRemote && model->cardOriginIndex < model->cardOriginRemote->rows.size()) {
+      const auto &row = model->cardOriginRemote->rows[model->cardOriginIndex];
+      if (row.kind == OpdsRow::Kind::DOWNLOAD)
+        cardCaption = row.title;
+    }
+    if (cardMetadata->caption != cardCaption) {
+      auto changed = *cardMetadata;
+      changed.caption = cardCaption;
+      ReadingModel::require(cardOpen.set(std::move(changed)).result(), "Could not update book details action.");
+    }
 
     update(recent, model->recentAvailable());
     update(contents, model->contentsCount() != 0);
@@ -2203,8 +4098,76 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     update(zoomIn, comic);
     update(zoomOut, comic);
     update(find, model->hasText);
+    if (model->cardVisible)
+      update(find, false);
     update(findNext, model->hasText);
     update(findPrevious, model->hasText);
+    if (model->libraryVisible) {
+      for (const auto &action :
+           {align, images, nextLink, previousLink, follow, back, fit, zoomIn, zoomOut, findNext, findPrevious})
+        update(action, false);
+    }
+  };
+
+  auto chooseEncoding = [model, weak = std::weak_ptr(chrome)](TextEncoding encoding) {
+    auto owner = weak.lock();
+
+    if (!owner || !model->textEncodingCandidate)
+      return;
+
+    // Own the exact candidate before dismissal invokes its cancellation observer.
+    ReaderChrome::EncodedOpen request{*model->textEncodingCandidate, encoding};
+    const bool unchanged = model->document->textDecoding && request.path == model->document->source &&
+                           model->document->textDecoding->encoding == encoding;
+    auto dismissed = owner->textEncodingChooser.dismiss().result();
+    const auto stillOpen = owner->textEncodingChooser.opened();
+
+    if (stillOpen && !*stillOpen) {
+      if (!unchanged)
+        owner->pendingEncodedOpen = std::move(request);
+    } else if (!dismissed) {
+      model->notice = "Could not close the encoding chooser. Retry or cancel.";
+    }
+  };
+
+  std::vector<ui::ActionRef> encodingActions;
+  chrome->encodingPreferred = actions.action("encoding-preferred", ui::Action{{.caption = "Suggested"}, [model, chooseEncoding] {
+    chooseEncoding(model->textEncodingSuggestion.value_or(TextEncoding::UTF8));
+  }});
+  for (const auto &info : textEncodings()) {
+    encodingActions.push_back(
+      actions.action(std::string("encoding-") + std::string(info.name),
+                     ui::Action{{.caption = std::string(info.label)}, [chooseEncoding, encoding = info.encoding] {
+                                  chooseEncoding(encoding);
+                                }}));
+  }
+
+  const auto themeChoice = [model](ThemeMode mode, std::string_view label) {
+    const auto palette = resolveReaderTheme(mode, model->terminalForeground, model->terminalBackground);
+
+    return ui::ThemeChoice(
+      themeModeName(mode), label,
+      [palette] {
+        return readerStyleSheet(palette);
+      },
+      TextValue{"Preview dialog colors. Apply updates the book."});
+  };
+
+  ui::ThemeSelectorOptions appearanceOptions;
+
+  appearanceOptions.title = TextValue{"Appearance"};
+  appearanceOptions.openingShortcut = std::nullopt;
+  appearanceOptions.onCommitted = [model](std::string_view id) -> std::expected<void, ManagedError> {
+    // The catalog owns the ID; this callback consumes the borrow synchronously.
+    // Dispatch updates document presentation before the next rendered frame.
+    const auto mode = parseThemeMode(id).value();
+
+    model->themeMode = mode;
+    model->palette = resolveReaderTheme(mode, model->terminalForeground, model->terminalBackground);
+    model->pendingThemeSave = true;
+    model->notice = "Theme: " + std::string(themeModeName(mode));
+
+    return {};
   };
 
   auto scene = ui::scene([&](ManagedScene &managedScene, Application &app) {
@@ -2212,16 +4175,74 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     search->attach(managedScene, app);
 
     // clang-format off
-    return ui::vbox(
-      ui::hbox(ui::label("Path ").fitWidth(), ui::lineEdit(path, model->pathDraft).flexX(1),
+    auto body = ui::vbox(
+      ui::hbox(ui::label(chrome->bookHeading, "Reader").flexX(1),
                ui::button(commands).fitWidth()),
+      ui::hbox(chrome->pathEntry, ui::label("Path ").fitWidth(), ui::lineEdit(path, model->pathDraft).flexX(1),
+               ui::button("Cancel", [&] { model->notice.clear(); focusPane(); })).visible(false),
       ui::findBar(search->bar, search->source(), BookSearchProjection{}, "", search->configuration()).visible(false),
-      ui::hbox(
+      ui::vbox(chrome->libraryContainer,
+        ui::vbox(chrome->localLibraryControls,
+        ui::hbox(ui::label("Search ").fitWidth(), ui::lineEdit(chrome->libraryFilter, model->libraryQuery.text).flexX(1),
+                 ui::button(libraryFilter).fitWidth(), ui::button(librarySort).fitWidth()),
+        ui::hbox(ui::button(opds), ui::button(bookDetails), ui::button(libraryFolders), ui::button(libraryCancel)),
+        ui::hbox(ui::button(libraryPrevious), ui::button(libraryNext)),
+        ui::vbox(chrome->folderPanel,
+          ui::hbox(ui::label("Folder ").fitWidth(), ui::lineEdit(chrome->libraryRoot, model->libraryRootDraft).flexX(1),
+                   ui::button(libraryBrowse).fitWidth(),
+                   ui::button(libraryAdd).fitWidth()),
+          ui::hbox(ui::button(libraryRescan))
+        ).visible(false)),
+        ui::vbox(chrome->opdsControls,
+          ui::vbox(chrome->opdsManagerControls,
+            ui::hbox(ui::button(opdsOpen), ui::button(opdsNew), ui::button(opdsEdit), ui::button(opdsRemove), ui::button(opdsLocal), ui::button(opdsCancel)),
+            ui::vbox(chrome->catalogueForm,
+              ui::hbox(ui::label("Name ").fitWidth(), ui::lineEdit(chrome->opdsName, model->opdsNameDraft).flexX(1)),
+              ui::hbox(ui::label("URL  ").fitWidth(), ui::lineEdit(chrome->opdsUrl, model->opdsUrlDraft).flexX(1)),
+              ui::hbox(ui::button(opdsSave), ui::button(opdsConnect), ui::button(opdsCloseEditor))
+            ).visible(false)
+          ),
+          ui::vbox(chrome->opdsBrowseControls,
+            ui::hbox(ui::button(opdsHome), ui::button(opdsBack), ui::button(opdsLocal)),
+            ui::hbox(ui::button(opdsPrevious), ui::button(opdsNext), ui::button(bookDetails), ui::button(opdsCancel)),
+            ui::hbox(ui::label("Search books ").fitWidth(), ui::lineEdit(chrome->opdsSearch, model->opdsSearchDraft).flexX(1), ui::button(opdsSearch))
+          ).visible(false)
+        ).visible(false),
+        ui::custom<ContentsPane>(chrome->libraryPane, model, false, true)
+          .onEvent([&](ContentsPane &view, const RoutedEvent &event) -> std::expected<EventReply, TreeError> {
+            const auto result = view.event(event);
+
+            if (result == ContentsInput::IGNORED) return EventReply::IGNORED;
+
+            model->notice.clear();
+            ReadingModel::require(application->tree().invalidate(chrome->libraryPane.node(), Invalidation::PAINT),
+                                  "Could not repaint library selection.");
+            if (result == ContentsInput::OPEN_LIBRARY) chrome->activateLibrary();
+            if (result == ContentsInput::BOOK_DETAILS) chrome->showBookDetails(true);
+            if (result == ContentsInput::RETURN_TO_BOOK) chrome->returnToBook = true;
+            refresh();
+
+            return EventReply::HANDLED;
+          }).flexX(1).flexY(1).framed("rounded", "Library"),
+        ui::label(chrome->libraryStatus, "Library loading...").classes("reader-status").height(1).flexX(1)
+      ).flexX(1).flexY(1).visible(false),
+      ui::vbox(chrome->cardContainer,
+        ui::hbox(ui::button(cardBack), ui::button(cardOpen)),
+
+        ui::hbox(
+          ui::mixedDocument(chrome->cardText, model->cardTextSdk->source(), model->cardTextSdk->revision(), DOCUMENT_VIEW)
+            .maxWidth(BOOK_CARD_MAX_TEXT_COLUMNS).flexX(1).flexY(1),
+          ui::mixedDocument(chrome->cardCover, model->cardCoverSdk->source(), model->cardCoverSdk->revision(), DOCUMENT_VIEW)
+            .flexY(1).visible(false)
+        ).flexX(1).flexY(1),
+        ui::label(chrome->cardStatus, "Loading book details...").classes("reader-status").height(1)
+      ).flexX(1).flexY(1).visible(false),
+      ui::hbox(chrome->mainBody,
         ui::vbox(chrome->commandContainer,
           ui::scrollArea(chrome->commandScroll,
             ui::menu(chrome->menu, chrome->menuActions).flexX(1),
             {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
-            .flexX(1).flexY(1).framed("rounded", "Commands / Tab focus"))
+            .flexX(1).flexY(1).framed("rounded", "Menu / Tab focus"))
           .flexX(1).flexY(1),
         ui::custom<ContentsPane>(chrome->contentsPane, model)
           .onEvent([&](ContentsPane &view, const RoutedEvent &event) -> std::expected<EventReply, TreeError> {
@@ -2244,7 +4265,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
             refresh();
 
             return EventReply::HANDLED;
-          }).flexX(1).flexY(1).framed(chrome->contentsFrame, "rounded", "Contents / F2 commands").visible(false),
+          }).flexX(1).flexY(1).framed(chrome->contentsFrame, "rounded", "Contents").visible(false),
         ui::custom<ContentsPane>(chrome->recentPane, model, true)
           .onEvent([&](ContentsPane &view, const RoutedEvent &event) -> std::expected<EventReply, TreeError> {
             const auto result = view.event(event);
@@ -2264,10 +4285,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
             refresh();
 
             return EventReply::HANDLED;
-          }).flexX(1).flexY(1).framed(chrome->recentFrame, "rounded", "Recent books / F2 commands / Esc back").visible(false),
+          }).flexX(1).flexY(1).framed(chrome->recentFrame, "rounded", "Recent books / Esc back").visible(false),
         ui::vbox(pane.body,
           ui::overlay(
-            ui::mixedDocument(pane.text, model->sdk->source(), model->sdk->revision(), DOCUMENT_VIEW)
+            ui::mixedDocument(pane.text, model->sdk->source(), model->sdk->revision(), READING_VIEW)
               .maxWidth(documentViewportColumns(model->preference.columns)).flexX(1).flexY(1).visible(!model->comic || !model->preference.images),
             ui::imageViewport(pane.image, model->pageSource).flexX(1).flexY(1)
               .visible(static_cast<bool>(model->comic) && model->preference.images))
@@ -2278,15 +4299,140 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
           .flexX(1).flexY(1).framed(chrome->readingFrame, "rounded"))
         .flexX(1).flexY(1)).flexX(1).flexY(1);
     // clang-format on
+    FileDialogOptions books;
+    books.initialDirectory = model->document->source.parent_path();
+    books.homeDirectory = readerHomeDirectory();
+    if (books.initialDirectory.empty())
+      books.initialDirectory = ".";
+    books.suffixes = {".epub", ".fb2",  ".fb2.zip", ".zip",      ".rar",  ".7z",  ".mobi",  ".azw",  ".azw3",
+                      ".txt",  ".text", ".md",      ".markdown", ".html", ".htm", ".xhtml", ".docx", ".odt",
+                      ".rtf",  ".doc",  ".chm",     ".pdf",      ".djvu", ".djv", ".cbz",   ".cbr",  ".cb7"};
+    FileDialogOptions folders;
+    folders.mode = FileDialogMode::SELECT_DIRECTORY;
+    folders.initialDirectory = books.initialDirectory;
+    folders.homeDirectory = books.homeDirectory;
+    return ui::overlayHost(
+      std::move(body),
+      ui::fileDialog(chrome->bookChooser, std::move(books),
+                     [weak = std::weak_ptr(chrome), model](FileDialogResult result) {
+                       if (auto owner = weak.lock()) {
+                         model->resumeBookChooser = false;
+                         model->bookChooserCheckpoint.reset();
+                         owner->chooserFocusPending = true;
+                         owner->chooserFolderFocus = false;
+                         if (result.path)
+                           owner->pendingOpen = std::move(*result.path);
+                       }
+                     }),
+      ui::fileDialog(chrome->folderChooser, std::move(folders),
+                     [weak = std::weak_ptr(chrome), model](FileDialogResult result) {
+                       if (auto owner = weak.lock()) {
+                         model->resumeFolderChooser = false;
+                         model->folderChooserCheckpoint.reset();
+                         owner->chooserFocusPending = true;
+                         owner->chooserFolderFocus = true;
+                         if (result.path) {
+                           auto display = fileDialogDisplayPath(*result.path);
+                           ReadingModel::require(owner->libraryRoot.text().set(display).result(),
+                                                 "Could not publish the selected library folder.");
+                           model->selectedLibraryRoot = *result.path;
+                           model->selectedLibraryRootDisplay = std::move(display);
+                         }
+                       }
+                     }),
+      ui::dialog(
+        chrome->textEncodingChooser, "Text encoding",
+        ui::vbox(
+          ui::label("Suggested first; Tab for full list."),
+          ui::button(chrome->encodingPreferredButton, chrome->encodingPreferred),
+          ui::scrollArea(chrome->encodingScroll, ui::menu(chrome->encodingMenu, encodingActions),
+                         {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
+            .height(9)
+            .flexX(1),
+          ui::button("Cancel",
+                     [reference = chrome->textEncodingChooser, model] {
+                       if (!reference.dismiss().result())
+                         model->notice = "Could not cancel the encoding chooser. Retry or press Escape.";
+                     })))
+        .onDismiss([model, weak = std::weak_ptr(chrome)](DialogDismissReason) {
+          model->textEncodingCandidate.reset();
+          model->textEncodingSuggestion.reset();
+          model->notice.clear();
+
+          if (const auto owner = weak.lock()) {
+            owner->chooserFocusPending = true;
+            owner->chooserFolderFocus = false;
+          }
+        }),
+      ui::dialog(
+        chrome->settingsDialog, "Settings",
+        ui::vbox(ui::scrollArea(
+                   ui::vbox(ui::label(chrome->settingsTheme, "Theme: " + std::string(themeModeName(model->themeMode))),
+                            ui::button(appearance), ui::label("Reading options"), ui::button(align), ui::button(images),
+                            ui::button(textEncoding), ui::button(fit), ui::button(zoomIn), ui::button(zoomOut)),
+                   {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
+                   .setup([&app](ManagedScene &, Node<ScrollArea> node) -> std::expected<void, ManagedError> {
+                     // A modal's intrinsic measurement needs a finite viewport basis;
+                     // automatic axes still shrink to the available dialog panel.
+                     ReadingModel::require(setSizePolicy(app.tree(), node, SETTINGS_VIEWPORT_POLICY),
+                                           "Could not size the Settings viewport.");
+
+                     return {};
+                   }),
+                 ui::button("Close",
+                            [weak = std::weak_ptr(chrome)] {
+                              if (const auto owner = weak.lock())
+                                owner->closeSettings();
+                            })))
+        .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
+          if (const auto owner = weak.lock()) {
+            owner->chooserFocusPending = true;
+            owner->chooserFolderFocus = false;
+          }
+        }),
+      ui::themeSelector(chrome->appearanceSelector, chrome->appearanceSelection, std::move(appearanceOptions))
+        .reference(chrome->appearanceDialog)
+        .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
+          if (const auto owner = weak.lock())
+            owner->appearanceClosedPending = true;
+        }));
   });
 
-  scene | ui::theme(nordTheme()) | ui::style("Label.reader-status { foreground: #d8dee9; background: #434c5e; }") |
-    ui::onKey(key::F10, quit) | ui::onKey("Ctrl+Q", quit) | ui::onKey("Ctrl+C", quit) | ui::onKey(key::F8, fit) |
-    ui::onKey("Ctrl+Up", zoomIn) | ui::onKey("Ctrl+Down", zoomOut) | ui::onKey(key::F9, recent) |
-    ui::onKey(key::F2, commands) | ui::onKey(key::F4, contents) | ui::onKey(key::F5, align) |
-    ui::onKey(key::F7, images) | ui::onKey("Alt+Left", back) | ui::onKey("Ctrl+F", find) |
-    ui::onKey(key::F3, findNext) | ui::onKey("Shift+F3", findPrevious) | ui::onKey(key::F6, nextLink) |
-    ui::onKey("Shift+F6", previousLink) | ui::onKey("Ctrl+O", open) |
+  scene | ui::theme(readerStyleSheet(model->palette)) |
+    ui::themeSelection(chrome->appearanceSelection,
+                       {themeChoice(ThemeMode::AUTO, "Auto"), themeChoice(ThemeMode::LIGHT, "Light"),
+                        themeChoice(ThemeMode::DARK, "Dark")}) |
+    ui::onEditingFinished(chrome->opdsUrl,
+                          [&](const EditingFinishedEvent &event) {
+                            if (event.reason == EditingFinishedReason::ENTER && event.result && event.result->commit &&
+                                event.result->commit->snapshot)
+                              saveCatalogue(event.result->commit->snapshot->value);
+                          }) |
+    ui::onEditingFinished(chrome->opdsSearch,
+                          [&](const EditingFinishedEvent &event) {
+                            if (event.reason == EditingFinishedReason::ENTER && event.result && event.result->commit &&
+                                event.result->commit->snapshot)
+                              searchOpds(event.result->commit->snapshot->value);
+                          }) |
+    ui::onTextEdited(chrome->opdsName,
+                     [model] {
+                       model->catalogueSavePending = false;
+                     }) |
+    ui::onTextEdited(chrome->opdsUrl,
+                     [model] {
+                       model->catalogueSavePending = false;
+                     }) |
+    ui::onTextEdited(chrome->libraryFilter,
+                     [&] {
+                       chrome->libraryFilterChanged = true;
+                     }) |
+    ui::onEditingFinished(chrome->libraryRoot,
+                          [&](const EditingFinishedEvent &event) {
+                            if (event.reason == EditingFinishedReason::ENTER && event.result && event.result->commit &&
+                                event.result->commit->snapshot) {
+                              addLibraryRoot(event.result->commit->snapshot->value);
+                            }
+                          }) |
     ui::onEditingFinished(path, [&](const EditingFinishedEvent &event) {
       if (event.reason == EditingFinishedReason::ENTER &&
           (event.outcome == EditingFinishedOutcome::APPLIED || event.outcome == EditingFinishedOutcome::UNCHANGED)) {
@@ -2316,41 +4462,82 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     throw ReaderError(ErrorCode::IO_ERROR, "Portals scene did not publish its application.");
   }
 
+  themeScene = &managed->get();
+  LibraryBinding libraryBinding(*application, model, chrome);
+  OpdsBinding opdsBinding(*application, model, chrome);
+  BookCardBinding cardBinding(*application, model, chrome);
+
   chrome->layout(*application, *size);
   search->resume();
-  switch (model->resumeFocus) {
-  case ReadingModel::ResumeFocus::PATH:
-    ReadingModel::require(path.focus(), "Could not restore path focus.");
-    break;
-  case ReadingModel::ResumeFocus::MENU:
-    ReadingModel::require(chrome->commandsVisible() ? chrome->menu.focus() : pane.focus(),
-                          "Could not restore menu focus.");
-    break;
-  case ReadingModel::ResumeFocus::CONTENTS:
-    if (model->contents && !model->recentVisible)
-      ReadingModel::require(chrome->contentsPane.focus(), "Could not restore contents focus.");
+  if (model->cardVisible) {
+    ReadingModel::require(chrome->cardText.focus(), "Could not restore book details focus.");
+  } else if (model->libraryVisible) {
+    if (model->opdsVisible)
+      model->opds->start();
     else
-      ReadingModel::require(pane.focus(), "Could not focus reading pane.");
-    break;
-  case ReadingModel::ResumeFocus::RECENT:
-    if (model->recentVisible)
-      ReadingModel::require(chrome->recentPane.focus(), "Could not restore recent focus.");
-    else
-      ReadingModel::require(pane.focus(), "Could not focus reading pane.");
-    break;
-  case ReadingModel::ResumeFocus::SEARCH:
-    if (!model->resumeSearch)
-      ReadingModel::require(pane.focus(), "Could not focus reading pane.");
-    break;
-  case ReadingModel::ResumeFocus::BOOK:
-    ReadingModel::require(model->recentVisible        ? chrome->recentPane.focus()
-                          : model->fullPageContents() ? chrome->contentsPane.focus()
-                                                      : pane.focus(),
-                          "Could not focus reading pane.");
-    break;
-  }
+      model->library->start();
+    ReadingModel::require(chrome->libraryPane.focus(), "Could not focus library results.");
+  } else if (model->resumeSettings || model->resumeAppearance || model->resumeBookChooser ||
+             model->resumeFolderChooser) {
+    // The modal has no focus identity yet. Restore its visible return surface
+    // until completedLayout can reopen it with valid host geometry.
+    chrome->focusAfterChooser(*application);
+  } else
+    switch (model->resumeFocus) {
+    case ReadingModel::ResumeFocus::PATH:
+      model->pathEditor = true;
+      chrome->layout(*application, *size);
+      ReadingModel::require(path.focus(), "Could not restore path focus.");
+      break;
+    case ReadingModel::ResumeFocus::MENU:
+      ReadingModel::require(chrome->commandsVisible() ? chrome->menu.focus() : pane.focus(),
+                            "Could not restore menu focus.");
+      break;
+    case ReadingModel::ResumeFocus::CONTENTS:
+      if (model->contents && !model->recentVisible)
+        ReadingModel::require(chrome->contentsPane.focus(), "Could not restore contents focus.");
+      else
+        ReadingModel::require(pane.focus(), "Could not focus reading pane.");
+      break;
+    case ReadingModel::ResumeFocus::RECENT:
+      if (model->recentVisible)
+        ReadingModel::require(chrome->recentPane.focus(), "Could not restore recent focus.");
+      else
+        ReadingModel::require(pane.focus(), "Could not focus reading pane.");
+      break;
+    case ReadingModel::ResumeFocus::SEARCH:
+      if (!model->resumeSearch)
+        ReadingModel::require(pane.focus(), "Could not focus reading pane.");
+      break;
+    case ReadingModel::ResumeFocus::BOOK:
+      ReadingModel::require(model->recentVisible        ? chrome->recentPane.focus()
+                            : model->fullPageContents() ? chrome->contentsPane.focus()
+                                                        : pane.focus(),
+                            "Could not focus reading pane.");
+      break;
+    }
 
   auto checkpoint = [&] {
+    // Keep an earlier intent if another resize retires this scene before its modal opens.
+    if (chrome->bookChooser.opened()) {
+      model->bookChooserCheckpoint =
+        ReadingModel::require(chrome->bookChooser.checkpoint(), "Could not retain the book chooser across resize.");
+      model->resumeBookChooser = true;
+    }
+
+    if (chrome->folderChooser.opened()) {
+      model->folderChooserCheckpoint =
+        ReadingModel::require(chrome->folderChooser.checkpoint(), "Could not retain the folder chooser across resize.");
+      model->resumeFolderChooser = true;
+    }
+
+    model->resumeSettings = model->resumeSettings || chrome->settingsDialog.opened().value_or(false);
+    model->resumeAppearance =
+      model->resumeAppearance || chrome->appearanceDialog.opened().value_or(false) || chrome->appearanceRequested;
+    model->libraryRootDraft = chrome->libraryRoot.text().get().value_or("");
+    model->opdsUrlDraft = chrome->opdsUrl.text().get().value_or("");
+    model->opdsNameDraft = chrome->opdsName.text().get().value_or("");
+    model->opdsSearchDraft = chrome->opdsSearch.text().get().value_or("");
     model->pathDraft = path.text().get().value_or(pathText(model->document->source));
     model->commandSidebar = chrome->sidebar;
     model->compactCommands = chrome->compactCommands;
@@ -2367,14 +4554,16 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     else if (focused && *focused == search->bar.editor().node())
       model->resumeFocus = ReadingModel::ResumeFocus::SEARCH;
   };
-  ReaderScene prepared(managed->get(), pane, model, chrome, search, synchronizeCommands, native.cell, checkpoint);
+  ReaderScene prepared(managed->get(), pane, model, chrome, search, synchronizeCommands, native.cell, checkpoint,
+                       &keymap.keys, invokeCommand);
   const auto result = managed->get().run(prepared, *terminal);
   if (!result) {
     if (reopenForGeometryChange(result.error())) {
       return true;
     }
 
-    throw ReaderError(ErrorCode::IO_ERROR, managedFailureText(result.error()));
+    throw ReaderError(ErrorCode::IO_ERROR, managedFailureText(result.error()) +
+                                             (model->failureDetail.empty() ? "" : " " + model->failureDetail));
   }
 
   return false;
@@ -2388,8 +4577,9 @@ int runReader(const ReaderOptions &options) {
 
   auto pool =
     ReadingModel::require(BackgroundPool::create({.workers = 1, .pending = 2}), "Could not start Reader workers.");
-  auto budget = ReadingModel::require(SourceBudget::create({.maxBytes = options.memoryMiB * 1024 * 1024}),
-                                      "Could not create Reader's shared memory budget.");
+  auto budget = ReadingModel::require(
+    SourceBudget::create({.maxBytes = options.memoryMiB * 1024 * 1024, .maxConsumers = READER_SOURCE_CONSUMERS}),
+    "Could not create Reader's shared memory budget.");
   RasterOptions limits;
   limits.max_pixels = Limits{}.maxImagePixels;
   limits.max_resource_bytes = limits.max_pixels * 3;
@@ -2401,9 +4591,12 @@ int runReader(const ReaderOptions &options) {
     ReadingModel::require(RasterContext::create(limits), "Could not create Reader image resources."));
   auto model = std::make_shared<ReadingModel>(options, budget, resources);
 
+  KeymapSelection keymap(options);
+  keymap.reload(*model, false);
+
   // A changed native grid retires the old scene and terminal before negotiating another owner.
   // Domain book/position state survives, while stale workers retain only their revoked SDK scope.
-  while (runReaderSession(options, model, *pool, resources, budget)) {
+  while (runReaderSession(options, model, *pool, resources, budget, keymap)) {
     model->pageChanged = true;
   }
 

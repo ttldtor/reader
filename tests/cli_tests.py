@@ -11,6 +11,7 @@ import sys
 import tempfile
 import struct
 import zipfile
+import textwrap
 
 exe = pathlib.Path(sys.argv[1]).resolve()
 samples = pathlib.Path(sys.argv[2]).resolve()
@@ -40,11 +41,35 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     help_result = run("--state-dir", state, "missing.fb2", "--help")
     check(help_result.returncode == 0, "help exit")
     help_text = help_result.stdout.decode("utf-8")
-    for text in ("Usage:", "--inspect", "--cell-size", "--columns", "--alignment",
-                 "--pdf-dpi", "--djvu-subsample", "--no-images", "--state-dir", "--no-state", "--memory-mib", "--cache-mib", "--page-mib",
-                 "--comic-wheel-lines", "--syntax", "--code-language", "--list-code-languages", "--encoding", "--text-mode", "Exit codes:"):
+    for text in ("Usage:", "--inspect", "--library", "--library-root", "--cell-size", "--columns", "--alignment", "--theme",
+                 "--pdf-dpi", "--djvu-subsample", "--no-images", "--state-dir", "--no-state", "--keymap", "--keymap-file", "--memory-mib", "--cache-mib", "--page-mib",
+                 "--comic-wheel-lines", "--syntax", "--code-language", "--list-code-languages", "--encoding", "--list-encodings", "--text-mode", "Exit codes:"):
         check(text in help_text, f"help missing {text}")
     check(not state.exists(), "help created state")
+    encodings = run("--state-dir", state, "missing.txt", "--list-encodings")
+    check(encodings.returncode == 0 and not state.exists(), "encoding catalogue started work")
+    for name in (b"auto", b"strict", b"cp866", b"koi8-u", b"shift-jis", b"gb18030", b"utf-32le"):
+        check(name in encodings.stdout.splitlines(), f"encoding catalogue missing {name}")
+    missing_root = root / "missing-library-folder"
+    inspected = run("--inspect", "--library-root", missing_root, "--state-dir", state, samples / "demo.fb2")
+    check(inspected.returncode == 0 and not state.exists(), "inspect indexed a library or created state")
+    check(run("--library-root").returncode == 2, "missing library root value accepted")
+    check(run(*sum((["--library-root", str(root / str(i))] for i in range(9)), [])).returncode == 2,
+          "ninth library root accepted")
+    check(run("--inspect", "--library").returncode == 2, "inspect without a book accepted")
+    for theme in ("auto", "light", "dark"):
+        themed = run("--inspect", "--theme", theme, "--state-dir", state, samples / "demo.fb2")
+        check(themed.returncode == 0, f"valid theme {theme}: {themed.stderr!r}")
+        check(not state.exists(), "inspection with theme created state")
+    for profile in ("standard", "vim", "emacs"):
+        result = run("--inspect", "--keymap", profile, "--state-dir", state, samples / "demo.fb2")
+        check(result.returncode == 0 and not state.exists(), f"inspect profile {profile}")
+    bad_config = root / "invalid-keymap.xml"
+    bad_config.write_text("<invalid/>", encoding="utf-8")
+    for config in (bad_config, root / "missing-keymap.xml"):
+        result = run("--inspect", "--keymap-file", config, "--state-dir", state, samples / "demo.fb2")
+        check(result.returncode == 0 and not state.exists(), "inspect loaded keymap or created state")
+        check(run("--help", "--keymap-file", config, "--state-dir", state).returncode == 0, "help loaded keymap")
     catalog = run("--state-dir", state, "--list-code-languages")
     check(catalog.returncode == 0, "language catalogue requires no book")
     names = catalog.stdout.decode("utf-8").splitlines()
@@ -55,6 +80,9 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
                  ("--cell-size", "0x2", "book.fb2"), ("--cell-size", "1x257", "book.fb2"),
                  ("--cell-size", "1X2", "book.fb2"), ("--alignment", "middle", "book.fb2"),
                  ("--state-dir",), ("--syntax", "wrong", "book.fb2"),
+                 ("--theme",), ("--theme", "wrong", "book.fb2"),
+                 ("--keymap",), ("--keymap", "wrong", "book.fb2"), ("--keymap-file",),
+                 ("--keymap", "vim", "--keymap-file", "keys.xml", "book.fb2"),
                  ("--code-language", "definitely-not-a-language", "book.fb2"),
                  ("--encoding",), ("--encoding", "unknown", "book.txt"),
                  ("--text-mode",), ("--text-mode", "unknown", "book.txt"),
@@ -156,11 +184,42 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     check(not state.exists(), "RTF inspection created state")
     plain = root / "текст.TXT"
     plain.write_bytes("First line.\r\nSecond line.\r\n\r\nВторой абзац.\r\n".encode("utf-8"))
-    for mode, count in (("reflow", 2), ("literal", 4)):
+    for mode, count in (("auto", 4), ("reflow", 2), ("literal", 4)):
         result = run("--inspect", "--no-state", "--text-mode", mode, plain)
         check(result.returncode == 0, f"plain text {mode}: {result.stderr!r}")
         check(b"Format: TXT" in result.stdout and f"Paragraphs: {count}" in result.stdout.decode("utf-8").splitlines(),
               f"plain paragraph policy {mode}: {result.stdout!r}")
+    verse = root / "original-verse.txt"
+    verse.write_text("First quiet line.\n    A shorter echo,\n        The river bends.\n"
+                     "Another distant call;\n    Beneath the open sky,\n        A final turn.\n"
+                     "The path returns,\n    And rests at home.\n", encoding="utf-8")
+    for arguments in ((), ("--text-mode", "auto")):
+        result = run("--inspect", "--no-state", *arguments, verse)
+        output = result.stdout.decode("utf-8")
+        check(result.returncode == 0 and "Paragraphs: 8" in output.splitlines() and
+              "Text layout: literal (auto)" in output.splitlines(),
+              f"default automatic verse layout: {result.stderr!r} {output!r}")
+    forced = run("--inspect", "--no-state", "--text-mode", "reflow", verse)
+    check(forced.returncode == 0 and "Paragraphs: 1" in forced.stdout.decode("utf-8").splitlines() and
+          b"Text layout: reflow (explicit)" in forced.stdout, "explicit paragraph override")
+    check(not state.exists(), "automatic layout inspection created state")
+    indented = root / "indented-prose.txt"
+    indented_text = "\n".join(textwrap.fill(
+        f"Paragraph {i}. " + "The reader joins source wraps inside this paragraph and keeps the next red line separate. " * 2,
+        width=76, initial_indent="     ", subsequent_indent="") for i in range(8)) + "\n"
+    indented.write_text(indented_text, encoding="utf-8")
+    preserved = run("--inspect", "--no-state", indented)
+    check(preserved.returncode == 0 and
+          f"Paragraphs: {len(indented_text.splitlines())}" in preserved.stdout.decode("utf-8").splitlines() and
+          b"Text layout: literal (auto)" in preserved.stdout,
+          "AUTO changed the original prose line boundaries")
+    ordinary = run("--inspect", "--no-state", "--text-mode", "reflow", indented)
+    check(ordinary.returncode == 0 and "Paragraphs: 1" in ordinary.stdout.decode("utf-8").splitlines() and
+          b"Text paragraph indent:" not in ordinary.stdout, "Explicit reflow changed its paragraph contract")
+    exact_lines = run("--inspect", "--no-state", "--text-mode", "literal", indented)
+    check(exact_lines.returncode == 0 and
+          f"Paragraphs: {len(indented_text.splitlines())}" in exact_lines.stdout.decode("utf-8").splitlines() and
+          b"Text paragraph indent:" not in exact_lines.stdout, "Explicit literal changed source line boundaries")
     legacy_text = "Привет, Ёж! № 42 €"
     for name, encoding, bom, flag in (("utf8", "utf-8", b"\xef\xbb\xbf", "auto"),
                                       ("le", "utf-16le", b"\xff\xfe", "auto"),
@@ -172,14 +231,36 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
         result = run("--inspect", "--encoding", flag, encoded)
         check(result.returncode == 0 and b"Format: TXT" in result.stdout,
               f"text encoding {flag}: {result.stderr!r}")
+    for flag in ("cp866", "koi8-r"):
+        encoded = root / (flag + ".txt")
+        encoded.write_bytes("Привет, Ёж!".encode(flag))
+        result = run("--inspect", "--encoding", flag, encoded)
+        check(result.returncode == 0 and b"Format: TXT" in result.stdout,
+              f"text encoding {flag}: {result.stderr!r}")
+        check(b"Text encoding: " + flag.encode() + b" (explicit)" in result.stdout,
+              f"text encoding provenance {flag}")
+        check(run("--inspect", "--encoding", "strict", encoded).returncode == 3,
+              f"strict guessed {flag}")
     western = root / "cp1252.txt"
     western.write_bytes("café €".encode("cp1252"))
     check(run("--inspect", "--encoding", "windows-1252", western).returncode == 0, "explicit CP1252")
+    auto_book = root / "automatic-cp866.txt"
+    auto_prose = ("Утром читатель открыл новую книгу и увидел знакомые строки. "
+                  "За окном тихо шумели деревья, а на столе лежали письма и старые карты. "
+                  "В каждой главе рассказ продолжался: путешественники спорили о дороге, "
+                  "находили ответы и записывали свои наблюдения. Иногда короткое слово "
+                  "меняло смысл целого предложения. Хорошая библиотека сохраняет не только "
+                  "названия, но и возможность прочитать каждую страницу без странных символов.\n\n")
+    auto_book.write_bytes((auto_prose * 3).encode('cp866'))
+    auto = run("--inspect", auto_book)
+    check(auto.returncode == 0 and b"Text encoding: cp866 (detected)" in auto.stdout,
+          f"auto CP866 provenance: {auto.stderr!r}")
+    check(run("--inspect", "--encoding", "strict", auto_book).returncode == 3, "strict detected CP866")
     for payload in (b"\xc0\xaf", b"\xff\xfe\x41", b"binary\x00text", b"\xed\xa0\x80"):
         plain.write_bytes(payload)
-        check(run("--inspect", plain).returncode == 3, "malformed plain text accepted")
+        check(run("--inspect", "--encoding", "strict", plain).returncode == 3, "malformed plain text accepted")
     plain.write_bytes("Привет".encode("cp1251"))
-    check(run("--inspect", plain).returncode == 3, "auto guessed a legacy encoding")
+    check(run("--inspect", "--encoding", "strict", plain).returncode == 3, "strict guessed a legacy encoding")
     check(not state.exists(), "text inspect created state")
     for name in ("format-original.fb2", "format-original.fb2.zip", "format-original.epub",
                  "format-кириллица.fb2", "format-original.mobi", "format-palmdoc.mobi",
@@ -321,4 +402,14 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     check(run("--inspect", samples / "format-invalid.fb2").returncode == 3, "invalid book exit")
     check(run("--inspect", root / "missing.fb2").returncode == 3, "missing book exit")
     check(run("--inspect", "--", "--help").returncode == 3, "end of options")
+    opds_state = root / "opds-inspection-state"
+    opds_downloads = root / "opds-inspection-downloads"
+    check(run("--inspect", "--opds", "http://127.0.0.1:1/unreachable", "--download-dir", opds_downloads,
+              "--state-dir", opds_state, samples / "format-original.fb2").returncode == 0,
+          "OPDS options prevented local inspection")
+    check(not opds_state.exists() and not opds_downloads.exists(), "Inspection created OPDS state/downloads")
+    check(b"--opds URL" in run("--help").stdout and b"--download-dir" in run("--help").stdout,
+          "OPDS CLI help is missing")
+    check(run("--opds").returncode == 2 and run("--download-dir").returncode == 2,
+          "OPDS options accepted missing values")
 print("CLI process tests passed")

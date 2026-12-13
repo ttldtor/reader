@@ -58,13 +58,15 @@ void printHelp() {
   std::cout << "Reader - read local ebooks in a terminal\n"
                "Usage: reader [OPTIONS] BOOK\n"
                "       reader --inspect BOOK\n"
+               "       reader --list-encodings\n"
+               "       reader --library [--library-root DIR ...] [BOOK]\n"
                "       reader --help\n\n"
                "Options:\n"
                "  --help             Show this help without opening files or a terminal session.\n"
                "  --inspect          Print document and navigation counts without opening the UI.\n"
-               "  --encoding NAME    TXT/Markdown/HTML encoding: auto (BOM or strict UTF-8), utf-8, utf-16le,\n"
-               "                     utf-16be, windows-1251 or windows-1252 (default: auto).\n"
-               "  --text-mode MODE   TXT paragraphs: reflow or literal (default: reflow).\n"
+               "  --encoding NAME    TXT/Markdown/HTML: auto (detect), strict (BOM or UTF-8), or explicit codec.\n"
+               "  --list-encodings   List supported codecs without opening files.\n"
+               "  --text-mode MODE   TXT layout: auto, reflow or literal (default: auto).\n"
                "                     Literal preserves lines/indentation; invalid text is rejected.\n"
                "  --syntax MODE      auto, author or off (default: auto).\n"
                "  --code-language ID Fallback language/family when author metadata is absent.\n"
@@ -74,13 +76,22 @@ void printHelp() {
                "                     Default: detect from terminal.\n"
                "  --columns N        Maximum reading width, 10..200 (default: saved value or 90).\n"
                "  --alignment NAME   left, center, right or justify (default: saved value or left).\n"
+               "  --theme MODE       auto, light or dark (default: saved value or auto).\n"
+               "  --keymap PROFILE   standard, vim or emacs; bypass implicit keymap.xml.\n"
+               "  --keymap-file FILE Read custom keymap XML instead; F11 reloads it.\n"
+               "  --opds URL         Open an explicit public OPDS 1.2 catalogue; BOOK is optional.\n"
+               "  --download-dir DIR Retain explicitly downloaded books in DIR; required with --no-state.\n"
+               "  --library          Start in the library (F1 toggles); BOOK is optional.\n"
+               "  --library-root DIR Add and index an explicit folder; repeat at most eight times.\n"
+               "                     F12 cycles modes; explicit CLI mode applies to this session only.\n"
+               "                     Auto uses terminal colors, or dark when they are unavailable.\n"
                "  --memory-mib N     Shared document/render budget, 64..4096 MiB (default: 512); not RSS.\n"
                "  --cache-mib N      Paged RGB resident budget, 16..1024 MiB (default: 128).\n"
                "  --page-mib N       Encoded comic page limit, 1..128 MiB (default: 32).\n"
                "  --comic-wheel-lines N  Paged wheel step in cell rows, 1..20 (default: 1).\n"
                "  --no-images        Hide illustrations (default: saved preference or enabled).\n"
-               "  --state-dir DIR    Store per-book positions in DIR (default: per-user state directory).\n"
-               "  --no-state         Disable saved positions and recent-book history.\n"
+               "  --state-dir DIR    Store positions, recent books and preferences in DIR (default: per-user).\n"
+               "  --no-state         Disable state I/O and implicit keymap.xml loading.\n"
                "  --djvu-subsample N  DjVu source reduction: auto or 1-16 (default: auto).\n"
                "  --pdf-dpi N        PDF source raster DPI, 36-300 (default: 144).\n"
                "  --                 End options; allows a BOOK name beginning with '-'.\n\n"
@@ -91,7 +102,11 @@ void printHelp() {
                "directory; DRM is "
                "unsupported.\n"
                "Inspection reads BOOK but does not use state or start the UI. Interactive reading\n"
-               "may create the state directory and update positions/recent history when state is enabled.\n"
+               "may create the state directory and update positions/recent history when state is enabled;\n"
+               "F12 also saves the global theme choice. --theme alone does not save that override.\n"
+               "Keymap options are mutually exclusive. Default: state-dir/keymap.xml, else standard.\n"
+               "Keymap files are read-only, limited to 64 KiB; invalid files fall back to Standard.\n"
+               "F11 reloads the same source; F10 always quits. Editors retain ordinary text input.\n"
                "Exit codes: 0 success, 2 invalid arguments, 3 book/document error,\n"
                "            4 terminal, state or other runtime error. Output is UTF-8.\n";
 }
@@ -143,35 +158,11 @@ reader::SyntaxMode parseSyntax(std::string_view value) {
   throw std::invalid_argument("Syntax mode must be auto, author or off");
 }
 
-reader::TextEncoding parseTextEncoding(std::string_view value) {
-  if (value == "auto") {
-    return reader::TextEncoding::AUTO;
-  }
-
-  if (value == "utf-8") {
-    return reader::TextEncoding::UTF8;
-  }
-
-  if (value == "utf-16le") {
-    return reader::TextEncoding::UTF16_LE;
-  }
-
-  if (value == "utf-16be") {
-    return reader::TextEncoding::UTF16_BE;
-  }
-
-  if (value == "windows-1251") {
-    return reader::TextEncoding::WINDOWS_1251;
-  }
-
-  if (value == "windows-1252") {
-    return reader::TextEncoding::WINDOWS_1252;
-  }
-
-  throw std::invalid_argument("Encoding must be auto, utf-8, utf-16le, utf-16be, windows-1251 or windows-1252");
-}
-
 reader::TextMode parseTextMode(std::string_view value) {
+  if (value == "auto") {
+    return reader::TextMode::AUTO;
+  }
+
   if (value == "reflow") {
     return reader::TextMode::REFLOW;
   }
@@ -180,7 +171,7 @@ reader::TextMode parseTextMode(std::string_view value) {
     return reader::TextMode::LITERAL;
   }
 
-  throw std::invalid_argument("Text mode must be reflow or literal");
+  throw std::invalid_argument("Text mode must be auto, reflow or literal");
 }
 
 void inspect(const reader::Document &document) {
@@ -217,6 +208,24 @@ void inspect(const reader::Document &document) {
             << "Code regions: " << codeGroups.size() << '\n'
             << "Code token runs: " << tokens << '\n';
 
+  if (document.textDecoding) {
+    const auto &info = *document.textDecoding;
+    const auto origin = info.origin == reader::TextEncodingOrigin::DETECTED         ? "detected"
+                        : info.origin == reader::TextEncodingOrigin::BOM            ? "BOM"
+                        : info.origin == reader::TextEncodingOrigin::UTF8_VALIDATED ? "validated"
+                                                                                    : "explicit";
+
+    std::cout << "Text encoding: " << reader::textEncodingName(info.encoding) << " (" << origin << ")\n";
+  }
+
+  if (document.textLayout) {
+    const auto &info = *document.textLayout;
+    const auto mode = info.mode == reader::TextMode::LITERAL ? "literal" : "reflow";
+
+    std::cout << "Text layout: " << mode << " (" << (info.automatic ? "auto" : "explicit") << ")\n";
+
+  }
+
   for (const auto &[language, count] : languages) {
     std::cout << "Code language: " << language << " (" << count << ")\n";
   }
@@ -226,6 +235,14 @@ int run(int argc, NativeChar **argv) {
   for (int index = 1; index < argc; ++index) {
     if (utf8(argv[index]) == "--")
       break;
+    if (utf8(argv[index]) == "--list-encodings") {
+      std::cout << "auto\nstrict\n";
+      for (const auto &encoding : reader::textEncodings())
+        std::cout << encoding.name << '\n';
+
+      return 0;
+    }
+
     if (utf8(argv[index]) == "--list-code-languages") {
       for (const auto &language : reader::codeLanguages()) {
         std::cout << language.name << '\n';
@@ -258,20 +275,54 @@ int run(int argc, NativeChar **argv) {
       options.images = false;
     } else if (!endOptions && arg == "--no-state") {
       options.state = false;
+    } else if (!endOptions && arg == "--library") {
+      options.library = true;
     } else if (!endOptions &&
                (arg == "--cell-size" || arg == "--columns" || arg == "--alignment" || arg == "--state-dir" ||
                 arg == "--memory-mib" || arg == "--cache-mib" || arg == "--page-mib" || arg == "--syntax" ||
-                arg == "--code-language" || arg == "--encoding" || arg == "--text-mode" ||
-                arg == "--comic-wheel-lines" || arg == "--pdf-dpi" || arg == "--djvu-subsample")) {
+                arg == "--code-language" || arg == "--encoding" || arg == "--text-mode" || arg == "--theme" ||
+                arg == "--keymap" || arg == "--keymap-file" || arg == "--comic-wheel-lines" || arg == "--pdf-dpi" ||
+                arg == "--djvu-subsample" || arg == "--library-root" || arg == "--opds" || arg == "--download-dir")) {
       if (++index >= argc)
         throw std::invalid_argument("Option requires a value: " + arg);
       NativeString value = argv[index];
       if (value.empty())
         throw std::invalid_argument("Option value must not be empty: " + arg);
-      if (arg == "--encoding") {
-        options.load.textEncoding = parseTextEncoding(utf8(value));
+      if (arg == "--opds") {
+        options.opds = utf8(value);
+        options.library = true;
+      } else if (arg == "--download-dir") {
+        options.downloadDirectory = value;
+      } else if (arg == "--library-root") {
+        if (options.libraryRoots.size() >= 8) {
+          throw std::invalid_argument("At most eight library folders may be queued");
+        }
+
+        options.libraryRoots.emplace_back(value);
+        options.library = true;
+      } else if (arg == "--keymap") {
+        options.keymap = reader::parseKeymapProfile(utf8(value));
+
+        if (!options.keymap) {
+          throw std::invalid_argument("Keymap must be standard, vim or emacs");
+        }
+      } else if (arg == "--keymap-file") {
+        options.keymapFile = std::filesystem::path(value);
+      } else if (arg == "--encoding") {
+        const auto encoding = reader::parseTextEncoding(utf8(value));
+
+        if (!encoding)
+          throw std::invalid_argument("Unknown encoding; use --list-encodings");
+
+        options.load.textEncoding = *encoding;
       } else if (arg == "--text-mode") {
         options.load.textMode = parseTextMode(utf8(value));
+      } else if (arg == "--theme") {
+        options.theme = reader::parseThemeMode(utf8(value));
+
+        if (!options.theme) {
+          throw std::invalid_argument("Theme must be auto, light or dark");
+        }
       } else if (arg == "--syntax")
         options.syntax.mode = parseSyntax(utf8(value));
       else if (arg == "--code-language") {
@@ -313,7 +364,11 @@ int run(int argc, NativeChar **argv) {
       haveBook = true;
     }
   }
-  if (!haveBook)
+  if (options.keymap && !options.keymapFile.empty()) {
+    throw std::invalid_argument("Use either --keymap or --keymap-file");
+  }
+
+  if (!haveBook && (!options.library || inspectOnly))
     throw std::invalid_argument("BOOK is required");
 
   if (inspectOnly) {

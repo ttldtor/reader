@@ -844,6 +844,123 @@ void splitUnicode() {
   }
 }
 
+void kotlinQuotedSqlSelection() {
+  const std::string source = "@Dao interface MyDao {\n  @Query(\"SELECT * FROM somedata_table\")\n"
+                             "  fun getData(): Flow<List<SomeData>>\n}\n";
+  auto document = code(source);
+  document.title = "Kotlin Coroutines";
+
+  highlightCode(document);
+  check(text(document) == source && first(document).syntaxLanguage == "kotlin" &&
+          hasToken(document, CodeToken::STRING, "SELECT * FROM"),
+        "Quoted SQL changed Kotlin language selection or string highlighting");
+
+  for (const auto quoted : {"val q = \"SELECT * FROM x\"\nfun getData() = 1\n",
+                            "val q = \"escaped \\\" SELECT * FROM x\"\nfun getData() = 1\n",
+                            "val q = \"\"\"SELECT * FROM x\"\"\"\nfun getData() = 1\n"}) {
+    auto sample = code(quoted);
+
+    sample.title = "Kotlin Coroutines";
+    highlightCode(sample);
+    check(first(sample).syntaxLanguage == "kotlin", "Quoted SQL selected SQL language");
+  }
+
+  auto sql = code("SELECT 'example' FROM records;\n");
+
+  highlightCode(sql);
+  check(first(sql).syntaxLanguage == "sql", "Real SQL was not detected");
+
+  for (const auto source :
+       {"-- user's query\nSELECT id FROM records;\n", "/* user's query */\nSELECT id FROM records;\n",
+        "SELECT 'user''s value' FROM records;\n"}) {
+    auto sample = code(source);
+
+    sample.title = "Kotlin Coroutines";
+    highlightCode(sample);
+    check(first(sample).syntaxLanguage == "sql" && first(sample).languageSource == CodeLanguageSource::CONTENT,
+          "SQL comments or quoted literals hid a real query");
+  }
+
+  auto backslashSql = code("SELECT '\\' FROM records;\n");
+
+  backslashSql.title = "Kotlin Coroutines";
+  highlightCode(backslashSql);
+  check(first(backslashSql).syntaxLanguage == "sql" &&
+          first(backslashSql).languageSource == CodeLanguageSource::CONTENT,
+        "Backslash hid SQL single-quote boundary");
+
+  auto quotedIdentifier = code("SELECT \"\\\" FROM records;\n");
+
+  quotedIdentifier.title = "Kotlin Coroutines";
+  highlightCode(quotedIdentifier);
+  check(first(quotedIdentifier).syntaxLanguage == "sql" &&
+          first(quotedIdentifier).languageSource == CodeLanguageSource::CONTENT,
+        "Backslash hid SQL quoted-identifier boundary");
+
+  auto incomplete = code("val q = \"SELECT FROM incomplete\nfun getData() = 1\n");
+
+  incomplete.title = "Kotlin Coroutines";
+  highlightCode(incomplete);
+  check(first(incomplete).syntaxLanguage != "sql", "Unterminated string selected SQL");
+}
+
+void kotlinIdentifierClassification() {
+  auto document = code("fun getData(): Flow<List<SomeData>> = value\n", "kotlin");
+
+  highlightCode(document);
+  check(!hasToken(document, CodeToken::TYPE, "getData") && !hasToken(document, CodeToken::TYPE, "value"),
+        "Kotlin identifiers were all classified as types");
+}
+
+void pygmentsAnnotations() {
+  check(authoredCodeToken("nd") == CodeToken::ATTRIBUTE, "Pygments decorator class missing");
+
+  auto document = code("@Query", "kotlin");
+
+  std::get<Paragraph>(document.blocks[0]).spans[0].authoredToken = authoredCodeToken("nd");
+  highlightCode(document);
+  check(hasToken(document, CodeToken::ATTRIBUTE, "@Query"), "Lexer overrode decorator annotation");
+}
+
+void kotlinNumericLiterals() {
+  const std::string source = "val a = 100_000\nval b = 1000L\nval c = 0xCA_FE\n"
+                             "val d = 0b1010_0011\nval e = 1_000.25_5\n"
+                             "val s = \"100_000\" // 100_000\n";
+  auto document = code(source, "kotlin");
+  highlightCode(document);
+  check(text(document) == source, "Kotlin highlighting changed source text");
+
+  const auto roleAt = [](const Document &doc, std::size_t offset) {
+    for (const auto &span : first(doc).spans) {
+      if (offset < span.text.size()) {
+        return span.token;
+      }
+      offset -= span.text.size();
+    }
+    throw std::runtime_error("Token offset outside source");
+  };
+  const auto checkRange = [&](const Document &doc, std::size_t start, std::size_t length, CodeToken expected) {
+    for (std::size_t index = start; index < start + length; ++index) {
+      check(roleAt(doc, index) == expected, "Numeric literal or surrounding token has wrong byte style");
+    }
+  };
+
+  for (const std::string_view literal : {"100_000", "1000L", "0xCA_FE", "0b1010_0011", "1_000.25_5"}) {
+    checkRange(document, source.find(literal), literal.size(), CodeToken::NUMBER);
+  }
+  const auto stringStart = source.find("\"100_000\"");
+  const auto commentStart = source.find("// 100_000");
+  checkRange(document, stringStart, std::string_view("\"100_000\"").size(), CodeToken::STRING);
+  checkRange(document, commentStart, std::string_view("// 100_000").size(), CodeToken::COMMENT);
+
+  const std::string cppSource = "auto n = 1'000; auto custom = 100_000;\n";
+  auto cpp = code(cppSource, "cpp");
+  highlightCode(cpp);
+  check(text(cpp) == cppSource, "C++ highlighting changed source text");
+  checkRange(cpp, cppSource.find("1'000"), 5, CodeToken::NUMBER);
+  checkRange(cpp, cppSource.find("100_000"), 7, CodeToken::TEXT);
+}
+
 void sourcePreservationAndLimits() {
   auto document = code("const char *", "cpp");
   auto &paragraph = std::get<Paragraph>(document.blocks[0]);
@@ -934,6 +1051,10 @@ int main() {
     ebookCodeSpaces();
     authorTokens();
     commonLanguages();
+    kotlinQuotedSqlSelection();
+    kotlinIdentifierClassification();
+    pygmentsAnnotations();
+    kotlinNumericLiterals();
     precedenceAndFamilies();
     candidatesAndGroups();
     sourcePreservationAndLimits();

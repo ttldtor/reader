@@ -70,6 +70,9 @@ when HTML line breaks caused separate document blocks.
 Before extracting a parsed markup body, Reader prepares optional CSS using the
 pinned Lexbor tokenizer/parser. Only supported selectors and values are copied
 into an owning temporary engine; it does not route XHTML through HTML parsing.
+Named Courier and Courier New families use a fixed-size decoded-name comparison;
+quoted generic-family names keep their CSS meaning. A named monospace hint still
+requires strong content evidence before paragraph whitespace is preserved as code.
 The complete style map is prepared before output, so CSS budget failure discards
 that map rather than leaving a partially styled document. Maps borrow DOM node
 identities only while their original parser document remains alive. CSS cache
@@ -136,7 +139,7 @@ One application-owned `BackgroundPool` outlives scene cleanup. Worker captures o
 
 ## Standalone plain text
 
-The format dispatcher keeps the original two-argument `loadBook` API and adds explicit `LoadOptions` for text decoding and paragraph policy. `decodeText` owns the validated UTF-8 result, normalizes CRLF/lone CR, checks Unicode scalars/surrogate pairs and charges output before appending. Legacy encodings are explicit; undefined mappings and NUL fail instead of repairing a malformed book. TXT construction respects block and retained paragraph bounds; no source view escapes loading.
+The format dispatcher keeps the original two-argument `loadBook` API and adds explicit `LoadOptions` for text decoding and paragraph policy. `decodeText` owns the validated UTF-8 result, normalizes CRLF/lone CR, checks Unicode scalars/surrogate pairs and charges output before appending. Legacy encodings can be selected explicitly or detected conservatively; the complete input is validated, and undefined mappings and NUL fail instead of repairing a malformed book. TXT construction respects block and retained paragraph bounds; no source view escapes loading.
 
 Reflow joins adjacent nonblank lines; literal mode preserves individual logical lines, indentation, tabs and empty lines, without a phantom final row after a line terminator. Encoding/paragraph choices belong to the session. TXT positions use separate store profiles for those choices, keeping separate decoding profiles and backward-readable position records. Changing the declared decoding or paragraph policy therefore cannot restore an incompatible TXT block index.
 
@@ -154,15 +157,52 @@ Portals owns application lifecycle, input decoding, focus, menus, frames, text p
 
 `openPortalsTerminal()` negotiates SIXEL screen-origin support and graphics cell metrics through the native SDK, or supplies the explicit `--cell-size` override. The same terminal is the exclusive input/output owner for the application session. The shared `RasterContext` and writer geometry use the same domain identity. SDK preparation and output have explicit byte/work limits; SIXEL uses reduced palette colors rather than lossless image reproduction.
 
-A native geometry-change result retires the old scene and terminal before negotiating a new session. The domain model preserves its book, typed reading mark, page preferences, contents/recents selection and path/search draft state. Stale work retains revoked SDK delivery scopes, never a new writer. The host does not disable geometry validation or inject a second reader of the input stream. A failed restoration remains an error rather than a reason to reopen automatically.
+A native geometry-change result retires the old scene and terminal before negotiating a new session. The domain model preserves its book, typed reading mark, page preferences, contents/recents selection and path/search draft state. Stale work retains revoked SDK delivery scopes, never a new writer. The host does not disable geometry validation or inject a second reader of the input stream. A failed restoration remains an error rather than a reason to reopen automatically. The same rule applies if the viewport changes again while the next native session is negotiating: a pure geometry-change result with successful rollback restarts negotiation, while native, protocol and restoration failures retain their details and remain errors. The SDK does not return input already consumed by a failed native-open operation; a key pressed during that failed negotiation, including Quit, may need to be pressed again after the new frame appears.
+
+Reader enables the SDK writer's synchronized-update envelope for each nonempty
+cell-and-graphics transaction and gives the native terminal ownership of mode
+2026 recovery. Native close joins pending output before cancelling an incomplete
+sequence and resetting the mode. Both envelope markers count toward the output
+limits; the writer commits only after the final marker is sent. Terminal support
+and watchdog behavior determine visible presentation, so this is not an atomic
+display guarantee. Reader does not modify the terminal's color palette.
 
 Partial writes, uncertain output and terminal restoration are handled by the SDK transport. Reader never replays an uncertain transaction or sends competing clearing bytes. Terminal protocol completion does not prove that physical pixels were displayed; native transport tests and a user's visual check provide different evidence.
+
+## Appearance and terminal colors
+
+Reader requests the terminal's default foreground and background through the
+existing native input owner once when each session opens. The optional color
+observation has a bounded 100 ms wait and does not change the terminal palette.
+Only a complete pair is retained. A missing pair selects the dark fallback in
+`auto`; manual light and dark modes ignore the observed pair. Returning to auto
+uses the retained session snapshot rather than issuing another query. A later
+terminal theme change is not polled. The resolved palette adjusts the foreground
+when needed for readable text and selection, and supplies both the Portals theme and document styles.
+
+Document text, syntax and search colors belong to the owning
+`PortalsDocumentPresentation` snapshot. A theme change advances the source
+revision before rebinding the viewport and remaps the logical reading anchor;
+workers retain the snapshot they were given. Palette replacement retires the
+view's accepted old-color frame before painting; the reading area can be empty
+while its asynchronous replacement is prepared. Ordinary scrolling keeps the
+previous accepted frame. Page and illustration pixels are
+not recolored. A session restart negotiates a fresh terminal-color snapshot
+while the ReadingModel retains the selected theme mode and logical position.
 
 ## Reading state
 
 `PositionStore` writes small per-book XML records. On Windows the default directory is `%LOCALAPPDATA%\Reader\positions`; Linux uses an absolute `$XDG_STATE_HOME/Reader/positions` or otherwise `$HOME/.local/state/Reader/positions`. `--state-dir` selects another directory and `--no-state` disables persistence. Windows and Linux default state stores are separate. Identity includes canonical book path, file size and modification time. A stale or malformed record is ignored; filesystem failures remain observable errors.
 
 Version-3 text state adds an exact canonical paragraph byte mark. The provider validates its grapheme boundary before reveal. Version-1 and version-2 text records remain readable; their approximate block/fraction position is converted during explicit loading. Records without an exact text mark continue to use version 2. State also contains width, default alignment and image preference. Fixed-page records add a stable page ID, source manifest fingerprint, fit, zoom and pan. A changed manifest invalidates restoration; directory identity alone is insufficient. Version-1 text records remain readable. Explicit command-line preferences take precedence over restored preferences. Saves replace a temporary file atomically, avoiding a partially overwritten position record after an interrupted write.
+
+`ThemePreferenceStore` stores the global theme mode separately as version-1
+`preferences.xml` in the same state directory. A missing file leaves the default
+`auto`; when no CLI override is supplied, malformed, unknown-version or
+unreadable preferences produce a notice and fall back to `auto`. An explicit CLI
+mode takes precedence for that session, and a later `F12` choice is persisted.
+`--no-state` disables preference reads and writes alongside positions and history.
+Replacement uses the same atomic state file writer as positions and recent books.
 
 POSIX modes and file descriptor flags are restored on normal exit and handled setup failures. Abrupt process termination, including an unhandled signal or a terminal disconnect, can prevent restoration.
 
@@ -292,3 +332,191 @@ Rendering can therefore run concurrently without sharing codec state. These
 limits do not cap process RSS. External components, SecureDjVu and Smmr/BGjp/
 FGjp codecs fail as unsupported. DjVu text extraction, OCR, reflow and search
 are not implemented.
+
+## Keymap input routing
+
+A session selects an explicit profile or explicit XML file, otherwise the state directory's `keymap.xml` when state is enabled. Help and inspection skip configuration loading. Reload uses the same source; a read or validation failure replaces the whole map with Standard and reports a notice. Keymap files are read-only to Reader.
+
+The keymap dispatches global commands and context-specific reading or list navigation. Focused editors retain printable input, navigation and paste. The fixed F10 exit and reserved focus/cancel keys remain available independently of overrides. A pending multi-stroke sequence is cancelled on Escape and reset by non-key input, UI focus changes, book replacement, viewport changes and scene retirement; a mismatch is consumed. The timeout is evaluated on the next event, without a timer or delayed command. See the [keymap reference](../README.md#keymaps) for profiles, syntax and limits.
+
+## Local library catalogue
+
+`LibraryStore` owns a bounded SQLite catalogue on one worker. A stable database
+UUID and never-reused publication ID are separate from locations and source IDs;
+metadata and ISBN do not merge records. Scans only visit explicit non-overlapping
+roots, do not follow nested symlinks, and mark unseen records missing only after
+a complete scan. Same-path returns retain identity; renames produce new records.
+Reading positions and recent history remain independent and path-based.
+
+`LibraryService` serializes scans and queries on one worker, keeps only the
+latest requested query and delivers owning snapshots to the UI. UI edits schedule
+queries after dispatch, not during painting. Queries may wait for a scan;
+cancellation is cooperative and has no hard filesystem deadline. The default
+query is limited to 100 results, with at most 200 and 4 MiB returned text, and
+512 bytes of search input. The metadata reader applies bounded reads and falls
+back on filename/format where extraction is unavailable; it does not validate
+the complete archive CRC or treat bibliographic fields as trusted identity.
+## OPDS 1.2 sources
+
+The reader follows [OPDS Catalog 1.2](https://specs.opds.io/opds-1.2) and
+[OpenSearch 1.1](https://github.com/dewitt/opensearch/blob/master/opensearch-1-1-draft-6.md).
+
+`OpdsService` performs explicit network operations on an owned worker and
+publishes owning snapshots to the UI; there is no network work in painting or
+local folder scanning. The bounded Atom/OpenSearch parser preserves catalogue
+entry identity, metadata and link relations separately from local paths. The
+HTTP transport validates HTTP(S) URLs and TLS, bounds redirects, time and bytes,
+and cooperatively cancels; it never falls back to insecure TLS. A direct chosen
+acquisition writes an exclusively created partial file, then publishes it under
+an opaque local name before adding its source origin and metadata to the local
+catalogue. Failed or cancelled downloads remove their own partial files only.
+Source identity and local path remain separate; metadata does not imply identity.
+
+Saved catalogue bookmarks use stable SQLite IDs independently of acquisition
+provenance. The same worker performs offline add/update/remove operations, with
+mutation leases and URL uniqueness checks. Removing or changing a bookmark never
+rewrites downloaded publications or their origin URLs. Successful connections
+only create absent URLs and preserve user-assigned names. Immutable manager
+revisions and prepared selection identity guard row and toolbar actions while
+new data waits for rendering; asynchronous saves never rebind the editing draft.
+
+Only public OPDS 1.2 direct acquisition is implemented. OPDS 2.0, logins,
+indirect purchases and DRM remain outside this stage. Download limits and parser
+bounds protect allocation/work; they do not establish publication integrity or a
+hard deadline for system DNS and filesystem calls.
+
+## On-demand book details
+
+`BookCardService` owns one lazy worker and request generations. It reads embedded
+FB2/EPUB details or the selected immutable OPDS entry, fetching only its advertised
+cover when requested. It performs no database mutation, ebook acquisition or
+terminal work. The bounded plain-text description and encoded cover are transient;
+local indexing remains metadata-only and SQLite schema v2 is unchanged. Before
+accepting a request the service prepares an owning failure snapshot. Per-request
+allocation/I/O errors preserve metadata and do not silently kill later requests.
+Cancellation revokes pending work and releases the service's last snapshot.
+
+The UI receives owning results through a scoped DATA publisher and rejects other
+generations. The selected catalogue row must match its prepared book/page/revision;
+the Open/Download action additionally matches the prepared card snapshot. Closing
+the card cancels optional work and restores the list, without replacing the
+reading document or writing MRU/positions. Text and cover use separate native
+MixedDocument views. A successful late cover does not replace an unchanged text
+source, preserving description scroll. Theme changes rebind the source presentation.
+
+Reader sets a limit of 16 source consumers for its reading/card sources and
+views, including replacement overlap; byte/page/work budgets retain their existing bounds. This
+is headroom rather than an unconditional admission guarantee. Both hidden card
+views reuse an admitted empty source on close. A cover admission failure reuses
+that source while keeping text; text admission failure returns to the list.
+No alternate compositor or output owner is introduced.
+
+Local FB2 descriptions are admitted before DOM construction, with the metadata
+byte bound, nesting64 and markup20000 caps. UTF-16/32 syntax recognition checks
+the entire code unit. EPUB cover references resolve within the archive namespace;
+normalized parent segments are allowed, root escapes and ambiguous separators
+are rejected. OPDS chooses nonempty summary before content, without parsing the
+unused candidate; whole-feed input/tree/retained budgets still apply.
+
+
+## Progressive Reader chrome
+
+Reading starts with a title, an always-visible Menu button carrying its active key binding, and a closed command catalog. Settings is an early entry in that same catalog; existing action references are reused by the settings controls.
+Explicit commands reveal path input, search or navigation; Escape returns to a
+visible surface. Library folder administration and OPDS bookmark editing are
+separate, on-demand sections. Hidden sections retain drafts across ordinary
+navigation and do no background work merely because controls were mounted.
+
+Bookmark Save admission returns an operation ticket, independent of page revision.
+The worker includes that ticket in busy and terminal success/failure snapshots.
+Only the matching terminal ticket completes the current editor request; stale
+errors do not dismiss a newer draft. Visibility/focus changes remain UI-owned,
+and an accepted save may complete after navigation without stealing focus. Closing
+an editor cancels its UI pending state, not an already accepted database write.
+
+## Common file and directory chooser
+
+Ctrl+O/Open mounts the public Portals file dialog in the root overlay host.
+A separate fixed SELECT_DIRECTORY layer serves Library/Folders/Browse. Metadata
+listing and selection checks use the existing host BackgroundExecutor; no nested
+runner, dedicated thread or UI filesystem traversal is introduced. Results own
+native paths. Sanitized labels are presentation only. Choosing a directory fills
+the field; explicit Add folder remains responsible for catalogue mutation and scan.
+The directory dialog also exposes Current folder for the directory being listed,
+independently of the highlighted child.
+
+Reader defers book opening and focus restoration until the modal closes. It also
+preserves later commands in the same dispatch batch and restores only a visible
+surface. A native geometry restart recreates an open chooser; its browsing draft
+and selection are not persisted across that restart. Removing the old layer
+cancels its metadata ticket and rejects late results.
+
+PDF/comic source replacement explicitly preserves a last-good page only within
+the same book generation and compatible geometry/domain. Changing books discards
+it. Requested and committed page identities remain distinct for status/bookmarks.
+The Reader raster profile enables opaque updates only for its qualified RGB332
+encoder; transport checks do not prove physical terminal presentation.
+
+Code blocks set paragraph rowBackground on the mixed source. Projection fills
+logical rows, including wraps and explicit blank code lines, across content width.
+Inline code and literal plain text keep their separate presentation policy.
+Source text, anchors, paragraph spacing and focus gutter are unchanged.
+
+Standalone TXT, Markdown and HTML use BOM and validated UTF-8 first, followed by
+bounded statistical detection and complete strict conversion. `strict` retains the
+BOM/UTF-8-only policy. An uncertain result raises TextEncodingError for modal retry;
+explicit codecs include Windows, ISO, DOS, KOI8, Macintosh and East Asian families.
+Ordinary valid UTF-8 takes precedence. Strong UTF-16/32 patterns without a BOM
+are heuristic: if valid UTF-8 containing controls also admits a Unicode pattern,
+the loader requests an explicit choice. A NUL-containing candidate must pass
+complete strict Unicode conversion; otherwise the ordinary binary error remains.
+
+`TextDetectionOptions` bounds the contiguous detector sample and minimum high-byte
+evidence. The pinned [Compact Encoding Detection implementation](https://github.com/google/compact_enc_det/blob/d127078cedef9c6642cbe592dacdd2292b50bb19/compact_enc_det/compact_enc_det.cc)
+supplies a reliability signal, not a probability or a correctness guarantee.
+The build adapter omits its implicit HTML Latin-1 default only for hint-free
+plain text; actual hints and statistical scoring are unchanged. Strict conversion
+and a text-quality check cover the complete file after selection. Mixed legacy
+encodings and short or overlapping byte mappings may still require manual choice.
+Seven-bit ISO-2022-JP is explicit-only because valid ASCII has priority.
+
+The effective codec and origin travel with the document. The book
+loader removes this retry classification for other detected container formats.
+Binary NUL, invalid settings and resource failures retain their ordinary errors.
+The modal owns its native candidate, defers loading until after input dispatch,
+and cancellation retains the current document. Each opening copies the session
+load policy; an explicit choice never changes the next book's defaults. The old
+document is saved with its active policy before the replacement commits, and
+the replacement restores/saves its own encoding-specific bookmark profile. An
+AUTO detected legacy codec shares the profile of that explicit codec; validated
+UTF-8 and BOM retain the earlier AUTO profile. Alt+E requests a manual correction
+without changing the default for later books.
+
+## Shared text annotation design
+
+The [Reader text annotation contract](text-annotations.md) defines consumer
+obligations for the common Portals annotation boundary: revision-qualified owning
+results, lossless semantic roles and projection through the existing text layout.
+`annotateCodeRegion` produces the common immutable result while Reader retains
+Lexilla, authored precedence and book language policy. The synchronous book pass
+checks region mappings before projecting roles into existing spans. The common
+Portals scanner and publication slot also support editable consumers without
+adding another layout or output owner; TextArea integration is a separate consumer.
+
+## Reading settings and appearance
+
+Settings and Appearance are native modal layers in the existing overlay host.
+Reader defers their transitions until the current modal has closed, confining
+background reading and library input. Appearance opens after completed layout:
+dismissing Settings invalidates host geometry, and the native selector requires
+a current arranged host before opening. Settings uses the existing reading actions;
+closing it restores the visible menu. Appearance uses the SDK theme-selection
+transaction: preview changes SDK styling, while only a successful committed
+choice updates the Reader model palette, document presentation and pending
+preference write. Preview/cancel performs no preference write. Returning from
+the SDK recovery-close path must retire the model transaction, not merely
+replace its stylesheet. The unchanged F12 action still cycles the same modes.
+
+A native geometry restart recreates an open settings/appearance layer after
+layout. The Reader model retains only which modal to reopen, never a borrowed
+widget or temporary preview. The new scene starts from the committed palette.

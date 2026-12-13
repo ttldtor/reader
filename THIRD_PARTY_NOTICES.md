@@ -157,3 +157,49 @@ Copyright (c) 2026 Roman Chojnacki. Preserve `licenses/CHMate-LICENSE.txt` and
 Only native C++ is compiled; no JavaScript runtime, libmspack or external CHM
 converter is a build/runtime dependency. The selected adaptation adds no
 GPL/LGPL/AGPL application component and leaves Reader's BSL-1.0 license unchanged.
+
+## Local library catalogue
+
+Reader statically compiles the official SQLite 3.54.1 C amalgamation for its
+local catalogue; it does not depend on a system SQLite installation. SQLite is
+in the [public domain](https://sqlite.org/copyright.html), independently of
+Reader's BSL-1.0 license. SQLite shell scripts and GPL/LGPL components are not
+included in this selection.
+
+## HTTP and TLS for OPDS
+
+Reader statically links [libcurl 8.23.0](https://curl.se/download/curl-8.23.0.tar.xz)
+under the permissive [curl license](licenses/curl-COPYING.txt). Only HTTP and
+HTTPS are enabled. Windows uses the native Schannel TLS backend. Linux statically
+links [Mbed TLS 3.6.6 LTS](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.6)
+under its **Apache-2.0 alternative**, including its Apache-licensed Everest and
+p256 helpers. The GPL alternative is not selected. See the retained
+[Apache license and copyrights](licenses/mbedtls-APACHE-2.0.txt).
+
+The selected build disables external SSL, GnuTLS, SSH, PSL, IDN, authentication,
+proxy, cookie and HTTP compression dependencies. It uses the operating system
+trust store/bundle and does not disable certificate or hostname verification.
+No GPL/LGPL application component is added. Reader remains BSL-1.0.
+
+Pinned source archive SHA-256 values:
+
+- curl: `8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5`
+- Mbed TLS: `8fb65fae8dcae5840f793c0a334860a411f884cc537ea290ce1c52bb64ca007a`
+
+## Text encoding detection
+
+Reader statically links the four library translation units of Google's
+[Compact Encoding Detection](https://github.com/google/compact_enc_det) at
+`d127078cedef9c6642cbe592dacdd2292b50bb19`, under
+[Apache-2.0](licenses/compact-enc-det-LICENSE.txt), Copyright 2016 Google Inc.
+The source archive SHA-256 is
+`64ac9ec452931253e687939198fbd7236d764f3670bfcb61b3b7f6c40d5332e0`.
+Upstream test/fuzz targets and downloading build scripts are not included.
+The build produces a marked modified detector translation unit: for
+`QUERY_CORPUS` with no charset hint, it omits the implicit HTML Latin-1 default.
+The statistical reliability signal and real charset hints remain unchanged.
+`cmake/EncodingDetectorSource.cmake` records and checks this integration change;
+the downloaded source remains unchanged.
+The already linked Apache-2.0 Lexbor encoding module supplies additional codecs;
+its existing license notice continues to apply. No external converter process
+or detector DLL is required.

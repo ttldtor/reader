@@ -3,6 +3,7 @@
 #pragma once
 
 #include "document.hpp"
+#include "theme.hpp"
 #include <expected>
 #include <memory>
 #include <optional>
@@ -27,9 +28,10 @@ struct PortalsDocumentPresentation {
   Alignment alignment{Alignment::LEFT};          ///< Fallback for paragraphs without authored alignment.
   bool images{true};                             ///< Whether image blocks publish raster owners or alternative text.
   std::optional<PortalsTextSelection> selection; ///< Search interval styled without mutating the book.
+  ThemePalette palette{resolveReaderTheme(ThemeMode::DARK)}; ///< Owning colors for this source revision.
 
   /** @param other Presentation inputs for the same immutable document.
-   * @return True when alignment, image visibility and selected interval match.
+   * @return True when alignment, image visibility, selected interval and palette match.
    */
   bool operator==(const PortalsDocumentPresentation &other) const = default;
 };

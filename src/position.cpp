@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "reader/position.hpp"
-#include <atomic>
+#include "state_file.hpp"
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -16,9 +16,6 @@
 #ifdef _WIN32
 #  define NOMINMAX
 #  include <windows.h>
-#else
-#  include <fcntl.h>
-#  include <unistd.h>
 #endif
 
 namespace reader {
@@ -129,63 +126,7 @@ std::filesystem::path defaultDirectory() {
 #endif
 }
 
-void atomicWrite(const std::filesystem::path &target, const std::string &data) {
-#ifdef _WIN32
-  std::filesystem::path temp;
-  HANDLE handle = INVALID_HANDLE_VALUE;
-  for (unsigned attempt = 0; attempt < 128; ++attempt) {
-    static std::atomic<unsigned long long> sequence{};
-    temp = target;
-    temp += L".tmp-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(sequence++);
-    handle = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle != INVALID_HANDLE_VALUE)
-      break;
-    if (GetLastError() != ERROR_FILE_EXISTS)
-      ioError("Cannot create temporary position file");
-  }
-  if (handle == INVALID_HANDLE_VALUE)
-    ioError("Cannot allocate temporary position file");
-  DWORD written = 0;
-  bool ok = WriteFile(handle, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) &&
-            written == data.size() && FlushFileBuffers(handle);
-  ok = CloseHandle(handle) && ok;
-  if (ok)
-    ok = MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-  if (!ok) {
-    DeleteFileW(temp.c_str());
-    ioError("Cannot write or replace position file");
-  }
-#else
-  auto pattern = target.string() + ".tmp-XXXXXX";
-  std::vector<char> name(pattern.begin(), pattern.end());
-  name.push_back('\0');
-  int fd = mkstemp(name.data());
-  if (fd < 0)
-    ioError("Cannot create temporary position file");
-  std::size_t offset = 0;
-  bool ok = true;
-  while (offset < data.size()) {
-    auto count = write(fd, data.data() + offset, data.size() - offset);
 
-    if (count <= 0) {
-      ok = false;
-
-      break;
-    }
-    offset += static_cast<std::size_t>(count);
-  }
-  if (ok && fsync(fd) != 0)
-    ok = false;
-  if (close(fd) != 0)
-    ok = false;
-  if (ok && rename(name.data(), target.c_str()) != 0)
-    ok = false;
-  if (!ok) {
-    unlink(name.data());
-    ioError("Cannot write or replace position file");
-  }
-#endif
-}
 } // namespace
 
 PositionStore::PositionStore(std::filesystem::path directory)
@@ -328,6 +269,8 @@ void PositionStore::save(const std::filesystem::path &book, const ReadingPositio
   std::filesystem::create_directories(directory_, error);
   if (error)
     ioError("Cannot create position directory");
-  atomicWrite(statePath(directory_, source->path), data);
+  detail::atomicWrite(statePath(directory_, source->path), data, {"Cannot create temporary position file",
+                                                              "Cannot allocate temporary position file",
+                                                              "Cannot write or replace position file"});
 }
 } // namespace reader

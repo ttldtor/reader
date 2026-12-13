@@ -35,10 +35,11 @@ Document loadStandaloneMarkup(const std::filesystem::path &path, std::span<const
   };
 
   if (format == BookFormat::HTML) {
-    const auto decoded = decodeText(bytes, options.textEncoding, limits);
-    const auto html = std::span(reinterpret_cast<const std::uint8_t *>(decoded.data()), decoded.size());
+    const auto decoded = decodeTextDetailed(bytes, options.textEncoding, limits, options.detection);
+    const auto html = std::span(reinterpret_cast<const std::uint8_t *>(decoded.text.data()), decoded.text.size());
 
-    local.reserveContent(decoded.size());
+    local.reserveContent(decoded.text.size());
+    document.textDecoding = decoded.info;
     appendHtml(html, writer, image, {}, markup);
   } else {
     appendXhtml(

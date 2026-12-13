@@ -498,6 +498,110 @@ bool assemblySource(std::string_view text) noexcept {
   return false;
 }
 
+// Detect SQL words outside quoted literals, so embedded queries do not select
+// the SQL lexer for their containing language. The scan is bounded by the probe.
+// Single quotes use SQL doubled-quote escaping; double quotes use host-style
+// backslash escaping. This heuristic does not model every SQL dialect.
+bool sqlEvidence(std::string_view text) noexcept {
+  bool select{}, from{}, create{};
+  bool leadingAllowed{true}, leadingSelect{};
+  std::size_t position{};
+
+  while (position < text.size()) {
+    const char ch = text[position];
+
+    if (text.substr(position, 2) == "--") {
+      const auto end = text.find_first_of("\r\n", position + 2);
+
+      position = end == std::string_view::npos ? text.size() : end;
+      create = false;
+
+      continue;
+    }
+
+    if (text.substr(position, 2) == "/*") {
+      const auto end = text.find("*/", position + 2);
+
+      position = end == std::string_view::npos ? text.size() : end + 2;
+      create = false;
+
+      continue;
+    }
+
+    if (ch == '"' || ch == '\'') {
+      leadingAllowed = false;
+
+      const bool triple = ch == '"' && text.substr(position, 3) == "\"\"\"";
+
+      position += triple ? 3 : 1;
+
+      while (position < text.size()) {
+        if (ch == '"' && text[position] == '\\' && position + 1 < text.size()) {
+          position += 2;
+        } else if (triple && text.substr(position, 3) == "\"\"\"") {
+          position += 3;
+
+          break;
+        } else if (!triple && text[position] == ch) {
+          ++position;
+
+          if (position < text.size() && text[position] == ch) {
+            ++position;
+          } else {
+            break;
+          }
+        } else {
+          ++position;
+        }
+      }
+
+      create = false;
+
+      continue;
+    }
+
+    if (!identifier(ch)) {
+      if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
+        create = false;
+        leadingAllowed = false;
+      }
+
+      ++position;
+
+      continue;
+    }
+
+    const auto start = position;
+
+    while (position < text.size() && identifier(text[position])) {
+      ++position;
+    }
+
+    const auto token = text.substr(start, position - start);
+
+    if (leadingAllowed) {
+      leadingSelect = word(token, "select");
+      leadingAllowed = false;
+    }
+
+    if (word(token, "select")) {
+      select = true;
+    } else if (word(token, "from")) {
+      from = true;
+    }
+
+    if (create && word(token, "table")) {
+      return true;
+    }
+
+    create = word(token, "create");
+  }
+
+  // Preserve the prior detector for an explicit leading SELECT when dialect
+  // quoting hides FROM from the conservative scan.
+  return (select && from) || (leadingSelect && word(text, "from"));
+}
+
 const LanguageRecord *distinctiveLanguage(std::string_view text) noexcept {
   if (contains(text, "with ada.")) {
     return findLanguage("ada");
@@ -671,7 +775,7 @@ const LanguageRecord *distinctiveLanguage(std::string_view text) noexcept {
     return findLanguage("lua");
   }
 
-  if ((word(text, "select") && word(text, "from")) || contains(text, "create table")) {
+  if (sqlEvidence(text)) {
     return findLanguage("sql");
   }
 
@@ -1091,7 +1195,7 @@ CodeToken authoredCodeToken(std::string_view classes) noexcept {
       return CodeToken::PUNCTUATION;
     if (name == "nt" || name == "tag")
       return CodeToken::TAG;
-    if (name == "na" || name == "attr" || name == "attribute")
+    if (name == "na" || name == "nd" || name == "attr" || name == "attribute")
       return CodeToken::ATTRIBUTE;
     if (name == "gp" || name == "prompt")
       return CodeToken::PROMPT;

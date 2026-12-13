@@ -156,6 +156,209 @@ void canonicalFragmentsAndLinks() {
   check(!wrongThread && wrongThread.error() == SourceError::WRONG_THREAD);
 }
 
+void codeBackgroundDistinguishesBlocksFromInline() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  Paragraph code;
+  code.preformatted = true;
+  code.codeGroup = 1;
+  code.spans = {{"short\n\nlonger"}};
+  book->blocks.emplace_back(code);
+  Paragraph empty = code;
+  empty.spans.clear();
+  book->blocks.emplace_back(empty);
+  Paragraph prose;
+  prose.spans = {{"Use "}, {"inline"}};
+  prose.spans.back().code = true;
+  book->blocks.emplace_back(prose);
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(adapter.has_value());
+  const auto source = adapter->source();
+  auto request = source->begin(1);
+  check(request.has_value());
+  auto slice = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(slice.has_value());
+
+  bool codeSeen{}, emptySeen{}, proseSeen{}, inlineSeen{};
+  for (const auto &fragment : slice->fragments()) {
+    const auto &text = std::get<MixedTextFragment>(fragment);
+    if (text.block.value == 1) {
+      codeSeen = true;
+      check(text.format.rowBackground == adapter->presentation().palette.codeSurface);
+    } else if (text.block.value == 2) {
+      emptySeen = true;
+      check(text.bytes.empty() && text.format.rowBackground == adapter->presentation().palette.codeSurface);
+    } else if (text.block.value == 3) {
+      proseSeen = true;
+      check(!text.format.rowBackground);
+      if (text.bytes == "inline") {
+        inlineSeen = true;
+        check(!text.spans.empty() &&
+              text.spans.front().style.background == adapter->presentation().palette.codeSurface);
+      }
+    }
+  }
+  check(codeSeen && emptySeen && proseSeen && inlineSeen);
+
+  auto presentation = adapter->presentation();
+  presentation.selection = PortalsTextSelection{0, 0, 5};
+  const auto revision = adapter->setPresentation(presentation);
+  check(revision.has_value());
+  auto selectedRequest = source->begin(*revision);
+  auto selected = worker([source, command = *selectedRequest] {
+    return source->load(command);
+  });
+  check(selected.has_value());
+  const auto &selectedCode = std::get<MixedTextFragment>(selected->fragments().front());
+  check(selectedCode.format.rowBackground == presentation.palette.codeSurface);
+  check(!selectedCode.spans.empty() &&
+        selectedCode.spans.front().style.background == presentation.palette.searchBackground);
+}
+
+void literalTextBackgroundRequiresCodeEvidence() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  book->format = BookFormat::TEXT;
+  Paragraph prose;
+  prose.preformatted = true;
+  prose.spans = {{"Literal prose"}};
+  book->blocks.emplace_back(prose);
+  Paragraph code = prose;
+  code.syntaxLanguage = "python";
+  book->blocks.emplace_back(code);
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(adapter.has_value());
+  const auto source = adapter->source();
+  auto request = source->begin(1);
+  auto slice = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(slice.has_value() && slice->fragments().size() == 2);
+  const auto &plain = std::get<MixedTextFragment>(slice->fragments()[0]);
+  const auto &listing = std::get<MixedTextFragment>(slice->fragments()[1]);
+
+  check(!plain.format.rowBackground);
+  check(plain.spans.front().style.background == adapter->presentation().palette.background);
+  check(plain.spans.front().style.foreground == adapter->presentation().palette.foreground);
+  check(listing.format.rowBackground == adapter->presentation().palette.codeSurface);
+  check(listing.spans.front().style.background == adapter->presentation().palette.codeSurface);
+
+  auto light = adapter->presentation();
+
+  light.palette = resolveReaderTheme(ThemeMode::LIGHT);
+  check(adapter->setPresentation(light).has_value());
+  request = source->begin(adapter->revision());
+  check(request.has_value());
+  slice = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(slice.has_value() && slice->fragments().size() == 2);
+  check(std::get<MixedTextFragment>(slice->fragments()[0]).spans.front().style.background == light.palette.background);
+  check(std::get<MixedTextFragment>(slice->fragments()[1]).spans.front().style.background == light.palette.codeSurface);
+}
+
+void paletteRevision() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  Paragraph paragraph;
+  paragraph.spans = {{"linked"}, {" code"}};
+  paragraph.spans[0].link = "destination";
+  paragraph.spans[1].token = CodeToken::NUMBER;
+  book->blocks.emplace_back(std::move(paragraph));
+  book->anchors.emplace("destination", 0);
+  book->resources["pixel"].bytes = {0, 0,  2,    0, 0, 0, 0, 0, 0, 0,   0,   0,  3,  0,  1,
+                                    0, 32, 0x28, 0, 0, 0, 0, 0, 0, 255, 128, 30, 20, 10, 255};
+  book->blocks.emplace_back(ImageBlock{"pixel", "image"});
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(adapter.has_value());
+  auto source = adapter->source();
+  auto firstRequest = source->begin(adapter->revision());
+  check(firstRequest.has_value());
+  auto old = worker([source, command = *firstRequest] {
+    return source->load(command);
+  });
+  check(old.has_value());
+  const auto &oldText = std::get<MixedTextFragment>(old->fragments().front());
+  const auto oldStyle = oldText.spans.front().style;
+  check(oldText.bytes == "linked" && oldText.spans.front().link.has_value());
+  auto imageAnchor = adapter->anchor(1);
+  check(imageAnchor.has_value());
+  auto imageRequest = source->begin(1, {}, *imageAnchor);
+  check(imageRequest.has_value());
+  auto oldImage = worker([source, command = *imageRequest] {
+    return source->load(command);
+  });
+  check(oldImage.has_value());
+  const auto oldPixels = std::get<MixedImageFragment>(oldImage->fragments().front()).image.pixels();
+  const std::vector<std::uint8_t> originalPixels(oldPixels.begin(), oldPixels.end());
+  check(!originalPixels.empty());
+
+  auto presentation = adapter->presentation();
+  presentation.palette = resolveReaderTheme(ThemeMode::LIGHT);
+  presentation.selection = PortalsTextSelection{0, 0, 6};
+  const auto revision = adapter->setPresentation(presentation);
+  check(revision.has_value() && *revision == 2);
+  check(adapter->setPresentation(presentation) == revision);
+  auto nextRequest = source->begin(*revision);
+  auto next = worker([source, command = *nextRequest] {
+    return source->load(command);
+  });
+  check(next.has_value());
+  const auto &newText = std::get<MixedTextFragment>(next->fragments().front());
+  check(newText.bytes == oldText.bytes && newText.spans.front().link.has_value());
+  check(newText.spans.front().style.foreground == presentation.palette.searchForeground &&
+        newText.spans.front().style.background == presentation.palette.searchBackground);
+  check(oldText.spans.front().style == oldStyle && oldStyle != newText.spans.front().style);
+  imageAnchor = adapter->anchor(1);
+  check(imageAnchor.has_value());
+  imageRequest = source->begin(*revision, {}, *imageAnchor);
+  check(imageRequest.has_value());
+  auto newImage = worker([source, command = *imageRequest] {
+    return source->load(command);
+  });
+  check(newImage.has_value());
+  const auto newPixels = std::get<MixedImageFragment>(newImage->fragments().front()).image.pixels();
+  check(std::ranges::equal(originalPixels, newPixels));
+}
+
+void boldSearchRemainsVisible() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  Paragraph paragraph;
+  Span bold{"bold"};
+  bold.bold = true;
+  paragraph.spans.push_back(bold);
+  book->blocks.emplace_back(std::move(paragraph));
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(adapter.has_value());
+  auto presentation = adapter->presentation();
+  presentation.palette = resolveReaderTheme(ThemeMode::AUTO, RgbColor{0, 0, 0}, RgbColor{223, 142, 29});
+  auto revision = adapter->setPresentation(presentation);
+  check(revision.has_value());
+  auto source = adapter->source();
+  auto request = source->begin(*revision);
+  check(request.has_value());
+  auto before = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(before.has_value());
+  const auto initial = std::get<MixedTextFragment>(before->fragments().front()).spans.front().style;
+  check(initial.bold);
+  presentation.selection = PortalsTextSelection{0, 0, 4};
+  revision = adapter->setPresentation(presentation);
+  check(revision.has_value());
+  request = source->begin(*revision);
+  check(request.has_value());
+  auto after = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(after.has_value());
+  const auto selected = std::get<MixedTextFragment>(after->fragments().front()).spans.front().style;
+  check(selected.bold && selected.background != initial.background);
+}
+
 void admittedAliasesAndFailure() {
   Resources resources;
   const auto initial = resources.root->usage().bytes;
@@ -632,6 +835,10 @@ void coldPlaceholderAndCancellation() {
 int main() {
   try {
     canonicalFragmentsAndLinks();
+    codeBackgroundDistinguishesBlocksFromInline();
+    literalTextBackgroundRequiresCodeEvidence();
+    paletteRevision();
+    boldSearchRemainsVisible();
     admittedAliasesAndFailure();
     failedAdoptionRetainsCreditThroughDestruction();
     hiddenImageAnchorsAndHeading();

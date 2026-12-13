@@ -233,8 +233,24 @@ std::optional<bool> fontHint(std::string_view value, Budget &budget) {
   lxb_css_syntax_tokenizer_buffer_set(tokenizer.get(), reinterpret_cast<const lxb_char_t *>(value.data()),
                                       value.size());
 
-  std::size_t names{};
-  bool quoted{}, itemMonospace{}, monospace{};
+  // Keep only enough decoded bytes to match the supported family names.
+  constexpr std::size_t MAX_FAMILY_BYTES = std::string_view("courier new").size();
+  std::array<char, MAX_FAMILY_BYTES> family{};
+  std::size_t length{}, names{};
+  bool quoted{}, tooLong{}, monospace{};
+  const auto append = [&](std::string_view part) {
+    if (tooLong || part.size() > family.size() - length) {
+      tooLong = true;
+      return;
+    }
+
+    for (const char c : part) {
+      family[length++] = asciiLower(c);
+    }
+  };
+  const auto same = [&](std::string_view expected) {
+    return !tooLong && std::string_view(family.data(), length) == expected;
+  };
 
   for (;;) {
     budget.step();
@@ -253,10 +269,10 @@ std::optional<bool> fontHint(std::string_view value, Budget &budget) {
         return {};
       }
 
-      monospace = monospace || (names == 1 && itemMonospace);
-      names = 0;
-      quoted = false;
-      itemMonospace = false;
+      monospace = monospace || same("courier") || same("courier new") ||
+                  (!quoted && names == 1 && same("monospace"));
+      length = names = 0;
+      quoted = tooLong = false;
 
       if (type == LXB_CSS_SYNTAX_TOKEN__EOF) {
         checkStatus(tokenizer->status);
@@ -266,17 +282,24 @@ std::optional<bool> fontHint(std::string_view value, Budget &budget) {
     } else if (type == LXB_CSS_SYNTAX_TOKEN_IDENT && !quoted) {
       const auto *ident = lxb_css_syntax_token_ident(token);
       const std::string_view name(reinterpret_cast<const char *>(ident->data), ident->length);
-      const auto same = [&](std::string_view expected) {
+      const auto keyword = [&](std::string_view expected) {
         return std::ranges::equal(name, expected, {}, asciiLower, asciiLower);
       };
 
-      if (same("inherit") || same("initial") || same("unset") || same("revert") || same("revert-layer")) {
+      if (keyword("inherit") || keyword("initial") || keyword("unset") || keyword("revert") ||
+          keyword("revert-layer")) {
         return {};
       }
 
+      if (names != 0) {
+        append(" ");
+      }
+
       ++names;
-      itemMonospace = same("monospace");
+      append(name);
     } else if (type == LXB_CSS_SYNTAX_TOKEN_STRING && names == 0) {
+      const auto *string = lxb_css_syntax_token_string(token);
+      append({reinterpret_cast<const char *>(string->data), string->length});
       names = 1;
       quoted = true;
     } else if (type != LXB_CSS_SYNTAX_TOKEN_WHITESPACE && type != LXB_CSS_SYNTAX_TOKEN_COMMENT) {
