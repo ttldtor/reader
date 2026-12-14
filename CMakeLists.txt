@@ -141,6 +141,17 @@ add_library(reader_formats STATIC
 reader_options(reader_formats)
 target_link_libraries(reader_formats PRIVATE reader_chm reader_compound pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_md4c reader_ced)
 
+# The delimited parser consumes decoded UTF-8 chunks and has no Portals/runtime dependency.
+add_library(reader_delimited_text STATIC src/formats/delimited_text.cpp)
+reader_options(reader_delimited_text)
+if(READER_BUILD_TESTS)
+  add_executable(reader_delimited_text_tests tests/delimited_text_tests.cpp)
+  reader_options(reader_delimited_text_tests)
+  target_link_libraries(reader_delimited_text_tests PRIVATE reader_delimited_text)
+  add_test(NAME reader.delimited_text COMMAND reader_delimited_text_tests)
+  set_tests_properties(reader.delimited_text PROPERTIES TIMEOUT 30)
+endif()
+
 add_library(reader_terminal STATIC src/ui/terminal.cpp)
 if(UNIX)
   target_sources(reader_terminal PRIVATE src/ui/terminal_posix.cpp)
