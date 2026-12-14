@@ -1642,6 +1642,11 @@ def settings(args, evidence, plain):
             checks += session.checks
         # Preview/cancel and commit each additional palette in both widths.
         for extra in ('paper', 'midnight'):
+            # Palette persistence must not inherit the earlier navigation case's
+            # saved reading position or its different literal/reflow block IDs.
+            state = evidence / f'settings-extra-state-{columns}-{extra}'
+            state.mkdir()
+            preferences = state / 'preferences.xml'
             with Session(args, evidence, f'settings-{columns}-{extra}', plain, columns=columns,
                          rows=20 if columns == 48 else 32, theme=mode, state=state,
                          extra_args=['--text-mode', 'reflow']) as session:
