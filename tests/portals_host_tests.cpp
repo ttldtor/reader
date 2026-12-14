@@ -205,7 +205,7 @@ private:
 
 class SolidPages final : public PageSource {
 public:
-  explicit SolidPages(BookFormat format = BookFormat::CBZ) : format_(format) {
+  explicit SolidPages(BookFormat format = BookFormat::CBZ, int height = 1000) : format_(format), height_(height) {
   }
 
   mutable bool fail{};
@@ -234,15 +234,16 @@ public:
                                              std::stop_token) const override {
     if (fail)
       throw ReaderError(ErrorCode::IO_ERROR, "Synthetic PDF decode failure");
-    admit(100 * 1000 * 3);
+    admit(static_cast<std::size_t>(100) * height_ * 3);
     auto result = std::make_shared<RgbImage>();
-    result->size = {100, 1000};
-    result->pixels.resize(100 * 1000 * 3);
+    result->size = {100, height_};
+    result->pixels.resize(static_cast<std::size_t>(100) * height_ * 3);
     return result;
   }
 
 private:
   BookFormat format_;
+  int height_;
   std::filesystem::path path_{"solid.cbz"};
   std::string title_{"Solid pages"};
   std::vector<PageInfo> pages_{{"first.png", 1}, {"second.png", 1}, {"last.png", 1}};
@@ -745,6 +746,73 @@ void fixedSpreadResize(const std::filesystem::path &fixture) {
   }
 }
 
+void fixedSpreadZeroRangeAnchor(const std::filesystem::path &fixture) {
+  ModelFixture book(fixture);
+  book.paged(BookFormat::PDF);
+  auto &model = *book.model;
+  model.comic = std::make_shared<SolidPages>(BookFormat::PDF, 100);
+  model.pageSource =
+    ReadingModel::require(createPortalsPage(model.comic, model.comicPage, book.root, book.raster), "Short page source");
+  SceneFixture scene(book);
+  scene.size = {80, 32};
+  scene.settle();
+  const auto panRange = [&] {
+    check(model.comicPlacement.has_value(), "Short page has no accepted placement");
+    return model.comicPlacement->scaledExtent.height - model.comicPlacement->crop.height;
+  };
+  check(panRange() > 0, "One-page FIT_WIDTH fixture must have vertical overflow");
+  model.move(std::max<std::int64_t>(1, panRange() / (2 * model.comicCell.height)));
+  scene.settle();
+  const auto fraction = model.bookmark().anchor.fraction;
+  check(fraction > 0.3 && fraction < 0.7, "Short page must begin near its middle after actual pan");
+
+  model.selectPageLayout(PageLayout::TWO_PAGES);
+  scene.settle();
+  check(model.fixedSpreadActive && panRange() == 0 && model.comicReady && !model.pendingComicFraction,
+        "A fully visible spread must finish preparation without waiting for an impossible pan");
+  check(model.bookmark().anchor.block == 1 && model.bookmark().anchor.fraction == fraction,
+        "A zero-range spread must preserve the exact active page and its logical fraction");
+  model.selectPageLayout(PageLayout::ONE_PAGE);
+  scene.settle();
+  check(panRange() > 0 && model.comicReady && std::abs(model.bookmark().anchor.fraction - fraction) < 0.03,
+        "Returning from a whole visible spread must restore the prior one-page pan");
+
+  model.selectPageLayout(PageLayout::TWO_PAGES);
+  scene.settle();
+  check(panRange() == 0, "Resize regression must pass through a zero-range spread");
+  scene.size = {48, 14};
+  scene.settle();
+  check(!model.fixedSpreadActive && panRange() > 0 && model.comicReady &&
+          std::abs(model.bookmark().anchor.fraction - fraction) < 0.04,
+        "Narrow fallback must restore progress retained by the fully visible wide spread");
+  scene.size = {80, 32};
+  scene.settle();
+  check(model.fixedSpreadActive && panRange() == 0 && model.comicReady,
+        "Widening must finish readiness when the whole spread fits again");
+  model.turnFixedPage(1);
+  scene.settle();
+  model.selectPageLayout(PageLayout::ONE_PAGE);
+  scene.settle();
+  check(model.comicPage == 2 && model.bookmark().anchor.fraction == 0 && model.comicView.offsetY == 0,
+        "Changing the active spread must discard the previous page's deferred position");
+
+  model.edge(false);
+  scene.settle();
+  model.move(std::max<std::int64_t>(1, panRange() / (2 * model.comicCell.height)));
+  scene.settle();
+  check(model.comicPage == 0 && model.bookmark().anchor.fraction > 0, "Home fixture must pan within the first page");
+  model.selectPageLayout(PageLayout::TWO_PAGES);
+  scene.settle();
+  check(panRange() == 0 && model.bookmark().anchor.fraction > 0, "Home must be tested with a deferred anchor");
+  model.edge(false);
+  scene.settle();
+  model.selectPageLayout(PageLayout::ONE_PAGE);
+  scene.settle();
+  check(model.comicPage == 0 && model.comicReady && model.bookmark().anchor.fraction == 0 &&
+          model.comicView.offsetY == 0,
+        "Explicit Home on the already active boundary page must replace its deferred anchor with the top");
+}
+
 void twoColumnTextNavigation() {
   StateDirectory state;
   const auto file = state.path / "two-column.txt";
@@ -766,7 +834,7 @@ void twoColumnTextNavigation() {
   check(book.model->pageStepRows() == status.visibleRowCapacity,
         "Reader page commands must advance exactly one full native spread");
   const auto first = status.firstRow;
-  book.model->move(book.model->pageStepRows());
+  book.model->pageBy(1);
   scene.settle();
   status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
                                  "Read next two-column frame");
@@ -791,6 +859,56 @@ void twoColumnTextNavigation() {
   status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
                                  "Read widened native columns");
   check(status.effectiveColumnCount == 2, "Widening text must restore two columns automatically");
+}
+
+void pendingTextPageGeometry() {
+  StateDirectory state;
+  const auto file = state.path / "pending-page-geometry.txt";
+  {
+    std::ofstream output(file);
+    for (unsigned row = 0; row != 160; ++row)
+      output << "Unique row " << row << ": " << std::string(80, 'x') << "\n\n";
+  }
+  ModelFixture book(file, {}, 40);
+  book.model->selectPageLayout(PageLayout::TWO_PAGES);
+  SceneFixture scene(book);
+  scene.size = {110, 24};
+  scene.settle();
+  const auto status = [&] {
+    return ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
+                                 "Read pending page geometry");
+  };
+  check(status().effectiveColumnCount == 2 && status().firstRow == 0, "Pending page fixture must start in two columns");
+  scene.size = {48, 24};
+  scene.pump();
+  check(status().preparing && status().effectiveColumnCount == 2,
+        "The narrow reflow must still retain its earlier two-column frame before worker completion");
+  book.model->pageBy(1);
+  scene.pump();
+  check(book.model->pendingTextPages == 1 && book.model->pendingRows == 0,
+        "PageDown during reflow must retain page intent without converting stale capacity into rows");
+  scene.settle();
+  auto committed = status();
+  const auto expected = std::max(1, committed.rowsPerColumn - PAGE_OVERLAP);
+  check(!committed.preparing && committed.effectiveColumnCount == 1 && committed.firstRow == expected &&
+          book.model->pendingTextPages == 0,
+        "Queued PageDown must use the newly committed single-column viewport, including its legacy overlap");
+
+  book.model->edge(false);
+  scene.settle();
+  check(status().firstRow == 0, "Home must reset the second reflow scenario");
+  scene.size = {110, 32};
+  scene.pump();
+  check(status().preparing, "Height-changing reflow must be pending before worker completion");
+  book.model->pageBy(1);
+  scene.pump();
+  check(book.model->pendingTextPages == 1, "A height-changing reflow must retain semantic page intent");
+  scene.settle();
+  committed = status();
+  check(!committed.preparing && committed.effectiveColumnCount == 2 &&
+          committed.firstRow == static_cast<std::uint64_t>(committed.visibleRowCapacity) &&
+          book.model->pendingTextPages == 0,
+        "Queued PageDown must use the new two-column height rather than the previous frame's rows");
 }
 
 void requestedTextColumns() {
@@ -1361,7 +1479,7 @@ void navigation(const std::filesystem::path &fixture) {
         "A loading previous page must not be skipped by queued Up events");
 
   model.edge(true);
-  check(model.comicPage == 2 && !model.comicReady && !model.pendingComicFraction,
+  check(model.comicPage == 2 && !model.comicReady && model.pendingComicFraction == 0,
         "End must select the final page at its beginning");
   model.move(-1);
   check(model.comicPage == 2, "Up before final-page geometry commits must not flip pages");
@@ -1527,6 +1645,8 @@ int main(int argc, char **argv) {
     pageLayoutPreferences(argv[1]);
     fixedSpreadNavigation(argv[1]);
     fixedSpreadResize(argv[1]);
+    fixedSpreadZeroRangeAnchor(argv[1]);
+    pendingTextPageGeometry();
     twoColumnTextNavigation();
     managedRunnerFailures();
     nativeRasterUpdates();

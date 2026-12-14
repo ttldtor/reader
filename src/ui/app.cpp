@@ -38,6 +38,7 @@
 #include <reader/preferences.hpp>
 #include <reader/recent.hpp>
 #include <type_traits>
+#include <utility>
 
 namespace reader {
 namespace {
@@ -64,6 +65,7 @@ constexpr std::size_t READER_SOURCE_CONSUMERS = 16;
 // MixedDocumentView reserves one widget column for its keyboard-focus gutter.
 constexpr int DOCUMENT_FOCUS_GUTTER = 1;
 constexpr int PAGE_OVERLAP = 2;
+constexpr int MAX_PENDING_TEXT_PAGES = 32;
 constexpr int TEXT_WHEEL_LINES = 3;
 constexpr unsigned MAX_CONTENTS_DEPTH = 12;
 constexpr std::size_t COMMAND_CAPTION_COLUMNS = 14;
@@ -430,6 +432,9 @@ public:
     currentText = nextAnchor;
     pendingReveal = nextAnchor;
     pendingRows = 0;
+    pendingTextPages = 0;
+    textPageIntentChanged = false;
+    deferredComicFraction.reset();
     pendingPan = {};
     selectLink.reset();
     followLink = false;
@@ -568,6 +573,8 @@ public:
   }
 
   void restoreBookmark(const ReadingPosition &value) {
+    pendingTextPages = 0;
+    deferredComicFraction.reset();
     if (comic) {
       comicPageBy(static_cast<long long>(value.anchor.block) - static_cast<long long>(comicPage));
       comicView = value.pageView;
@@ -604,6 +611,25 @@ public:
     }
 
     return static_cast<long long>(std::max<std::size_t>(1, pageRows > PAGE_OVERLAP ? pageRows - PAGE_OVERLAP : 1));
+  }
+
+  void pageBy(int direction) {
+    if (!direction) {
+      return;
+    }
+
+    notice.clear();
+
+    if (fullPageContents()) {
+      move((direction > 0 ? 1 : -1) * pageStepRows());
+    } else if (comic) {
+      turnFixedPage(direction);
+    } else {
+      // Keep page intent independent of accepted metrics until the current
+      // allocation has completed its own native layout.
+      pendingTextPages =
+        std::clamp(pendingTextPages + (direction > 0 ? 1 : -1), -MAX_PENDING_TEXT_PAGES, MAX_PENDING_TEXT_PAGES);
+    }
   }
 
   void selectPageLayout(PageLayout selected) {
@@ -683,6 +709,7 @@ public:
     settingsChanged = false;
     resetPagePan = false;
     pendingComicFraction.reset();
+    deferredComicFraction.reset();
     comicFraction = 0;
     comicReady = false;
     pageChanged = unsaved = true;
@@ -716,6 +743,10 @@ public:
   void panComic(int horizontal, int vertical) {
     if (comic && comicReady) {
       pendingComicFraction.reset();
+      if (vertical) {
+        deferredComicFraction.reset();
+        comicFraction = 0;
+      }
       pendingPan.x += horizontal;
       pendingPan.y += vertical;
       comicReady = false;
@@ -735,6 +766,8 @@ public:
     if (!comic)
       return;
     pendingComicFraction.reset();
+    deferredComicFraction.reset();
+    comicFraction = 0;
     comicView.fit = comicView.fit == PageFit::PAGE ? PageFit::WIDTH : PageFit::PAGE;
     comicView.zoomPercent = 100;
     comicView.offsetX = comicView.offsetY = 0;
@@ -747,12 +780,20 @@ public:
 
   void edge(bool end) {
     notice.clear();
+    pendingTextPages = 0;
     if (fullPageContents()) {
       tocIndex = end && contentsCount() ? contentsCount() - 1 : 0;
       return;
     }
     if (comic) {
       comicPageBy(end ? static_cast<long long>(comic->pages().size()) : -static_cast<long long>(comic->pages().size()));
+      // Home/End explicitly select the beginning of their boundary page even
+      // when that page is already active and no new source is constructed.
+      deferredComicFraction.reset();
+      comicFraction = 0;
+      pendingComicFraction = 0;
+      pendingPan = {};
+      comicReady = false;
       return;
     }
     if (document->blocks.empty())
@@ -778,6 +819,7 @@ public:
       return;
     }
     remember();
+    pendingTextPages = 0;
     pendingReveal = *anchor;
     contents = contents && contentsSidebar;
     notice.clear();
@@ -858,6 +900,8 @@ public:
   bool comicReady{}, pageChanged{}, settingsChanged{}, resetPagePan{};
   double comicFraction{};
   std::optional<double> pendingComicFraction;
+  // Logical progress retained while geometry has no vertical pan range.
+  std::optional<double> deferredComicFraction;
   ImageViewportPan pendingPan;
   ReadingPosition preference;
   ThemeMode themeMode{ThemeMode::AUTO};
@@ -866,6 +910,8 @@ public:
   bool pendingThemeSave{};
   std::optional<MixedAnchor> currentText, pendingReveal;
   std::int64_t pendingRows{};
+  int pendingTextPages{};
+  bool textPageIntentChanged{};
   std::optional<bool> selectLink;
   bool followLink{};
   std::uint64_t bookGeneration{}, presentation{};
@@ -2654,6 +2700,7 @@ public:
 
     if (auto result = managed_.prepareViews(app, snapshot); !result)
       return result;
+    serviceTextPageIntent(app);
     if (auto result = chrome_->revealSelection(app, snapshot); !result)
       return result;
     search_->validate();
@@ -2853,29 +2900,45 @@ private:
   }
 
   void navigateBook(std::string_view command) {
-    const auto page = model_->pageStepRows();
-
     if (command == "up")
       model_->move(-1);
     else if (command == "down")
       model_->move(1);
-    else if (command == "previous-page" || command == "next-page") {
-      const auto direction = command == "previous-page" ? -1 : 1;
-
-      if (model_->comic)
-        model_->turnFixedPage(direction);
-      else
-        model_->move(direction * page);
-    } else if (command == "beginning" || command == "ending")
+    else if (command == "previous-page" || command == "next-page")
+      model_->pageBy(command == "previous-page" ? -1 : 1);
+    else if (command == "beginning" || command == "ending")
       model_->edge(command == "ending");
     else if (command == "follow")
       model_->activate();
     else if (command == "scroll-page")
-      model_->move(page);
+      model_->pageBy(1);
     else if (command == "zoom-in" || command == "zoom-out") {
       if (model_->comic)
         model_->zoomComic(command == "zoom-in" ? 1 : -1);
     }
+  }
+
+  void serviceTextPageIntent(Application &app) {
+    if (!model_->pendingTextPages || model_->comic || model_->fullPageContents() || readingBounds_.empty()) {
+      return;
+    }
+
+    // This runs after managed preparation has observed this exact allocation.
+    // A preserved old frame's dimensions alone cannot qualify it during reflow.
+    const auto state =
+      require(mixedDocumentViewStatus(app.tree(), pane_.text.node()), "Could not qualify reading page geometry.");
+    if (!state.anchor || state.anchor->resource != model_->sdk->source()->resource() ||
+        state.anchor->revision != model_->sdk->revision() || state.preparing || state.error ||
+        !state.effectiveColumnCount || state.rowsPerColumn != readingBounds_.size().height) {
+      return;
+    }
+
+    model_->effectiveTextColumns = state.effectiveColumnCount;
+    model_->textVisibleRows = static_cast<std::size_t>(std::max(1, state.visibleRowCapacity));
+    const auto direction = model_->pendingTextPages > 0 ? 1 : -1;
+    require(scrollMixedDocument(managed_, pane_.text.node(), direction * model_->pageStepRows()),
+            "Could not advance the reading page.");
+    model_->pendingTextPages -= direction;
   }
 
   template <class T, class E> static T require(std::expected<T, E> value, const char *message) {
@@ -3001,7 +3064,13 @@ private:
     }
     model_->dirty = false;
 
+    if (std::exchange(model_->textPageIntentChanged, false)) {
+      require(app.tree().invalidate(pane_.text.node(), Invalidation::PAINT),
+              "Could not schedule the reading page intent.");
+    }
+
     if (model_->pendingSearchJump && model_->searchMatch) {
+      model_->pendingTextPages = 0;
       model_->pendingReveal =
         require(model_->sdk->anchor(static_cast<std::size_t>(model_->searchMatch.rowId().value - 1),
                                     model_->searchMatch.begin()),
@@ -3018,6 +3087,7 @@ private:
       if (const auto target =
             require(selectedMixedDocumentLink(app.tree(), pane_.text.node()), "Could not inspect the selected link.")) {
         model_->remember();
+        model_->pendingTextPages = 0;
         model_->pendingReveal = *target;
       }
     }
@@ -3173,18 +3243,28 @@ private:
         const auto maximum = std::max<std::int64_t>(0, placement.scaledExtent.height - placement.crop.height);
         bool restoring{};
 
-        if (model_->pendingComicFraction) {
-          const auto y =
-            static_cast<std::int64_t>(std::llround(*model_->pendingComicFraction * static_cast<double>(maximum)));
+        if (!maximum) {
+          // A whole page/spread is already visible. Complete readiness now, but
+          // retain its logical position for a later layout with a pan range.
+          model_->deferredComicFraction = model_->pendingComicFraction.value_or(model_->comicFraction);
+          model_->pendingComicFraction.reset();
+        } else {
+          if (!model_->pendingComicFraction && model_->deferredComicFraction) {
+            model_->pendingComicFraction = std::exchange(model_->deferredComicFraction, std::nullopt);
+          }
+          if (model_->pendingComicFraction) {
+            const auto y =
+              static_cast<std::int64_t>(std::llround(*model_->pendingComicFraction * static_cast<double>(maximum)));
 
-          if (y != placement.pan.y) {
-            require(setImageViewportPan(managed_, pane_.image.node(), {placement.pan.x, y}),
-                    "Could not restore page progress.");
-            // Retain the requested fraction until its own geometry commits. Saving an
-            // unrelated old placement here would replace the user's intended position.
-            restoring = true;
-          } else {
-            model_->pendingComicFraction.reset();
+            if (y != placement.pan.y) {
+              require(setImageViewportPan(managed_, pane_.image.node(), {placement.pan.x, y}),
+                      "Could not restore page progress.");
+              // Retain the requested fraction until its own geometry commits.
+              restoring = true;
+            } else {
+              model_->pendingComicFraction.reset();
+              model_->deferredComicFraction.reset();
+            }
           }
         }
 
@@ -3193,7 +3273,8 @@ private:
         if (!restoring) {
           const auto x = static_cast<int>(std::min<std::int64_t>(placement.pan.x, std::numeric_limits<int>::max()));
           const auto y = static_cast<int>(std::min<std::int64_t>(placement.pan.y, std::numeric_limits<int>::max()));
-          const auto fraction = maximum ? static_cast<double>(placement.pan.y) / maximum : 0;
+          const auto fraction = maximum ? static_cast<double>(placement.pan.y) / maximum
+                                        : model_->deferredComicFraction.value_or(model_->comicFraction);
 
           if (model_->comicView.offsetX != x || model_->comicView.offsetY != y || model_->comicFraction != fraction) {
             model_->comicView.offsetX = x;
@@ -3775,28 +3856,20 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                         move(1);
                                       }});
 
+  auto movePage = [&](int direction) {
+    model->pageBy(direction);
+    focusPane();
+    refresh();
+  };
+
   auto previousPage =
     actions.action("previous-page", ui::Action{{.caption = commandCaption("Previous page"), .shortcut = "PgUp"}, [&] {
-                                                 if (model->comic && !model->fullPageContents()) {
-                                                   model->turnFixedPage(-1);
-                                                   focusPane();
-                                                   refresh();
-
-                                                   return;
-                                                 }
-                                                 move(-model->pageStepRows());
+                                                 movePage(-1);
                                                }});
 
   auto nextPage =
     actions.action("next-page", ui::Action{{.caption = commandCaption("Next page"), .shortcut = "PgDn"}, [&] {
-                                             if (model->comic && !model->fullPageContents()) {
-                                               model->turnFixedPage(1);
-                                               focusPane();
-                                               refresh();
-
-                                               return;
-                                             }
-                                             move(model->pageStepRows());
+                                             movePage(1);
                                            }});
 
   auto beginning =
@@ -4248,7 +4321,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
   const auto invokeCommand = [&](std::string_view id) {
     if (id == "scroll-page") {
-      move(model->pageStepRows());
+      movePage(1);
 
       return;
     }

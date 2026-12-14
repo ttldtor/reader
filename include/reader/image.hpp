@@ -5,6 +5,7 @@
 #include "document.hpp"
 #include "layout.hpp"
 #include <memory>
+#include <portals/cell_buffer.hpp>
 #include <portals/source_budget.hpp>
 #include <span>
 
