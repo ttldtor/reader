@@ -253,8 +253,13 @@ class Executor final : public BackgroundExecutor {
 public:
   std::shared_ptr<BackgroundJob> job;
   std::uint64_t epoch{};
+  unsigned submissions{};
+  bool reject{};
 
   std::expected<BackgroundTicket, BackgroundError> submit(std::unique_ptr<BackgroundJob> &input) override {
+    ++submissions;
+    if (reject)
+      return std::unexpected(BackgroundError::NO_MEMORY);
     if (job)
       return std::unexpected(BackgroundError::WOULD_BLOCK);
     job = std::move(input);
@@ -911,6 +916,35 @@ void pendingTextPageGeometry() {
           committed.firstRow == static_cast<std::uint64_t>(committed.visibleRowCapacity) &&
           book.model->pendingTextPages == 0,
         "Queued PageDown must use the new two-column height rather than the previous frame's rows");
+
+  for (const bool geometryFailure : {false, true}) {
+    book.model->edge(false);
+    scene.settle();
+    scene.executor.reject = true;
+    if (geometryFailure)
+      scene.size = {48, 24};
+    else
+      book.model->move(1);
+    scene.pump();
+    check(status().error == SourceError::NO_MEMORY, "Controlled native preparation must fail visibly");
+    const auto submissions = scene.executor.submissions;
+    scene.pump();
+    scene.pump();
+    check(scene.executor.submissions == submissions, "A failed page layout must not retry automatically every frame");
+    scene.executor.reject = false;
+    scene.pump();
+    check(status().error && scene.executor.submissions == submissions,
+          "Recovering capacity alone must leave the failed layout waiting for explicit input");
+    book.model->pageBy(1);
+    scene.pump();
+    check(scene.executor.submissions > submissions,
+          "Fresh semantic page input must explicitly retry a failed native preparation");
+    scene.settle();
+    committed = status();
+    check(!committed.preparing && !committed.error && committed.firstRow && *committed.firstRow > 0 &&
+            book.model->pendingTextPages == 0,
+          "The recovered frame must eventually consume its retained page intent using current metrics");
+  }
 }
 
 void requestedTextColumns() {

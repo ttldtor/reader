@@ -627,12 +627,9 @@ public:
     } else {
       // Keep page intent independent of accepted metrics until the current
       // allocation has completed its own native layout.
-      const auto pending =
+      pendingTextPages =
         std::clamp(pendingTextPages + (direction > 0 ? 1 : -1), -MAX_PENDING_TEXT_PAGES, MAX_PENDING_TEXT_PAGES);
-      if (pending != pendingTextPages) {
-        pendingTextPages = pending;
-        textPageIntentChanged = true;
-      }
+      textPageIntentChanged = true;
     }
   }
 
@@ -3069,6 +3066,13 @@ private:
     model_->dirty = false;
 
     if (std::exchange(model_->textPageIntentChanged, false)) {
+      const auto state = require(mixedDocumentViewStatus(app.tree(), pane_.text.node()),
+                                 "Could not inspect the reading page retry state.");
+      if (state.error) {
+        // Retry only on fresh user input. Keep semantic page intent queued until
+        // the failed current allocation has produced its own accepted metrics.
+        require(scrollMixedDocument(managed_, pane_.text.node(), 0), "Could not retry the reading page layout.");
+      }
       require(app.tree().invalidate(pane_.text.node(), Invalidation::PAINT),
               "Could not schedule the reading page intent.");
     }
