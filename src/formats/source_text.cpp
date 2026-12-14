@@ -5,6 +5,8 @@
 #include "plain_text.hpp"
 #include "reader/syntax.hpp"
 
+#include <array>
+#include <iterator>
 #include <span>
 #include <string>
 #include <string_view>
@@ -107,6 +109,15 @@ constexpr NameMapping SOURCE_EXTENSIONS[]{
   {".patch", "diff"},
 };
 
+constexpr auto SOURCE_SUFFIXES = [] {
+  std::array<std::string_view, std::size(SOURCE_EXTENSIONS)> suffixes{};
+  std::size_t index{};
+  for (const auto &mapping : SOURCE_EXTENSIONS) {
+    suffixes[index++] = mapping.name;
+  }
+  return suffixes;
+}();
+
 char lowerAscii(char value) noexcept {
   return value >= 'A' && value <= 'Z' ? static_cast<char>(value + ('a' - 'A')) : value;
 }
@@ -132,6 +143,10 @@ std::string_view lookup(std::span<const NameMapping> table, std::string_view key
   return {};
 }
 } // namespace
+
+std::span<const std::string_view> sourceFileSuffixes() noexcept {
+  return SOURCE_SUFFIXES;
+}
 
 std::string_view sourceLanguageForPath(const std::filesystem::path &path) {
   const auto raw = path.filename().u8string();

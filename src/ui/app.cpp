@@ -38,6 +38,7 @@
 #include <reader/portals_terminal.hpp>
 #include <reader/preferences.hpp>
 #include <reader/recent.hpp>
+#include <reader/source_text.hpp>
 #include <type_traits>
 #include <utility>
 
@@ -1181,6 +1182,8 @@ private:
       directory /= "html-v1-" + std::to_string(static_cast<unsigned>(load.textEncoding));
     else if (book.format == BookFormat::MARKDOWN)
       directory /= "markdown-v1-" + std::to_string(static_cast<unsigned>(load.textEncoding));
+    else if (book.format == BookFormat::SOURCE)
+      directory /= "source-v1-" + std::to_string(static_cast<unsigned>(load.textEncoding));
     else if (book.format == BookFormat::TEXT) {
       const auto mode = book.textLayout                   ? book.textLayout->mode
                         : load.textMode == TextMode::AUTO ? TextMode::LITERAL
@@ -4713,6 +4716,9 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     books.suffixes = {".epub", ".fb2",  ".fb2.zip", ".zip",      ".rar",  ".7z",  ".mobi",  ".azw",  ".azw3",
                       ".txt",  ".text", ".md",      ".markdown", ".html", ".htm", ".xhtml", ".docx", ".odt",
                       ".rtf",  ".doc",  ".chm",     ".pdf",      ".djvu", ".djv", ".cbz",   ".cbr",  ".cb7"};
+    for (const auto suffix : sourceFileSuffixes()) {
+      books.suffixes.emplace_back(suffix);
+    }
     FileDialogOptions folders;
     folders.mode = FileDialogMode::SELECT_DIRECTORY;
     folders.initialDirectory = books.initialDirectory;

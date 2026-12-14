@@ -20,6 +20,12 @@ namespace reader {
  */
 std::string_view sourceLanguageForPath(const std::filesystem::path &path);
 
+/** @brief Enumerate source suffixes for file chooser filters without duplicating loader mappings.
+ * Named files without these suffixes remain recognizable by sourceLanguageForPath().
+ * @return Immutable static suffix views, including the leading dot; performs no allocation or I/O.
+ */
+std::span<const std::string_view> sourceFileSuffixes() noexcept;
+
 /** @brief Decode and load standalone source text through the existing literal text path.
  * Uses the shared decoder, strict encoding policy, binary NUL safeguards, paragraph/block
  * caps and literal line preservation; every logical source line becomes one preformatted

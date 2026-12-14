@@ -307,6 +307,17 @@ void malformedAndFailure(const fs::path &root) {
     check(entry.path().filename() == "recent.xml", "Recent metadata leaked a temporary file");
   }
 }
+void sourceFormatRoundtrip(const fs::path &root) {
+  const auto source = root / fs::path(u8"исходник.cpp");
+  const auto state = root / "source-state";
+  write(source, "int value = 42;\n");
+  RecentStore(state).remember(source, "Original source file", BookFormat::SOURCE);
+  const auto saved = RecentStore(state).load();
+  check(saved.size() == 1 && saved.front().format == BookFormat::SOURCE &&
+          saved.front().path == fs::canonical(source),
+        "Source format and its owning Unicode path did not survive recent-file persistence");
+  check(read(source) == "int value = 42;\n", "Source history modified the source file");
+}
 } // namespace
 
 int main() {
@@ -314,6 +325,7 @@ int main() {
     Fixtures fixture;
 
     basics(fixture.root);
+    sourceFormatRoundtrip(fixture.root);
     capacityAndBounds(fixture.root);
     malformedAndFailure(fixture.root);
 
