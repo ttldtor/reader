@@ -828,6 +828,9 @@ void twoColumnTextNavigation() {
   }
   ModelFixture book(file, {}, 40);
   book.model->selectPageLayout(PageLayout::TWO_PAGES);
+  // Global row assertions require a natural source origin, not an explicit
+  // logical reveal whose global visual row is intentionally unproven.
+  book.model->pendingReveal.reset();
   SceneFixture scene(book);
   scene.size = {110, 24};
   scene.settle();
@@ -876,6 +879,9 @@ void pendingTextPageGeometry() {
   }
   ModelFixture book(file, {}, 40);
   book.model->selectPageLayout(PageLayout::TWO_PAGES);
+  // Global row assertions require a natural source origin, not an explicit
+  // logical reveal whose global visual row is intentionally unproven.
+  book.model->pendingReveal.reset();
   SceneFixture scene(book);
   scene.size = {110, 24};
   scene.settle();
@@ -901,9 +907,10 @@ void pendingTextPageGeometry() {
           book.model->pendingTextPages == 0,
         "Queued PageDown must use the newly committed single-column viewport, including its legacy overlap");
 
-  book.model->edge(false);
+  book.model->open(file);
+  book.model->pendingReveal.reset();
   scene.settle();
-  check(status().firstRow == 0, "Home must reset the second reflow scenario");
+  check(status().firstRow == 0, "A fresh natural origin must reset the second reflow scenario");
   scene.size = {110, 32};
   scene.pump();
   check(status().preparing, "Height-changing reflow must be pending before worker completion");
@@ -918,7 +925,8 @@ void pendingTextPageGeometry() {
         "Queued PageDown must use the new two-column height rather than the previous frame's rows");
 
   for (const bool geometryFailure : {false, true}) {
-    book.model->edge(false);
+    book.model->open(file);
+    book.model->pendingReveal.reset();
     scene.settle();
     scene.executor.reject = true;
     if (geometryFailure)
