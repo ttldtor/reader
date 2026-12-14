@@ -37,6 +37,11 @@ Wait for the particular run to succeed. Download its `reader-windows` and
 `reader-linux` artifacts, validate both SHA256SUMS independently and inspect
 `build-provenance.json` inside each archive. The artifacts are portable Release
 packages with PDFium, original sample, Reader/third-party licenses and notices.
+The SDK fetch receipt records every installed file hash; the packager checks it
+and the CMakeCache SDK/source paths, then verifies each required license inside
+the actual archive against `required-notices.json`. The complete pinned miniz C
+sources are included under `licenses/miniz-source` to preserve their per-file
+notices, including the additional miniz_zip copyright.
 The workflow tests `--help` and `--inspect` from a freshly unpacked archive with
 an isolated state directory. Test the Windows portable package on a physical
 SIXEL terminal and validate the Linux binary on the intended Linux environment.

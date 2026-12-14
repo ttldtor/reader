@@ -66,7 +66,7 @@ class ReleaseHelperTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fetch.extract(bad, "windows", target2)
 
-    def test_build_cache_rejects_wrong_configuration_and_source(self):
+    def test_build_cache_rejects_wrong_configuration_source_and_provider(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             build = root / "build"
@@ -74,14 +74,68 @@ class ReleaseHelperTests(unittest.TestCase):
             build.mkdir()
             source.mkdir()
             cache = build / "CMakeCache.txt"
-            cache.write_text(f"CMAKE_BUILD_TYPE:STRING=Release\nCMAKE_HOME_DIRECTORY:INTERNAL={source.as_posix()}\n")
-            package.check_build_cache(build, source)
-            cache.write_text(f"CMAKE_BUILD_TYPE:STRING=Debug\nCMAKE_HOME_DIRECTORY:INTERNAL={source.as_posix()}\n")
+            def set_cache(config, home, provider):
+                cache.write_text(f"CMAKE_BUILD_TYPE:STRING={config}\nCMAKE_HOME_DIRECTORY:INTERNAL={home.as_posix()}\nREADER_PORTALS_PROVIDER:STRING={provider}\n")
+            set_cache("Release", source, "PACKAGE")
+            self.assertEqual(package.read_build_cache(build, source)["READER_PORTALS_PROVIDER"], "PACKAGE")
+            for config, home, provider in [("Debug", source, "PACKAGE"), ("Release", root, "PACKAGE"), ("Release", source, "SOURCE")]:
+                set_cache(config, home, provider)
+                with self.assertRaises(ValueError):
+                    package.read_build_cache(build, source)
+
+    def test_archive_notice_manifest_rejects_missing_or_changed_notice(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fixture.zip"
+            expected = {"licenses/a.txt": hashlib.sha256(b"notice").hexdigest()}
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr("release/licenses/a.txt", b"notice")
+            package.verify_archive(path, "release", expected)
             with self.assertRaises(ValueError):
-                package.check_build_cache(build, source)
-            cache.write_text(f"CMAKE_BUILD_TYPE:STRING=Release\nCMAKE_HOME_DIRECTORY:INTERNAL={root.as_posix()}\n")
+                package.verify_archive(path, "release", {"licenses/missing.txt": "0" * 64})
             with self.assertRaises(ValueError):
-                package.check_build_cache(build, source)
+                package.verify_archive(path, "release", {"licenses/a.txt": "0" * 64})
+
+    def test_sdk_receipt_rejects_changed_sdk_and_wrong_cache(self):
+        import hashlib
+        import json
+        with tempfile.TemporaryDirectory() as temporary:
+            sdk = Path(temporary) / "sdk"
+            config = sdk / "lib/cmake/Portals/PortalsConfig.cmake"
+            config.parent.mkdir(parents=True)
+            config.write_text("verified")
+            receipt = {"kind": "windows", "version": package.SDK_VERSION, "source_commit": package.SDK_COMMIT,
+                       "archive_sha256": package.SDK_INFO["windows"],
+                       "files": {"lib/cmake/Portals/PortalsConfig.cmake": package.digest(config)}}
+            (sdk / "reader-portals-receipt.json").write_text(json.dumps(receipt))
+            cache = {"Portals_DIR": str(config.parent)}
+            package.verify_sdk(sdk, "windows", cache)
+            with self.assertRaises(ValueError):
+                package.verify_sdk(sdk, "linux", cache)
+            with self.assertRaises(ValueError):
+                package.verify_sdk(sdk, "windows", {"Portals_DIR": str(sdk)})
+            config.write_text("changed")
+            with self.assertRaises(ValueError):
+                package.verify_sdk(sdk, "windows", cache)
+
+    def test_workflow_configure_passes_constructed_arguments_to_cmake(self):
+        import json
+        import re
+        for name in ("ci.yml", "release.yml"):
+            path = HERE.parents[1] / ".github/workflows" / name
+            text = path.read_text(encoding="utf-8-sig")
+            block = text.split("      - name: Configure\n", 1)[1].split("      - name:", 1)[0]
+            commands = block.split("        run: |\n", 1)[1]
+            commands = "\n".join(line[10:] for line in commands.splitlines())
+            commands = commands.replace("${{ matrix.config }}", "Release")
+            script = "function cmake { $script:actual = @($args); $global:LASTEXITCODE = 0 }\n" + commands + "\n$script:actual | ConvertTo-Json -Compress\n"
+            process = subprocess.run(["pwsh", "-NoProfile", "-Command", script], capture_output=True, text=True, timeout=10)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            args = json.loads(process.stdout)
+            self.assertIn("-S", args)
+            self.assertIn("-B", args)
+            self.assertIn("-DCMAKE_BUILD_TYPE=Release", args)
+            self.assertTrue(any(x.startswith("-DPortals_DIR=") for x in args))
 
     def test_help_requires_no_work_inputs(self):
         for script in (HERE / "fetch_portals.py", HERE / "check_docs.py", HERE / "select_checks.py", HERE.parent / "release/package.py"):

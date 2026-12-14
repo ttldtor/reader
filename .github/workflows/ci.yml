@@ -59,7 +59,7 @@ jobs:
         run: |
           $configureArgs = @('-S', '.', '-B', "$env:RUNNER_TEMP/reader-build", '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DREADER_BUILD_TESTS=ON', "-DPortals_DIR=$env:RUNNER_TEMP/portals/lib/cmake/Portals")
           if ($IsWindows) { $configureArgs += '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded', '-DCMAKE_CXX_FLAGS=/EHsc /bigobj' }
-          cmake @args
+          cmake @configureArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and test
         if: steps.impact.outputs.mode != 'none'

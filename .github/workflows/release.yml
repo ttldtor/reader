@@ -75,7 +75,7 @@ jobs:
             $runtime = if ('${{ matrix.config }}' -eq 'Debug') { 'MultiThreadedDebug' } else { 'MultiThreaded' }
             $configureArgs += "-DCMAKE_MSVC_RUNTIME_LIBRARY=$runtime", '-DCMAKE_CXX_FLAGS=/EHsc /bigobj'
           }
-          cmake @args
+          cmake @configureArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and full CTest
         shell: pwsh
@@ -100,7 +100,7 @@ jobs:
         if: matrix.config == 'Release'
         shell: pwsh
         run: |
-          python tools/release/package.py --platform ${{ matrix.sdk }} --build "$env:RUNNER_TEMP/reader-build" --output "$env:RUNNER_TEMP/package" --version '${{ needs.validate.outputs.version }}' --commit '${{ needs.validate.outputs.commit }}'
+          python tools/release/package.py --platform ${{ matrix.sdk }} --build "$env:RUNNER_TEMP/reader-build" --sdk-root "$env:RUNNER_TEMP/portals" --pugixml-source "$env:RUNNER_TEMP/reader-build/_deps/pugixml-src" --lexbor-source "$env:RUNNER_TEMP/reader-build/_deps/lexbor-src" --miniz-source "$env:RUNNER_TEMP/reader-build/_deps/miniz-src" --stb-source "$env:RUNNER_TEMP/reader-build/_deps/stb-src" --output "$env:RUNNER_TEMP/package" --version '${{ needs.validate.outputs.version }}' --commit '${{ needs.validate.outputs.commit }}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         if: matrix.config == 'Release'

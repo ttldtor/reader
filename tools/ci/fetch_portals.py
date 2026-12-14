@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import shutil
 import sys
 import tarfile
@@ -94,6 +95,14 @@ def main() -> int:
         # Extract beside the destination, then rename only a fully verified tree.
         with tempfile.TemporaryDirectory(dir=args.output.parent, prefix=".portals-") as staging:
             extract(archive, args.kind, Path(staging))
+            if args.kind != "source":
+                files = {}
+                for path in sorted(Path(staging).rglob("*")):
+                    if path.is_file():
+                        with path.open("rb") as stream:
+                            files[path.relative_to(staging).as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
+                receipt = {"kind": args.kind, "version": "0.8.1", "source_commit": "a55afd912292fe43700db090d11ca34543a6ef8c", "archive_sha256": digest, "files": files}
+                (Path(staging) / "reader-portals-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
             Path(staging).rename(args.output)
     print(f"Portals 0.8.1 {args.kind}: {digest}")
     return 0
