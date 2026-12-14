@@ -345,7 +345,6 @@ struct SceneFixture {
   std::unique_ptr<ReaderScene> scene;
   CellSize size{80, 24};
   std::string imageGeometry;
-  std::string textGeometry;
 
   explicit SceneFixture(ModelFixture &fixture, ReaderKeymap *keys = nullptr,
                         std::function<void(std::string_view)> command = {}, bool withChoosers = false)
@@ -465,11 +464,6 @@ struct SceneFixture {
         "visible={}, valid={}, local={}x{}, surface={}x{}, clip={}x{}", image.visible, image.geometry.valid,
         image.geometry.local.size().width, image.geometry.local.size().height, image.geometry.surface.size().width,
         image.geometry.surface.size().height, image.geometry.clip.size().width, image.geometry.clip.size().height);
-      const auto text = ReadingModel::require(snapshot->geometry(chrome->pane.text.node()), "fixture text geometry");
-      textGeometry = std::format("visible={}, local={}x{}, surface={}x{}, clip={}x{}", text.visible,
-                                 text.geometry.local.size().width, text.geometry.local.size().height,
-                                 text.geometry.surface.size().width, text.geometry.surface.size().height,
-                                 text.geometry.clip.size().width, text.geometry.clip.size().height);
       ReadingModel::require(scene->prepareViews(*app, *snapshot), "fixture views");
       if (ReadingModel::require(app->tree().consumeFrameRequest(), "fixture next frame") != Invalidation::LAYOUT)
         break;
@@ -895,73 +889,79 @@ void pendingTextPageGeometry() {
     return ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
                                  "Read pending page geometry");
   };
-  const auto trace = [&](std::string_view label, bool paint = false) {
-    const auto value = status();
-    const auto anchor = !value.anchor
-                          ? std::string("none")
-                          : std::visit(
-                              [](const auto &mark) {
-                                if constexpr (std::same_as<std::decay_t<decltype(mark)>, MixedTextPosition>)
-                                  return std::format("text(block={}, generation={}, byte={})", mark.block.value,
-                                                     mark.block.generation, mark.byteOffset);
-                                else
-                                  return std::format("image(block={}, generation={}, fraction={})", mark.block.value,
-                                                     mark.block.generation, mark.fraction);
-                              },
-                              value.anchor->position);
-    std::cout << std::format(
-      "pending-page-geometry [{}]: terminal={}x{}, text=[{}], requestedColumns={}, "
-      "acceptedColumns={}, H={}, capacity={}, firstRow={}, anchor={}, sourceRevision={}, "
-      "bookGeneration={}, frameSerial=not-public, preparing={}, error={}, "
-      "pendingPages={}, pendingRows={}, cachedStep={}, submissions={}\n",
-      label, scene.size.width, scene.size.height, scene.textGeometry,
-      book.model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1, value.effectiveColumnCount, value.rowsPerColumn,
-      value.visibleRowCapacity, value.firstRow ? std::to_string(*value.firstRow) : "unknown", anchor, value.revision,
-      book.model->bookGeneration, value.preparing,
-      value.error ? std::to_string(static_cast<int>(*value.error)) : "none", book.model->pendingTextPages,
-      book.model->pendingRows, book.model->pageStepRows(), scene.executor.submissions);
-    if (paint) {
-      ThemePaintCapture captured;
-      ReadingModel::require(scene.app->tree().frame([&] {
-        ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.text.node(), captured),
-                              "diagnostic text paint");
-      }),
-                            "diagnostic text frame");
-      for (std::size_t index = 0; index < std::min<std::size_t>(6, captured.runs.size()); ++index)
-        std::cout << "  accepted-run[" << index << "]=" << captured.runs[index].first.substr(0, 100) << '\n';
+  struct TextPaint {
+    CellPoint origin;
+    CellRect clip;
+    std::string bytes;
+    CellStyle style;
+    std::size_t first{}, count{};
+    bool operator==(const TextPaint &) const = default;
+  };
+
+  class TextCapture final : public PaintContext {
+  public:
+    std::vector<TextPaint> commands;
+
+    std::expected<void, TreeError> submit(std::span<const RenderCommand> values) override {
+      for (const auto &value : values) {
+        if (const auto *text = std::get_if<TextCommand>(&value))
+          commands.push_back({text->origin, text->clip, std::string(text->text.bytes()), text->style,
+                              text->firstGrapheme, text->graphemeCount});
+      }
+      return {};
     }
   };
-  const auto settleObserved = [&](std::string_view label) {
-    for (unsigned turn = 0; turn != 12; ++turn) {
-      scene.pump();
-      trace(std::format("{}-before-worker-{}", label, turn));
-      scene.executor.runOne();
-    }
-    scene.pump();
-    trace(std::format("{}-final", label), true);
+
+  const auto acceptedPaint = [&](SceneFixture &view) {
+    TextCapture captured;
+    ReadingModel::require(view.app->tree().frame([&] {
+      ReadingModel::require(view.app->tree().paint(view.chrome->pane.text.node(), captured), "Reference text paint");
+    }),
+                          "Reference text frame");
+    return captured.commands;
   };
-  trace("initial", true);
+  const auto referenceFrame = [&](CellSize geometry, bool precedingRow = false) {
+    ModelFixture reference(file, {}, 40);
+    reference.model->selectPageLayout(PageLayout::TWO_PAGES);
+    reference.model->pendingReveal.reset();
+    SceneFixture referenceScene(reference);
+    referenceScene.size = geometry;
+    referenceScene.settle();
+    auto frame = ReadingModel::require(
+      mixedDocumentViewStatus(referenceScene.app->tree(), referenceScene.chrome->pane.text.node()), "Reference status");
+    check(frame.anchor && !frame.preparing && !frame.error, "Reference geometry must commit before explicit movement");
+    if (precedingRow) {
+      reference.model->move(1);
+      referenceScene.settle();
+    }
+    const auto step =
+      frame.effectiveColumnCount == 2 ? frame.visibleRowCapacity : std::max(1, frame.rowsPerColumn - PAGE_OVERLAP);
+    reference.model->move(step);
+    referenceScene.settle();
+    frame = ReadingModel::require(
+      mixedDocumentViewStatus(referenceScene.app->tree(), referenceScene.chrome->pane.text.node()),
+      "Reference moved status");
+    check(frame.anchor && !frame.preparing && !frame.error, "Reference explicit page rows must commit");
+    return std::pair{*frame.anchor, acceptedPaint(referenceScene)};
+  };
   check(status().effectiveColumnCount == 2 && status().firstRow == 0, "Pending page fixture must start in two columns");
   scene.size = {48, 24};
   scene.pump();
-  trace("narrow-reflow-pending");
   check(status().preparing && status().effectiveColumnCount == 2,
         "The narrow reflow must still retain its earlier two-column frame before worker completion");
   book.model->pageBy(1);
   check(book.model->textPageIntentChanged,
         "New semantic page input must request a wakeup independently of menu refresh");
   scene.pump();
-  trace("queued-page-before-worker");
   check(!book.model->textPageIntentChanged && book.model->pendingTextPages == 1 && book.model->pendingRows == 0,
         "PageDown during reflow must retain page intent without converting stale capacity into rows");
-  settleObserved("narrow-page");
+  scene.settle();
   auto committed = status();
-  const auto expected = std::max(1, committed.rowsPerColumn - PAGE_OVERLAP);
-  std::cout << "narrow-page oracle: expected globalRow=" << expected
-            << ", actual=" << (committed.firstRow ? std::to_string(*committed.firstRow) : "unknown") << '\n';
-  check(!committed.preparing && committed.effectiveColumnCount == 1 && committed.firstRow == expected &&
-          book.model->pendingTextPages == 0,
-        "Queued PageDown must use the newly committed single-column viewport, including its legacy overlap");
+  const auto narrowReference = referenceFrame(scene.size);
+  check(!committed.preparing && committed.effectiveColumnCount == 1 && committed.anchor &&
+          committed.anchor->position == narrowReference.first.position &&
+          acceptedPaint(scene) == narrowReference.second && book.model->pendingTextPages == 0,
+        "Deferred PageDown must exactly match fresh single-column explicit page rows, anchor and accepted paint");
 
   book.model->open(file);
   book.model->pendingReveal.reset();
@@ -973,12 +973,13 @@ void pendingTextPageGeometry() {
   book.model->pageBy(1);
   scene.pump();
   check(book.model->pendingTextPages == 1, "A height-changing reflow must retain semantic page intent");
-  settleObserved("height-page");
+  scene.settle();
   committed = status();
-  check(!committed.preparing && committed.effectiveColumnCount == 2 &&
-          committed.firstRow == static_cast<std::uint64_t>(committed.visibleRowCapacity) &&
-          book.model->pendingTextPages == 0,
-        "Queued PageDown must use the new two-column height rather than the previous frame's rows");
+  const auto heightReference = referenceFrame(scene.size);
+  check(!committed.preparing && committed.effectiveColumnCount == 2 && committed.anchor &&
+          committed.anchor->position == heightReference.first.position &&
+          acceptedPaint(scene) == heightReference.second && book.model->pendingTextPages == 0,
+        "Deferred PageDown must exactly match the new two-column explicit page rows, anchor and accepted paint");
 
   for (const bool geometryFailure : {false, true}) {
     book.model->open(file);
@@ -1005,9 +1006,11 @@ void pendingTextPageGeometry() {
           "Fresh semantic page input must explicitly retry a failed native preparation");
     scene.settle();
     committed = status();
-    check(!committed.preparing && !committed.error && committed.firstRow && *committed.firstRow > 0 &&
-            book.model->pendingTextPages == 0,
-          "The recovered frame must eventually consume its retained page intent using current metrics");
+    const auto recoveredReference = referenceFrame(scene.size, !geometryFailure);
+    check(!committed.preparing && !committed.error && committed.anchor &&
+            committed.anchor->position == recoveredReference.first.position &&
+            acceptedPaint(scene) == recoveredReference.second && book.model->pendingTextPages == 0,
+          "Recovered semantic page input must exactly match the reference anchor and accepted paint");
   }
 }
 
