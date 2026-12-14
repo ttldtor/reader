@@ -1643,7 +1643,8 @@ def settings(args, evidence, plain):
         # Preview/cancel and commit each additional palette in both widths.
         for extra in ('paper', 'midnight'):
             with Session(args, evidence, f'settings-{columns}-{extra}', plain, columns=columns,
-                         rows=20 if columns == 48 else 32, theme=mode, state=state) as session:
+                         rows=20 if columns == 48 else 32, theme=mode, state=state,
+                         extra_args=['--text-mode', 'reflow']) as session:
                 session.wait(lambda t: 'TEXT START' in t, 'extra-theme-reading')
                 menuAction(session, 'Settings', 'extra-theme-menu')
                 session.wait(settings_visible, 'extra-theme-settings')
@@ -1679,7 +1680,8 @@ def settings(args, evidence, plain):
                 checks += session.checks
 
             with Session(args, evidence, f'settings-{columns}-{extra}-restart', plain, columns=columns,
-                         rows=20 if columns == 48 else 32, state=state) as session:
+                         rows=20 if columns == 48 else 32, state=state,
+                         extra_args=['--text-mode', 'reflow']) as session:
                 session.wait(lambda t: 'TEXT START' in t, 'extra-theme-restart-reading')
                 screen = session.capture('extra-theme-restart-colors')
                 row = next(y for y, cells in enumerate(screen.grid) if 'TEXT START' in ''.join(cells))
