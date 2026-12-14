@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "reader/page_layout.hpp"
 #include "reader/preferences.hpp"
 #include <chrono>
 #include <filesystem>
@@ -120,12 +121,74 @@ void preferences(const fs::path &root) {
     check(entry.path().filename() == "preferences.xml", "Failed replacement leaked a temporary file");
   }
 }
+
+void pageLayouts(const fs::path &root) {
+  const auto state = root / "layout-state";
+  const auto path = state / "layout-selection.xml";
+  PageLayoutPreferenceStore store(state);
+
+  check(!store.load() && !fs::exists(state), "Missing layout preference must not create state");
+
+  for (const auto layout : {PageLayout::ONE_PAGE, PageLayout::TWO_PAGES}) {
+    store.save(layout);
+    check(PageLayoutPreferenceStore(state).load() == layout, "Layout selection did not round-trip");
+  }
+
+  const auto valid = read(path);
+
+  rejects(
+    [&] {
+      store.save(static_cast<PageLayout>(99));
+    },
+    ErrorCode::INVALID_DOCUMENT);
+  check(read(path) == valid, "Invalid layout must preserve the previous selection");
+  write(path, "<?xml version=\"1.0\"?>\n <reading-layout version=\"1\" mode=\"two-pages\"> \n </reading-layout>\n");
+  check(store.load() == PageLayout::TWO_PAGES, "Layout XML declaration and whitespace should be accepted");
+
+  for (const auto xml : {"", "<reading-layout", "<reading-layout version=\"2\" mode=\"two-pages\"/>",
+                         "<reading-layout version=\"1\" mode=\"other\"/>",
+                         "<reading-layout version=\"1\" mode=\"one-page\" mode=\"two-pages\"/>",
+                         "<reading-layout version=\"1\" mode=\"one-page\" extra=\"x\"/>",
+                         "<reading-layout version=\"1\" mode=\"one-page\"><child/></reading-layout>",
+                         "<reading-layout version=\"1\" mode=\"one-page\"/><extra/>",
+                         "junk<reading-layout version=\"1\" mode=\"one-page\"/>"}) {
+    write(path, xml);
+    rejects(
+      [&] {
+        static_cast<void>(store.load());
+      },
+      ErrorCode::INVALID_DOCUMENT);
+  }
+
+  write(path, std::string(4097, 'x'));
+  rejects(
+    [&] {
+      static_cast<void>(store.load());
+    },
+    ErrorCode::LIMIT_EXCEEDED);
+  const auto blocked = root / "blocked-layout";
+
+  fs::create_directory(blocked);
+  fs::create_directory(blocked / "layout-selection.xml");
+  write(blocked / "layout-selection.xml" / "sentinel", "keep");
+  rejects(
+    [&] {
+      PageLayoutPreferenceStore(blocked).save(PageLayout::TWO_PAGES);
+    },
+    ErrorCode::IO_ERROR);
+  check(read(blocked / "layout-selection.xml" / "sentinel") == "keep", "Failed layout save destroyed old target");
+
+  for (const auto &entry : fs::directory_iterator(blocked)) {
+    check(entry.path().filename() == "layout-selection.xml", "Failed layout save leaked a temporary file");
+  }
+}
 } // namespace
 
 int main() {
   try {
     Fixtures fixture;
     preferences(fixture.root);
+    pageLayouts(fixture.root);
     std::cout << "Theme preferences, bounds and atomic failure preservation passed\n";
     return 0;
   } catch (const std::exception &error) {

@@ -29,6 +29,7 @@
 #include <reader/app.hpp>
 #include <reader/comic.hpp>
 #include <reader/image.hpp>
+#include <reader/page_layout.hpp>
 #include <reader/page_view.hpp>
 #include <reader/paged_book.hpp>
 #include <reader/portals_document.hpp>
@@ -85,10 +86,20 @@ std::string_view librarySortName(LibrarySort sort) {
   return "Title";
 }
 
-constexpr int documentViewportColumns(int textColumns) {
-  const auto maxTextColumns = std::numeric_limits<int>::max() - DOCUMENT_FOCUS_GUTTER;
+constexpr int documentViewportColumns(int textColumns, std::uint8_t columns = 1) {
+  const auto count = columns == 2 ? 2 : 1;
+  const auto gap = count == 2 ? READING_VIEW.columnGapCells : 0;
+  const auto maximum = (std::numeric_limits<int>::max() - DOCUMENT_FOCUS_GUTTER - gap) / count;
 
-  return std::min(textColumns, maxTextColumns) + DOCUMENT_FOCUS_GUTTER;
+  return std::min(textColumns, maximum) * count + gap + DOCUMENT_FOCUS_GUTTER;
+}
+
+MixedDocumentViewConfig readingViewConfig(PageLayout layout) {
+  auto config = READING_VIEW;
+
+  config.columnCount = layout == PageLayout::TWO_PAGES ? 2 : 1;
+
+  return config;
 }
 
 std::string pathText(const std::filesystem::path &path) {
@@ -224,11 +235,19 @@ public:
                std::shared_ptr<RasterContext> raster)
       : budget_(std::move(budget)), raster_(std::move(raster)), options_(options), activeLoad_(options.load) {
     std::string themeWarning;
+    std::string layoutWarning;
 
     if (options.state) {
       store_.emplace(options.stateDirectory);
       recentStore_.emplace(options.stateDirectory);
       preferencesStore_.emplace(options.stateDirectory);
+      layoutStore_.emplace(options.stateDirectory);
+
+      try {
+        pageLayout = layoutStore_->load().value_or(PageLayout::ONE_PAGE);
+      } catch (const ReaderError &error) {
+        layoutWarning = error.what();
+      }
 
       if (!options.theme) {
         try {
@@ -287,6 +306,14 @@ public:
 
     if (!themeWarning.empty()) {
       notice = "Theme preference ignored: " + themeWarning;
+    }
+
+    if (!layoutWarning.empty()) {
+      if (!notice.empty()) {
+        notice += " | ";
+      }
+
+      notice += "Reading layout preference ignored: " + layoutWarning;
     }
   }
 
@@ -361,9 +388,11 @@ public:
     auto nextSdk = require(PortalsDocument::create(std::move(next), budget_, raster_), "Could not admit the book.");
     require(nextSdk.setPresentation({nextPreference.alignment, nextPreference.images, {}, palette}),
             "Could not set book presentation.");
-    auto nextPageSource =
-      require(createPortalsPage(nextComic, nextPage, budget_, raster_, pageLimits(), tileLimits(), decodedBudget_),
-              "Could not admit the page source.");
+    const bool nextSpread = fixedSpreadActive && pageLayout == PageLayout::TWO_PAGES && nextPreference.images;
+    auto nextPageSource = require(createPortalsPage(nextComic, nextSpread ? nextPage - nextPage % 2 : nextPage, budget_,
+                                                    raster_, pageLimits(), tileLimits(), decodedBudget_,
+                                                    {.twoPages = nextSpread, .background = palette.background}),
+                                  "Could not admit the page source.");
     std::optional<MixedAnchor> nextAnchor;
 
     if (!nextComic && !nextSdk.document()->blocks.empty()) {
@@ -393,6 +422,8 @@ public:
     comicPage = nextPage;
     sdk = std::move(nextSdk);
     pageSource = std::move(nextPageSource);
+    fixedSpreadActive = nextSpread;
+    pageSourceBackground = palette.background;
     document = sdk->document();
     preference = std::move(nextPreference);
     comicView = preference.pageView;
@@ -559,6 +590,80 @@ public:
     history.push_back(bookmark());
   }
 
+  std::size_t displayedPage(std::size_t active) const noexcept {
+    return fixedSpreadActive ? active - active % 2 : active;
+  }
+
+  PortalsPagePresentation pagePresentation() const noexcept {
+    return {.twoPages = fixedSpreadActive, .background = palette.background};
+  }
+
+  long long pageStepRows() const noexcept {
+    if (!comic && !fullPageContents() && effectiveTextColumns == 2) {
+      return static_cast<long long>(std::max<std::size_t>(1, textVisibleRows));
+    }
+
+    return static_cast<long long>(std::max<std::size_t>(1, pageRows > PAGE_OVERLAP ? pageRows - PAGE_OVERLAP : 1));
+  }
+
+  void selectPageLayout(PageLayout selected) {
+    pageLayout = selected;
+    layoutChanged = true;
+    notice = selected == PageLayout::TWO_PAGES ? "Reading layout: Two pages" : "Reading layout: One page";
+
+    if (layoutStore_) {
+      try {
+        layoutStore_->save(selected);
+      } catch (const ReaderError &error) {
+        notice = "Reading layout changed, but preference was not saved: " + std::string(error.what());
+      }
+    }
+  }
+
+  void rebindFixedSpread(bool enabled) {
+    const auto fraction = pendingComicFraction.value_or(comicFraction);
+    const auto first = enabled ? comicPage - comicPage % 2 : comicPage;
+    const bool colorChanged = enabled && pageSourceBackground != palette.background;
+    auto source = require(createPortalsPage(comic, first, budget_, raster_, pageLimits(), tileLimits(), decodedBudget_,
+                                            {.twoPages = enabled, .background = palette.background}),
+                          "Could not admit the page spread.");
+
+    pageSource = std::move(source);
+    fixedSpreadActive = enabled;
+    pageSourceBackground = palette.background;
+    pageBackgroundChanged = colorChanged;
+    comicView.offsetX = comicView.offsetY = 0;
+    pendingPan = {};
+    pendingComicFraction = fraction;
+    comicReady = false;
+    pageChanged = true;
+  }
+
+  void turnFixedPage(int direction) {
+    if (!comic || !direction) {
+      return;
+    }
+
+    if (!fixedSpreadActive) {
+      comicPageBy(direction);
+
+      return;
+    }
+
+    const auto first = static_cast<long long>(displayedPage(comicPage));
+    const auto lastFirst = static_cast<long long>((comic->pages().size() - 1) / 2 * 2);
+    const auto nextFirst = std::clamp(first + (direction > 0 ? 2 : -2), 0LL, lastFirst);
+
+    if (nextFirst == first) {
+      return;
+    }
+
+    const auto active =
+      std::min<std::size_t>(static_cast<std::size_t>(nextFirst) + comicPage % 2, comic->pages().size() - 1);
+
+    comicPageBy(static_cast<long long>(active) - static_cast<long long>(comicPage));
+  }
+
   void comicPageBy(long long delta) {
     notice.clear();
     if (!comic)
@@ -568,7 +673,8 @@ public:
     if (next == comicPage)
       return;
     // Cold construction precedes the visible page identity update.
-    auto source = require(createPortalsPage(comic, next, budget_, raster_, pageLimits(), tileLimits(), decodedBudget_),
+    auto source = require(createPortalsPage(comic, displayedPage(next), budget_, raster_, pageLimits(), tileLimits(),
+                                            decodedBudget_, pagePresentation()),
                           "Could not admit the next page.");
     pageSource = std::move(source);
     comicPage = next;
@@ -593,11 +699,11 @@ public:
     if (!comic) {
       pendingRows = std::clamp<std::int64_t>(pendingRows + std::clamp<long long>(amount, -4096, 4096), -4096, 4096);
     } else if (!preference.images) {
-      comicPageBy(amount > 0 ? 1 : -1);
+      turnFixedPage(amount > 0 ? 1 : -1);
     } else if (comicReady && comicPlacement) {
       if ((amount < 0 && comicPlacement->atTop) || (amount > 0 && comicPlacement->atBottom)) {
         const auto previous = comicPage;
-        comicPageBy(amount > 0 ? 1 : -1);
+        turnFixedPage(amount > 0 ? 1 : -1);
         if (previous != comicPage && amount < 0)
           pendingComicFraction = 1;
       } else {
@@ -742,6 +848,11 @@ public:
   std::shared_ptr<const Document> document;
   std::size_t comicPage{}, pageRows{1}, tocIndex{}, recentIndex{};
   PageViewSettings comicView;
+  PageLayout pageLayout{PageLayout::ONE_PAGE};
+  bool layoutChanged{}, fixedSpreadActive{}, pageBackgroundChanged{};
+  RgbColor pageSourceBackground{};
+  std::uint8_t effectiveTextColumns{1};
+  std::size_t textVisibleRows{1};
   PixelSize comicCell{1, 1};
   std::optional<ImageViewportPlacement> comicPlacement;
   bool comicReady{}, pageChanged{}, settingsChanged{}, resetPagePan{};
@@ -1004,6 +1115,7 @@ private:
   std::optional<PositionStore> store_;
   std::optional<RecentStore> recentStore_;
   std::optional<ThemePreferenceStore> preferencesStore_;
+  std::optional<PageLayoutPreferenceStore> layoutStore_;
 };
 
 struct PaintRun {
@@ -1434,6 +1546,7 @@ public:
   ui::Ref<ThemeSelector> appearanceSelector; ///< Weak facade for the scene-owned native selector view.
   ui::ThemeSelectionRef appearanceSelection; ///< Observes the native model to cancel previews after recovery close.
   ui::Ref<Label> settingsTheme;              ///< Observes the committed-mode label in Settings.
+  ui::Ref<Label> settingsLayout;             ///< Observes the requested one/two-page arrangement.
   ui::Ref<Label> settingsKeymap;             ///< Observes the effective keymap profile in Settings.
   bool appearanceRequested{};                ///< Defers native opening until layout and gates input in the meantime.
   bool appearanceClosedPending{};            ///< Queues preview cleanup and Settings reopening after dismissal.
@@ -2524,6 +2637,21 @@ public:
   }
 
   std::expected<void, TreeError> prepareViews(Application &app, const LayoutSnapshot &snapshot) override {
+    const auto reading = snapshot.geometry(pane_.node());
+
+    if (!reading) {
+      return std::unexpected(reading.error());
+    }
+
+    readingBounds_ = reading->visible ? reading->geometry.surface.intersection(reading->geometry.clip) : CellRect{};
+    model_->pageRows = static_cast<std::size_t>(std::max(1, readingBounds_.size().height));
+
+    if (updateFixedPresentation()) {
+      // Cold source replacement precedes the binding's worker admission. A narrow
+      // initial window therefore never decodes an unused second page.
+      service(app);
+    }
+
     if (auto result = managed_.prepareViews(app, snapshot); !result)
       return result;
     if (auto result = chrome_->revealSelection(app, snapshot); !result)
@@ -2546,11 +2674,6 @@ public:
       }
     }
 
-    const auto geometry = snapshot.geometry(pane_.node());
-    if (!geometry)
-      return std::unexpected(geometry.error());
-    readingBounds_ = geometry->visible ? geometry->geometry.surface.intersection(geometry->geometry.clip) : CellRect{};
-    model_->pageRows = static_cast<std::size_t>(std::max(1, readingBounds_.size().height));
     const auto cardGeometry = snapshot.geometry(chrome_->cardContainer.node());
     if (!cardGeometry)
       return std::unexpected(cardGeometry.error());
@@ -2595,8 +2718,20 @@ public:
     }
 
     if (chrome_->settingsKeymap.node() != Node<Label>{}) {
-      require(chrome_->settingsKeymap.text().set("Keymap: " + std::string(keymapProfileName(keys_->profile()))).result(),
-              "Could not update the keymap setting.");
+      require(
+        chrome_->settingsKeymap.text().set("Keymap: " + std::string(keymapProfileName(keys_->profile()))).result(),
+        "Could not update the keymap setting.");
+    }
+
+    if (chrome_->settingsLayout.node() != Node<Label>{}) {
+      const auto minimum = 2 * READING_VIEW.minColumnCells + READING_VIEW.columnGapCells + DOCUMENT_FOCUS_GUTTER;
+      const bool narrow =
+        model_->pageLayout == PageLayout::TWO_PAGES && !readingBounds_.empty() && readingBounds_.size().width < minimum;
+      const auto label = model_->pageLayout == PageLayout::ONE_PAGE ? "Pages: One page"
+                         : narrow                                   ? "Pages: Two (one in this window)"
+                                                                    : "Pages: Two pages";
+
+      require(chrome_->settingsLayout.text().set(label).result(), "Could not update the reading layout setting.");
     }
 
     if (model_->cardVisible) {
@@ -2718,8 +2853,7 @@ private:
   }
 
   void navigateBook(std::string_view command) {
-    const auto page = static_cast<long long>(
-      std::max<std::size_t>(1, model_->pageRows > PAGE_OVERLAP ? model_->pageRows - PAGE_OVERLAP : 1));
+    const auto page = model_->pageStepRows();
 
     if (command == "up")
       model_->move(-1);
@@ -2729,7 +2863,7 @@ private:
       const auto direction = command == "previous-page" ? -1 : 1;
 
       if (model_->comic)
-        model_->comicPageBy(direction);
+        model_->turnFixedPage(direction);
       else
         model_->move(direction * page);
     } else if (command == "beginning" || command == "ending")
@@ -2768,6 +2902,25 @@ private:
         image->fraction = old->fraction;
     }
     return fresh;
+  }
+
+  bool updateFixedPresentation() {
+    if (!model_->comic || readingBounds_.empty()) {
+      return false;
+    }
+
+    const auto minimum = 2 * READING_VIEW.minColumnCells + READING_VIEW.columnGapCells + DOCUMENT_FOCUS_GUTTER;
+    const bool desired = model_->pageLayout == PageLayout::TWO_PAGES && model_->preference.images &&
+                         readingBounds_.size().width >= minimum;
+
+    if (desired == model_->fixedSpreadActive &&
+        (!desired || model_->pageSourceBackground == model_->palette.background)) {
+      return false;
+    }
+
+    model_->rebindFixedSpread(desired);
+
+    return true;
   }
 
   void service(Application &app) {
@@ -2809,13 +2962,20 @@ private:
               "Could not arrange the text viewport.");
       require(app.tree().setVisible(pane_.image.node(), static_cast<bool>(model_->comic) && model_->preference.images),
               "Could not arrange the page viewport.");
-      SizePolicy textPolicy = DEFAULT_VIEWPORT_POLICY;
-      textPolicy.width.maximum = documentViewportColumns(model_->preference.columns);
-      require(setSizePolicy(app.tree(), pane_.text.node(), textPolicy), "Could not update the reading width.");
       generation_ = model_->bookGeneration;
       lastDocumentError_.reset();
       wheel_ = 0;
       model_->pageChanged = true;
+    }
+
+    if (newBook || model_->layoutChanged) {
+      const auto count = static_cast<std::uint8_t>(model_->pageLayout == PageLayout::TWO_PAGES ? 2 : 1);
+      SizePolicy textPolicy = DEFAULT_VIEWPORT_POLICY;
+
+      textPolicy.width.maximum = documentViewportColumns(model_->preference.columns, count);
+      require(setSizePolicy(app.tree(), pane_.text.node(), textPolicy), "Could not update the reading width.");
+      require(setMixedDocumentColumns(managed_, pane_.text.node(), count), "Could not change the reading layout.");
+      model_->layoutChanged = false;
     }
 
     PortalsDocumentPresentation presentation{
@@ -2871,7 +3031,8 @@ private:
       model_->pendingRows = 0;
     }
     if (model_->pageChanged) {
-      const auto retention = newBook ? ImageViewportFrameRetention::DISCARD : ImageViewportFrameRetention::PRESERVE;
+      const auto retention = newBook || model_->pageBackgroundChanged ? ImageViewportFrameRetention::DISCARD
+                                                                      : ImageViewportFrameRetention::PRESERVE;
       require(setImageViewportSource(managed_, pane_.image.node(), model_->pageSource, 1, retention),
               "Could not bind the page viewport.");
       require(setImageViewportMode(managed_, pane_.image.node(), pageMode(model_->comicView.fit)),
@@ -2880,7 +3041,7 @@ private:
               "Could not restore page zoom.");
       require(setImageViewportPan(managed_, pane_.image.node(), {model_->comicView.offsetX, model_->comicView.offsetY}),
               "Could not restore page pan.");
-      model_->pageChanged = model_->settingsChanged = model_->resetPagePan = false;
+      model_->pageChanged = model_->settingsChanged = model_->resetPagePan = model_->pageBackgroundChanged = false;
     } else if (model_->settingsChanged) {
       require(setImageViewportMode(managed_, pane_.image.node(), pageMode(model_->comicView.fit)),
               "Could not change page fitting.");
@@ -2910,10 +3071,27 @@ private:
       const auto state = require(imageViewportStatus(app.tree(), pane_.image.node()), "Could not inspect page status.");
       const bool currentRequest =
         state.requestedResource == model_->pageSource->resource() && state.requestedRevision == 1;
-      if (model_->preference.images && currentRequest && state.error)
+      if (model_->preference.images && currentRequest && state.error) {
+        if (model_->fixedSpreadActive && state.error == SourceError::PAGE_TOO_LARGE) {
+          return "Two pages exceed page-cache capacity. Choose One page or increase --cache-mib.";
+        }
+
         return std::format("Page preparation failed ({}).", static_cast<int>(*state.error));
+      }
       const bool loading = model_->preference.images && currentRequest && state.preparing &&
                            state.committedResource != std::optional(model_->pageSource->resource());
+      if (model_->fixedSpreadActive) {
+        const auto first = model_->displayedPage(model_->comicPage);
+        const auto last = std::min(first + 2, model_->comic->pages().size());
+
+        return std::format("{}pages {}-{}/{} | active {} | {} {}%", loading ? "Loading " : "", first + 1, last,
+                           model_->comic->pages().size(), model_->comicPage + 1,
+                           model_->comicView.fit == PageFit::PAGE    ? "fit-page"
+                           : model_->comicView.fit == PageFit::WIDTH ? "fit-width"
+                                                                     : "actual",
+                           model_->comicView.zoomPercent);
+      }
+
       return std::format("{}page {}/{} | {} {}% | {}", loading ? "Loading " : "", model_->comicPage + 1,
                          model_->comic->pages().size(),
                          model_->comicView.fit == PageFit::PAGE    ? "fit-page"
@@ -2965,6 +3143,11 @@ private:
           model_->unsaved = true;
         }
       }
+      if (state.effectiveColumnCount && state.rowsPerColumn == readingBounds_.size().height) {
+        model_->effectiveTextColumns = state.effectiveColumnCount;
+        model_->textVisibleRows = static_cast<std::size_t>(std::max(1, state.visibleRowCapacity));
+      }
+
       const auto selected =
         require(selectedMixedDocumentLink(app.tree(), pane_.text.node()), "Could not inspect document links.");
       model_->selectedLink = selected ? "selected" : "";
@@ -3592,31 +3775,29 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                         move(1);
                                       }});
 
-  auto previousPage = actions.action(
-    "previous-page", ui::Action{{.caption = commandCaption("Previous page"), .shortcut = "PgUp"}, [&] {
-                                  if (model->comic && !model->fullPageContents()) {
-                                    model->comicPageBy(-1);
-                                    focusPane();
-                                    refresh();
+  auto previousPage =
+    actions.action("previous-page", ui::Action{{.caption = commandCaption("Previous page"), .shortcut = "PgUp"}, [&] {
+                                                 if (model->comic && !model->fullPageContents()) {
+                                                   model->turnFixedPage(-1);
+                                                   focusPane();
+                                                   refresh();
 
-                                    return;
-                                  }
-                                  move(-static_cast<long long>(std::max<std::size_t>(
-                                    1, model->pageRows > PAGE_OVERLAP ? model->pageRows - PAGE_OVERLAP : 1)));
-                                }});
+                                                   return;
+                                                 }
+                                                 move(-model->pageStepRows());
+                                               }});
 
-  auto nextPage = actions.action(
-    "next-page", ui::Action{{.caption = commandCaption("Next page"), .shortcut = "PgDn"}, [&] {
-                              if (model->comic && !model->fullPageContents()) {
-                                model->comicPageBy(1);
-                                focusPane();
-                                refresh();
+  auto nextPage =
+    actions.action("next-page", ui::Action{{.caption = commandCaption("Next page"), .shortcut = "PgDn"}, [&] {
+                                             if (model->comic && !model->fullPageContents()) {
+                                               model->turnFixedPage(1);
+                                               focusPane();
+                                               refresh();
 
-                                return;
-                              }
-                              move(static_cast<long long>(std::max<std::size_t>(
-                                1, model->pageRows > PAGE_OVERLAP ? model->pageRows - PAGE_OVERLAP : 1)));
-                            }});
+                                               return;
+                                             }
+                                             move(model->pageStepRows());
+                                           }});
 
   auto beginning =
     actions.action("beginning", ui::Action{{.caption = commandCaption("Beginning"), .shortcut = "Home"}, [&] {
@@ -4067,8 +4248,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
   const auto invokeCommand = [&](std::string_view id) {
     if (id == "scroll-page") {
-      move(static_cast<long long>(
-        std::max<std::size_t>(1, model->pageRows > PAGE_OVERLAP ? model->pageRows - PAGE_OVERLAP : 1)));
+      move(model->pageStepRows());
 
       return;
     }
@@ -4357,8 +4537,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
           }).flexX(1).flexY(1).framed(chrome->recentFrame, "rounded", "Recent books / Esc back").visible(false),
         ui::vbox(pane.body,
           ui::overlay(
-            ui::mixedDocument(pane.text, model->sdk->source(), model->sdk->revision(), READING_VIEW)
-              .maxWidth(documentViewportColumns(model->preference.columns)).flexX(1).flexY(1).visible(!model->comic || !model->preference.images),
+            ui::mixedDocument(pane.text, model->sdk->source(), model->sdk->revision(), readingViewConfig(model->pageLayout))
+              .maxWidth(documentViewportColumns(model->preference.columns, model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1)).flexX(1).flexY(1).visible(!model->comic || !model->preference.images),
             ui::imageViewport(pane.image, model->pageSource).flexX(1).flexY(1)
               .visible(static_cast<bool>(model->comic) && model->preference.images))
               .horizontalAlign(LayoutAlign::CENTER).flexX(1).flexY(1),
@@ -4435,30 +4615,52 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
         }),
       ui::dialog(
         chrome->settingsDialog, "Settings",
-        ui::vbox(ui::scrollArea(
-                   ui::vbox(ui::label(chrome->settingsTheme, "Theme: " + std::string(themeModeName(model->themeMode))),
-                            ui::button(appearance),
-                            ui::label(chrome->settingsKeymap,
-                                      "Keymap: " + std::string(keymapProfileName(keymap.keys.profile()))),
-                            ui::button("Standard", [&] { selectKeymap(KeymapProfile::STANDARD); }),
-                            ui::button("Vim", [&] { selectKeymap(KeymapProfile::VIM); }),
-                            ui::button("Emacs", [&] { selectKeymap(KeymapProfile::EMACS); }),
-                            ui::label("Reading options"), ui::button(align), ui::button(images),
-                            ui::button(textEncoding), ui::button(fit), ui::button(zoomIn), ui::button(zoomOut)),
-                   {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
-                   .setup([&app](ManagedScene &, Node<ScrollArea> node) -> std::expected<void, ManagedError> {
-                     // A modal's intrinsic measurement needs a finite viewport basis;
-                     // automatic axes still shrink to the available dialog panel.
-                     ReadingModel::require(setSizePolicy(app.tree(), node, SETTINGS_VIEWPORT_POLICY),
-                                           "Could not size the Settings viewport.");
+        ui::vbox(
+          ui::scrollArea(
+            ui::vbox(
+              ui::label(chrome->settingsTheme, "Theme: " + std::string(themeModeName(model->themeMode))),
+              ui::button(appearance),
+              ui::label(chrome->settingsKeymap, "Keymap: " + std::string(keymapProfileName(keymap.keys.profile()))),
+              ui::button("Standard",
+                         [&] {
+                           selectKeymap(KeymapProfile::STANDARD);
+                         }),
+              ui::button("Vim",
+                         [&] {
+                           selectKeymap(KeymapProfile::VIM);
+                         }),
+              ui::button("Emacs",
+                         [&] {
+                           selectKeymap(KeymapProfile::EMACS);
+                         }),
+              ui::label(chrome->settingsLayout,
+                        model->pageLayout == PageLayout::TWO_PAGES ? "Pages: Two pages" : "Pages: One page"),
+              ui::button("One page",
+                         [&] {
+                           model->selectPageLayout(PageLayout::ONE_PAGE);
+                           refresh();
+                         }),
+              ui::button("Two pages",
+                         [&] {
+                           model->selectPageLayout(PageLayout::TWO_PAGES);
+                           refresh();
+                         }),
+              ui::label("Reading options"), ui::button(align), ui::button(images), ui::button(textEncoding),
+              ui::button(fit), ui::button(zoomIn), ui::button(zoomOut)),
+            {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
+            .setup([&app](ManagedScene &, Node<ScrollArea> node) -> std::expected<void, ManagedError> {
+              // A modal's intrinsic measurement needs a finite viewport basis;
+              // automatic axes still shrink to the available dialog panel.
+              ReadingModel::require(setSizePolicy(app.tree(), node, SETTINGS_VIEWPORT_POLICY),
+                                    "Could not size the Settings viewport.");
 
-                     return {};
-                   }),
-                 ui::button("Close",
-                            [weak = std::weak_ptr(chrome)] {
-                              if (const auto owner = weak.lock())
-                                owner->closeSettings();
-                            })))
+              return {};
+            }),
+          ui::button("Close",
+                     [weak = std::weak_ptr(chrome)] {
+                       if (const auto owner = weak.lock())
+                         owner->closeSettings();
+                     })))
         .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
           if (const auto owner = weak.lock()) {
             owner->chooserFocusPending = true;

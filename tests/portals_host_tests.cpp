@@ -631,6 +631,168 @@ void themePreferences(const std::filesystem::path &book) {
         "Theme cycle must return to AUTO");
 }
 
+void pageLayoutPreferences(const std::filesystem::path &fixture) {
+  StateDirectory state;
+  PageLayoutPreferenceStore store(state.path);
+  store.save(PageLayout::TWO_PAGES);
+
+  {
+    ModelFixture book(fixture, state.path);
+    check(book.model->pageLayout == PageLayout::TWO_PAGES, "Saved layout must be restored globally");
+    book.model->open(fixture);
+    check(book.model->pageLayout == PageLayout::TWO_PAGES, "Opening a book must retain the requested layout");
+    book.model->selectPageLayout(PageLayout::ONE_PAGE);
+    check(store.load() == PageLayout::ONE_PAGE, "Settings must persist the accepted layout immediately");
+  }
+  {
+    ModelFixture disabled(fixture, state.path, {}, {}, false);
+    check(disabled.model->pageLayout == PageLayout::ONE_PAGE, "No-state must not load a saved layout");
+    disabled.model->selectPageLayout(PageLayout::TWO_PAGES);
+    check(store.load() == PageLayout::ONE_PAGE, "No-state must not overwrite saved layout");
+  }
+  {
+    const auto file = state.path / "layout-selection.xml";
+    std::ofstream(file, std::ios::trunc) << "invalid layout";
+    ModelFixture malformed(fixture, state.path);
+    check(malformed.model->pageLayout == PageLayout::ONE_PAGE &&
+            malformed.model->notice.find("Reading layout preference ignored:") != std::string::npos,
+          "Malformed saved layout must warn and fall back to one page");
+  }
+}
+
+void fixedSpreadNavigation(const std::filesystem::path &fixture) {
+  ModelFixture book(fixture);
+  auto pages = std::make_shared<ColdPages>();
+  auto &model = *book.model;
+  model.comic = pages;
+  model.comicPage = 1;
+  model.preference.images = true;
+  model.pageLayout = PageLayout::TWO_PAGES;
+  model.comicFraction = 0.4;
+  model.rebindFixedSpread(true);
+  check(model.displayedPage(model.comicPage) == 0 && model.bookmark().anchor.block == 1 &&
+          model.pendingComicFraction == 0.4,
+        "Spread creation must retain the exact active right page and logical progress");
+  model.turnFixedPage(1);
+  check(model.comicPage == 2 && model.displayedPage(model.comicPage) == 2,
+        "Next spread must select the odd terminal page without dropping it");
+  const auto lastSource = model.pageSource;
+  model.turnFixedPage(1);
+  check(model.comicPage == 2 && model.pageSource == lastSource,
+        "Next on the final spread must preserve its source and active page");
+  model.turnFixedPage(-1);
+  check(model.comicPage == 0, "Previous spread must move to the adjacent pair");
+  const auto firstSource = model.pageSource;
+  model.turnFixedPage(-1);
+  check(model.comicPage == 0 && model.pageSource == firstSource, "Previous on the first spread must be a no-op");
+  check(pages->renders == 0, "Spread selection and page navigation must remain cold");
+}
+
+void fixedSpreadResize(const std::filesystem::path &fixture) {
+  for (const auto format : {BookFormat::PDF, BookFormat::DJVU, BookFormat::CBZ}) {
+    for (const auto theme : {ThemeMode::DARK, ThemeMode::LIGHT}) {
+      ModelFixture book(fixture, {}, {}, theme);
+      book.paged(format);
+      book.model->selectPageLayout(PageLayout::TWO_PAGES);
+      SceneFixture scene(book);
+      scene.size = {48, 24};
+      scene.settle();
+      auto &model = *book.model;
+      check(!model.fixedSpreadActive && model.pageLayout == PageLayout::TWO_PAGES && model.comicPage == 1,
+            "A narrow initial window must retain the request and active right page in single-page mode");
+      check(model.comicPlacement && model.comicPlacement->originalExtent.width == 100,
+            "Narrow fallback must actually prepare one original page");
+      model.move(8);
+      scene.settle();
+      const auto fraction = model.bookmark().anchor.fraction;
+      check(fraction > 0, "Resize fixture must start below the original page top");
+
+      scene.size = {100, 24};
+      scene.settle();
+      check(model.fixedSpreadActive && model.comicPage == 1 && model.comicReady && model.comicPlacement &&
+              model.comicPlacement->originalExtent.width == 224,
+            "Widening must atomically prepare both adjacent pages while retaining the active right page");
+      check(std::abs(model.bookmark().anchor.fraction - fraction) < 0.02,
+            "Widening must retain the logical vertical reading position");
+
+      const auto previous = model.pageSource->resource();
+      model.themeMode = theme == ThemeMode::DARK ? ThemeMode::LIGHT : ThemeMode::DARK;
+      model.palette = resolveReaderTheme(model.themeMode);
+      scene.settle();
+      check(model.pageSource->resource() != previous && model.pageSourceBackground == model.palette.background &&
+              model.comicPage == 1 && model.comicReady,
+            "Changing the palette must replace spread gutter pixels without changing the active page");
+
+      scene.size = {48, 24};
+      scene.settle();
+      check(!model.fixedSpreadActive && model.pageLayout == PageLayout::TWO_PAGES && model.comicPage == 1 &&
+              model.comicPlacement && model.comicPlacement->originalExtent.width == 100,
+            "Narrowing must return to the exact active page without forgetting Two pages");
+      check(std::abs(model.bookmark().anchor.fraction - fraction) < 0.02,
+            "Narrowing must retain logical reading progress");
+      scene.size = {100, 24};
+      scene.settle();
+      model.turnFixedPage(1);
+      scene.settle();
+      check(model.comicPage == 2 && model.fixedSpreadActive && model.comicReady && model.comicPlacement &&
+              model.comicPlacement->originalExtent.width == 224,
+            "An odd final page must remain readable with a reserved blank right slot");
+      model.selectPageLayout(PageLayout::ONE_PAGE);
+      scene.settle();
+      check(model.comicPage == 2 && !model.fixedSpreadActive && model.comicReady,
+            "Changing layout must preserve the exact selected terminal page");
+    }
+  }
+}
+
+void twoColumnTextNavigation() {
+  StateDirectory state;
+  const auto file = state.path / "two-column.txt";
+  {
+    std::ofstream output(file);
+    for (unsigned row = 0; row != 160; ++row)
+      output << "Unique row " << row << ": " << std::string(80, 'x') << "\n\n";
+  }
+  ModelFixture book(file, {}, 40);
+  book.model->selectPageLayout(PageLayout::TWO_PAGES);
+  SceneFixture scene(book);
+  scene.size = {110, 24};
+  scene.settle();
+  auto status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
+                                      "Read initial two-column frame");
+  check(status.anchor && !status.preparing && !status.error && status.effectiveColumnCount == 2 &&
+          status.visibleRowCapacity == status.rowsPerColumn * 2,
+        "Two-page text must be one committed native frame containing two complete columns");
+  check(book.model->pageStepRows() == status.visibleRowCapacity,
+        "Reader page commands must advance exactly one full native spread");
+  const auto first = status.firstRow;
+  book.model->move(book.model->pageStepRows());
+  scene.settle();
+  status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
+                                 "Read next two-column frame");
+  check(first && status.firstRow && *status.firstRow == *first + status.visibleRowCapacity,
+        "Paging must neither repeat nor skip native read-order rows between full spreads");
+  const auto anchor = status.anchor;
+  book.model->selectPageLayout(PageLayout::ONE_PAGE);
+  scene.settle();
+  status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
+                                 "Read one-column replacement");
+  check(status.anchor == anchor && status.effectiveColumnCount == 1,
+        "Switching text layout must retain its first logical reading anchor");
+  book.model->selectPageLayout(PageLayout::TWO_PAGES);
+  scene.size = {48, 24};
+  scene.settle();
+  status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
+                                 "Read narrow native fallback");
+  check(status.effectiveColumnCount == 1 && book.model->pageLayout == PageLayout::TWO_PAGES,
+        "Narrow text must use native single-column fallback while retaining the requested layout");
+  scene.size = {110, 24};
+  scene.settle();
+  status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
+                                 "Read widened native columns");
+  check(status.effectiveColumnCount == 2, "Widening text must restore two columns automatically");
+}
+
 void requestedTextColumns() {
   check(documentViewportColumns(std::numeric_limits<int>::max()) == std::numeric_limits<int>::max(),
         "Direct C++ column requests must not overflow the SDK gutter allocation");
@@ -1362,6 +1524,10 @@ int main(int argc, char **argv) {
     themePreferences(argv[1]);
     pendingThemeFrame();
     requestedTextColumns();
+    pageLayoutPreferences(argv[1]);
+    fixedSpreadNavigation(argv[1]);
+    fixedSpreadResize(argv[1]);
+    twoColumnTextNavigation();
     managedRunnerFailures();
     nativeRasterUpdates();
     cardAdmissionFallback(argv[1]);

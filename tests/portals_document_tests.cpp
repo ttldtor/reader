@@ -593,7 +593,7 @@ void pageAdmissionAndOwnership() {
   check(frame.has_value() && book->allocations == 2);
   second->reset();
   frame = std::unexpected(SourceError::CLOSED);
-  check(book->destructions == 2 && book->destructionCharged &&
+  check(book->destructions == 2 && book->destructionWasCharged &&
         (*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
 
   book->fault = MockPages::Fault::DUPLICATE_ADMISSION;
@@ -712,7 +712,8 @@ void spreadAdmissionAndOwnership() {
   check(pixels.size() == 30 && std::equal(row.begin(), row.end(), pixels.begin()) &&
         std::equal(row.begin(), row.end(), pixels.begin() + 15));
   source->reset();
-  check(book->destructions == 2 && (*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
+  check(book->destructions == 2 && book->destructionCharged &&
+        (*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
   frame = std::unexpected(SourceError::CLOSED);
   source = createPortalsPage(book, 2, resources.root, resources.raster, {}, {}, *cache, presentation);
   request = pageRequest(*source, resources);
