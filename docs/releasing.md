@@ -1,0 +1,54 @@
+# Reader continuous integration and release
+
+Reader uses the `Documentation` workflow for Markdown/documentation-only changes;
+it checks local file links without compiling C++. PRs affecting other inputs run
+`Reader native CI`: Windows x64 (MSVC) and Linux x64 (Ubuntu 24.04, GCC 13),
+Release builds against the SHA-256-pinned Portals 0.8.1 release SDK and the
+settings/keymaps/themes UI smokes. Known keymap/preferences-only changes build
+Reader and five focused test targets; all other code/build changes, including
+shared UI and page viewport changes, run the full CTest suite. Two build threads are used per job. A merge to `main` repeats
+the applicable selected workflow. No WASM build is part of Reader CI.
+
+A manually dispatched `Release qualification` workflow performs four independent
+Windows/Linux Debug/Release builds and CTest at an existing tag that is already an
+ancestor of `origin/main`. The tag version must equal `project(Reader VERSION ...)`.
+Release builds use the installed package SDK. Debug builds use the verified 0.8.1
+source archive in SOURCE mode, so Debug never links the Release SDK/CRT. Portals'
+tests, examples, docs and tools remain disabled. The release job also runs the
+existing settings/keymaps/UX and PDF/DjVu/comic UI scenarios. Windows graphical
+smokes require a modern SIXEL-capable ConPTY; an inbox runtime that filters SIXEL
+is not an equivalent pass. Physical terminal presentation requires a separate
+visual check. Windows binaries use the static MSVC runtime (`/MT`); Linux packages
+are built on Ubuntu 24.04 and require a compatible x64 runtime environment.
+
+For the initial 0.2.0 release, after all requested changes have merged and the
+release notes are reviewed, create a matching immutable tag on that commit. Then:
+
+```powershell
+git tag -a v0.2.0 -m "Reader v0.2.0"
+git push origin v0.2.0
+gh workflow run release.yml --ref main -f tag=v0.2.0
+gh run list --workflow release.yml --limit 5
+```
+
+After all four configurations pass, the workflow verifies the downloaded
+artifact hashes and creates a GitHub Release draft; it does not publish the draft.
+Wait for the particular run to succeed. Download its `reader-windows` and
+`reader-linux` artifacts, validate both SHA256SUMS independently and inspect
+`build-provenance.json` inside each archive. The artifacts are portable Release
+packages with PDFium, original sample, Reader/third-party licenses and notices.
+The workflow tests `--help` and `--inspect` from a freshly unpacked archive with
+an isolated state directory. Test the Windows portable package on a physical
+SIXEL terminal and validate the Linux binary on the intended Linux environment.
+Do not treat a workflow configuration or uploaded artifact as a successful run.
+
+Edit the draft to add reviewed release notes. The workflow attaches both verified
+archives and a combined `SHA256SUMS`; inspect the draft assets and tag, then
+publish the draft with GitHub CLI. Never overwrite an existing tag or
+claim a release until the published page and asset hashes have been checked.
+
+The helper commands and side effects are documented by their `--help` flags.
+They pin the official Portals SDK archive SHA-256 and source commit; changing the
+SDK requires updating these values and requalifying both configurations. Record
+an actual passing run ID, source commit, version, toolchain and package hashes
+with the release. Source revision, SDK and runtime versions must stay coherent.

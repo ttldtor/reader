@@ -1,0 +1,87 @@
+name: Reader native CI
+on:
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'licenses/**'
+      - '.github/workflows/docs.yml'
+      - 'tools/ci/check_docs.py'
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'licenses/**'
+      - '.github/workflows/docs.yml'
+      - 'tools/ci/check_docs.py'
+permissions:
+  contents: read
+concurrency:
+  group: reader-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            sdk: windows
+          - os: ubuntu-24.04
+            sdk: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: impact
+        shell: pwsh
+        env:
+          IMPACT_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          IMPACT_HEAD: ${{ github.sha }}
+        run: |
+          python tools/ci/select_checks.py --base $env:IMPACT_BASE --head $env:IMPACT_HEAD --output $env:GITHUB_OUTPUT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows' && steps.impact.outputs.mode != 'none'
+        with:
+          arch: x64
+      - name: CI helper tests
+        run: python tools/ci/test_release_helpers.py
+      - name: Fetch pinned Portals SDK
+        if: steps.impact.outputs.mode != 'none'
+        shell: pwsh
+        run: python tools/ci/fetch_portals.py ${{ matrix.sdk }} "$env:RUNNER_TEMP/portals"
+      - name: Configure
+        if: steps.impact.outputs.mode != 'none'
+        shell: pwsh
+        run: |
+          $configureArgs = @('-S', '.', '-B', "$env:RUNNER_TEMP/reader-build", '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DREADER_BUILD_TESTS=ON', "-DPortals_DIR=$env:RUNNER_TEMP/portals/lib/cmake/Portals")
+          if ($IsWindows) { $configureArgs += '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded', '-DCMAKE_CXX_FLAGS=/EHsc /bigobj' }
+          cmake @args
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and test
+        if: steps.impact.outputs.mode != 'none'
+        shell: pwsh
+        run: |
+          if ('${{ steps.impact.outputs.mode }}' -eq 'keymap') {
+            $targets = '${{ steps.impact.outputs.targets }}'.Split(' ')
+            cmake --build "$env:RUNNER_TEMP/reader-build" --parallel 2 --target $targets
+          } else {
+            cmake --build "$env:RUNNER_TEMP/reader-build" --parallel 2
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $testArgs = @('--test-dir', "$env:RUNNER_TEMP/reader-build", '--output-on-failure', '--parallel', '2')
+          if ('${{ steps.impact.outputs.mode }}' -eq 'keymap') { $testArgs += '-R', '${{ steps.impact.outputs.tests }}' }
+          ctest @testArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: UI settings, keymaps and themes smoke
+        if: steps.impact.outputs.mode != 'none'
+        shell: pwsh
+        run: |
+          $exe = if ($IsWindows) { 'reader.exe' } else { 'reader' }
+          foreach ($scenario in @('settings', 'keymaps', 'themes')) {
+            python tests/reader_ui_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/ui-$scenario" --scenario $scenario
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

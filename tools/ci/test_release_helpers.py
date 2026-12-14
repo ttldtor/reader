@@ -1,0 +1,104 @@
+"""Focused tests for Reader CI archive and documentation helpers.
+
+Usage: python tools/ci/test_release_helpers.py
+Uses synthetic fixtures in OS-managed temporary directories; no network,
+product build, user state or release publication. Exit 0 on success, 1 on test
+failure. The helper also verifies help exits without required working inputs.
+"""
+import importlib.util
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("reader_fetch_portals", HERE / "fetch_portals.py")
+fetch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fetch)
+package_spec = importlib.util.spec_from_file_location("reader_package", HERE.parent / "release/package.py")
+package = importlib.util.module_from_spec(package_spec)
+package_spec.loader.exec_module(package)
+selector_spec = importlib.util.spec_from_file_location("reader_selector", HERE / "select_checks.py")
+selector = importlib.util.module_from_spec(selector_spec)
+selector_spec.loader.exec_module(selector)
+
+
+class ReleaseHelperTests(unittest.TestCase):
+    def test_change_scope_uses_focused_tests_only_for_known_keymap_inputs(self):
+        self.assertEqual(selector.select(["README.md", "docs/usage.md"]), "none")
+        self.assertEqual(selector.select(["src/keymap.cpp", "tests/keymap_tests.cpp"]), "keymap")
+        self.assertEqual(selector.select(["src/ui/app.cpp", "tests/keymap_tests.cpp"]), "full")
+        self.assertEqual(selector.select(["src/render/page_view.cpp"]), "full")
+        self.assertEqual(selector.select(["src/ui/app.cpp", "src/formats/fb2.cpp"]), "full")
+        self.assertEqual(selector.select(["src/ui/app.cpp", "CMakeLists.txt"]), "full")
+        self.assertEqual(selector.select([".github/workflows/ci.yml"]), "full")
+
+    def test_select_rejects_escape_and_skips_unrelated_files(self):
+        self.assertEqual(fetch.select("root/install/lib/core.lib", "root/install"), Path("lib/core.lib"))
+        self.assertIsNone(fetch.select("root/docs/index.html", "root/install"))
+        for name in ("../escape", "/absolute", "root/install/../../escape", "root\\install\\escape", "root/install/C:escape"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                fetch.select(name, "root/install")
+
+    def test_extract_keeps_install_only_and_rejects_symlink(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = root / "fixture.zip"
+            prefix = fetch.ASSETS["windows"][2]
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr(prefix + "/lib/cmake/Portals/PortalsConfig.cmake", "fixture")
+                z.writestr("portals-mvp-windows-x64-release/docs/ignored.html", "fixture")
+            target = root / "output"
+            target.mkdir()
+            fetch.extract(archive, "windows", target)
+            self.assertTrue((target / "lib/cmake/Portals/PortalsConfig.cmake").is_file())
+            self.assertFalse((target / "docs").exists())
+            bad = root / "bad.zip"
+            with zipfile.ZipFile(bad, "w") as z:
+                link = zipfile.ZipInfo(prefix + "/link")
+                link.create_system = 3
+                link.external_attr = 0o120777 << 16
+                z.writestr(link, "elsewhere")
+            target2 = root / "output2"
+            target2.mkdir()
+            with self.assertRaises(ValueError):
+                fetch.extract(bad, "windows", target2)
+
+    def test_build_cache_rejects_wrong_configuration_and_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            build = root / "build"
+            source = root / "source"
+            build.mkdir()
+            source.mkdir()
+            cache = build / "CMakeCache.txt"
+            cache.write_text(f"CMAKE_BUILD_TYPE:STRING=Release\nCMAKE_HOME_DIRECTORY:INTERNAL={source.as_posix()}\n")
+            package.check_build_cache(build, source)
+            cache.write_text(f"CMAKE_BUILD_TYPE:STRING=Debug\nCMAKE_HOME_DIRECTORY:INTERNAL={source.as_posix()}\n")
+            with self.assertRaises(ValueError):
+                package.check_build_cache(build, source)
+            cache.write_text(f"CMAKE_BUILD_TYPE:STRING=Release\nCMAKE_HOME_DIRECTORY:INTERNAL={root.as_posix()}\n")
+            with self.assertRaises(ValueError):
+                package.check_build_cache(build, source)
+
+    def test_help_requires_no_work_inputs(self):
+        for script in (HERE / "fetch_portals.py", HERE / "check_docs.py", HERE / "select_checks.py", HERE.parent / "release/package.py"):
+            with self.subTest(script=script):
+                process = subprocess.run([sys.executable, "-E", str(script), "--help"], capture_output=True, timeout=10)
+                self.assertEqual(process.returncode, 0, process.stderr.decode(errors="replace"))
+
+    def test_wrong_digest_does_not_create_destination(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = root / "wrong.zip"
+            archive.write_bytes(b"not a released SDK")
+            destination = root / "out"
+            process = subprocess.run([sys.executable, "-E", str(HERE / "fetch_portals.py"), "windows", str(destination), "--archive", str(archive)], capture_output=True, timeout=10)
+            self.assertEqual(process.returncode, 1)
+            self.assertFalse(destination.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

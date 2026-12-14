@@ -1,0 +1,144 @@
+name: Release qualification
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing vX.Y.Z tag reachable from main
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch origin main --tags
+          commit=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          git merge-base --is-ancestor "$commit" origin/main
+          version=${RELEASE_TAG#v}
+          git show "$commit:CMakeLists.txt" | grep -Fx "project(Reader VERSION $version LANGUAGES C CXX)"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+  native:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            sdk: windows
+            config: Release
+          - os: ubuntu-24.04
+            sdk: linux
+            config: Release
+          - os: windows-2022
+            sdk: windows
+            config: Debug
+          - os: ubuntu-24.04
+            sdk: linux
+            config: Debug
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - name: Fetch matching Portals
+        shell: pwsh
+        run: |
+          $kind = if ('${{ matrix.config }}' -eq 'Debug') { 'source' } else { '${{ matrix.sdk }}' }
+          python tools/ci/fetch_portals.py $kind "$env:RUNNER_TEMP/portals"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Configure
+        shell: pwsh
+        run: |
+          $configureArgs = @('-S', '.', '-B', "$env:RUNNER_TEMP/reader-build", '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=${{ matrix.config }}', '-DREADER_BUILD_TESTS=ON')
+          if ('${{ matrix.config }}' -eq 'Debug') { $configureArgs += '-DREADER_PORTALS_PROVIDER=SOURCE', "-DREADER_PORTALS_SOURCE_DIR=$env:RUNNER_TEMP/portals" }
+          else { $configureArgs += "-DPortals_DIR=$env:RUNNER_TEMP/portals/lib/cmake/Portals" }
+          if ($IsWindows) {
+            $runtime = if ('${{ matrix.config }}' -eq 'Debug') { 'MultiThreadedDebug' } else { 'MultiThreaded' }
+            $configureArgs += "-DCMAKE_MSVC_RUNTIME_LIBRARY=$runtime", '-DCMAKE_CXX_FLAGS=/EHsc /bigobj'
+          }
+          cmake @args
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and full CTest
+        shell: pwsh
+        run: |
+          cmake --build "$env:RUNNER_TEMP/reader-build" --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir "$env:RUNNER_TEMP/reader-build" --output-on-failure --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: UI and paged-reader smoke
+        shell: pwsh
+        run: |
+          $exe = if ($IsWindows) { 'reader.exe' } else { 'reader' }
+          foreach ($scenario in @('settings', 'keymaps', 'ux')) {
+            python tests/reader_ui_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/ui-$scenario" --scenario $scenario
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($scenario in @('pdf', 'djvu', 'comic')) {
+            python "tests/${scenario}_smoke.py" --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/$scenario-smoke"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Package Release
+        if: matrix.config == 'Release'
+        shell: pwsh
+        run: |
+          python tools/release/package.py --platform ${{ matrix.sdk }} --build "$env:RUNNER_TEMP/reader-build" --output "$env:RUNNER_TEMP/package" --version '${{ needs.validate.outputs.version }}' --commit '${{ needs.validate.outputs.commit }}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: matrix.config == 'Release'
+        with:
+          name: reader-${{ matrix.sdk }}
+          path: |
+            ${{ runner.temp }}/package/*.zip
+            ${{ runner.temp }}/package/*.tar.gz
+            ${{ runner.temp }}/package/SHA256SUMS
+          if-no-files-found: error
+  draft:
+    needs: [validate, native]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: reader-*
+          path: dist
+      - name: Verify artifacts and create draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          EXPECTED_COMMIT: ${{ needs.validate.outputs.commit }}
+        run: |
+          set -euo pipefail
+          git fetch origin main --tags
+          actual=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          test "$actual" = "$EXPECTED_COMMIT"
+          git merge-base --is-ancestor "$actual" origin/main
+          (cd dist/reader-windows && sha256sum -c SHA256SUMS)
+          (cd dist/reader-linux && sha256sum -c SHA256SUMS)
+          cat dist/reader-windows/SHA256SUMS dist/reader-linux/SHA256SUMS > dist/SHA256SUMS
+          printf '%s\n' 'Draft: add reviewed release notes before publication.' > dist/notes.md
+          gh release create "$RELEASE_TAG" --verify-tag --draft --title "Reader $RELEASE_TAG" --notes-file dist/notes.md dist/reader-windows/*.zip dist/reader-linux/*.tar.gz dist/SHA256SUMS

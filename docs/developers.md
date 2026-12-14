@@ -101,6 +101,11 @@ Keep local test evidence and machine-specific helper scripts outside user-facing
 
 | Program | Purpose and help |
 | --- | --- |
+| `python tools/ci/select_checks.py --help` | Select focused keymap/preferences or full native checks from a Git commit range; writes a CI output file. Exit 0 success/help, 1 Git/I/O error, 2 arguments. |
+| `python tools/ci/check_docs.py --help` | Check relative documentation file links; reads only. Exit 0 success/help, 1 missing link, 2 arguments. |
+| `python tools/ci/fetch_portals.py --help` | Download or unpack a SHA-256-pinned Portals SDK/source into a new directory; exit 0 success/help, 1 archive/I/O/hash error, 2 arguments. |
+| `python tools/release/package.py --help` | Build and smoke-check a portable release archive from an existing Release build; writes a new output directory. Exit 0 success/help, 1 packaging/smoke error, 2 arguments. |
+| `python tools/ci/test_release_helpers.py` | Run isolated helper contract tests; no builds, network or user state. Exit 0 pass, 1 failure. |
 | `reader --help` | End-user CLI, input formats, preferences, limits, exit statuses and local state side effects. |
 | `reader --inspect BOOK` | Parse a local book and report document/navigation counts without opening a terminal session or writing reading state. |
 | `reader --list-code-languages` | List built-in language/format/family identifiers without book I/O or state. |
@@ -266,3 +271,5 @@ source coordinates, authored span fragments and synchronous Lexilla limitations.
 Portals' shared-model/scanner tests cover the common publication and storage
 protocol; Reader tests do not establish editable TextArea rendering or physical
 terminal speed.
+
+See the [CI and release guide](releasing.md) for workflow triggers, qualified SDK configurations, release artifacts and publication.
