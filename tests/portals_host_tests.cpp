@@ -1133,10 +1133,18 @@ void scenePageIntents(const std::filesystem::path &fixture) {
   scene.afterDispatch();
   check(model.comicPage == 1 && !model.comicReady, "Opposite input skipped a page before pan intent committed");
   scene.settle();
-  check(model.comicReady && !model.comicPlacement->atTop, "Pan did not commit");
+  check(model.comicReady && model.comicPlacement && model.comicPage == 1 && model.comicPlacement->atTop &&
+          model.comicPlacement->pan.y == 0,
+        "Opposite input must be retained through preparation without skipping a page");
+  model.move(1);
+  scene.settle();
+  check(model.comicReady && model.comicPage == 1 && !model.comicPlacement->atTop &&
+          model.comicPlacement->pan.y == model.comicCell.height,
+        "A separate accepted input must pan exactly one terminal row");
   model.move(-1);
   scene.settle();
-  check(model.comicPlacement->atTop, "Fixture did not return to top");
+  check(model.comicReady && model.comicPage == 1 && model.comicPlacement->atTop && model.comicPlacement->pan.y == 0,
+        "Fixture did not return to top after the accepted reverse pan");
   model.zoomComic(1);
   scene.afterDispatch();
   model.move(-1);
