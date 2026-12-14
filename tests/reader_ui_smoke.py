@@ -1558,8 +1558,11 @@ def settings(args, evidence, plain):
             session.send(b'\x1b')
             session.wait(lambda t: not settings_visible(t) and 'Menu / Tab focus' in t, 'settings-close-restores-menu')
             session.send(b'\x1b')
-            session.wait(lambda t: 'Menu / Tab focus' not in t and reading_mark(t) == original,
-                         'settings-cancel-preserves-book')
+            session.wait(lambda t: 'Menu / Tab focus' not in t and 'TEXT START' in t,
+                         'settings-close-restores-book')
+            # Keymap selection reports feedback in the progress line until Esc.
+            session.send(b'\x1b')
+            session.wait(lambda t: reading_mark(t) == original, 'settings-cancel-preserves-book')
 
             menuAction(session, 'Settings', 'settings-mouse-menu')
             session.wait(settings_visible, 'settings-mouse-open')
