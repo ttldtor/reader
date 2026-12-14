@@ -337,7 +337,7 @@ are not implemented.
 
 A session selects an explicit profile or explicit XML file, otherwise the state directory's `keymap.xml` when state is enabled. Help and inspection skip configuration loading. Reload uses the same source; a read or validation failure replaces the whole map with Standard and reports a notice. Keymap files are read-only to Reader.
 
-The keymap dispatches global commands and context-specific reading or list navigation. Focused editors retain printable input, navigation and paste. The fixed F10 exit and reserved focus/cancel keys remain available independently of overrides. A pending multi-stroke sequence is cancelled on Escape and reset by non-key input, UI focus changes, book replacement, viewport changes and scene retirement; a mismatch is consumed. The timeout is evaluated on the next event, without a timer or delayed command. See the [keymap reference](../README.md#keymaps) for profiles, syntax and limits.
+The keymap dispatches global commands and context-specific reading or list navigation. Focused editors retain printable input, navigation and paste. The fixed F10 exit and reserved focus/cancel keys remain available independently of overrides. A pending multi-stroke sequence is cancelled on Escape and reset by non-key input, UI focus changes, book replacement, viewport changes and scene retirement; a mismatch is consumed. The timeout is evaluated on the next event, without a timer or delayed command. See the [keymap reference](usage.md#keymaps) for profiles, syntax and limits.
 
 ## Local library catalogue
 
