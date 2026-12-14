@@ -118,7 +118,7 @@ On Windows, state is stored under `%LOCALAPPDATA%\Reader\positions`. A saved pos
 
 ## Keymaps
 
-Choose `--keymap standard`, `--keymap vim`, or `--keymap emacs` for one session. Without either keymap option, Reader reads `keymap.xml` from the state directory when state is enabled. `--no-state` skips that implicit file; an explicit `--keymap-file` still works. Help and inspection neither load keymaps nor create state. Reader never writes the keymap file.
+Open **Menu → Settings** and select **Standard**, **Vim** or **Emacs**. The choice takes effect immediately and is saved separately in `keymap-selection.xml` when state is enabled. It does not modify an existing custom `keymap.xml`. On startup, an explicit `--keymap` or `--keymap-file` takes precedence, followed by the saved Settings choice, then the implicit `keymap.xml`, then Standard. A choice made in Settings replaces the active mapping for the current session even when the session started with a command-line override; the saved choice applies on later starts without that override. To use a custom mapping after choosing a Settings profile, pass `--keymap-file` explicitly. `--no-state` makes Settings changes session-only and skips implicit files; an explicit `--keymap-file` still works. Help and inspection neither load keymaps nor create state. F11 reloads the current selected source.
 
 | Profile | Reading and list navigation | Other shortcuts |
 | --- | --- | --- |

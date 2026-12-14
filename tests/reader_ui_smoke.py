@@ -1515,6 +1515,24 @@ def settings(args, evidence, plain):
             session.send(b'\x1b[B\r')
             session.wait(settings_visible, 'settings-keyboard-open')
             require('Theme: ' + mode in session.text(), 'Settings does not describe the committed theme')
+            require('Keymap: standard' in session.text(), 'Settings omits the current keymap')
+            clickCaption(session, '[ Vim ]')
+            session.wait(lambda t: 'Keymap: vim' in t and (state / 'keymap-selection.xml').exists(),
+                         'settings-keymap-vim')
+            require(ET.parse(state / 'keymap-selection.xml').getroot().get('profile') == 'vim',
+                    'Vim selection was not persisted')
+            clickCaption(session, '[ Emacs ]')
+            session.wait(lambda t: 'Keymap: emacs' in t and
+                         ET.parse(state / 'keymap-selection.xml').getroot().get('profile') == 'emacs',
+                         'settings-keymap-emacs')
+            clickCaption(session, '[ Standard ]')
+            session.wait(lambda t: 'Keymap: standard' in t and
+                         ET.parse(state / 'keymap-selection.xml').getroot().get('profile') == 'standard',
+                         'settings-keymap-standard')
+            clickCaption(session, '[ Vim ]')
+            session.wait(lambda t: 'Keymap: vim' in t and
+                         ET.parse(state / 'keymap-selection.xml').getroot().get('profile') == 'vim',
+                         'settings-keymap-final-vim')
             session.send(b'\x1bOS\x1b[20~\x1bOP\x1b[6~')
             session.idle()
             require(settings_visible(session.text()), 'Reader navigation escaped the settings modal')
@@ -1602,6 +1620,14 @@ def settings(args, evidence, plain):
             session.send(b'\x1b[B')
             session.wait(lambda t: (reading_mark(t) or (0, 0)) > original,
                          'settings-return-restores-reading-focus')
+            checks += session.checks
+
+        with Session(args, evidence, f'settings-keymap-restart-{columns}', plain, columns=columns,
+                     rows=20 if columns == 48 else 32, theme=mode, state=state) as session:
+            session.wait(lambda t: 'TEXT START' in t, 'settings-keymap-restart-reading')
+            menuAction(session, 'Settings', 'settings-keymap-restart-menu')
+            session.wait(lambda t: settings_visible(t) and 'Keymap: vim' in t,
+                         'settings-keymap-restart-restored')
             checks += session.checks
     return checks
 

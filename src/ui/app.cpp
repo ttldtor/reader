@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "../state_file.hpp"
 #include "book_card_service.hpp"
 #include "catalogue_frame.hpp"
 #include "library_service.hpp"
@@ -1429,6 +1430,7 @@ public:
   ui::Ref<ThemeSelector> appearanceSelector; ///< Weak facade for the scene-owned native selector view.
   ui::ThemeSelectionRef appearanceSelection; ///< Observes the native model to cancel previews after recovery close.
   ui::Ref<Label> settingsTheme;              ///< Observes the committed-mode label in Settings.
+  ui::Ref<Label> settingsKeymap;             ///< Observes the effective keymap profile in Settings.
   bool appearanceRequested{};                ///< Defers native opening until layout and gates input in the meantime.
   bool appearanceClosedPending{};            ///< Queues preview cleanup and Settings reopening after dismissal.
   bool settingsRequested{};                  ///< Queues Settings opening after the current modal has closed.
@@ -2587,6 +2589,12 @@ public:
       require(chrome_->settingsTheme.text().set("Theme: " + std::string(themeModeName(model_->themeMode))).result(),
               "Could not update the appearance setting.");
     }
+
+    if (chrome_->settingsKeymap.node() != Node<Label>{}) {
+      require(chrome_->settingsKeymap.text().set("Keymap: " + std::string(keymapProfileName(keys_->profile()))).result(),
+              "Could not update the keymap setting.");
+    }
+
     if (model_->cardVisible) {
       const auto &state = *model_->cardState;
       std::string status = state.busy             ? "Loading optional details..."
@@ -3109,6 +3117,8 @@ std::string managedFailureText(const ManagedError &error) {
 struct KeymapSelection {
   ReaderKeymap keys;
   std::filesystem::path file;
+  std::filesystem::path choice;
+  std::filesystem::path implicitFile;
   KeymapProfile profile{KeymapProfile::STANDARD};
   bool implicit{};
 
@@ -3119,35 +3129,84 @@ struct KeymapSelection {
 
     file = options.keymapFile;
 
-    if (file.empty() && !options.keymap && options.state) {
-      file = PositionStore(options.stateDirectory).directory() / "keymap.xml";
-      implicit = true;
+    if (options.state) {
+      const auto directory = PositionStore(options.stateDirectory).directory();
+      choice = directory / "keymap-selection.xml";
+
+      if (file.empty() && !options.keymap) {
+        implicitFile = directory / "keymap.xml";
+        implicit = true;
+      }
     }
   }
 
   void reload(ReadingModel &model, bool announce = true) {
     try {
-      bool loadFile = !file.empty();
+      auto source = file;
 
-      if (loadFile && implicit) {
+      if (source.empty() && implicit) {
         std::error_code error;
+        const auto chosen = std::filesystem::exists(choice, error);
 
-        loadFile = std::filesystem::exists(file, error);
+        if (error) {
+          throw ReaderError(ErrorCode::IO_ERROR, "Cannot inspect saved keymap selection");
+        }
+
+        if (chosen) {
+          source = choice;
+        } else if (std::filesystem::exists(implicitFile, error)) {
+          source = implicitFile;
+        }
 
         if (error) {
           throw ReaderError(ErrorCode::IO_ERROR, "Cannot inspect keymap.xml");
         }
       }
 
-      auto candidate = loadFile ? ReaderKeymap::load(file) : ReaderKeymap(profile);
+      auto candidate = source.empty() ? ReaderKeymap(profile) : ReaderKeymap::load(source);
 
       keys = std::move(candidate);
+
       if (announce) {
         model.notice = "Keymap: " + std::string(keymapProfileName(keys.profile()));
       }
     } catch (const ReaderError &error) {
       keys = ReaderKeymap(KeymapProfile::STANDARD);
       model.notice = std::string("Keymap: Standard fallback: ") + error.what();
+    }
+  }
+
+  void select(KeymapProfile selected, ReadingModel &model) {
+    // Build before changing the active map, so allocation errors preserve it.
+    ReaderKeymap candidate(selected);
+
+    keys = std::move(candidate);
+    profile = selected;
+    file.clear();
+    implicit = false;
+    model.notice = "Keymap: " + std::string(keymapProfileName(selected));
+
+    if (choice.empty()) {
+      return;
+    }
+
+    try {
+      std::error_code error;
+      std::filesystem::create_directories(choice.parent_path(), error);
+
+      if (error) {
+        throw ReaderError(ErrorCode::IO_ERROR, "Cannot create keymap preferences directory");
+      }
+
+      const auto data = "<keymap version=\"1\" profile=\"" + std::string(keymapProfileName(selected)) + "\"/>";
+
+      detail::atomicWrite(choice, data,
+                          {"Cannot create temporary keymap selection file",
+                           "Cannot allocate temporary keymap selection file",
+                           "Cannot write or replace keymap selection file"});
+      file = choice;
+    } catch (const ReaderError &error) {
+      model.notice = "Keymap changed, but preference was not saved: " + std::string(error.what());
     }
   }
 };
@@ -3996,6 +4055,12 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     }
   };
 
+  auto selectKeymap = [&](KeymapProfile selected) {
+    keymap.select(selected, *model);
+    updateKeyLabels();
+    refresh();
+  };
+
   const auto invokeCommand = [&](std::string_view id) {
     if (id == "scroll-page") {
       move(static_cast<long long>(
@@ -4368,7 +4433,13 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
         chrome->settingsDialog, "Settings",
         ui::vbox(ui::scrollArea(
                    ui::vbox(ui::label(chrome->settingsTheme, "Theme: " + std::string(themeModeName(model->themeMode))),
-                            ui::button(appearance), ui::label("Reading options"), ui::button(align), ui::button(images),
+                            ui::button(appearance),
+                            ui::label(chrome->settingsKeymap,
+                                      "Keymap: " + std::string(keymapProfileName(keymap.keys.profile()))),
+                            ui::button("Standard", [&] { selectKeymap(KeymapProfile::STANDARD); }),
+                            ui::button("Vim", [&] { selectKeymap(KeymapProfile::VIM); }),
+                            ui::button("Emacs", [&] { selectKeymap(KeymapProfile::EMACS); }),
+                            ui::label("Reading options"), ui::button(align), ui::button(images),
                             ui::button(textEncoding), ui::button(fit), ui::button(zoomIn), ui::button(zoomOut)),
                    {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
                    .setup([&app](ManagedScene &, Node<ScrollArea> node) -> std::expected<void, ManagedError> {

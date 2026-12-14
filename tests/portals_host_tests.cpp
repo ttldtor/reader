@@ -1014,6 +1014,60 @@ void keymapReloadAndRecovery(const std::filesystem::path &fixture) {
   selection.reload(*book.model);
   check(selection.keys.profile() == KeymapProfile::STANDARD && book.model->notice.find("fallback") != std::string::npos,
         "Invalid reload did not publish a recoverable Standard fallback");
+  const auto readCustom = [&] {
+    std::ifstream input(file, std::ios::binary);
+
+    return std::string(std::istreambuf_iterator<char>(input), {});
+  };
+  const auto customBefore = readCustom();
+  selection.select(KeymapProfile::VIM, *book.model);
+  check(selection.keys.profile() == KeymapProfile::VIM, "Settings did not apply Vim immediately");
+  const auto customAfter = readCustom();
+  check(customAfter == customBefore, "Settings overwrote the custom keymap");
+  selection.keys.feed(TextInputEvent{U'g'}, KeymapContext::READING);
+  selection.select(KeymapProfile::EMACS, *book.model);
+  check(selection.keys.profile() == KeymapProfile::EMACS &&
+          !selection.keys.feed(TextInputEvent{U'g'}, KeymapContext::READING).consumed,
+        "Selecting a profile retained an old prefix");
+  KeymapSelection restored(options);
+  restored.reload(*book.model, false);
+  check(restored.keys.profile() == KeymapProfile::EMACS,
+        "Settings choice did not survive restart or override implicit XML");
+  restored.reload(*book.model);
+  check(restored.keys.profile() == KeymapProfile::EMACS, "Reload unexpectedly switched back to implicit XML");
+  options.keymap = KeymapProfile::VIM;
+  KeymapSelection cliOverride(options);
+  cliOverride.reload(*book.model, false);
+  check(cliOverride.keys.profile() == KeymapProfile::VIM, "Explicit profile did not override persisted choice");
+  cliOverride.select(KeymapProfile::STANDARD, *book.model);
+  check(cliOverride.keys.profile() == KeymapProfile::STANDARD, "Settings did not override CLI in this session");
+  options.keymap.reset();
+  KeymapSelection afterCli(options);
+  afterCli.reload(*book.model, false);
+  check(afterCli.keys.profile() == KeymapProfile::STANDARD, "Settings change after CLI did not persist");
+  write("<keymap version=\"1\" profile=\"emacs\"/>");
+  options.keymapFile = file;
+  KeymapSelection customOverride(options);
+  customOverride.reload(*book.model, false);
+  check(customOverride.keys.profile() == KeymapProfile::EMACS, "Explicit XML did not override the saved profile");
+  options.keymapFile.clear();
+  const auto selectedFile = state.path / "keymap-selection.xml";
+  std::ofstream(selectedFile) << "<keymap version=\"1\" profile=\"invalid\"/>";
+  KeymapSelection corrupt(options);
+  corrupt.reload(*book.model);
+  check(corrupt.keys.profile() == KeymapProfile::STANDARD && book.model->notice.find("fallback") != std::string::npos,
+        "Invalid persisted choice did not use recoverable Standard fallback");
+  std::filesystem::remove(selectedFile);
+  std::filesystem::create_directory(selectedFile);
+  std::ofstream(selectedFile / "sentinel") << "keep";
+  selection.select(KeymapProfile::VIM, *book.model);
+  check(selection.keys.profile() == KeymapProfile::VIM &&
+          book.model->notice.find("not saved") != std::string::npos &&
+          std::filesystem::exists(selectedFile / "sentinel"),
+        "Failed persistence did not retain the active selection and old destination");
+  std::filesystem::remove(selectedFile / "sentinel");
+  std::filesystem::remove(selectedFile);
+
   options.keymap = KeymapProfile::EMACS;
   KeymapSelection explicitProfile(options);
   explicitProfile.reload(*book.model);
@@ -1024,6 +1078,9 @@ void keymapReloadAndRecovery(const std::filesystem::path &fixture) {
   disabledState.reload(*book.model);
   check(disabledState.keys.profile() == KeymapProfile::STANDARD && disabledState.file.empty(),
         "No-state still inspected implicit keymap.xml");
+  disabledState.select(KeymapProfile::VIM, *book.model);
+  check(disabledState.keys.profile() == KeymapProfile::VIM && !std::filesystem::exists(selectedFile),
+        "No-state selection did not apply in memory or wrote a preference");
   options.keymapFile = file;
   KeymapSelection explicitFile(options);
   check(explicitFile.file == file && !explicitFile.implicit, "No-state discarded the explicit input file");
