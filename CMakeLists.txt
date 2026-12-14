@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSL-1.0
 
 cmake_minimum_required(VERSION 3.25)
-project(Reader VERSION 0.1.0 LANGUAGES C CXX)
+project(Reader VERSION 0.2.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -136,10 +136,22 @@ add_library(reader_formats STATIC
   src/formats/load.cpp src/formats/mobi.cpp src/formats/xhtml.cpp src/formats/xhtml_entities.c
   src/formats/code_styles.cpp src/formats/code_regions.cpp src/formats/markup_styles.cpp src/formats/plain_text.cpp
   src/formats/text_encoding.cpp src/formats/text_detection.cpp
+  src/formats/source_text.cpp
   src/formats/markdown.cpp src/formats/local_source.cpp src/formats/standalone_markup.cpp
   src/formats/office_package.cpp src/formats/docx.cpp src/formats/odt.cpp src/formats/rtf.cpp src/formats/doc.cpp src/formats/chm.cpp)
 reader_options(reader_formats)
 target_link_libraries(reader_formats PRIVATE reader_chm reader_compound pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_md4c reader_ced)
+
+# The delimited parser consumes decoded UTF-8 chunks and has no Portals/runtime dependency.
+add_library(reader_delimited_text STATIC src/formats/delimited_text.cpp)
+reader_options(reader_delimited_text)
+if(READER_BUILD_TESTS)
+  add_executable(reader_delimited_text_tests tests/delimited_text_tests.cpp)
+  reader_options(reader_delimited_text_tests)
+  target_link_libraries(reader_delimited_text_tests PRIVATE reader_delimited_text)
+  add_test(NAME reader.delimited_text COMMAND reader_delimited_text_tests)
+  set_tests_properties(reader.delimited_text PROPERTIES TIMEOUT 30)
+endif()
 
 add_library(reader_terminal STATIC src/ui/terminal.cpp)
 if(UNIX)
@@ -205,6 +217,11 @@ if(READER_BUILD_TESTS)
   target_link_libraries(reader_text_tests PRIVATE reader_formats)
   add_test(NAME reader.text COMMAND reader_text_tests)
   set_tests_properties(reader.text PROPERTIES TIMEOUT 30)
+  add_executable(reader_source_text_tests tests/source_text_tests.cpp)
+  reader_options(reader_source_text_tests)
+  target_link_libraries(reader_source_text_tests PRIVATE reader_formats)
+  add_test(NAME reader.source_text COMMAND reader_source_text_tests)
+  set_tests_properties(reader.source_text PROPERTIES TIMEOUT 30)
   add_executable(reader_format_tests tests/format_tests.cpp)
   reader_options(reader_format_tests)
   target_link_libraries(reader_format_tests PRIVATE reader_formats)
@@ -215,7 +232,7 @@ if(READER_BUILD_TESTS)
   target_link_libraries(reader_terminal_tests PRIVATE reader_terminal)
   add_test(NAME reader.terminal COMMAND reader_terminal_tests)
 endif()
-add_library(reader_positions STATIC src/position.cpp src/recent.cpp src/preferences.cpp src/state_file.cpp)
+add_library(reader_positions STATIC src/position.cpp src/recent.cpp src/preferences.cpp src/page_layout.cpp src/state_file.cpp)
 reader_options(reader_positions)
 target_link_libraries(reader_positions PUBLIC reader_text reader_theme PRIVATE pugixml::pugixml)
 if(READER_BUILD_TESTS)
@@ -456,6 +473,9 @@ if(READER_BUILD_TESTS)
     add_test(NAME reader.ui_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/reader_ui_smoke.py" --help)
     set_tests_properties(reader.ui_smoke_help PROPERTIES TIMEOUT 10)
+    add_test(NAME reader.two_page_smoke_help COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/two_page_smoke.py" --help)
+    set_tests_properties(reader.two_page_smoke_help PROPERTIES TIMEOUT 10)
     add_test(NAME reader.pdf_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/pdf_smoke.py" --help)
     set_tests_properties(reader.pdf_smoke_help PROPERTIES TIMEOUT 10)

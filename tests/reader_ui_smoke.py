@@ -429,7 +429,9 @@ def themes(args, evidence, plain):
             require(body_colors(s.capture(name + '-colors')) == expected, 'Unexpected body colors in ' + name)
             require(s.child.color_queries == {10: 1, 11: 1}, 'Startup must observe each default color once')
             if name == 'auto-light':
-                for next_mode, next_colors in [('light', ('#4c4f69', '#eff1f5')), ('dark', dark),
+                for next_mode, next_colors in [('light', ('#4c4f69', '#eff1f5')),
+                                               ('paper', ('#48392d', '#faf4e3')), ('dark', dark),
+                                               ('midnight', ('#dde2e5', '#101319')),
                                                ('auto', ('#202020', '#f4f4f4'))]:
                     s.send(b'\x1b[24~')
                     s.wait(lambda t, m=next_mode: 'Theme: ' + m in t, 'cycle-' + next_mode)
@@ -1515,9 +1517,33 @@ def settings(args, evidence, plain):
             session.send(b'\x1b[B\r')
             session.wait(settings_visible, 'settings-keyboard-open')
             require('Theme: ' + mode in session.text(), 'Settings does not describe the committed theme')
+            require('Keymap: standard' in session.text(), 'Settings omits the current keymap')
+            clickCaption(session, '[ Vim ]')
+            session.wait(lambda t: 'Keymap: vim' in t and (state / 'keymap-selection.xml').exists(),
+                         'settings-keymap-vim')
+            require(ET.parse(state / 'keymap-selection.xml').getroot().get('profile') == 'vim',
+                    'Vim selection was not persisted')
+            clickCaption(session, '[ Emacs ]')
+            session.wait(lambda t: 'Keymap: emacs' in t and
+                         ET.parse(state / 'keymap-selection.xml').getroot().get('profile') == 'emacs',
+                         'settings-keymap-emacs')
+            clickCaption(session, '[ Standard ]')
+            session.wait(lambda t: 'Keymap: standard' in t and
+                         ET.parse(state / 'keymap-selection.xml').getroot().get('profile') == 'standard',
+                         'settings-keymap-standard')
+            clickCaption(session, '[ Vim ]')
+            session.wait(lambda t: 'Keymap: vim' in t and
+                         ET.parse(state / 'keymap-selection.xml').getroot().get('profile') == 'vim',
+                         'settings-keymap-final-vim')
             session.send(b'\x1bOS\x1b[20~\x1bOP\x1b[6~')
             session.idle()
-            require(settings_visible(session.text()), 'Reader navigation escaped the settings modal')
+            session.capture('settings-page-input-stays-modal')
+            require('Settings' in session.text() and '[ Close ]' in session.text(),
+                    'Reader navigation escaped the settings modal')
+            # PageDown legitimately scrolls the narrow dialog's content. Return
+            # to its top before activating the appearance control.
+            session.send(b'\x1b[5~')
+            session.wait(settings_visible, 'settings-scroll-return')
             clickCaption(session, '[ Appearance... ]')
             session.wait(appearance_visible, 'settings-appearance')
             clickCaption(session, 'Light' if changed == 'light' else 'Dark')
@@ -1532,8 +1558,11 @@ def settings(args, evidence, plain):
             session.send(b'\x1b')
             session.wait(lambda t: not settings_visible(t) and 'Menu / Tab focus' in t, 'settings-close-restores-menu')
             session.send(b'\x1b')
-            session.wait(lambda t: 'Menu / Tab focus' not in t and reading_mark(t) == original,
-                         'settings-cancel-preserves-book')
+            session.wait(lambda t: 'Menu / Tab focus' not in t and 'TEXT START' in t,
+                         'settings-close-restores-book')
+            # Keymap selection reports feedback in the progress line until Esc.
+            session.send(b'\x1b')
+            session.wait(lambda t: reading_mark(t) == original, 'settings-cancel-preserves-book')
 
             menuAction(session, 'Settings', 'settings-mouse-menu')
             session.wait(settings_visible, 'settings-mouse-open')
@@ -1603,6 +1632,67 @@ def settings(args, evidence, plain):
             session.wait(lambda t: (reading_mark(t) or (0, 0)) > original,
                          'settings-return-restores-reading-focus')
             checks += session.checks
+
+        with Session(args, evidence, f'settings-keymap-restart-{columns}', plain, columns=columns,
+                     rows=20 if columns == 48 else 32, theme=mode, state=state) as session:
+            session.wait(lambda t: 'TEXT START' in t, 'settings-keymap-restart-reading')
+            menuAction(session, 'Settings', 'settings-keymap-restart-menu')
+            session.wait(lambda t: settings_visible(t) and 'Keymap: vim' in t,
+                         'settings-keymap-restart-restored')
+            checks += session.checks
+        # Preview/cancel and commit each additional palette in both widths.
+        for extra in ('paper', 'midnight'):
+            # Palette persistence must not inherit the earlier navigation case's
+            # saved reading position or its different literal/reflow block IDs.
+            state = evidence / f'settings-extra-state-{columns}-{extra}'
+            state.mkdir()
+            preferences = state / 'preferences.xml'
+            with Session(args, evidence, f'settings-{columns}-{extra}', plain, columns=columns,
+                         rows=20 if columns == 48 else 32, theme=mode, state=state,
+                         extra_args=['--text-mode', 'reflow']) as session:
+                session.wait(lambda t: 'TEXT START' in t, 'extra-theme-reading')
+                menuAction(session, 'Settings', 'extra-theme-menu')
+                session.wait(settings_visible, 'extra-theme-settings')
+                clickCaption(session, '[ Appearance... ]')
+                session.wait(appearance_visible, 'extra-theme-dialog')
+                clickCaption(session, 'Paper' if extra == 'paper' else 'Midnight')
+                session.wait(lambda t: 'Preview dialog colors.' in t, 'extra-theme-preview')
+                colors = ('#48392d', '#faf4e3') if extra == 'paper' else ('#dde2e5', '#101319')
+                screen = session.capture('extra-theme-preview-colors')
+                row = next(y for y, cells in enumerate(screen.grid) if 'Preview dialog colors.' in ''.join(cells))
+                column = ''.join(screen.grid[row]).index('Preview dialog colors.')
+                require(screen.colors[row][column][:2] == colors, 'Extra theme preview has wrong palette')
+                old = saved_theme()
+                session.resize(80 if columns == 48 else 100, 24 if columns == 48 else 32)
+                session.wait(appearance_visible, 'extra-theme-resize-restores-dialog')
+                screen = session.capture('extra-theme-resize-discarded-preview')
+                row = next(y for y, cells in enumerate(screen.grid) if 'Preview dialog colors.' in ''.join(cells))
+                column = ''.join(screen.grid[row]).index('Preview dialog colors.')
+                committed = ('#d8dee9', '#2e3440') if mode == 'dark' else ('#4c4f69', '#eff1f5')
+                require(screen.colors[row][column][:2] == committed, 'Resize retained the uncommitted preview')
+                clickCaption(session, 'Paper' if extra == 'paper' else 'Midnight')
+                session.wait(lambda t: 'Preview dialog colors.' in t, 'extra-theme-preview-after-resize')
+                clickCaption(session, '[ Cancel ]')
+                session.wait(settings_visible, 'extra-theme-cancel')
+                require(saved_theme() == old, 'Preview cancel changed the persisted theme')
+                clickCaption(session, '[ Appearance... ]')
+                session.wait(appearance_visible, 'extra-theme-dialog-apply')
+                clickCaption(session, 'Paper' if extra == 'paper' else 'Midnight')
+                session.wait(lambda t: 'Preview dialog colors.' in t, 'extra-theme-preview-apply')
+                clickCaption(session, '[ Apply ]')
+                session.wait(lambda t: settings_visible(t) and 'Theme: ' + extra in t and saved_theme() == extra,
+                             'extra-theme-apply')
+                checks += session.checks
+
+            with Session(args, evidence, f'settings-{columns}-{extra}-restart', plain, columns=columns,
+                         rows=20 if columns == 48 else 32, state=state,
+                         extra_args=['--text-mode', 'reflow']) as session:
+                session.wait(lambda t: 'TEXT START' in t, 'extra-theme-restart-reading')
+                screen = session.capture('extra-theme-restart-colors')
+                row = next(y for y, cells in enumerate(screen.grid) if 'TEXT START' in ''.join(cells))
+                column = ''.join(screen.grid[row]).index('TEXT START')
+                require(screen.colors[row][column][:2] == colors, 'Saved extra theme was not restored')
+                checks += session.checks
     return checks
 
 

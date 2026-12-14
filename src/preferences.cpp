@@ -142,7 +142,8 @@ std::optional<ThemeMode> ThemePreferenceStore::load() const {
 }
 
 void ThemePreferenceStore::save(ThemeMode mode) const {
-  if (mode != ThemeMode::AUTO && mode != ThemeMode::LIGHT && mode != ThemeMode::DARK) {
+  if (mode != ThemeMode::AUTO && mode != ThemeMode::LIGHT && mode != ThemeMode::DARK &&
+      mode != ThemeMode::PAPER && mode != ThemeMode::MIDNIGHT) {
     invalid();
   }
 

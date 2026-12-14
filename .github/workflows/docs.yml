@@ -1,0 +1,24 @@
+name: Documentation
+on:
+  pull_request:
+    paths:
+      - '**.md'
+      - 'docs/**'
+      - 'tools/ci/check_docs.py'
+      - '.github/workflows/docs.yml'
+  push:
+    branches: [main]
+    paths:
+      - '**.md'
+      - 'docs/**'
+      - 'tools/ci/check_docs.py'
+      - '.github/workflows/docs.yml'
+permissions:
+  contents: read
+jobs:
+  links:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/ci/check_docs.py
+      - run: git diff --check

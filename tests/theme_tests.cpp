@@ -79,13 +79,19 @@ void constrainedSelectionForeground() {
 
 void contracts() {
   check(parseThemeMode("auto") == ThemeMode::AUTO && parseThemeMode("light") == ThemeMode::LIGHT &&
-          parseThemeMode("dark") == ThemeMode::DARK && !parseThemeMode("unknown"),
+          parseThemeMode("dark") == ThemeMode::DARK && parseThemeMode("paper") == ThemeMode::PAPER &&
+          parseThemeMode("midnight") == ThemeMode::MIDNIGHT && !parseThemeMode("unknown"),
         "Invalid mode parsing");
-  for (auto mode : {ThemeMode::AUTO, ThemeMode::LIGHT, ThemeMode::DARK}) {
+  for (auto mode : {ThemeMode::AUTO, ThemeMode::LIGHT, ThemeMode::DARK, ThemeMode::PAPER, ThemeMode::MIDNIGHT}) {
     check(parseThemeMode(themeModeName(mode)) == mode, "Theme mode did not round-trip");
   }
   const auto dark = resolveReaderTheme(ThemeMode::DARK);
   const auto light = resolveReaderTheme(ThemeMode::LIGHT);
+  const auto paper = resolveReaderTheme(ThemeMode::PAPER);
+  const auto midnight = resolveReaderTheme(ThemeMode::MIDNIGHT);
+  check(paper != light && midnight != dark && paper.background != light.background &&
+          midnight.background != dark.background,
+        "New themes must remain distinct from the original palettes");
   check(dark != light && resolveReaderTheme(ThemeMode::AUTO) == dark, "Dark fallback changed");
   check(resolveReaderTheme(ThemeMode::AUTO, RgbColor{1, 2, 3}, {}) == dark &&
           resolveReaderTheme(ThemeMode::AUTO, {}, RgbColor{1, 2, 3}) == dark,
@@ -97,9 +103,11 @@ void contracts() {
   const auto corrected = resolveReaderTheme(ThemeMode::AUTO, white, white);
   check(corrected.background == white && corrected.foreground != white, "Unreadable foreground was not corrected");
   check(resolveReaderTheme(ThemeMode::LIGHT, foreground, background) == light &&
-          resolveReaderTheme(ThemeMode::DARK, white, white) == dark,
+          resolveReaderTheme(ThemeMode::DARK, white, white) == dark &&
+          resolveReaderTheme(ThemeMode::PAPER, foreground, background) == paper &&
+          resolveReaderTheme(ThemeMode::MIDNIGHT, white, white) == midnight,
         "Manual mode used terminal colors");
-  for (const auto &colors : {dark, light, automatic, corrected}) {
+  for (const auto &colors : {dark, light, paper, midnight, automatic, corrected}) {
     checkPalette(colors);
     const auto tokens = readerThemeTokens(colors);
     check(tokens.foreground == colors.foreground && tokens.background == colors.background &&

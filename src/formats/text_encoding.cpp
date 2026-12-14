@@ -53,32 +53,25 @@ struct Alias {
   TextEncoding encoding;
 };
 
-constexpr std::array ALIASES{Alias{"strict-auto", TextEncoding::STRICT_AUTO},
-                             Alias{"cp1250", TextEncoding::WINDOWS_1250},
-                             Alias{"cp1251", TextEncoding::WINDOWS_1251},
-                             Alias{"cp1252", TextEncoding::WINDOWS_1252},
-                             Alias{"cp1253", TextEncoding::WINDOWS_1253},
-                             Alias{"cp1254", TextEncoding::WINDOWS_1254},
-                             Alias{"cp1255", TextEncoding::WINDOWS_1255},
-                             Alias{"cp1256", TextEncoding::WINDOWS_1256},
-                             Alias{"cp1257", TextEncoding::WINDOWS_1257},
-                             Alias{"cp1258", TextEncoding::WINDOWS_1258},
-                             Alias{"cp874", TextEncoding::WINDOWS_874},
-                             Alias{"ibm866", TextEncoding::CP866},
-                             Alias{"866", TextEncoding::CP866},
-                             Alias{"latin1", TextEncoding::ISO_8859_1},
-                             Alias{"latin2", TextEncoding::ISO_8859_2},
-                             Alias{"latin9", TextEncoding::ISO_8859_15},
-                             Alias{"mac-roman", TextEncoding::MACINTOSH},
-                             Alias{"mac-cyrillic", TextEncoding::X_MAC_CYRILLIC},
-                             Alias{"sjis", TextEncoding::SHIFT_JIS},
-                             Alias{"windows-31j", TextEncoding::SHIFT_JIS},
-                             Alias{"cp932", TextEncoding::SHIFT_JIS},
-                             Alias{"gb2312", TextEncoding::GBK},
-                             Alias{"cp936", TextEncoding::GBK},
-                             Alias{"cp949", TextEncoding::EUC_KR},
-                             Alias{"cp950", TextEncoding::BIG5},
-                             Alias{"iso-8859-8-i", TextEncoding::ISO_8859_8}};
+constexpr std::array ALIASES{
+  Alias{"strict-auto", TextEncoding::STRICT_AUTO}, Alias{"cp1250", TextEncoding::WINDOWS_1250},
+  Alias{"cp1251", TextEncoding::WINDOWS_1251}, Alias{"cp1252", TextEncoding::WINDOWS_1252},
+  Alias{"cp1253", TextEncoding::WINDOWS_1253}, Alias{"cp1254", TextEncoding::WINDOWS_1254},
+  Alias{"cp1255", TextEncoding::WINDOWS_1255}, Alias{"cp1256", TextEncoding::WINDOWS_1256},
+  Alias{"cp1257", TextEncoding::WINDOWS_1257}, Alias{"cp1258", TextEncoding::WINDOWS_1258},
+  Alias{"cp874", TextEncoding::WINDOWS_874}, Alias{"ibm866", TextEncoding::CP866}, Alias{"866", TextEncoding::CP866},
+  Alias{"latin1", TextEncoding::ISO_8859_1}, Alias{"latin2", TextEncoding::ISO_8859_2},
+  Alias{"latin9", TextEncoding::ISO_8859_15}, Alias{"mac-roman", TextEncoding::MACINTOSH},
+  Alias{"mac-cyrillic", TextEncoding::X_MAC_CYRILLIC}, Alias{"sjis", TextEncoding::SHIFT_JIS},
+  Alias{"windows-31j", TextEncoding::SHIFT_JIS}, Alias{"cp932", TextEncoding::SHIFT_JIS},
+  Alias{"gb2312", TextEncoding::GBK}, Alias{"cp936", TextEncoding::GBK}, Alias{"cp949", TextEncoding::EUC_KR},
+  Alias{"cp950", TextEncoding::BIG5}, Alias{"iso-8859-8-i", TextEncoding::ISO_8859_8},
+  // Detector MIME names that share an existing WHATWG-style text mapping:
+  // ISO-8859-9/11 are Windows-1254/874 labels; Big5 variants use Lexbor's WHATWG
+  // Big5 decoder (including HKSCS extensions, not exact historical CP950 identity).
+  // EUC-CN is intentionally absent: CED documents that MIME name as misnamed EUC-TW.
+  Alias{"iso-8859-9", TextEncoding::WINDOWS_1254}, Alias{"iso-8859-11", TextEncoding::WINDOWS_874},
+  Alias{"big5-cp950", TextEncoding::BIG5}, Alias{"big5-hkscs", TextEncoding::BIG5}};
 
 bool whitespace(char c) noexcept {
   return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f';

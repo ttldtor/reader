@@ -205,7 +205,7 @@ private:
 
 class SolidPages final : public PageSource {
 public:
-  explicit SolidPages(BookFormat format = BookFormat::CBZ) : format_(format) {
+  explicit SolidPages(BookFormat format = BookFormat::CBZ, int height = 1000) : format_(format), height_(height) {
   }
 
   mutable bool fail{};
@@ -234,15 +234,16 @@ public:
                                              std::stop_token) const override {
     if (fail)
       throw ReaderError(ErrorCode::IO_ERROR, "Synthetic PDF decode failure");
-    admit(100 * 1000 * 3);
+    admit(static_cast<std::size_t>(100) * height_ * 3);
     auto result = std::make_shared<RgbImage>();
-    result->size = {100, 1000};
-    result->pixels.resize(100 * 1000 * 3);
+    result->size = {100, height_};
+    result->pixels.resize(static_cast<std::size_t>(100) * height_ * 3);
     return result;
   }
 
 private:
   BookFormat format_;
+  int height_;
   std::filesystem::path path_{"solid.cbz"};
   std::string title_{"Solid pages"};
   std::vector<PageInfo> pages_{{"first.png", 1}, {"second.png", 1}, {"last.png", 1}};
@@ -252,8 +253,13 @@ class Executor final : public BackgroundExecutor {
 public:
   std::shared_ptr<BackgroundJob> job;
   std::uint64_t epoch{};
+  unsigned submissions{};
+  bool reject{};
 
   std::expected<BackgroundTicket, BackgroundError> submit(std::unique_ptr<BackgroundJob> &input) override {
+    ++submissions;
+    if (reject)
+      return std::unexpected(BackgroundError::NO_MEMORY);
     if (job)
       return std::unexpected(BackgroundError::WOULD_BLOCK);
     job = std::move(input);
@@ -625,9 +631,402 @@ void themePreferences(const std::filesystem::path &book) {
             malformed.model->notice.starts_with("Theme preference ignored:"),
           "Malformed preference must warn and fall back to AUTO");
   }
-  check(nextThemeMode(ThemeMode::AUTO) == ThemeMode::LIGHT && nextThemeMode(ThemeMode::LIGHT) == ThemeMode::DARK &&
-          nextThemeMode(ThemeMode::DARK) == ThemeMode::AUTO,
+  check(nextThemeMode(ThemeMode::AUTO) == ThemeMode::LIGHT && nextThemeMode(ThemeMode::LIGHT) == ThemeMode::PAPER &&
+          nextThemeMode(ThemeMode::PAPER) == ThemeMode::DARK && nextThemeMode(ThemeMode::DARK) == ThemeMode::MIDNIGHT &&
+          nextThemeMode(ThemeMode::MIDNIGHT) == ThemeMode::AUTO,
         "Theme cycle must return to AUTO");
+}
+
+void pageLayoutPreferences(const std::filesystem::path &fixture) {
+  StateDirectory state;
+  PageLayoutPreferenceStore store(state.path);
+  store.save(PageLayout::TWO_PAGES);
+
+  {
+    ModelFixture book(fixture, state.path);
+    check(book.model->pageLayout == PageLayout::TWO_PAGES, "Saved layout must be restored globally");
+    book.model->open(fixture);
+    check(book.model->pageLayout == PageLayout::TWO_PAGES, "Opening a book must retain the requested layout");
+    book.model->selectPageLayout(PageLayout::ONE_PAGE);
+    check(store.load() == PageLayout::ONE_PAGE, "Settings must persist the accepted layout immediately");
+  }
+  {
+    ModelFixture disabled(fixture, state.path, {}, {}, false);
+    check(disabled.model->pageLayout == PageLayout::ONE_PAGE, "No-state must not load a saved layout");
+    disabled.model->selectPageLayout(PageLayout::TWO_PAGES);
+    check(store.load() == PageLayout::ONE_PAGE, "No-state must not overwrite saved layout");
+  }
+  {
+    const auto file = state.path / "layout-selection.xml";
+    std::ofstream(file, std::ios::trunc) << "invalid layout";
+    ModelFixture malformed(fixture, state.path);
+    check(malformed.model->pageLayout == PageLayout::ONE_PAGE &&
+            malformed.model->notice.find("Reading layout preference ignored:") != std::string::npos,
+          "Malformed saved layout must warn and fall back to one page");
+  }
+}
+
+void fixedSpreadNavigation(const std::filesystem::path &fixture) {
+  ModelFixture book(fixture);
+  auto pages = std::make_shared<ColdPages>();
+  auto &model = *book.model;
+  model.comic = pages;
+  model.comicPage = 1;
+  model.preference.images = true;
+  model.pageLayout = PageLayout::TWO_PAGES;
+  model.comicFraction = 0.4;
+  model.rebindFixedSpread(true);
+  check(model.displayedPage(model.comicPage) == 0 && model.bookmark().anchor.block == 1 &&
+          model.pendingComicFraction == 0.4,
+        "Spread creation must retain the exact active right page and logical progress");
+  model.turnFixedPage(1);
+  check(model.comicPage == 2 && model.displayedPage(model.comicPage) == 2,
+        "Next spread must select the odd terminal page without dropping it");
+  const auto lastSource = model.pageSource;
+  model.turnFixedPage(1);
+  check(model.comicPage == 2 && model.pageSource == lastSource,
+        "Next on the final spread must preserve its source and active page");
+  model.turnFixedPage(-1);
+  check(model.comicPage == 0, "Previous spread must move to the adjacent pair");
+  const auto firstSource = model.pageSource;
+  model.turnFixedPage(-1);
+  check(model.comicPage == 0 && model.pageSource == firstSource, "Previous on the first spread must be a no-op");
+  check(pages->renders == 0, "Spread selection and page navigation must remain cold");
+}
+
+void fixedSpreadResize(const std::filesystem::path &fixture) {
+  for (const auto format : {BookFormat::PDF, BookFormat::DJVU, BookFormat::CBZ}) {
+    for (const auto theme : {ThemeMode::DARK, ThemeMode::LIGHT}) {
+      ModelFixture book(fixture, {}, {}, theme);
+      book.paged(format);
+      book.model->selectPageLayout(PageLayout::TWO_PAGES);
+      SceneFixture scene(book);
+      scene.size = {48, 24};
+      scene.settle();
+      auto &model = *book.model;
+      check(!model.fixedSpreadActive && model.pageLayout == PageLayout::TWO_PAGES && model.comicPage == 1,
+            "A narrow initial window must retain the request and active right page in single-page mode");
+      check(model.comicPlacement && model.comicPlacement->originalExtent.width == 100,
+            "Narrow fallback must actually prepare one original page");
+      model.move(8);
+      scene.settle();
+      const auto fraction = model.bookmark().anchor.fraction;
+      check(fraction > 0, "Resize fixture must start below the original page top");
+
+      scene.size = {100, 24};
+      scene.settle();
+      check(model.fixedSpreadActive && model.comicPage == 1 && model.comicReady && model.comicPlacement &&
+              model.comicPlacement->originalExtent.width == 224,
+            "Widening must atomically prepare both adjacent pages while retaining the active right page");
+      check(std::abs(model.bookmark().anchor.fraction - fraction) < 0.02,
+            "Widening must retain the logical vertical reading position");
+
+      const auto previous = model.pageSource->resource();
+      model.themeMode = theme == ThemeMode::DARK ? ThemeMode::LIGHT : ThemeMode::DARK;
+      model.palette = resolveReaderTheme(model.themeMode);
+      scene.settle();
+      check(model.pageSource->resource() != previous && model.pageSourceBackground == model.palette.background &&
+              model.comicPage == 1 && model.comicReady,
+            "Changing the palette must replace spread gutter pixels without changing the active page");
+
+      scene.size = {48, 24};
+      scene.settle();
+      check(!model.fixedSpreadActive && model.pageLayout == PageLayout::TWO_PAGES && model.comicPage == 1 &&
+              model.comicPlacement && model.comicPlacement->originalExtent.width == 100,
+            "Narrowing must return to the exact active page without forgetting Two pages");
+      check(std::abs(model.bookmark().anchor.fraction - fraction) < 0.02,
+            "Narrowing must retain logical reading progress");
+      scene.size = {100, 24};
+      scene.settle();
+      model.turnFixedPage(1);
+      scene.settle();
+      check(model.comicPage == 2 && model.fixedSpreadActive && model.comicReady && model.comicPlacement &&
+              model.comicPlacement->originalExtent.width == 224,
+            "An odd final page must remain readable with a reserved blank right slot");
+      model.selectPageLayout(PageLayout::ONE_PAGE);
+      scene.settle();
+      check(model.comicPage == 2 && !model.fixedSpreadActive && model.comicReady,
+            "Changing layout must preserve the exact selected terminal page");
+    }
+  }
+}
+
+void fixedSpreadZeroRangeAnchor(const std::filesystem::path &fixture) {
+  ModelFixture book(fixture);
+  book.paged(BookFormat::PDF);
+  auto &model = *book.model;
+  model.comic = std::make_shared<SolidPages>(BookFormat::PDF, 100);
+  model.pageSource =
+    ReadingModel::require(createPortalsPage(model.comic, model.comicPage, book.root, book.raster), "Short page source");
+  SceneFixture scene(book);
+  scene.size = {80, 32};
+  scene.settle();
+  const auto panRange = [&] {
+    check(model.comicPlacement.has_value(), "Short page has no accepted placement");
+    return model.comicPlacement->scaledExtent.height - model.comicPlacement->crop.height;
+  };
+  check(panRange() > 0, "One-page FIT_WIDTH fixture must have vertical overflow");
+  model.move(std::max<std::int64_t>(1, panRange() / (2 * model.comicCell.height)));
+  scene.settle();
+  const auto fraction = model.bookmark().anchor.fraction;
+  check(fraction > 0.3 && fraction < 0.7, "Short page must begin near its middle after actual pan");
+
+  model.selectPageLayout(PageLayout::TWO_PAGES);
+  scene.settle();
+  check(model.fixedSpreadActive && panRange() == 0 && model.comicReady && !model.pendingComicFraction,
+        "A fully visible spread must finish preparation without waiting for an impossible pan");
+  check(model.bookmark().anchor.block == 1 && model.bookmark().anchor.fraction == fraction,
+        "A zero-range spread must preserve the exact active page and its logical fraction");
+  model.selectPageLayout(PageLayout::ONE_PAGE);
+  scene.settle();
+  check(panRange() > 0 && model.comicReady && std::abs(model.bookmark().anchor.fraction - fraction) < 0.03,
+        "Returning from a whole visible spread must restore the prior one-page pan");
+
+  model.selectPageLayout(PageLayout::TWO_PAGES);
+  scene.settle();
+  check(panRange() == 0, "Resize regression must pass through a zero-range spread");
+  scene.size = {48, 14};
+  scene.settle();
+  check(!model.fixedSpreadActive && panRange() > 0 && model.comicReady &&
+          std::abs(model.bookmark().anchor.fraction - fraction) < 0.04,
+        "Narrow fallback must restore progress retained by the fully visible wide spread");
+  scene.size = {80, 32};
+  scene.settle();
+  check(model.fixedSpreadActive && panRange() == 0 && model.comicReady,
+        "Widening must finish readiness when the whole spread fits again");
+  model.turnFixedPage(1);
+  scene.settle();
+  model.selectPageLayout(PageLayout::ONE_PAGE);
+  scene.settle();
+  check(model.comicPage == 2 && model.bookmark().anchor.fraction == 0 && model.comicView.offsetY == 0,
+        "Changing the active spread must discard the previous page's deferred position");
+
+  model.edge(false);
+  scene.settle();
+  model.move(std::max<std::int64_t>(1, panRange() / (2 * model.comicCell.height)));
+  scene.settle();
+  check(model.comicPage == 0 && model.bookmark().anchor.fraction > 0, "Home fixture must pan within the first page");
+  model.selectPageLayout(PageLayout::TWO_PAGES);
+  scene.settle();
+  check(panRange() == 0 && model.bookmark().anchor.fraction > 0, "Home must be tested with a deferred anchor");
+  model.edge(false);
+  scene.settle();
+  model.selectPageLayout(PageLayout::ONE_PAGE);
+  scene.settle();
+  check(model.comicPage == 0 && model.comicReady && model.bookmark().anchor.fraction == 0 &&
+          model.comicView.offsetY == 0,
+        "Explicit Home on the already active boundary page must replace its deferred anchor with the top");
+}
+
+struct TextPaint {
+  CellPoint origin;
+  CellRect clip;
+  std::string bytes;
+  CellStyle style;
+  std::size_t first{}, count{};
+  bool operator==(const TextPaint &) const = default;
+};
+
+class TextCapture final : public PaintContext {
+public:
+  std::vector<TextPaint> commands;
+
+  std::expected<void, TreeError> submit(std::span<const RenderCommand> values) override {
+    for (const auto &value : values) {
+      if (const auto *text = std::get_if<TextCommand>(&value))
+        commands.push_back({text->origin, text->clip, std::string(text->text.bytes()), text->style, text->firstGrapheme,
+                            text->graphemeCount});
+    }
+    return {};
+  }
+};
+
+auto acceptedPaint(SceneFixture &view) {
+  TextCapture captured;
+  ReadingModel::require(view.app->tree().frame([&] {
+    ReadingModel::require(view.app->tree().paint(view.chrome->pane.text.node(), captured), "Reference text paint");
+  }),
+                        "Reference text frame");
+  return captured.commands;
+}
+
+void twoColumnTextNavigation() {
+  StateDirectory state;
+  const auto file = state.path / "two-column.txt";
+  {
+    std::ofstream output(file);
+    for (unsigned row = 0; row != 160; ++row)
+      output << "Unique row " << row << ": " << std::string(80, 'x') << "\n\n";
+  }
+  ModelFixture book(file, {}, 40);
+  book.model->selectPageLayout(PageLayout::TWO_PAGES);
+  // Start both independently prepared scenes at the same natural source origin.
+  book.model->pendingReveal.reset();
+  SceneFixture scene(book);
+  scene.size = {110, 24};
+  scene.settle();
+  auto status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
+                                      "Read initial two-column frame");
+  check(status.anchor && !status.preparing && !status.error && status.effectiveColumnCount == 2 &&
+          status.visibleRowCapacity == status.rowsPerColumn * 2,
+        "Two-page text must be one committed native frame containing two complete columns");
+  check(book.model->pageStepRows() == status.visibleRowCapacity,
+        "Reader page commands must advance exactly one full native spread");
+  const auto fullSpreadRows = status.visibleRowCapacity;
+  book.model->pageBy(1);
+  scene.settle();
+  status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
+                                 "Read next two-column frame");
+  {
+    ModelFixture reference(file, {}, 40);
+    reference.model->selectPageLayout(PageLayout::TWO_PAGES);
+    reference.model->pendingReveal.reset();
+    SceneFixture referenceScene(reference);
+    referenceScene.size = scene.size;
+    referenceScene.settle();
+    reference.model->move(fullSpreadRows);
+    referenceScene.settle();
+    const auto explicitFrame = ReadingModel::require(
+      mixedDocumentViewStatus(referenceScene.app->tree(), referenceScene.chrome->pane.text.node()),
+      "Read explicit full-spread reference");
+    check(status.anchor && explicitFrame.anchor && !status.preparing && !status.error && !explicitFrame.preparing &&
+            !explicitFrame.error && status.anchor->position == explicitFrame.anchor->position &&
+            acceptedPaint(scene) == acceptedPaint(referenceScene),
+          "PageDown must exactly match explicit 2H movement, anchor and positioned paint without overlap or gaps");
+  }
+  const auto anchor = status.anchor;
+  book.model->selectPageLayout(PageLayout::ONE_PAGE);
+  scene.settle();
+  status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
+                                 "Read one-column replacement");
+  check(status.anchor == anchor && status.effectiveColumnCount == 1,
+        "Switching text layout must retain its first logical reading anchor");
+  book.model->selectPageLayout(PageLayout::TWO_PAGES);
+  scene.size = {48, 24};
+  scene.settle();
+  status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
+                                 "Read narrow native fallback");
+  check(status.effectiveColumnCount == 1 && book.model->pageLayout == PageLayout::TWO_PAGES,
+        "Narrow text must use native single-column fallback while retaining the requested layout");
+  scene.size = {110, 24};
+  scene.settle();
+  status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
+                                 "Read widened native columns");
+  check(status.effectiveColumnCount == 2, "Widening text must restore two columns automatically");
+}
+
+void pendingTextPageGeometry() {
+  StateDirectory state;
+  const auto file = state.path / "pending-page-geometry.txt";
+  {
+    std::ofstream output(file);
+    for (unsigned row = 0; row != 160; ++row)
+      output << "Unique row " << row << ": " << std::string(80, 'x') << "\n\n";
+  }
+  ModelFixture book(file, {}, 40);
+  book.model->selectPageLayout(PageLayout::TWO_PAGES);
+  // Global row assertions require a natural source origin, not an explicit
+  // logical reveal whose global visual row is intentionally unproven.
+  book.model->pendingReveal.reset();
+  SceneFixture scene(book);
+  scene.size = {110, 24};
+  scene.settle();
+  const auto status = [&] {
+    return ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
+                                 "Read pending page geometry");
+  };
+  const auto referenceFrame = [&](CellSize geometry, bool precedingRow = false) {
+    ModelFixture reference(file, {}, 40);
+    reference.model->selectPageLayout(PageLayout::TWO_PAGES);
+    reference.model->pendingReveal.reset();
+    SceneFixture referenceScene(reference);
+    referenceScene.size = geometry;
+    referenceScene.settle();
+    auto frame = ReadingModel::require(
+      mixedDocumentViewStatus(referenceScene.app->tree(), referenceScene.chrome->pane.text.node()), "Reference status");
+    check(frame.anchor && !frame.preparing && !frame.error, "Reference geometry must commit before explicit movement");
+    if (precedingRow) {
+      reference.model->move(1);
+      referenceScene.settle();
+    }
+    const auto step =
+      frame.effectiveColumnCount == 2 ? frame.visibleRowCapacity : std::max(1, frame.rowsPerColumn - PAGE_OVERLAP);
+    reference.model->move(step);
+    referenceScene.settle();
+    frame = ReadingModel::require(
+      mixedDocumentViewStatus(referenceScene.app->tree(), referenceScene.chrome->pane.text.node()),
+      "Reference moved status");
+    check(frame.anchor && !frame.preparing && !frame.error, "Reference explicit page rows must commit");
+    return std::pair{*frame.anchor, acceptedPaint(referenceScene)};
+  };
+  check(status().effectiveColumnCount == 2 && status().firstRow == 0, "Pending page fixture must start in two columns");
+  scene.size = {48, 24};
+  scene.pump();
+  check(status().preparing && status().effectiveColumnCount == 2,
+        "The narrow reflow must still retain its earlier two-column frame before worker completion");
+  book.model->pageBy(1);
+  check(book.model->textPageIntentChanged,
+        "New semantic page input must request a wakeup independently of menu refresh");
+  scene.pump();
+  check(!book.model->textPageIntentChanged && book.model->pendingTextPages == 1 && book.model->pendingRows == 0,
+        "PageDown during reflow must retain page intent without converting stale capacity into rows");
+  scene.settle();
+  auto committed = status();
+  const auto narrowReference = referenceFrame(scene.size);
+  check(!committed.preparing && committed.effectiveColumnCount == 1 && committed.anchor &&
+          committed.anchor->position == narrowReference.first.position &&
+          acceptedPaint(scene) == narrowReference.second && book.model->pendingTextPages == 0,
+        "Deferred PageDown must exactly match fresh single-column explicit page rows, anchor and accepted paint");
+
+  book.model->open(file);
+  book.model->pendingReveal.reset();
+  scene.settle();
+  check(status().firstRow == 0, "A fresh natural origin must reset the second reflow scenario");
+  scene.size = {110, 32};
+  scene.pump();
+  check(status().preparing, "Height-changing reflow must be pending before worker completion");
+  book.model->pageBy(1);
+  scene.pump();
+  check(book.model->pendingTextPages == 1, "A height-changing reflow must retain semantic page intent");
+  scene.settle();
+  committed = status();
+  const auto heightReference = referenceFrame(scene.size);
+  check(!committed.preparing && committed.effectiveColumnCount == 2 && committed.anchor &&
+          committed.anchor->position == heightReference.first.position &&
+          acceptedPaint(scene) == heightReference.second && book.model->pendingTextPages == 0,
+        "Deferred PageDown must exactly match the new two-column explicit page rows, anchor and accepted paint");
+
+  for (const bool geometryFailure : {false, true}) {
+    book.model->open(file);
+    book.model->pendingReveal.reset();
+    scene.settle();
+    scene.executor.reject = true;
+    if (geometryFailure)
+      scene.size = {48, 24};
+    else
+      book.model->move(1);
+    scene.pump();
+    check(status().error == SourceError::NO_MEMORY, "Controlled native preparation must fail visibly");
+    const auto submissions = scene.executor.submissions;
+    scene.pump();
+    scene.pump();
+    check(scene.executor.submissions == submissions, "A failed page layout must not retry automatically every frame");
+    scene.executor.reject = false;
+    scene.pump();
+    check(status().error && scene.executor.submissions == submissions,
+          "Recovering capacity alone must leave the failed layout waiting for explicit input");
+    book.model->pageBy(1);
+    scene.pump();
+    check(scene.executor.submissions > submissions,
+          "Fresh semantic page input must explicitly retry a failed native preparation");
+    scene.settle();
+    committed = status();
+    const auto recoveredReference = referenceFrame(scene.size, !geometryFailure);
+    check(!committed.preparing && !committed.error && committed.anchor &&
+            committed.anchor->position == recoveredReference.first.position &&
+            acceptedPaint(scene) == recoveredReference.second && book.model->pendingTextPages == 0,
+          "Recovered semantic page input must exactly match the reference anchor and accepted paint");
+  }
 }
 
 void requestedTextColumns() {
@@ -734,10 +1133,18 @@ void scenePageIntents(const std::filesystem::path &fixture) {
   scene.afterDispatch();
   check(model.comicPage == 1 && !model.comicReady, "Opposite input skipped a page before pan intent committed");
   scene.settle();
-  check(model.comicReady && !model.comicPlacement->atTop, "Pan did not commit");
+  check(model.comicReady && model.comicPlacement && model.comicPage == 1 && model.comicPlacement->atTop &&
+          model.comicPlacement->pan.y == 0,
+        "Opposite input must be retained through preparation without skipping a page");
+  model.move(1);
+  scene.settle();
+  check(model.comicReady && model.comicPage == 1 && !model.comicPlacement->atTop &&
+          model.comicPlacement->pan.y == model.comicCell.height,
+        "A separate accepted input must pan exactly one terminal row");
   model.move(-1);
   scene.settle();
-  check(model.comicPlacement->atTop, "Fixture did not return to top");
+  check(model.comicReady && model.comicPage == 1 && model.comicPlacement->atTop && model.comicPlacement->pan.y == 0,
+        "Fixture did not return to top after the accepted reverse pan");
   model.zoomComic(1);
   scene.afterDispatch();
   model.move(-1);
@@ -923,11 +1330,15 @@ void textShortcutsStayInReadingViewport(const std::filesystem::path &fixture) {
   check(book.model->comicView.zoomPercent == 125, "Page zoom shortcut escaped the reading focus scope");
   scene.chrome->toggle(*scene.app);
   scene.settle();
-  book.model->comicPlacement->atBottom = false;
-  book.model->comicReady = true;
+  check(book.model->comicReady && book.model->comicPlacement && !book.model->comicPlacement->atBottom,
+        "Space shortcut fixture needs accepted overflowing geometry");
+  const auto page = book.model->comicPage;
   check(ReadingModel::require(scene.scene->input(*scene.app, TextInputEvent{U' '}), "Reading space input") &&
-          book.model->pendingPan.y > 0,
+          book.model->pendingPan.y > 0 && book.model->comicPage == page,
         "Existing Space shortcut no longer scrolls the reading viewport");
+  scene.settle();
+  check(book.model->comicReady && book.model->comicPage == page && book.model->comicPlacement->pan.y > 0,
+        "Space must commit viewport scrolling instead of turning the raster page");
 }
 
 void keymapFocusAndSequences(const std::filesystem::path &fixture) {
@@ -1014,6 +1425,60 @@ void keymapReloadAndRecovery(const std::filesystem::path &fixture) {
   selection.reload(*book.model);
   check(selection.keys.profile() == KeymapProfile::STANDARD && book.model->notice.find("fallback") != std::string::npos,
         "Invalid reload did not publish a recoverable Standard fallback");
+  const auto readCustom = [&] {
+    std::ifstream input(file, std::ios::binary);
+
+    return std::string(std::istreambuf_iterator<char>(input), {});
+  };
+  const auto customBefore = readCustom();
+  selection.select(KeymapProfile::VIM, *book.model);
+  check(selection.keys.profile() == KeymapProfile::VIM, "Settings did not apply Vim immediately");
+  const auto customAfter = readCustom();
+  check(customAfter == customBefore, "Settings overwrote the custom keymap");
+  selection.keys.feed(TextInputEvent{U'g'}, KeymapContext::READING);
+  selection.select(KeymapProfile::EMACS, *book.model);
+  check(selection.keys.profile() == KeymapProfile::EMACS &&
+          !selection.keys.feed(TextInputEvent{U'g'}, KeymapContext::READING).consumed,
+        "Selecting a profile retained an old prefix");
+  KeymapSelection restored(options);
+  restored.reload(*book.model, false);
+  check(restored.keys.profile() == KeymapProfile::EMACS,
+        "Settings choice did not survive restart or override implicit XML");
+  restored.reload(*book.model);
+  check(restored.keys.profile() == KeymapProfile::EMACS, "Reload unexpectedly switched back to implicit XML");
+  options.keymap = KeymapProfile::VIM;
+  KeymapSelection cliOverride(options);
+  cliOverride.reload(*book.model, false);
+  check(cliOverride.keys.profile() == KeymapProfile::VIM, "Explicit profile did not override persisted choice");
+  cliOverride.select(KeymapProfile::STANDARD, *book.model);
+  check(cliOverride.keys.profile() == KeymapProfile::STANDARD, "Settings did not override CLI in this session");
+  options.keymap.reset();
+  KeymapSelection afterCli(options);
+  afterCli.reload(*book.model, false);
+  check(afterCli.keys.profile() == KeymapProfile::STANDARD, "Settings change after CLI did not persist");
+  write("<keymap version=\"1\" profile=\"emacs\"/>");
+  options.keymapFile = file;
+  KeymapSelection customOverride(options);
+  customOverride.reload(*book.model, false);
+  check(customOverride.keys.profile() == KeymapProfile::EMACS, "Explicit XML did not override the saved profile");
+  options.keymapFile.clear();
+  const auto selectedFile = state.path / "keymap-selection.xml";
+  std::ofstream(selectedFile) << "<keymap version=\"1\" profile=\"invalid\"/>";
+  KeymapSelection corrupt(options);
+  corrupt.reload(*book.model);
+  check(corrupt.keys.profile() == KeymapProfile::STANDARD && book.model->notice.find("fallback") != std::string::npos,
+        "Invalid persisted choice did not use recoverable Standard fallback");
+  std::filesystem::remove(selectedFile);
+  std::filesystem::create_directory(selectedFile);
+  std::ofstream(selectedFile / "sentinel") << "keep";
+  selection.select(KeymapProfile::VIM, *book.model);
+  check(selection.keys.profile() == KeymapProfile::VIM &&
+          book.model->notice.find("not saved") != std::string::npos &&
+          std::filesystem::exists(selectedFile / "sentinel"),
+        "Failed persistence did not retain the active selection and old destination");
+  std::filesystem::remove(selectedFile / "sentinel");
+  std::filesystem::remove(selectedFile);
+
   options.keymap = KeymapProfile::EMACS;
   KeymapSelection explicitProfile(options);
   explicitProfile.reload(*book.model);
@@ -1024,6 +1489,9 @@ void keymapReloadAndRecovery(const std::filesystem::path &fixture) {
   disabledState.reload(*book.model);
   check(disabledState.keys.profile() == KeymapProfile::STANDARD && disabledState.file.empty(),
         "No-state still inspected implicit keymap.xml");
+  disabledState.select(KeymapProfile::VIM, *book.model);
+  check(disabledState.keys.profile() == KeymapProfile::VIM && !std::filesystem::exists(selectedFile),
+        "No-state selection did not apply in memory or wrote a preference");
   options.keymapFile = file;
   KeymapSelection explicitFile(options);
   check(explicitFile.file == file && !explicitFile.implicit, "No-state discarded the explicit input file");
@@ -1141,7 +1609,7 @@ void navigation(const std::filesystem::path &fixture) {
         "A loading previous page must not be skipped by queued Up events");
 
   model.edge(true);
-  check(model.comicPage == 2 && !model.comicReady && !model.pendingComicFraction,
+  check(model.comicPage == 2 && !model.comicReady && model.pendingComicFraction == 0,
         "End must select the final page at its beginning");
   model.move(-1);
   check(model.comicPage == 2, "Up before final-page geometry commits must not flip pages");
@@ -1304,6 +1772,12 @@ int main(int argc, char **argv) {
     themePreferences(argv[1]);
     pendingThemeFrame();
     requestedTextColumns();
+    pageLayoutPreferences(argv[1]);
+    fixedSpreadNavigation(argv[1]);
+    fixedSpreadResize(argv[1]);
+    fixedSpreadZeroRangeAnchor(argv[1]);
+    pendingTextPageGeometry();
+    twoColumnTextNavigation();
     managedRunnerFailures();
     nativeRasterUpdates();
     cardAdmissionFallback(argv[1]);

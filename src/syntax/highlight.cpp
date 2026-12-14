@@ -318,6 +318,7 @@ struct Region {
   std::string text;
   std::vector<std::size_t> paragraphStarts;
   std::string_view authorLanguage;
+  CodeLanguageSource languageHintSource{CodeLanguageSource::AUTHOR};
   bool candidate{true};
   bool oversized{};
 };
@@ -342,6 +343,7 @@ Region collectRegion(const Document &document, std::size_t first, const SyntaxOp
 
     if (region.authorLanguage.empty() && !paragraph->codeLanguage.empty()) {
       region.authorLanguage = paragraph->codeLanguage;
+      region.languageHintSource = paragraph->codeLanguageHintSource;
     }
 
     if (region.end != first && !region.oversized) {
@@ -377,9 +379,16 @@ Region collectRegion(const Document &document, std::size_t first, const SyntaxOp
 Selection selectLanguage(const Region &region, std::string_view heading, const SyntaxOptions &options,
                          const LanguageRecord *bookContext) {
   if (!region.authorLanguage.empty()) {
+    const bool filenameHint = region.languageHintSource == CodeLanguageSource::FILENAME;
+
+    if (filenameHint && !options.language.empty()) {
+      return {syntax::findLanguage(options.language), CodeLanguageSource::OVERRIDE, true};
+    }
+
     const auto *language = syntax::findLanguage(region.authorLanguage);
 
-    return {language ? language : syntax::findLanguage("plain"), CodeLanguageSource::AUTHOR, true};
+    return {language ? language : syntax::findLanguage("plain"),
+            filenameHint ? CodeLanguageSource::FILENAME : CodeLanguageSource::AUTHOR, true};
   }
 
   if (!options.language.empty()) {

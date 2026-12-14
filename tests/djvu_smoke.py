@@ -24,6 +24,7 @@ import xml.etree.ElementTree as ET
 sys.dont_write_bytecode = True
 from comic_smoke import Session
 from native_smoke import rasters, require, contents_visible, synthetic_graphics_profile
+from reader_ui_smoke import openBook as open_path
 
 F2 = b'\x1bOQ'
 F4 = b'\x1bOS'
@@ -53,10 +54,6 @@ def raster_count(session):
 
 def page_ready(text, page):
     return f'page {page}/3' in text and '| DjVu' in text and 'Loading' not in text
-
-
-def open_path(session, path):
-    session.send(b'\x0f\x01' + str(path).encode('utf-8') + b'\r')
 
 
 def finish(session, evidence, name):
@@ -145,20 +142,23 @@ def interactive(exe, samples, evidence, state, dll, checks):
         session.wait(lambda text: page_ready(text, 2), 'Return from compact commands')
         checks.append('compact resize and command focus retain the DjVu page')
 
-        open_path(session, samples / 'format-original.pdf')
+        open_path(session, samples / 'format-original.pdf', 'DjVu to PDF file chooser')
         session.wait(lambda text: 'page 1/3' in text and '| PDF' in text, 'DjVu to PDF')
-        open_path(session, book)
+        open_path(session, book, 'PDF to DjVu file chooser')
         session.wait(lambda text: page_ready(text, 2) and '125%' in text, 'PDF back to saved DjVu page')
         checks.append('Ctrl+O switches DjVu and PDF while restoring DjVu page and zoom')
 
-        open_path(session, evidence / 'missing-book.djvu')
-        session.wait(lambda text: 'Cannot open ordinary DjVu source file' in text,
-                     'Failed DjVu opening is recoverable')
-        session.send(F4)
-        session.wait(lambda text: contents_visible(text), 'Recover focus through contents after failed open')
+        open_path(session, evidence / 'missing-book.djvu', 'Missing DjVu file chooser')
+        session.wait(lambda text: 'Open file' in text and 'Path unavailable' in text,
+                     'File chooser rejects the missing DjVu path')
         session.send(ESCAPE)
-        session.wait(lambda text: page_ready(text, 2) and '125%' in text, 'Failed open preserves active DjVu')
-        checks.append('failed open preserves the prior DjVu and recoverable navigation')
+        session.wait(lambda text: 'Open file' not in text and page_ready(text, 2) and '125%' in text,
+                     'Cancelling the rejected path preserves the active DjVu page and zoom')
+        session.send(F4)
+        session.wait(lambda text: contents_visible(text), 'Recover focus through contents after chooser rejection')
+        session.send(ESCAPE)
+        session.wait(lambda text: page_ready(text, 2) and '125%' in text, 'Chooser rejection preserves active DjVu')
+        checks.append('missing-path chooser rejection preserves the prior DjVu page/zoom and recoverable navigation')
         finish(session, evidence, 'interactive')
 
 
