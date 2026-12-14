@@ -2,9 +2,11 @@
 
 **A quiet, focused e-book reader for the terminal.** Read novels, technical books and comics in Windows Terminal, with text and illustrations rendered in their natural place.
 
-![Reader displaying the tea-party passage and illustration from Alice’s Adventures in Wonderland](docs/images/reader-overview.png)
+| Light theme | Dark theme |
+| --- | --- |
+| ![Reader in the light theme](docs/images/reader-light.png) | ![Reader in the dark theme](docs/images/reader-dark.png) |
 
-*Reader running in Windows Terminal with* Alice’s Adventures in Wonderland *by Lewis Carroll, illustrated by Arthur Rackham.* [Free illustrated edition: Project Gutenberg ebook 28885](https://www.gutenberg.org/ebooks/28885).
+*Reader running in Windows Terminal, in light and dark themes, with* Alice’s Adventures in Wonderland *by Lewis Carroll, illustrated by Arthur Rackham.* [Free illustrated edition: Project Gutenberg ebook 28885](https://www.gutenberg.org/ebooks/28885).
 
 [Русская версия](README.ru.md) · [Formats and limits](docs/formats.md) · [Architecture](docs/architecture.md) · [Developer guide](docs/developers.md)
 

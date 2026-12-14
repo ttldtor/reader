@@ -2,9 +2,11 @@
 
 **Спокойная читалка для терминала.** Читайте художественные и технические книги и комиксы в Windows Terminal: текст и иллюстрации остаются на своих местах.
 
-![Reader показывает фрагмент чаепития и иллюстрацию из Alice’s Adventures in Wonderland](docs/images/reader-overview.png)
+| Светлая тема | Тёмная тема |
+| --- | --- |
+| ![Reader в светлой теме](docs/images/reader-light.png) | ![Reader в тёмной теме](docs/images/reader-dark.png) |
 
-*Reader в Windows Terminal:* Alice’s Adventures in Wonderland *Льюиса Кэрролла с иллюстрациями Артура Рэкхема.* [Иллюстрированное издание, Project Gutenberg № 28885](https://www.gutenberg.org/ebooks/28885).
+*Reader в Windows Terminal, светлая и тёмная темы:* Alice’s Adventures in Wonderland *Льюиса Кэрролла с иллюстрациями Артура Рэкхема.* [Иллюстрированное издание, Project Gutenberg № 28885](https://www.gutenberg.org/ebooks/28885).
 
 [English version](README.md) · [Форматы и ограничения](docs/formats.md) · [Архитектура](docs/architecture.md) · [Сборка и разработка](docs/developers.md)
 
