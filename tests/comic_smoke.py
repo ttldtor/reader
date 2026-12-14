@@ -20,6 +20,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 sys.dont_write_bytecode = True
 from native_smoke import rasters as sixel_frames, contents_visible, synthetic_graphics_profile
+from reader_ui_smoke import openBook
 if os.name == 'nt':
     from native_smoke import ConPty, require
 else:
@@ -277,20 +278,32 @@ def main():
             s.send(b'\x1bOQ')
             s.wait(lambda t: 'page 1/3' in t and 'Menu / Tab focus' not in t, 'Return to comic')
             checks.append('resize and command layout')
-            s.send(b'\x0f\x01' + str(samples / 'format-original.epub').encode() + b'\r')
+            openBook(s, samples / 'format-original.epub', 'Comic to EPUB file chooser')
             s.wait(lambda t: 'Spine first' in t and '| reading' in t, 'Switch to reflow EPUB')
-            s.send(b'\x0f\x01' + str(samples / 'comic-demo').encode() + b'\r')
-            s.wait(lambda t: 'page 1/3' in t, 'Open image folder')
+            openBook(s, samples / 'comic-demo.cbz', 'EPUB to CBZ file chooser')
+            s.wait(lambda t: 'page 1/3' in t and '125%' in t and '| comic' in t,
+                   'Return to saved CBZ page and zoom')
+            (evidence / 'interactive.txt').write_text(s.text(), encoding='utf-8')
+            s.send(b'\x11')
+            s.exit()
+            (evidence / 'interactive.vt').write_bytes(s.raw())
+            checks.append('file chooser switches CBZ to EPUB and back while restoring CBZ page and zoom')
+
+        # Open-file mode accepts regular files. Folder reading is exercised by
+        # its existing CLI argument in a fresh owned session, not by a dialog.
+        folder_command = command[:-1] + [samples / 'comic-demo']
+        with Session(folder_command, args.conpty_dll) as s:
+            s.wait(lambda t: 'page 1/3' in t and s.rasters() > 0, 'CLI image folder initial page')
             previous = s.rasters()
             s.send(b'\x1b[6~')
             s.wait(lambda t: 'page 2/3' in t and s.rasters() > previous, 'Folder second page')
             s.send(b'+')
             s.wait(lambda t: '125%' in t, 'Folder zoom before persistence')
-            (evidence / 'interactive.txt').write_text(s.text(), encoding='utf-8')
+            (evidence / 'folder.txt').write_text(s.text(), encoding='utf-8')
             s.send(b'\x11')
             s.exit()
-            (evidence / 'interactive.vt').write_bytes(s.raw())
-            checks.append('EPUB switching and folder reading')
+            (evidence / 'folder.vt').write_bytes(s.raw())
+            checks.append('CLI image-folder reading preserves page 2 and zoom 125% for restart')
         cb7_command = [args.exe.resolve(), '--cell-size', '10x20', '--state-dir', evidence / 'cb7-state',
                        samples / 'comic-demo.cb7']
         with Session(cb7_command, args.conpty_dll) as s:
@@ -308,13 +321,12 @@ def main():
             s.send(b'\x11')
             s.exit()
         checks.append('CB7 solid image decode, navigation, zoom and saved restart')
-        command[-1] = samples / 'comic-demo'
-        with Session(command, args.conpty_dll) as s:
-            s.wait(lambda t: 'page 2/3' in t and '125%' in t and (s.rasters() > 0), 'Saved comic page and zoom')
+        with Session(folder_command, args.conpty_dll) as s:
+            s.wait(lambda t: 'page 2/3' in t and '125%' in t and (s.rasters() > 0), 'Saved CLI folder page and zoom')
             s.send(b'\x11')
             s.exit()
             (evidence / 'restart.vt').write_bytes(s.raw())
-            checks.append('saved stable page and zoom with orderly cleanup')
+            checks.append('CLI image-folder restart restores stable page and zoom with orderly cleanup')
         result = {'passed': True, 'count': len(checks), 'checks': checks, 'physical_rendering_verified': False,
                   'host_capabilities': synthetic_graphics_profile()}
     except Exception as error:
