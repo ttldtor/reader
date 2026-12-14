@@ -3,6 +3,7 @@
 
 #pragma once
 #include "layout.hpp"
+#include <optional>
 
 namespace reader {
 /** @brief Base scale used before the user's comic zoom percentage. */
@@ -29,6 +30,24 @@ struct PageViewGeometry {
   int left{};        ///< Horizontal centering margin in viewport pixels.
   int top{};         ///< Vertical centering margin in viewport pixels.
 };
+
+/** @brief Logical side-by-side pages before viewport fitting or zoom.
+ * A missing right page retains an equally wide blank slot, so an odd final page
+ * does not enlarge when the preceding spread becomes a single remaining page.
+ */
+struct PageSpreadGeometry {
+  PixelSize extent; ///< Combined positive logical image extent.
+  int secondX{};    ///< Original-pixel x origin of the right-hand slot.
+};
+
+/** @brief Compute a checked two-page logical extent without allocating pixels.
+ * @param first Positive dimensions of the left page.
+ * @param second Positive dimensions of the right page, or an empty final slot.
+ * @param gutter Nonnegative original-pixel gap between the two pages.
+ * @return Checked combined extent and right-page origin.
+ * @throws ReaderError If dimensions, gap or their checked sum are invalid.
+ */
+PageSpreadGeometry pageSpreadGeometry(PixelSize first, std::optional<PixelSize> second, int gutter);
 
 /** @param source Positive source pixel dimensions.
  * @param viewport Positive available pixel dimensions.
