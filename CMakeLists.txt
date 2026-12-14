@@ -467,6 +467,9 @@ if(READER_BUILD_TESTS)
     add_test(NAME reader.ui_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/reader_ui_smoke.py" --help)
     set_tests_properties(reader.ui_smoke_help PROPERTIES TIMEOUT 10)
+    add_test(NAME reader.two_page_smoke_help COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/two_page_smoke.py" --help)
+    set_tests_properties(reader.two_page_smoke_help PROPERTIES TIMEOUT 10)
     add_test(NAME reader.pdf_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/pdf_smoke.py" --help)
     set_tests_properties(reader.pdf_smoke_help PROPERTIES TIMEOUT 10)
