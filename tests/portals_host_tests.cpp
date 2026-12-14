@@ -625,8 +625,9 @@ void themePreferences(const std::filesystem::path &book) {
             malformed.model->notice.starts_with("Theme preference ignored:"),
           "Malformed preference must warn and fall back to AUTO");
   }
-  check(nextThemeMode(ThemeMode::AUTO) == ThemeMode::LIGHT && nextThemeMode(ThemeMode::LIGHT) == ThemeMode::DARK &&
-          nextThemeMode(ThemeMode::DARK) == ThemeMode::AUTO,
+  check(nextThemeMode(ThemeMode::AUTO) == ThemeMode::LIGHT && nextThemeMode(ThemeMode::LIGHT) == ThemeMode::PAPER &&
+          nextThemeMode(ThemeMode::PAPER) == ThemeMode::DARK && nextThemeMode(ThemeMode::DARK) == ThemeMode::MIDNIGHT &&
+          nextThemeMode(ThemeMode::MIDNIGHT) == ThemeMode::AUTO,
         "Theme cycle must return to AUTO");
 }
 

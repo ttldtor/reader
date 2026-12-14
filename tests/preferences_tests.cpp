@@ -67,7 +67,7 @@ void preferences(const fs::path &root) {
   check(!store.load(), "Missing preferences should be absent");
   check(!fs::exists(state), "Reading missing preferences created a directory");
 
-  for (const auto mode : {ThemeMode::AUTO, ThemeMode::LIGHT, ThemeMode::DARK}) {
+  for (const auto mode : {ThemeMode::AUTO, ThemeMode::LIGHT, ThemeMode::DARK, ThemeMode::PAPER, ThemeMode::MIDNIGHT}) {
     store.save(mode);
     check(ThemePreferenceStore(state).load() == mode, "Theme preference did not round-trip");
   }

@@ -74,7 +74,7 @@ Use `--no-images` for text-only reading. Format inspection does not enter the in
 | `--cell-size WxH` | Explicit terminal cell width and height, each 1–256 pixels. |
 | `--columns N` | Requested reading width, 10–200 terminal columns; default 90. |
 | `--alignment left\|center\|right\|justify` | Default paragraph alignment; default `left`. |
-| `--theme auto\|light\|dark` | Appearance for this session; default is the saved choice or `auto`. |
+| `--theme auto\|light\|paper\|dark\|midnight` | Appearance for this session; default is the saved choice or `auto`. |
 | `--memory-mib N` | Shared SDK/document/image admission budget, 64–4096 MiB; default 512. Includes retained owners and decoder overlap; not a process RSS limit. |
 | `--cache-mib N` | Paged-source RGB budget, 16–1024 MiB; default 128. Includes retained pixel owners, not total process memory. |
 | `--page-mib N` | Encoded comic page limit, 1–128 MiB; default 32. |
@@ -93,7 +93,7 @@ Saved preferences are restored unless an explicit command-line option overrides 
 
 The top row shows the book title and one always-visible **Menu** button with its active key binding (`F2` by default). Reading starts with the menu closed at every window size. Click **Menu** or press `F2` to reach **Open book**, **Library**, **Settings** and the other available actions: a sidebar at 100+ columns and 18+ rows, otherwise a full-width surface. `F2` or Escape closes it. `Ctrl+O` opens the common file chooser, `F1` the library, `F4` the contents and `Ctrl+F` search. Actions remain capability-aware, preserve configured keymaps, and scroll with keys or the wheel. The separated status band keeps reading progress visible. `Tab`/`Shift+Tab` move focus between visible controls.
 
-**Settings** is near the top of Menu. **Appearance...** opens Auto, Light and Dark with a preview of interface colors. **Apply** updates the book palette and saves the chosen mode when state is enabled; **Cancel** or Escape discards the preview. Both return to Settings. Closing Settings returns to Menu; Escape returns to the book. Reading options invoke the same existing actions as their key bindings. Resizing an open appearance dialog restores it at the committed mode and discards its temporary preview.
+**Settings** is near the top of Menu. **Appearance...** opens Auto, Light, Paper, Dark and Midnight with a preview of interface colors. **Apply** updates the book palette and saves the chosen mode when state is enabled; **Cancel** or Escape discards the preview. Both return to Settings. Closing Settings returns to Menu; Escape returns to the book. Reading options invoke the same existing actions as their key bindings. Resizing an open appearance dialog restores it at the committed mode and discards its temporary preview.
 
 To open another book, press `Ctrl+O`. Enter a native path without shell quotes, or browse directories and select a file with Enter, double-click or **Open**. **Up** / `Alt+Up` goes to the parent; **Back** / `Alt+Left` restores recent navigation and selection. **Find** searches names across the whole folder; **First**, **Previous** and **Next** browse bounded pages. **File types: Supported** / **File types: All** switches the extension policy independently. Unicode paths are supported. Directory metadata is read in the background with bounded listing size; large folders remain reachable through pages rather than a truncated prefix. The selected file is opened only after the chooser closes. If loading fails, the current book stays open. Book navigation and Reader shortcuts are suspended inside the modal; `F10` still exits.
 
@@ -112,7 +112,7 @@ Resizing the open file chooser preserves its directory, page, selection, filter,
 | `Alt+Left` | Return from a contents or note jump. |
 | `F7` | Toggle illustrations. |
 | `F10` | Quit. |
-| `F12` | Cycle the appearance through `auto`, `light` and `dark`. |
+| `F12` | Cycle the appearance through `auto`, `light`, `paper`, `dark` and `midnight`. |
 
 On Windows, state is stored under `%LOCALAPPDATA%\Reader\positions`. A saved position belongs to the canonical book path and is restored only when file size and modification time still match. State includes a source-block position and reading preferences. `--no-state` avoids these reads and writes.
 
@@ -145,6 +145,8 @@ Press `F11` to reload the same source. Invalid or unreadable configuration produ
 
 ## Appearance
 
+Choose **Auto**, **Light**, **Paper**, **Dark** or **Midnight** in **Menu → Settings → Appearance**. Paper is warm and light; Midnight is near-black. `F12` cycles Auto → Light → Paper → Dark → Midnight.
+
 The theme is shared between books. `--theme` overrides the saved choice for the
 current session; changing the theme with `F12` saves the new choice in
 `preferences.xml` in the state directory. With `--no-state`, the choice applies
@@ -155,7 +157,7 @@ At the start of each native session, Reader asks the terminal for its default
 text and background colors, with a bounded 100 ms color wait. In `auto`, it uses
 the pair to choose a coordinated palette and adjusts the foreground when needed
 for readable text and selection. If either color is unavailable, it uses the dark fallback.
-The manual `light` and `dark` modes ignore the observed colors; returning to
+The manual `light`, `paper`, `dark` and `midnight` modes ignore the observed colors; returning to
 `auto` with `F12` uses the session's saved observation. Reader does not change
 the terminal palette or continually poll for theme changes. Book images keep
 their source colors.

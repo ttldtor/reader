@@ -184,8 +184,12 @@ ThemeMode nextThemeMode(ThemeMode mode) noexcept {
   case ThemeMode::AUTO:
     return ThemeMode::LIGHT;
   case ThemeMode::LIGHT:
+    return ThemeMode::PAPER;
+  case ThemeMode::PAPER:
     return ThemeMode::DARK;
   case ThemeMode::DARK:
+    return ThemeMode::MIDNIGHT;
+  case ThemeMode::MIDNIGHT:
     return ThemeMode::AUTO;
   }
 
@@ -4472,7 +4476,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   scene | ui::theme(readerStyleSheet(model->palette)) |
     ui::themeSelection(chrome->appearanceSelection,
                        {themeChoice(ThemeMode::AUTO, "Auto"), themeChoice(ThemeMode::LIGHT, "Light"),
-                        themeChoice(ThemeMode::DARK, "Dark")}) |
+                        themeChoice(ThemeMode::PAPER, "Paper"), themeChoice(ThemeMode::DARK, "Dark"),
+                        themeChoice(ThemeMode::MIDNIGHT, "Midnight")}) |
     ui::onEditingFinished(chrome->opdsUrl,
                           [&](const EditingFinishedEvent &event) {
                             if (event.reason == EditingFinishedReason::ENTER && event.result && event.result->commit &&

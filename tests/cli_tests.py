@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     check(run(*sum((["--library-root", str(root / str(i))] for i in range(9)), [])).returncode == 2,
           "ninth library root accepted")
     check(run("--inspect", "--library").returncode == 2, "inspect without a book accepted")
-    for theme in ("auto", "light", "dark"):
+    for theme in ("auto", "light", "paper", "dark", "midnight"):
         themed = run("--inspect", "--theme", theme, "--state-dir", state, samples / "demo.fb2")
         check(themed.returncode == 0, f"valid theme {theme}: {themed.stderr!r}")
         check(not state.exists(), "inspection with theme created state")

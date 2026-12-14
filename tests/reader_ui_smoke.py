@@ -429,7 +429,9 @@ def themes(args, evidence, plain):
             require(body_colors(s.capture(name + '-colors')) == expected, 'Unexpected body colors in ' + name)
             require(s.child.color_queries == {10: 1, 11: 1}, 'Startup must observe each default color once')
             if name == 'auto-light':
-                for next_mode, next_colors in [('light', ('#4c4f69', '#eff1f5')), ('dark', dark),
+                for next_mode, next_colors in [('light', ('#4c4f69', '#eff1f5')),
+                                               ('paper', ('#48392d', '#faf4e3')), ('dark', dark),
+                                               ('midnight', ('#dde2e5', '#101319')),
                                                ('auto', ('#202020', '#f4f4f4'))]:
                     s.send(b'\x1b[24~')
                     s.wait(lambda t, m=next_mode: 'Theme: ' + m in t, 'cycle-' + next_mode)
@@ -1629,6 +1631,52 @@ def settings(args, evidence, plain):
             session.wait(lambda t: settings_visible(t) and 'Keymap: vim' in t,
                          'settings-keymap-restart-restored')
             checks += session.checks
+        # Preview/cancel and commit each additional palette in both widths.
+        for extra in ('paper', 'midnight'):
+            with Session(args, evidence, f'settings-{columns}-{extra}', plain, columns=columns,
+                         rows=20 if columns == 48 else 32, theme=mode, state=state) as session:
+                session.wait(lambda t: 'TEXT START' in t, 'extra-theme-reading')
+                menuAction(session, 'Settings', 'extra-theme-menu')
+                session.wait(settings_visible, 'extra-theme-settings')
+                clickCaption(session, '[ Appearance... ]')
+                session.wait(appearance_visible, 'extra-theme-dialog')
+                clickCaption(session, 'Paper' if extra == 'paper' else 'Midnight')
+                session.wait(lambda t: 'Preview dialog colors.' in t, 'extra-theme-preview')
+                colors = ('#48392d', '#faf4e3') if extra == 'paper' else ('#dde2e5', '#101319')
+                screen = session.capture('extra-theme-preview-colors')
+                row = next(y for y, cells in enumerate(screen.grid) if 'Preview dialog colors.' in ''.join(cells))
+                column = ''.join(screen.grid[row]).index('Preview dialog colors.')
+                require(screen.colors[row][column][:2] == colors, 'Extra theme preview has wrong palette')
+                old = saved_theme()
+                session.resize(80 if columns == 48 else 100, 24 if columns == 48 else 32)
+                session.wait(appearance_visible, 'extra-theme-resize-restores-dialog')
+                screen = session.capture('extra-theme-resize-discarded-preview')
+                row = next(y for y, cells in enumerate(screen.grid) if 'Preview dialog colors.' in ''.join(cells))
+                column = ''.join(screen.grid[row]).index('Preview dialog colors.')
+                committed = ('#d8dee9', '#2e3440') if mode == 'dark' else ('#4c4f69', '#eff1f5')
+                require(screen.colors[row][column][:2] == committed, 'Resize retained the uncommitted preview')
+                clickCaption(session, 'Paper' if extra == 'paper' else 'Midnight')
+                session.wait(lambda t: 'Preview dialog colors.' in t, 'extra-theme-preview-after-resize')
+                clickCaption(session, '[ Cancel ]')
+                session.wait(settings_visible, 'extra-theme-cancel')
+                require(saved_theme() == old, 'Preview cancel changed the persisted theme')
+                clickCaption(session, '[ Appearance... ]')
+                session.wait(appearance_visible, 'extra-theme-dialog-apply')
+                clickCaption(session, 'Paper' if extra == 'paper' else 'Midnight')
+                session.wait(lambda t: 'Preview dialog colors.' in t, 'extra-theme-preview-apply')
+                clickCaption(session, '[ Apply ]')
+                session.wait(lambda t: settings_visible(t) and 'Theme: ' + extra in t and saved_theme() == extra,
+                             'extra-theme-apply')
+                checks += session.checks
+
+            with Session(args, evidence, f'settings-{columns}-{extra}-restart', plain, columns=columns,
+                         rows=20 if columns == 48 else 32, state=state) as session:
+                session.wait(lambda t: 'TEXT START' in t, 'extra-theme-restart-reading')
+                screen = session.capture('extra-theme-restart-colors')
+                row = next(y for y, cells in enumerate(screen.grid) if 'TEXT START' in ''.join(cells))
+                column = ''.join(screen.grid[row]).index('TEXT START')
+                require(screen.colors[row][column][:2] == colors, 'Saved extra theme was not restored')
+                checks += session.checks
     return checks
 
 

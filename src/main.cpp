@@ -76,7 +76,7 @@ void printHelp() {
                "                     Default: detect from terminal.\n"
                "  --columns N        Maximum reading width, 10..200 (default: saved value or 90).\n"
                "  --alignment NAME   left, center, right or justify (default: saved value or left).\n"
-               "  --theme MODE       auto, light or dark (default: saved value or auto).\n"
+               "  --theme MODE       auto, light, paper, dark or midnight (default: saved value or auto).\n"
                "  --keymap PROFILE   standard, vim or emacs; bypass implicit keymap.xml.\n"
                "  --keymap-file FILE Read custom keymap XML instead; F11 reloads it.\n"
                "  --opds URL         Open an explicit public OPDS 1.2 catalogue; BOOK is optional.\n"
@@ -321,7 +321,7 @@ int run(int argc, NativeChar **argv) {
         options.theme = reader::parseThemeMode(utf8(value));
 
         if (!options.theme) {
-          throw std::invalid_argument("Theme must be auto, light or dark");
+          throw std::invalid_argument("Theme must be auto, light, paper, dark or midnight");
         }
       } else if (arg == "--syntax")
         options.syntax.mode = parseSyntax(utf8(value));

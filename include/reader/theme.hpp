@@ -11,9 +11,11 @@
 namespace reader {
 /** @brief User-selected appearance mode, independent of the resolved palette. */
 enum class ThemeMode {
-  AUTO,  ///< Use a complete terminal color pair when available.
-  LIGHT, ///< Use the light palette.
-  DARK   ///< Use the dark palette.
+  AUTO,     ///< Use a complete terminal color pair when available.
+  LIGHT,    ///< Use the cool light palette.
+  DARK,     ///< Use the original dark palette.
+  PAPER,    ///< Use a warm paper-like light palette.
+  MIDNIGHT  ///< Use a near-black dark palette.
 };
 
 /// Number of lexical token roles represented in the palette.
