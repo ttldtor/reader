@@ -617,6 +617,15 @@ public:
     return static_cast<long long>(std::max<std::size_t>(1, pageRows > PAGE_OVERLAP ? pageRows - PAGE_OVERLAP : 1));
   }
 
+  void scrollPage() {
+    // Space scrolls within a raster viewport; PageDown turns its page/spread.
+    if (comic && !fullPageContents()) {
+      move(pageStepRows());
+    } else {
+      pageBy(1);
+    }
+  }
+
   void pageBy(int direction) {
     if (!direction) {
       return;
@@ -2970,7 +2979,7 @@ private:
     else if (command == "follow")
       model_->activate();
     else if (command == "scroll-page")
-      model_->pageBy(1);
+      model_->scrollPage();
     else if (command == "zoom-in" || command == "zoom-out") {
       if (model_->comic)
         model_->zoomComic(command == "zoom-in" ? 1 : -1);
@@ -4395,7 +4404,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
   const auto invokeCommand = [&](std::string_view id) {
     if (id == "scroll-page") {
-      movePage(1);
+      model->scrollPage();
+      refresh();
 
       return;
     }

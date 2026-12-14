@@ -1330,11 +1330,15 @@ void textShortcutsStayInReadingViewport(const std::filesystem::path &fixture) {
   check(book.model->comicView.zoomPercent == 125, "Page zoom shortcut escaped the reading focus scope");
   scene.chrome->toggle(*scene.app);
   scene.settle();
-  book.model->comicPlacement->atBottom = false;
-  book.model->comicReady = true;
+  check(book.model->comicReady && book.model->comicPlacement && !book.model->comicPlacement->atBottom,
+        "Space shortcut fixture needs accepted overflowing geometry");
+  const auto page = book.model->comicPage;
   check(ReadingModel::require(scene.scene->input(*scene.app, TextInputEvent{U' '}), "Reading space input") &&
-          book.model->pendingPan.y > 0,
+          book.model->pendingPan.y > 0 && book.model->comicPage == page,
         "Existing Space shortcut no longer scrolls the reading viewport");
+  scene.settle();
+  check(book.model->comicReady && book.model->comicPage == page && book.model->comicPlacement->pan.y > 0,
+        "Space must commit viewport scrolling instead of turning the raster page");
 }
 
 void keymapFocusAndSequences(const std::filesystem::path &fixture) {
