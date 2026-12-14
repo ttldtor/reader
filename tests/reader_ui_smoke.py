@@ -1537,7 +1537,13 @@ def settings(args, evidence, plain):
                          'settings-keymap-final-vim')
             session.send(b'\x1bOS\x1b[20~\x1bOP\x1b[6~')
             session.idle()
-            require(settings_visible(session.text()), 'Reader navigation escaped the settings modal')
+            session.capture('settings-page-input-stays-modal')
+            require('Settings' in session.text() and '[ Close ]' in session.text(),
+                    'Reader navigation escaped the settings modal')
+            # PageDown legitimately scrolls the narrow dialog's content. Return
+            # to its top before activating the appearance control.
+            session.send(b'\x1b[5~')
+            session.wait(settings_visible, 'settings-scroll-return')
             clickCaption(session, '[ Appearance... ]')
             session.wait(appearance_visible, 'settings-appearance')
             clickCaption(session, 'Light' if changed == 'light' else 'Dark')
