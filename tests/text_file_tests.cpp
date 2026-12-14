@@ -255,6 +255,37 @@ void realFileAndSelection() {
   const auto disguised = directory.path / "disguised.txt";
   std::ofstream(disguised, std::ios::binary) << "%PDF-1.7\n" << std::string(4096, 'x');
   check(!isLargeTextFile(disguised, 1), "Strong PDF signature must override a text extension");
+  // Original valid stored ZIP with one note.txt member and a complete central directory.
+  constexpr std::array<unsigned char, 135> GENERIC_ZIP{
+    0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0x5c, 0xb8, 0xc5, 0xa8,
+    0xc7, 0x15, 0x00, 0x00, 0x00, 0x15, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x6e, 0x6f, 0x74, 0x65,
+    0x2e, 0x74, 0x78, 0x74, 0x4f, 0x72, 0x69, 0x67, 0x69, 0x6e, 0x61, 0x6c, 0x20, 0x70, 0x6c, 0x61, 0x69,
+    0x6e, 0x20, 0x74, 0x65, 0x78, 0x74, 0x2e, 0x0a, 0x50, 0x4b, 0x01, 0x02, 0x14, 0x00, 0x14, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x21, 0x5c, 0xb8, 0xc5, 0xa8, 0xc7, 0x15, 0x00, 0x00, 0x00, 0x15, 0x00,
+    0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x01, 0x00,
+    0x00, 0x00, 0x00, 0x6e, 0x6f, 0x74, 0x65, 0x2e, 0x74, 0x78, 0x74, 0x50, 0x4b, 0x05, 0x06, 0x00, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x36, 0x00, 0x00, 0x00, 0x3b, 0x00, 0x00, 0x00, 0x00, 0x00,
+  };
+  const auto genericZip = directory.path / "generic-zip.txt";
+  {
+    std::ofstream output(genericZip, std::ios::binary);
+    output.write(reinterpret_cast<const char *>(GENERIC_ZIP.data()), static_cast<std::streamsize>(GENERIC_ZIP.size()));
+    check(static_cast<bool>(output), "Cannot write original generic ZIP fixture");
+  }
+  check(!isLargeTextFile(genericZip, 1), "An unclassified valid generic ZIP must not enter the plain-text route");
+  for (const auto prefix :
+       {std::string_view("PK\x03\x04", 4), std::string_view("PK\x05\x06", 4), std::string_view("PK\x07\x08", 4)}) {
+    const auto brokenZip = directory.path / "broken-zip.text";
+    {
+      std::ofstream output(brokenZip, std::ios::binary);
+      output.write(prefix.data(), static_cast<std::streamsize>(prefix.size()));
+      check(static_cast<bool>(output), "Cannot write broken ZIP prefix fixture");
+    }
+    check(!isLargeTextFile(brokenZip, 1), "A broken strong ZIP signature must remain excluded from text reading");
+  }
+  const auto ordinaryPk = directory.path / "ordinary-pk.txt";
+  std::ofstream(ordinaryPk) << "PK is ordinary text without a ZIP signature";
+  check(isLargeTextFile(ordinaryPk, 1), "The ZIP veto must not reject an ordinary text prefix");
   const auto markup = directory.path / "markup.txt";
   std::ofstream(markup) << "<FictionBook><body/></FictionBook>";
   check(!isLargeTextFile(markup, 1), "Recognized book markup must not bypass eager container limits");

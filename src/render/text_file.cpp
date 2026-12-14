@@ -4,7 +4,10 @@
 #include <reader/text_file.hpp>
 
 #include <algorithm>
+#include <array>
+#include <fstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -12,6 +15,29 @@ namespace reader {
 namespace {
 constexpr std::size_t MAX_FILE_PAGE_BYTES = 64 * 1024;
 constexpr std::size_t MAX_CLASSIFICATION_BYTES = 4096;
+
+bool strongZipHeader(const std::filesystem::path &path) {
+  std::ifstream input(path, std::ios::binary);
+
+  if (!input) {
+    throw ReaderError(ErrorCode::IO_ERROR, "Cannot open bounded text classification prefix");
+  }
+
+  std::array<char, 4> bytes{};
+
+  input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+
+  if (input.bad()) {
+    throw ReaderError(ErrorCode::IO_ERROR, "Cannot read bounded text classification prefix");
+  }
+
+  const std::string_view prefix(bytes.data(), static_cast<std::size_t>(input.gcount()));
+
+  // ZIP role classification may legitimately be UNKNOWN for generic or broken
+  // packages; their strong signatures still exclude the plain-text route.
+  return prefix == std::string_view("PK\x03\x04", 4) || prefix == std::string_view("PK\x05\x06", 4) ||
+         prefix == std::string_view("PK\x07\x08", 4);
+}
 
 [[noreturn]] void sourceFailure(const portals::DocumentError &error, const char *operation) {
   const auto code = error.code == portals::SourceError::NO_MEMORY || error.code == portals::SourceError::WOULD_BLOCK
@@ -94,6 +120,10 @@ bool isLargeTextFile(const std::filesystem::path &path, std::uint64_t eagerBytes
   }
 
   if (bytes <= eagerBytes) {
+    return false;
+  }
+
+  if (strongZipHeader(path)) {
     return false;
   }
 
