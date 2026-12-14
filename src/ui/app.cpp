@@ -627,8 +627,12 @@ public:
     } else {
       // Keep page intent independent of accepted metrics until the current
       // allocation has completed its own native layout.
-      pendingTextPages =
+      const auto pending =
         std::clamp(pendingTextPages + (direction > 0 ? 1 : -1), -MAX_PENDING_TEXT_PAGES, MAX_PENDING_TEXT_PAGES);
+      if (pending != pendingTextPages) {
+        pendingTextPages = pending;
+        textPageIntentChanged = true;
+      }
     }
   }
 
@@ -743,7 +747,7 @@ public:
   void panComic(int horizontal, int vertical) {
     if (comic && comicReady) {
       pendingComicFraction.reset();
-      if (vertical) {
+      if (vertical && deferredComicFraction) {
         deferredComicFraction.reset();
         comicFraction = 0;
       }

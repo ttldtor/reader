@@ -884,8 +884,10 @@ void pendingTextPageGeometry() {
   check(status().preparing && status().effectiveColumnCount == 2,
         "The narrow reflow must still retain its earlier two-column frame before worker completion");
   book.model->pageBy(1);
+  check(book.model->textPageIntentChanged,
+        "New semantic page input must request a wakeup independently of menu refresh");
   scene.pump();
-  check(book.model->pendingTextPages == 1 && book.model->pendingRows == 0,
+  check(!book.model->textPageIntentChanged && book.model->pendingTextPages == 1 && book.model->pendingRows == 0,
         "PageDown during reflow must retain page intent without converting stale capacity into rows");
   scene.settle();
   auto committed = status();
