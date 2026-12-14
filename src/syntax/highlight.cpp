@@ -121,6 +121,36 @@ CodeToken legacyLispToken(int style) noexcept {
   }
 }
 
+CodeToken legacyJsonToken(int style) noexcept {
+  // The pinned legacy JSON module exposes numeric styles without named-style metadata.
+  switch (style) {
+  case SCE_JSON_DEFAULT:
+    return CodeToken::TEXT;
+  case SCE_JSON_NUMBER:
+    return CodeToken::NUMBER;
+  case SCE_JSON_STRING:
+  case SCE_JSON_ESCAPESEQUENCE:
+  case SCE_JSON_URI:
+  case SCE_JSON_COMPACTIRI:
+    return CodeToken::STRING;
+  case SCE_JSON_PROPERTYNAME:
+    return CodeToken::ATTRIBUTE;
+  case SCE_JSON_LINECOMMENT:
+  case SCE_JSON_BLOCKCOMMENT:
+    return CodeToken::COMMENT;
+  case SCE_JSON_OPERATOR:
+    return CodeToken::OPERATOR;
+  case SCE_JSON_KEYWORD:
+  case SCE_JSON_LDKEYWORD:
+    return CodeToken::KEYWORD;
+  case SCE_JSON_STRINGEOL:
+  case SCE_JSON_ERROR:
+    return CodeToken::ERROR;
+  default:
+    return CodeToken::TEXT;
+  }
+}
+
 CodeToken diffToken(int style) noexcept {
   switch (style) {
   case SCE_DIFF_ADDED:
@@ -294,9 +324,11 @@ bool lexicalTokens(std::string_view text, const LanguageRecord &language, std::v
     const auto *name = lexer->NameOfStyle(static_cast<int>(index));
 
     const bool legacyLisp = language.lexer == "lisp" && (!tags || !*tags) && (!name || !*name);
+    const bool legacyJson = language.lexer == "json" && (!tags || !*tags) && (!name || !*name);
 
     roles[index] = language.lexer == "diff" ? diffToken(static_cast<int>(index))
                    : legacyLisp             ? legacyLispToken(static_cast<int>(index))
+                   : legacyJson             ? legacyJsonToken(static_cast<int>(index))
                                             : syntax::semanticToken(tags ? tags : "", name ? name : "");
   }
 

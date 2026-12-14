@@ -279,7 +279,19 @@ void sampleLoadingAndTokens(Fixtures &fixtures) {
   checkAllLanguages(json, "json", CodeLanguageSource::FILENAME, "JSON filename language provenance");
   check(hasToken(json, CodeToken::STRING, "demo") && hasToken(json, CodeToken::NUMBER, "42"),
         "JSON tokens were not produced by the shared registry");
+  check(hasToken(json, CodeToken::ATTRIBUTE, "name") && hasToken(json, CodeToken::ATTRIBUTE, "count") &&
+          hasToken(json, CodeToken::KEYWORD, "true") && hasToken(json, CodeToken::OPERATOR, "{"),
+        "JSON property, keyword and operator roles were not produced by the legacy style fallback");
   checkLines(json, {"{\"name\": \"demo\", \"count\": 42, \"enabled\": true}"}, "JSON text changed");
+
+  const auto jsonErrorPath = writeText(fixtures, "error.json", "{\"bad\": @\n}\n");
+  auto jsonError = loadBook(jsonErrorPath);
+  highlightCode(jsonError);
+  checkAllLanguages(jsonError, "json", CodeLanguageSource::FILENAME, "JSON error sample provenance");
+  check(hasToken(jsonError, CodeToken::ERROR, "@") && hasToken(jsonError, CodeToken::ATTRIBUTE, "bad") &&
+          hasToken(jsonError, CodeToken::OPERATOR, "}"),
+        "JSON error role was not produced by the legacy style fallback");
+  checkLines(jsonError, {"{\"bad\": @", "}"}, "JSON error highlighting changed source text");
 
   const auto cmakePath =
     writeText(fixtures, "CMakeLists.txt", "cmake_minimum_required(VERSION 3.25)\nadd_executable(app main.cpp)\n");
