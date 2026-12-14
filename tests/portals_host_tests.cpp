@@ -818,6 +818,38 @@ void fixedSpreadZeroRangeAnchor(const std::filesystem::path &fixture) {
         "Explicit Home on the already active boundary page must replace its deferred anchor with the top");
 }
 
+struct TextPaint {
+  CellPoint origin;
+  CellRect clip;
+  std::string bytes;
+  CellStyle style;
+  std::size_t first{}, count{};
+  bool operator==(const TextPaint &) const = default;
+};
+
+class TextCapture final : public PaintContext {
+public:
+  std::vector<TextPaint> commands;
+
+  std::expected<void, TreeError> submit(std::span<const RenderCommand> values) override {
+    for (const auto &value : values) {
+      if (const auto *text = std::get_if<TextCommand>(&value))
+        commands.push_back({text->origin, text->clip, std::string(text->text.bytes()), text->style, text->firstGrapheme,
+                            text->graphemeCount});
+    }
+    return {};
+  }
+};
+
+auto acceptedPaint(SceneFixture &view) {
+  TextCapture captured;
+  ReadingModel::require(view.app->tree().frame([&] {
+    ReadingModel::require(view.app->tree().paint(view.chrome->pane.text.node(), captured), "Reference text paint");
+  }),
+                        "Reference text frame");
+  return captured.commands;
+}
+
 void twoColumnTextNavigation() {
   StateDirectory state;
   const auto file = state.path / "two-column.txt";
@@ -828,8 +860,7 @@ void twoColumnTextNavigation() {
   }
   ModelFixture book(file, {}, 40);
   book.model->selectPageLayout(PageLayout::TWO_PAGES);
-  // Global row assertions require a natural source origin, not an explicit
-  // logical reveal whose global visual row is intentionally unproven.
+  // Start both independently prepared scenes at the same natural source origin.
   book.model->pendingReveal.reset();
   SceneFixture scene(book);
   scene.size = {110, 24};
@@ -841,13 +872,28 @@ void twoColumnTextNavigation() {
         "Two-page text must be one committed native frame containing two complete columns");
   check(book.model->pageStepRows() == status.visibleRowCapacity,
         "Reader page commands must advance exactly one full native spread");
-  const auto first = status.firstRow;
+  const auto fullSpreadRows = status.visibleRowCapacity;
   book.model->pageBy(1);
   scene.settle();
   status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
                                  "Read next two-column frame");
-  check(first && status.firstRow && *status.firstRow == *first + status.visibleRowCapacity,
-        "Paging must neither repeat nor skip native read-order rows between full spreads");
+  {
+    ModelFixture reference(file, {}, 40);
+    reference.model->selectPageLayout(PageLayout::TWO_PAGES);
+    reference.model->pendingReveal.reset();
+    SceneFixture referenceScene(reference);
+    referenceScene.size = scene.size;
+    referenceScene.settle();
+    reference.model->move(fullSpreadRows);
+    referenceScene.settle();
+    const auto explicitFrame = ReadingModel::require(
+      mixedDocumentViewStatus(referenceScene.app->tree(), referenceScene.chrome->pane.text.node()),
+      "Read explicit full-spread reference");
+    check(status.anchor && explicitFrame.anchor && !status.preparing && !status.error && !explicitFrame.preparing &&
+            !explicitFrame.error && status.anchor->position == explicitFrame.anchor->position &&
+            acceptedPaint(scene) == acceptedPaint(referenceScene),
+          "PageDown must exactly match explicit 2H movement, anchor and positioned paint without overlap or gaps");
+  }
   const auto anchor = status.anchor;
   book.model->selectPageLayout(PageLayout::ONE_PAGE);
   scene.settle();
@@ -888,37 +934,6 @@ void pendingTextPageGeometry() {
   const auto status = [&] {
     return ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
                                  "Read pending page geometry");
-  };
-  struct TextPaint {
-    CellPoint origin;
-    CellRect clip;
-    std::string bytes;
-    CellStyle style;
-    std::size_t first{}, count{};
-    bool operator==(const TextPaint &) const = default;
-  };
-
-  class TextCapture final : public PaintContext {
-  public:
-    std::vector<TextPaint> commands;
-
-    std::expected<void, TreeError> submit(std::span<const RenderCommand> values) override {
-      for (const auto &value : values) {
-        if (const auto *text = std::get_if<TextCommand>(&value))
-          commands.push_back({text->origin, text->clip, std::string(text->text.bytes()), text->style,
-                              text->firstGrapheme, text->graphemeCount});
-      }
-      return {};
-    }
-  };
-
-  const auto acceptedPaint = [&](SceneFixture &view) {
-    TextCapture captured;
-    ReadingModel::require(view.app->tree().frame([&] {
-      ReadingModel::require(view.app->tree().paint(view.chrome->pane.text.node(), captured), "Reference text paint");
-    }),
-                          "Reference text frame");
-    return captured.commands;
   };
   const auto referenceFrame = [&](CellSize geometry, bool precedingRow = false) {
     ModelFixture reference(file, {}, 40);
