@@ -283,3 +283,20 @@ protocol; Reader tests do not establish editable TextArea rendering or physical
 terminal speed.
 
 See the [CI and release guide](releasing.md) for workflow triggers, qualified SDK configurations, release artifacts and publication.
+
+## CI console runtime
+
+`python tools/ci/fetch_conpty.py OUTPUT [--archive FILE]` prepares Microsoft's
+pinned x64 ConPTY test runtime. It verifies the complete package and both runtime
+files, creates a new output directory and writes a provenance receipt. The parent
+of OUTPUT must exist. Without `--archive` it downloads the official NuGet package;
+`--help` is available without input or side effects. Exit codes: 0 success/help,
+1 I/O or verification error, 2 invalid arguments. It never installs system files
+or changes console settings. `python tools/ci/test_fetch_conpty.py` runs its
+small offline fixture suite.
+
+Windows CI passes the resulting `conpty.dll` through each smoke tool's
+`--conpty-dll` option; `OpenConsole.exe` stays beside it. The runtime is a test
+input and is not included in Reader release packages. Linux CI explicitly uses
+GCC 14, matching the published SDK's toolchain; runtime compatibility still needs
+the native release checks.

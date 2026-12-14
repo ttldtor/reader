@@ -136,6 +136,9 @@ class ReleaseHelperTests(unittest.TestCase):
             self.assertIn("-B", args)
             self.assertIn("-DCMAKE_BUILD_TYPE=Release", args)
             self.assertTrue(any(x.startswith("-DPortals_DIR=") for x in args))
+            if sys.platform == "linux":
+                self.assertIn("-DCMAKE_C_COMPILER=/usr/bin/gcc-14", args)
+                self.assertIn("-DCMAKE_CXX_COMPILER=/usr/bin/g++-14", args)
 
     def test_help_requires_no_work_inputs(self):
         for script in (HERE / "fetch_portals.py", HERE / "check_docs.py", HERE / "select_checks.py", HERE.parent / "release/package.py"):

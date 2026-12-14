@@ -65,6 +65,10 @@ jobs:
           $kind = if ('${{ matrix.config }}' -eq 'Debug') { 'source' } else { '${{ matrix.sdk }}' }
           python tools/ci/fetch_portals.py $kind "$env:RUNNER_TEMP/portals"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fetch pinned Windows test console
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python tools/ci/fetch_conpty.py "$env:RUNNER_TEMP/conpty"
       - name: Configure
         shell: pwsh
         run: |
@@ -75,6 +79,7 @@ jobs:
             $runtime = if ('${{ matrix.config }}' -eq 'Debug') { 'MultiThreadedDebug' } else { 'MultiThreaded' }
             $configureArgs += "-DCMAKE_MSVC_RUNTIME_LIBRARY=$runtime", '-DCMAKE_CXX_FLAGS=/EHsc /bigobj'
           }
+          if (-not $IsWindows) { $configureArgs += '-DCMAKE_C_COMPILER=/usr/bin/gcc-14', '-DCMAKE_CXX_COMPILER=/usr/bin/g++-14' }
           cmake @configureArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and full CTest
@@ -88,14 +93,18 @@ jobs:
         shell: pwsh
         run: |
           $exe = if ($IsWindows) { 'reader.exe' } else { 'reader' }
+          $terminalArgs = @()
+          if ($IsWindows) { $terminalArgs = @('--conpty-dll', "$env:RUNNER_TEMP/conpty/conpty.dll") }
           foreach ($scenario in @('settings', 'keymaps', 'ux')) {
-            python tests/reader_ui_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/ui-$scenario" --scenario $scenario
+            python tests/reader_ui_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/ui-$scenario" --scenario $scenario @terminalArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           foreach ($scenario in @('pdf', 'djvu', 'comic')) {
-            python "tests/${scenario}_smoke.py" --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/$scenario-smoke"
+            python "tests/${scenario}_smoke.py" --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/$scenario-smoke" @terminalArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          python tests/two_page_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/two-page-smoke" @terminalArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package Release
         if: matrix.config == 'Release'
         shell: pwsh

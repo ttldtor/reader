@@ -48,17 +48,27 @@ jobs:
         with:
           arch: x64
       - name: CI helper tests
-        run: python tools/ci/test_release_helpers.py
+        shell: pwsh
+        run: |
+          python tools/ci/test_release_helpers.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/ci/test_fetch_conpty.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Fetch pinned Portals SDK
         if: steps.impact.outputs.mode != 'none'
         shell: pwsh
         run: python tools/ci/fetch_portals.py ${{ matrix.sdk }} "$env:RUNNER_TEMP/portals"
+      - name: Fetch pinned Windows test console
+        if: runner.os == 'Windows' && steps.impact.outputs.mode != 'none'
+        shell: pwsh
+        run: python tools/ci/fetch_conpty.py "$env:RUNNER_TEMP/conpty"
       - name: Configure
         if: steps.impact.outputs.mode != 'none'
         shell: pwsh
         run: |
           $configureArgs = @('-S', '.', '-B', "$env:RUNNER_TEMP/reader-build", '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DREADER_BUILD_TESTS=ON', "-DPortals_DIR=$env:RUNNER_TEMP/portals/lib/cmake/Portals")
           if ($IsWindows) { $configureArgs += '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded', '-DCMAKE_CXX_FLAGS=/EHsc /bigobj' }
+          if (-not $IsWindows) { $configureArgs += '-DCMAKE_C_COMPILER=/usr/bin/gcc-14', '-DCMAKE_CXX_COMPILER=/usr/bin/g++-14' }
           cmake @configureArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and test
@@ -81,7 +91,9 @@ jobs:
         shell: pwsh
         run: |
           $exe = if ($IsWindows) { 'reader.exe' } else { 'reader' }
+          $terminalArgs = @()
+          if ($IsWindows) { $terminalArgs = @('--conpty-dll', "$env:RUNNER_TEMP/conpty/conpty.dll") }
           foreach ($scenario in @('settings', 'keymaps', 'themes')) {
-            python tests/reader_ui_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/ui-$scenario" --scenario $scenario
+            python tests/reader_ui_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/ui-$scenario" --scenario $scenario @terminalArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

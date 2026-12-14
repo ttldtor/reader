@@ -2,7 +2,7 @@
 
 Reader uses the `Documentation` workflow for Markdown/documentation-only changes;
 it checks local file links without compiling C++. PRs affecting other inputs run
-`Reader native CI`: Windows x64 (MSVC) and Linux x64 (Ubuntu 24.04, GCC 13),
+`Reader native CI`: Windows x64 (MSVC) and Linux x64 (Ubuntu 24.04, GCC 14),
 Release builds against the SHA-256-pinned Portals 0.8.1 release SDK and the
 settings/keymaps/themes UI smokes. Known keymap/preferences-only changes build
 Reader and five focused test targets; all other code/build changes, including
