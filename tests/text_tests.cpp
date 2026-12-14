@@ -409,6 +409,7 @@ void automaticLegacyReferences() {
     Bytes bytes;
     std::string expected;
     std::size_t repeats;
+    bool expectAmbiguous{};
   };
 
   // Original sentences encoded with independent Python standard codec references.
@@ -455,7 +456,8 @@ void automaticLegacyReferences() {
      "\x20\xd0\xba\xd0\xbe\xd0\xb4\xd0\xb8\xd1\x80\xd0\xbe\xd0\xb2\xd0\xba\xd0"
      "\xb8\x20\xd0\xb1\xd0\xb5\xd0\xb7\x20\xd0\xbe\xd1\x88\xd0\xb8\xd0\xb1\xd0"
      "\xbe\xd0\xba\x2e\x20",
-     38},
+     38,
+     true},
     {"windows-1252 Western",
      TextEncoding::WINDOWS_1252,
      {0x4c, 0x27, 0x9c, 0x75, 0x76, 0x72, 0x65, 0x20, 0x63, 0x6f, 0xfb, 0x74, 0x65, 0x20, 0x32, 0x30, 0x20, 0x80, 0x20,
@@ -522,7 +524,8 @@ void automaticLegacyReferences() {
      "\x72\x66\x6c\x65\x72\x69\x6e\x69\x20\x69\xc3\xa7\x65\x72\x65\x6e\x20\x75"
      "\x7a\x75\x6e\x20\x62\x69\x72\x20\xc3\xb6\x72\x6e\x65\x6b\x20\x63\xc3\xbc"
      "\x6d\x6c\x65\x20\x68\x61\x7a\xc4\xb1\x72\x6c\x61\x64\xc4\xb1\x6b\x2e\x20",
-     38},
+     38,
+     true},
     {"shift-jis Japanese",
      TextEncoding::SHIFT_JIS,
      {0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea, 0x82, 0xcc, 0x95, 0xb6, 0x8f, 0xcd, 0x82, 0xf0, 0x90, 0xb3, 0x82, 0xb5, 0x82,
@@ -554,7 +557,8 @@ void automaticLegacyReferences() {
      "\xe4\xbb\xae\xe5\x90\x8d\xe3\x82\x92\xe5\x90\xab\xe3\x82\x80\xe9\x95\xb7"
      "\xe3\x81\x84\xe4\xbe\x8b\xe6\x96\x87\xe3\x82\x92\xe7\x94\xa8\xe6\x84\x8f"
      "\xe3\x81\x97\xe3\x81\xbe\xe3\x81\x97\xe3\x81\x9f\xe3\x80\x82\x20",
-     44},
+     44,
+     true},
     {"gbk Simplified Chinese",
      TextEncoding::GBK,
      {0xd5, 0xe2, 0xca, 0xc7, 0xd2, 0xbb, 0xb6, 0xce, 0xd3, 0xc3, 0xd3, 0xda, 0xbc, 0xec, 0xd1, 0xe9, 0xd6, 0xd0, 0xce,
@@ -610,14 +614,134 @@ void automaticLegacyReferences() {
       input.insert(input.end(), reference.bytes.begin(), reference.bytes.end());
       expected += reference.expected;
     }
-    check(decode(input, reference.encoding) == expected, "Authored fixture matches explicit codec");
-    const auto detected = formats::decodeTextDetailed(input, TextEncoding::AUTO, {});
-    if (detected.text != expected)
-      throw std::runtime_error(std::string("AUTO fixture decoded to wrong Unicode: ") + reference.name);
-    if (detected.info.origin != TextEncodingOrigin::DETECTED || detected.info.encoding == TextEncoding::AUTO ||
-        detected.info.encoding == TextEncoding::STRICT_AUTO || textEncodingName(detected.info.encoding) == "unknown")
-      throw std::runtime_error(std::string("AUTO fixture did not report a detected codec: ") + reference.name);
+    try {
+      if (decode(input, reference.encoding) != expected)
+        throw std::runtime_error(std::string("Explicit fixture decoded to wrong Unicode: ") + reference.name);
+    } catch (const TextEncodingError &error) {
+      throw std::runtime_error(std::string("Explicit fixture failed validation: ") + reference.name + ": " +
+                               error.what());
+    } catch (const ReaderError &error) {
+      throw std::runtime_error(std::string("Explicit fixture raised an ordinary error: ") + reference.name + ": " +
+                               error.what());
+    }
+    if (reference.expectAmbiguous) {
+      // Concrete fixtures where pinned CED reports reliable=false: require
+      // typed ambiguity feedback instead of accepting a guess or weakening it.
+      try {
+        (void)formats::decodeTextDetailed(input, TextEncoding::AUTO, {});
+      } catch (const TextEncodingError &) {
+        continue;
+      } catch (const ReaderError &error) {
+        throw std::runtime_error(std::string("AUTO fixture raised a non-encoding error: ") + reference.name + ": " +
+                                 error.what());
+      }
+      throw std::runtime_error(std::string("AUTO fixture accepted an unreliable guess: ") + reference.name);
+    }
+    try {
+      const auto detected = formats::decodeTextDetailed(input, TextEncoding::AUTO, {});
+      if (detected.text != expected)
+        throw std::runtime_error(std::string("AUTO fixture decoded to wrong Unicode: ") + reference.name);
+      if (detected.info.origin != TextEncodingOrigin::DETECTED || detected.info.encoding == TextEncoding::AUTO ||
+          detected.info.encoding == TextEncoding::STRICT_AUTO || textEncodingName(detected.info.encoding) == "unknown")
+        throw std::runtime_error(std::string("AUTO fixture did not report a detected codec: ") + reference.name);
+    } catch (const TextEncodingError &error) {
+      throw std::runtime_error(std::string("AUTO fixture rejected a reliable detection: ") + reference.name + ": " +
+                               error.what());
+    } catch (const ReaderError &error) {
+      throw std::runtime_error(std::string("AUTO fixture raised an ordinary error: ") + reference.name + ": " +
+                               error.what());
+    }
   }
+}
+
+void explicitChunkBoundaries() {
+  struct SingleByteBoundary {
+    const char *name;
+    TextEncoding encoding;
+    std::uint8_t byte;
+    std::string expected;
+  };
+
+  const std::vector<SingleByteBoundary> singleByte{
+    {"windows-1250 boundary", TextEncoding::WINDOWS_1250, 0x9a, "\xc5\xa1"},
+    {"windows-874 boundary", TextEncoding::WINDOWS_874, 0xa1, "\xe0\xb8\x81"},
+    {"windows-1254 boundary", TextEncoding::WINDOWS_1254, 0xfe, "\xc5\x9f"},
+    {"iso-8859-2 boundary", TextEncoding::ISO_8859_2, 0xb9, "\xc5\xa1"},
+    {"koi8-u boundary", TextEncoding::KOI8_U, 0xa7, "\xd1\x97"},
+    {"macintosh boundary", TextEncoding::MACINTOSH, 0x8e, "\xc3\xa9"},
+  };
+  for (const auto &reference : singleByte) {
+    Bytes input(256, 'a');
+
+    input.push_back(reference.byte);
+    input.push_back('b');
+    const std::string expected = std::string(256, 'a') + reference.expected + "b";
+    Limits exact;
+    exact.maxExpandedBytes = expected.size();
+    if (decode(input, reference.encoding, exact) != expected)
+      throw std::runtime_error(std::string("Single-byte chunk boundary decoded wrong Unicode: ") + reference.name);
+    Limits shortLimit = exact;
+    shortLimit.maxExpandedBytes = expected.size() - 1;
+    rejects(
+      [&] {
+        decode(input, reference.encoding, shortLimit);
+      },
+      ErrorCode::LIMIT_EXCEEDED);
+  }
+
+  struct MultibyteBoundary {
+    const char *name;
+    TextEncoding encoding;
+    Bytes tail;
+    std::string expectedTail;
+  };
+
+  const std::vector<MultibyteBoundary> multibyte{
+    {"shift-jis chunk boundary", TextEncoding::SHIFT_JIS, {0x93, 0xfa}, "\xe6\x97\xa5"},
+    {"big5 chunk boundary", TextEncoding::BIG5, {0x88, 0x62}, "\xc3\x8a\xcc\x84"},
+    {"gbk chunk boundary", TextEncoding::GBK, {0xd6, 0xd0}, "\xe4\xb8\xad"},
+    {"euc-jp chunk boundary", TextEncoding::EUC_JP, {0xc6, 0xfc}, "\xe6\x97\xa5"},
+    {"euc-kr chunk boundary", TextEncoding::EUC_KR, {0xc7, 0xd1}, "\xed\x95\x9c"},
+  };
+  for (const auto &reference : multibyte) {
+    Bytes input(255, 'a');
+
+    input.insert(input.end(), reference.tail.begin(), reference.tail.end());
+    input.push_back('b');
+    const std::string expected = std::string(255, 'a') + reference.expectedTail + "b";
+    if (decode(input, reference.encoding) != expected)
+      throw std::runtime_error(std::string("Multibyte chunk boundary decoded wrong Unicode: ") + reference.name);
+    Bytes truncated(255, 'a');
+
+    truncated.push_back(reference.tail.front());
+    try {
+      (void)decode(truncated, reference.encoding);
+      throw std::runtime_error(std::string("Truncated chunk-boundary fixture was accepted: ") + reference.name);
+    } catch (const TextEncodingError &error) {
+      check(error.code == ErrorCode::INVALID_DOCUMENT, "Chunk-boundary rejection category");
+    }
+  }
+
+  // Exact regression: Big5 carries the first lead across the chunk boundary,
+  // emits a two-scalar HKSCS pair, and finishes with another pair at global EOF.
+  Bytes big5Carry(255, 'a');
+
+  big5Carry.insert(big5Carry.end(), {0x88, 0x62});
+  big5Carry.insert(big5Carry.end(), 253, 'b');
+  big5Carry.insert(big5Carry.end(), {0x88, 0x62});
+  const std::string big5CarryExpected =
+    std::string(255, 'a') + "\xc3\x8a\xcc\x84" + std::string(253, 'b') + "\xc3\x8a\xcc\x84";
+  Limits big5ExactLimit;
+  big5ExactLimit.maxExpandedBytes = big5CarryExpected.size();
+  if (decode(big5Carry, TextEncoding::BIG5, big5ExactLimit) != big5CarryExpected)
+    throw std::runtime_error("Big5 carried HKSCS mapping at EOF decoded wrong Unicode");
+  Limits big5ShortLimit = big5ExactLimit;
+  big5ShortLimit.maxExpandedBytes = big5CarryExpected.size() - 1;
+  rejects(
+    [&] {
+      decode(big5Carry, TextEncoding::BIG5, big5ShortLimit);
+    },
+    ErrorCode::LIMIT_EXCEEDED);
 }
 
 void bomlessUnicodeReferences() {
@@ -1140,6 +1264,7 @@ int main() {
     invalidMultibyte();
     automaticDetection();
     automaticLegacyReferences();
+    explicitChunkBoundaries();
     bomlessUnicodeReferences();
     automaticRejections();
     legacyTables();

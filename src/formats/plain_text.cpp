@@ -330,7 +330,13 @@ std::string decodeCodec(std::span<const std::uint8_t> bytes, TextEncoding encodi
 
   const auto name = textEncodingName(encoding);
   const auto *codec = lxb_encoding_data_by_pre_name(reinterpret_cast<const lxb_char_t *>(name.data()), name.size());
-  constexpr std::size_t DECODE_BUFFER_SCALARS = 256;
+  // Lexbor's single-byte decoders advance the input cursor past a high byte
+  // before reporting SMALL_BUFFER, so an overfull output buffer would drop that
+  // scalar. A 256-byte chunk emits at most its 256 scalars plus one extra scalar
+  // for a Big5 lead byte carried from the previous chunk that completes a
+  // two-scalar HKSCS pair. The 257-scalar output capacity covers that bound.
+  constexpr std::size_t DECODE_CHUNK_BYTES = 256;
+  constexpr std::size_t DECODE_BUFFER_SCALARS = DECODE_CHUNK_BYTES + 1;
   std::array<lxb_codepoint_t, DECODE_BUFFER_SCALARS> buffer{};
   lxb_encoding_decode_t context{};
 
@@ -344,10 +350,11 @@ std::string decodeCodec(std::span<const std::uint8_t> bytes, TextEncoding encodi
 
     for (;;) {
       const auto *before = cursor;
+      const auto *chunkEnd = cursor + std::min<std::size_t>(static_cast<std::size_t>(end - cursor), DECODE_CHUNK_BYTES);
 
       lxb_encoding_decode_buf_set(&context, buffer.data(), buffer.size());
 
-      const auto status = codec->decode(&context, &cursor, end);
+      const auto status = codec->decode(&context, &cursor, chunkEnd);
 
       for (std::size_t index = 0; index < context.buffer_used; ++index)
         append(buffer[index]);
@@ -356,13 +363,16 @@ std::string decodeCodec(std::span<const std::uint8_t> bytes, TextEncoding encodi
         if (before == cursor && context.buffer_used == 0)
           invalidText();
 
+        // Big5 can consume a final pair and store both scalars in its context
+        // before returning SMALL_BUFFER; finish() does not drain pending pairs.
         continue;
       }
 
-      if ((status != LXB_STATUS_OK && status != LXB_STATUS_CONTINUE) || cursor != end)
+      if ((status != LXB_STATUS_OK && status != LXB_STATUS_CONTINUE) || cursor != chunkEnd)
         invalidText();
 
-      break;
+      if (cursor == end)
+        break;
     }
   }
 
