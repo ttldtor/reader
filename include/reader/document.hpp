@@ -17,7 +17,7 @@
 #include <vector>
 
 namespace reader {
-/** @brief Supported local book containers. */
+/** @brief Supported local book containers and standalone source formats. */
 enum class BookFormat {
   FB2,
   FB2_ZIP,
@@ -37,7 +37,8 @@ enum class BookFormat {
   PDF,      ///< Native fixed-layout Portable Document Format pages.
   DJVU,     ///< Native DjVu fixed-page images.
   DOC,      ///< Native Word 97-2003 binary document.
-  CHM       ///< Native compiled HTML help book.
+  CHM,      ///< Native compiled HTML help book.
+  SOURCE    ///< Standalone source text loaded literally with a retained filename language hint.
 };
 
 /** @brief Paragraph construction for plain text files. */
@@ -55,8 +56,8 @@ struct TextLayoutInfo {
 
 /** @brief Decoding and layout choices for standalone textual sources. */
 struct LoadOptions {
-  TextEncoding textEncoding{TextEncoding::AUTO}; ///< TXT/Markdown/HTML; XHTML uses its XML encoding.
-  TextMode textMode{TextMode::AUTO};             ///< Applies only to plain text files.
+  TextEncoding textEncoding{TextEncoding::AUTO}; ///< TXT/Markdown/HTML/source; XHTML uses its XML encoding.
+  TextMode textMode{TextMode::AUTO};             ///< Applies only to plain text files; standalone source is literal.
   TextDetectionOptions detection{};              ///< Used only by automatic standalone text decoding.
 };
 
@@ -135,7 +136,8 @@ enum class CodeLanguageSource {
   HEADING,
   CONTENT,
   FAMILY,
-  BOOK_TITLE
+  BOOK_TITLE,
+  FILENAME ///< Retained hint came from a standalone source filename or extension.
 };
 
 /** @brief One owning UTF-8 inline text run. */
@@ -174,10 +176,12 @@ struct Paragraph {
   bool preformatted{};                ///< Preserve authored line breaks and indentation during layout.
   std::size_t codeGroup{};            ///< Nonzero identity shared by a contiguous source code region.
   bool codeCandidate{};               ///< Region requires content evidence before treating it as code.
-  std::string codeLanguage;           ///< Author-supplied language hint, empty if absent.
-  std::string syntaxLanguage;         ///< Selected language/family; empty when highlighting is inactive.
-  CodeLanguageSource languageSource{CodeLanguageSource::NONE}; ///< Selection provenance.
+  std::string codeLanguage;   ///< Retained language hint (book-supplied or standalone filename), empty if absent.
+  std::string syntaxLanguage; ///< Selected language/family; empty when highlighting is inactive.
+  CodeLanguageSource languageSource{CodeLanguageSource::NONE}; ///< Effective selection provenance.
   ParagraphGeometry geometry{}; ///< Optional source insets/spacing; zero preserves the normal reflow.
+  CodeLanguageSource codeLanguageHintSource{
+    CodeLanguageSource::AUTHOR}; ///< Retained provenance of codeLanguage; ignored when codeLanguage is empty.
 };
 
 /** @brief A block illustration referencing a resource in Document::resources. */
@@ -211,8 +215,8 @@ struct Document {
   std::unordered_map<std::string, Resource> resources;  ///< Only document-local resources.
   std::vector<ContentsEntry> contents;                  ///< Explicit contents when available; headings as fallback.
   std::unordered_map<std::string, std::size_t> anchors; ///< Canonical internal link -> source block index.
-  std::optional<TextLayoutInfo> textLayout;             ///< Effective TXT layout; absent for other formats.
-  std::optional<TextDecodingInfo> textDecoding; ///< Effective standalone TXT/Markdown/HTML decoding; absent for containers.
+  std::optional<TextLayoutInfo> textLayout;             ///< Effective TXT/source layout; absent for other formats.
+  std::optional<TextDecodingInfo> textDecoding; ///< Effective standalone text/source decoding; absent for containers.
 };
 
 /** @brief Explicit loader/decoder resource limits, separate from process RSS. */

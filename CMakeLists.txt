@@ -136,6 +136,7 @@ add_library(reader_formats STATIC
   src/formats/load.cpp src/formats/mobi.cpp src/formats/xhtml.cpp src/formats/xhtml_entities.c
   src/formats/code_styles.cpp src/formats/code_regions.cpp src/formats/markup_styles.cpp src/formats/plain_text.cpp
   src/formats/text_encoding.cpp src/formats/text_detection.cpp
+  src/formats/source_text.cpp
   src/formats/markdown.cpp src/formats/local_source.cpp src/formats/standalone_markup.cpp
   src/formats/office_package.cpp src/formats/docx.cpp src/formats/odt.cpp src/formats/rtf.cpp src/formats/doc.cpp src/formats/chm.cpp)
 reader_options(reader_formats)
@@ -216,6 +217,11 @@ if(READER_BUILD_TESTS)
   target_link_libraries(reader_text_tests PRIVATE reader_formats)
   add_test(NAME reader.text COMMAND reader_text_tests)
   set_tests_properties(reader.text PROPERTIES TIMEOUT 30)
+  add_executable(reader_source_text_tests tests/source_text_tests.cpp)
+  reader_options(reader_source_text_tests)
+  target_link_libraries(reader_source_text_tests PRIVATE reader_formats)
+  add_test(NAME reader.source_text COMMAND reader_source_text_tests)
+  set_tests_properties(reader.source_text PROPERTIES TIMEOUT 30)
   add_executable(reader_format_tests tests/format_tests.cpp)
   reader_options(reader_format_tests)
   target_link_libraries(reader_format_tests PRIVATE reader_formats)
