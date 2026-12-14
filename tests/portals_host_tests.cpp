@@ -345,6 +345,7 @@ struct SceneFixture {
   std::unique_ptr<ReaderScene> scene;
   CellSize size{80, 24};
   std::string imageGeometry;
+  std::string textGeometry;
 
   explicit SceneFixture(ModelFixture &fixture, ReaderKeymap *keys = nullptr,
                         std::function<void(std::string_view)> command = {}, bool withChoosers = false)
@@ -464,6 +465,11 @@ struct SceneFixture {
         "visible={}, valid={}, local={}x{}, surface={}x{}, clip={}x{}", image.visible, image.geometry.valid,
         image.geometry.local.size().width, image.geometry.local.size().height, image.geometry.surface.size().width,
         image.geometry.surface.size().height, image.geometry.clip.size().width, image.geometry.clip.size().height);
+      const auto text = ReadingModel::require(snapshot->geometry(chrome->pane.text.node()), "fixture text geometry");
+      textGeometry = std::format("visible={}, local={}x{}, surface={}x{}, clip={}x{}", text.visible,
+                                 text.geometry.local.size().width, text.geometry.local.size().height,
+                                 text.geometry.surface.size().width, text.geometry.surface.size().height,
+                                 text.geometry.clip.size().width, text.geometry.clip.size().height);
       ReadingModel::require(scene->prepareViews(*app, *snapshot), "fixture views");
       if (ReadingModel::require(app->tree().consumeFrameRequest(), "fixture next frame") != Invalidation::LAYOUT)
         break;
@@ -889,20 +895,70 @@ void pendingTextPageGeometry() {
     return ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
                                  "Read pending page geometry");
   };
+  const auto trace = [&](std::string_view label, bool paint = false) {
+    const auto value = status();
+    const auto anchor = !value.anchor
+                          ? std::string("none")
+                          : std::visit(
+                              [](const auto &mark) {
+                                if constexpr (std::same_as<std::decay_t<decltype(mark)>, MixedTextPosition>)
+                                  return std::format("text(block={}, generation={}, byte={})", mark.block.value,
+                                                     mark.block.generation, mark.byteOffset);
+                                else
+                                  return std::format("image(block={}, generation={}, fraction={})", mark.block.value,
+                                                     mark.block.generation, mark.fraction);
+                              },
+                              value.anchor->position);
+    std::cout << std::format(
+      "pending-page-geometry [{}]: terminal={}x{}, text=[{}], requestedColumns={}, "
+      "acceptedColumns={}, H={}, capacity={}, firstRow={}, anchor={}, sourceRevision={}, "
+      "bookGeneration={}, frameSerial=not-public, preparing={}, error={}, "
+      "pendingPages={}, pendingRows={}, cachedStep={}, submissions={}\n",
+      label, scene.size.width, scene.size.height, scene.textGeometry,
+      book.model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1, value.effectiveColumnCount, value.rowsPerColumn,
+      value.visibleRowCapacity, value.firstRow ? std::to_string(*value.firstRow) : "unknown", anchor, value.revision,
+      book.model->bookGeneration, value.preparing,
+      value.error ? std::to_string(static_cast<int>(*value.error)) : "none", book.model->pendingTextPages,
+      book.model->pendingRows, book.model->pageStepRows(), scene.executor.submissions);
+    if (paint) {
+      ThemePaintCapture captured;
+      ReadingModel::require(scene.app->tree().frame([&] {
+        ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.text.node(), captured),
+                              "diagnostic text paint");
+      }),
+                            "diagnostic text frame");
+      for (std::size_t index = 0; index < std::min<std::size_t>(6, captured.runs.size()); ++index)
+        std::cout << "  accepted-run[" << index << "]=" << captured.runs[index].first.substr(0, 100) << '\n';
+    }
+  };
+  const auto settleObserved = [&](std::string_view label) {
+    for (unsigned turn = 0; turn != 12; ++turn) {
+      scene.pump();
+      trace(std::format("{}-before-worker-{}", label, turn));
+      scene.executor.runOne();
+    }
+    scene.pump();
+    trace(std::format("{}-final", label), true);
+  };
+  trace("initial", true);
   check(status().effectiveColumnCount == 2 && status().firstRow == 0, "Pending page fixture must start in two columns");
   scene.size = {48, 24};
   scene.pump();
+  trace("narrow-reflow-pending");
   check(status().preparing && status().effectiveColumnCount == 2,
         "The narrow reflow must still retain its earlier two-column frame before worker completion");
   book.model->pageBy(1);
   check(book.model->textPageIntentChanged,
         "New semantic page input must request a wakeup independently of menu refresh");
   scene.pump();
+  trace("queued-page-before-worker");
   check(!book.model->textPageIntentChanged && book.model->pendingTextPages == 1 && book.model->pendingRows == 0,
         "PageDown during reflow must retain page intent without converting stale capacity into rows");
-  scene.settle();
+  settleObserved("narrow-page");
   auto committed = status();
   const auto expected = std::max(1, committed.rowsPerColumn - PAGE_OVERLAP);
+  std::cout << "narrow-page oracle: expected globalRow=" << expected
+            << ", actual=" << (committed.firstRow ? std::to_string(*committed.firstRow) : "unknown") << '\n';
   check(!committed.preparing && committed.effectiveColumnCount == 1 && committed.firstRow == expected &&
           book.model->pendingTextPages == 0,
         "Queued PageDown must use the newly committed single-column viewport, including its legacy overlap");
@@ -917,7 +973,7 @@ void pendingTextPageGeometry() {
   book.model->pageBy(1);
   scene.pump();
   check(book.model->pendingTextPages == 1, "A height-changing reflow must retain semantic page intent");
-  scene.settle();
+  settleObserved("height-page");
   committed = status();
   check(!committed.preparing && committed.effectiveColumnCount == 2 &&
           committed.firstRow == static_cast<std::uint64_t>(committed.visibleRowCapacity) &&
