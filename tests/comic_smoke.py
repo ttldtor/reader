@@ -27,9 +27,9 @@ else:
 
 class Session:
 
-    def __init__(self, command, dll):
+    def __init__(self, command, dll, columns=90, rows=30):
         self.session = (
-            ConPty(command, 90, 30, conpty_dll=dll) if os.name == 'nt' else PtyReader(command, columns=90, rows=30)
+            ConPty(command, columns, rows, conpty_dll=dll) if os.name == 'nt' else PtyReader(command, columns=columns, rows=rows)
         )
 
     def __enter__(self):
@@ -68,7 +68,7 @@ class Session:
 
 def saved_position(state):
     """Observe the current logical page at a rendered Contents input barrier."""
-    entries = [p for p in state.rglob('*.xml') if p.name != 'recent.xml']
+    entries = [p for p in state.rglob('*.xml') if p.name not in ('recent.xml', 'layout-selection.xml')]
     require(len(entries) == 1, 'Expected one private comic position at the input barrier')
     return ET.parse(entries[0]).getroot().attrib
 
@@ -172,6 +172,34 @@ def scroll_checks(exe, evidence, dll):
         require(len(saved) == 1 and int(ET.parse(saved[0]).getroot().attrib['pan_y']) == expected,
                 'One wheel notch did not move the configured number of cell rows')
     checks.append('comic wheel defaults to one row and honors explicit distance')
+    for name, columns, two_pages in [('single', 90, False), ('spread', 90, True), ('narrow', 50, True)]:
+        burst_state = evidence / f'wheel-preparing-{name}-state'
+        if two_pages:
+            burst_state.mkdir()
+            (burst_state / 'layout-selection.xml').write_text(
+                '<reading-layout version="1" mode="two-pages"/>', encoding='utf-8')
+        command = [exe.resolve(), '--cell-size', '10x20', '--state-dir', burst_state, comic]
+        expected_page = 'pages 1-2/3' if two_pages and columns == 90 else 'page 1/3'
+        with Session(command, dll, columns=columns) as s:
+            s.wait(lambda t: expected_page in t and s.rasters() > 0, 'Burst initial page/layout')
+            s.send(b'\x1b[19~')
+            s.wait(lambda t: 'fit-width 100%' in t, 'Burst fit width')
+            before = s.rasters()
+            # One transport write dispatches a complete burst. The old code keeps
+            # only its first row and discards the rest while geometry is unready.
+            s.send(b'\x1b[B' + b'\x1b[<65;10;10M' * 4)
+            s.wait(lambda t: expected_page in t and s.rasters() > before and
+                   int(saved_position(burst_state).get('pan_y', '-1')) == 100,
+                   'Queued whole-row burst reaches the exact accepted saved pan')
+            s.send(b'\x1bOS')
+            s.wait(contents_visible, 'Burst saved-position barrier')
+            position = saved_position(burst_state)
+            require(position['page'] == '01.bmp' and int(position['pan_y']) == 100,
+                    f'Raster preparation dropped or duplicated whole wheel/key rows ({name})')
+            (evidence / f'wheel-preparing-{name}.vt').write_bytes(s.raw())
+            s.send(b'\x11')
+            s.exit()
+    checks.append('whole wheel/key burst survives preparing single/spread/narrow views with exact saved pan')
     return checks
 
 

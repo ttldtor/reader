@@ -222,6 +222,8 @@ authored bookmarks. Start with that sample or substitute a local, unencrypted PD
 ./build/linux-release/reader --pdf-dpi 144 ./samples/format-original.pdf
 ```
 
+Wheel and arrow input received while a page raster is preparing is coalesced into a bounded pending pan and applied to the accepted current view. A pending burst crosses at most one page or two-page spread; backward crossing enters its bottom. Changing the book, layout, fit, zoom, window size, or opening Contents discards unapplied queued input. This preserves logical input, not a physical smooth-scrolling guarantee.
+
 `F8` switches fit-page/fit-width. Arrow keys and the wheel pan, page keys select
 pages, and the existing zoom controls apply. `F4` shows usable authored PDF
 bookmarks when present, otherwise a page list. Positions, fit/zoom/pan and Recent

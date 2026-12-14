@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "../src/ui/fixed_page_scroll.hpp"
 #include <iostream>
 #include <limits>
 #include <reader/image.hpp>
@@ -15,6 +16,54 @@ void check(bool value, const char *message) {
 
 int main() {
   try {
+    FixedPageScrollQueue scroll;
+
+    scroll.addRows(1);
+    check(scroll.take(true).rows == 1, "First pan uses the accepted geometry");
+    scroll.addRows(2);
+    scroll.addRows(3);
+    check(scroll.take(false).rows == 0, "Preparing geometry does not consume queued whole rows");
+    check(scroll.take(false).rows == 0, "Repeated unqualified geometry observations cannot consume queued input");
+    check(scroll.take(true).rows == 5, "Accepted current geometry receives every queued whole row exactly once");
+    check(scroll.take(true).rows == 0, "A second completion cannot replay the accepted batch");
+
+    scroll.addRows(std::numeric_limits<std::int64_t>::max());
+    scroll.addRows(std::numeric_limits<std::int64_t>::max());
+    check(scroll.take(true).rows == 4096, "Huge forward bursts saturate without signed overflow");
+    scroll.addRows(std::numeric_limits<std::int64_t>::min());
+    check(scroll.take(true).rows == -4096, "Huge backward bursts remain bounded");
+    scroll.addRows(9);
+    scroll.addRows(-4);
+    scroll.addPan(20, -40);
+    const auto combined = scroll.take(true);
+
+    check(combined.rows == 5 && combined.x == 20 && combined.y == -40,
+          "Logical rows and explicit pixel pans coalesce without unit conversion before acceptance");
+    scroll.addRows(400);
+    scroll.beginBoundary();
+    scroll.addRows(400);
+    scroll.addPan(0, 400);
+    const auto blocked = scroll.take(true);
+
+    check(blocked.rows == 0 && blocked.x == 0 && blocked.y == 0,
+          "One pending burst cannot skip a second page or two-page spread");
+    // A previous spread's bottom may need a second raster commit. Neither the
+    // first top placement nor more queued Up events may restart that burst.
+    scroll.addRows(-1);
+    check(scroll.take(false).rows == 0, "Backward bottom restoration keeps the boundary barrier");
+    scroll.acceptBoundary();
+    check(scroll.take(true).rows == 0, "Boundary surplus does not replay at the restored bottom");
+    scroll.addRows(-1);
+    check(scroll.take(true).rows == -1, "Fresh input after bottom restoration is accepted");
+
+    scroll.addRows(7);
+    scroll.addPan(20, 40);
+    scroll.clear();
+    const auto cancelled = scroll.take(true);
+
+    check(cancelled.rows == 0 && cancelled.x == 0 && cancelled.y == 0,
+          "An explicit resource/layout/navigation change discards all unapplied intent");
+
     auto fit = pageViewGeometry({100, 200}, {300, 300}, {});
 
     check(fit.scaled.width == 150 && fit.scaled.height == 300 && fit.left == 75,

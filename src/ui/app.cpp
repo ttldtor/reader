@@ -4,6 +4,7 @@
 #include "../state_file.hpp"
 #include "book_card_service.hpp"
 #include "catalogue_frame.hpp"
+#include "fixed_page_scroll.hpp"
 #include "library_service.hpp"
 #include "opds_service.hpp"
 #include "search_source.hpp"
@@ -435,6 +436,7 @@ public:
     pendingTextPages = 0;
     textPageIntentChanged = false;
     deferredComicFraction.reset();
+    comicScroll.clear();
     pendingPan = {};
     selectLink.reset();
     followLink = false;
@@ -576,6 +578,8 @@ public:
     pendingTextPages = 0;
     deferredComicFraction.reset();
     if (comic) {
+      comicScroll.clear();
+      pendingPan = {};
       comicPageBy(static_cast<long long>(value.anchor.block) - static_cast<long long>(comicPage));
       comicView = value.pageView;
       pendingComicFraction = value.anchor.fraction;
@@ -634,6 +638,8 @@ public:
   }
 
   void selectPageLayout(PageLayout selected) {
+    comicScroll.clear();
+    pendingPan = {};
     pageLayout = selected;
     layoutChanged = true;
     notice = selected == PageLayout::TWO_PAGES ? "Reading layout: Two pages" : "Reading layout: One page";
@@ -656,6 +662,7 @@ public:
                           "Could not admit the page spread.");
 
     pageSource = std::move(source);
+    comicScroll.clear();
     fixedSpreadActive = enabled;
     pageSourceBackground = palette.background;
     pageBackgroundChanged = colorChanged;
@@ -667,6 +674,8 @@ public:
   }
 
   void turnFixedPage(int direction) {
+    comicScroll.clear();
+
     if (!comic || !direction) {
       return;
     }
@@ -704,6 +713,7 @@ public:
                                             decodedBudget_, pagePresentation()),
                           "Could not admit the next page.");
     pageSource = std::move(source);
+    comicScroll.clear();
     comicPage = next;
     comicView.offsetX = comicView.offsetY = 0;
     pendingPan = {};
@@ -728,35 +738,61 @@ public:
       pendingRows = std::clamp<std::int64_t>(pendingRows + std::clamp<long long>(amount, -4096, 4096), -4096, 4096);
     } else if (!preference.images) {
       turnFixedPage(amount > 0 ? 1 : -1);
-    } else if (comicReady && comicPlacement) {
-      if ((amount < 0 && comicPlacement->atTop) || (amount > 0 && comicPlacement->atBottom)) {
-        const auto previous = comicPage;
-        turnFixedPage(amount > 0 ? 1 : -1);
-        if (previous != comicPage && amount < 0)
+    } else {
+      comicScroll.addRows(amount);
+      drainComicScroll();
+    }
+  }
+
+  void drainComicScroll() {
+    const auto intent = comicScroll.take(comicReady && comicPlacement.has_value());
+
+    if (intent.rows && ((intent.rows < 0 && comicPlacement->atTop) || (intent.rows > 0 && comicPlacement->atBottom))) {
+      const auto previous = comicPage;
+
+      turnFixedPage(intent.rows > 0 ? 1 : -1);
+
+      if (previous != comicPage) {
+        if (intent.rows < 0) {
           pendingComicFraction = 1;
-      } else {
-        pendingPan.y += std::clamp<long long>(amount, -4096, 4096) * comicCell.height;
-        comicReady = false;
+        }
+
+        // The remainder belongs to the old geometry, not the next spread. Keep
+        // the barrier through a backward landing's second (bottom) preparation.
+        comicScroll.beginBoundary();
       }
+
+      return;
+    }
+
+    if (intent.rows || intent.y) {
+      pendingComicFraction.reset();
+      if (deferredComicFraction) {
+        deferredComicFraction.reset();
+        comicFraction = 0;
+      }
+    }
+
+    pendingPan.x += intent.x;
+    pendingPan.y += intent.y + intent.rows * comicCell.height;
+
+    if (pendingPan.x || pendingPan.y) {
+      comicReady = false;
     }
   }
 
   void panComic(int horizontal, int vertical) {
-    if (comic && comicReady) {
-      pendingComicFraction.reset();
-      if (vertical && deferredComicFraction) {
-        deferredComicFraction.reset();
-        comicFraction = 0;
-      }
-      pendingPan.x += horizontal;
-      pendingPan.y += vertical;
-      comicReady = false;
+    if (comic) {
+      comicScroll.addPan(horizontal, vertical);
+      drainComicScroll();
     }
   }
 
   void zoomComic(int direction) {
     if (!comic)
       return;
+    comicScroll.clear();
+    pendingPan = {};
     pendingComicFraction.reset();
     comicView.zoomPercent = std::clamp(comicView.zoomPercent + direction * 25, 25, 800);
     comicReady = false;
@@ -766,6 +802,7 @@ public:
   void fitComic() {
     if (!comic)
       return;
+    comicScroll.clear();
     pendingComicFraction.reset();
     deferredComicFraction.reset();
     comicFraction = 0;
@@ -787,6 +824,8 @@ public:
       return;
     }
     if (comic) {
+      comicScroll.clear();
+      pendingPan = {};
       comicPageBy(end ? static_cast<long long>(comic->pages().size()) : -static_cast<long long>(comic->pages().size()));
       // Home/End explicitly select the beginning of their boundary page even
       // when that page is already active and no new source is constructed.
@@ -869,6 +908,8 @@ public:
   void toggleImages() {
     if (!hasIllustrations)
       return;
+    comicScroll.clear();
+    pendingPan = {};
     preference.images = !preference.images;
     notice.clear();
     dirty = unsaved = true;
@@ -904,6 +945,7 @@ public:
   // Logical progress retained while geometry has no vertical pan range.
   std::optional<double> deferredComicFraction;
   ImageViewportPan pendingPan;
+  FixedPageScrollQueue comicScroll;
   ReadingPosition preference;
   ThemeMode themeMode{ThemeMode::AUTO};
   ThemePalette palette{resolveReaderTheme(ThemeMode::AUTO)};
@@ -1790,6 +1832,7 @@ public:
     }
 
     model_->notice.clear();
+    model_->comicScroll.clear();
     model_->contents = true;
     compactCommands = false;
     sidebar = true;
@@ -2465,6 +2508,14 @@ public:
   }
 
   std::expected<bool, TreeError> input(Application &app, const InputEvent &event) override {
+    if (model_->comic && model_->comicReady) {
+      const auto state = require(imageViewportStatus(app.tree(), pane_.image.node()), "Could not inspect page input.");
+
+      // SDK drag/pan input can invalidate the last observation between host commands.
+      model_->comicReady = currentComicGeometry(state) && !model_->pageChanged && !model_->settingsChanged &&
+                           !model_->layoutChanged && !model_->pendingPan.x && !model_->pendingPan.y;
+    }
+
     if (chrome_->chooserOpened()) {
       keys_->reset();
       if (const auto *key = std::get_if<KeyEvent>(&event); key && key->action != KeyAction::RELEASE &&
@@ -2690,7 +2741,14 @@ public:
       return std::unexpected(reading.error());
     }
 
-    readingBounds_ = reading->visible ? reading->geometry.surface.intersection(reading->geometry.clip) : CellRect{};
+    const auto bounds = reading->visible ? reading->geometry.surface.intersection(reading->geometry.clip) : CellRect{};
+
+    if (bounds.size() != readingBounds_.size()) {
+      model_->comicScroll.clear();
+      model_->comicReady = false;
+    }
+
+    readingBounds_ = bounds;
     model_->pageRows = static_cast<std::size_t>(std::max(1, readingBounds_.size().height));
 
     if (updateFixedPresentation()) {
@@ -2950,6 +3008,14 @@ private:
     return fit == PageFit::PAGE    ? ImageViewportMode::FIT_PAGE
            : fit == PageFit::WIDTH ? ImageViewportMode::FIT_WIDTH
                                    : ImageViewportMode::ACTUAL_SIZE;
+  }
+
+  bool currentComicGeometry(const ImageViewportStatus &state) const {
+    return state.committed && state.committedResource == std::optional(model_->pageSource->resource()) &&
+           state.committedRevision == 1 && !state.preparing && !state.error &&
+           state.requestedResource == model_->pageSource->resource() && state.requestedRevision == 1 &&
+           state.requested.mode == pageMode(model_->comicView.fit) &&
+           state.requested.zoomPercent == model_->comicView.zoomPercent;
   }
 
   MixedAnchor currentRevision(MixedAnchor anchor) const {
@@ -3239,11 +3305,9 @@ private:
       }
     } else {
       const auto state = require(imageViewportStatus(app.tree(), pane_.image.node()), "Could not inspect page status.");
-      const bool hostPageIntent =
-        model_->pageChanged || model_->settingsChanged || model_->pendingPan.x || model_->pendingPan.y;
-      const bool committedCurrent = state.committed &&
-                                    state.committedResource == std::optional(model_->pageSource->resource()) &&
-                                    state.committedRevision == 1 && !state.preparing && !state.error;
+      const bool hostPageIntent = model_->pageChanged || model_->settingsChanged || model_->layoutChanged ||
+                                  model_->pendingPan.x || model_->pendingPan.y;
+      const bool committedCurrent = currentComicGeometry(state);
       model_->comicReady = committedCurrent && !hostPageIntent && !model_->pendingComicFraction;
 
       if (committedCurrent && !hostPageIntent) {
@@ -3292,6 +3356,8 @@ private:
           }
 
           model_->comicPlacement = state.committed;
+          model_->comicScroll.acceptBoundary();
+          model_->drainComicScroll();
         }
       }
     }
