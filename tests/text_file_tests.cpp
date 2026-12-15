@@ -290,6 +290,31 @@ void realFileAndSelection() {
   std::ofstream(markup) << "<FictionBook><body/></FictionBook>";
   check(!isLargeTextFile(markup, 1), "Recognized book markup must not bypass eager container limits");
   check(!isLargeTextFile(directory.path / "missing.epub", 1), "Other formats must not enter bounded TXT selection");
+  const auto sourcePath = directory.path / "source.CpP";
+  std::ofstream(sourcePath) << "int main() { return 0; }\n";
+  check(largeTextFileFormat(sourcePath, 1) == BookFormat::SOURCE, "Large source must retain classified format");
+  check(!largeTextFileFormat(sourcePath), "Small source must retain eager syntax loading");
+  check(!isLargeTextFile(sourcePath, 1), "Existing TXT-only helper must not widen to source suffixes");
+
+  const auto namedSource = directory.path / "CMakeLists.txt";
+  std::ofstream(namedSource) << "project(bounded)\n";
+  check(largeTextFileFormat(namedSource, 1) == BookFormat::SOURCE,
+        "Explicit source filename must win over the generic TXT suffix");
+  check(isLargeTextFile(namedSource, 1), "Existing TXT helper must retain its prior suffix behavior");
+  check(largeTextFileFormat(ordinaryPk, 1) == BookFormat::TEXT, "Plain text must retain its own classified format");
+
+  const auto boundedPrefix = directory.path / "bounded-prefix.txt";
+  std::ofstream(boundedPrefix) << std::string(4096, ' ') << "<FictionBook><body/></FictionBook>";
+  check(largeTextFileFormat(boundedPrefix, 1) == BookFormat::TEXT,
+        "Bounded classification must not read beyond its 4 KiB signature prefix");
+
+  const auto disguisedSource = directory.path / "renamed.cpp";
+  std::filesystem::copy_file(markup, disguisedSource);
+  check(!largeTextFileFormat(disguisedSource, 1), "Strong FB2 signature must win over source suffix");
+  std::filesystem::copy_file(ordinaryPk, disguisedSource, std::filesystem::copy_options::overwrite_existing);
+  std::ofstream(disguisedSource, std::ios::binary | std::ios::trunc).write("PK\x03\x04", 4);
+  check(!largeTextFileFormat(disguisedSource, 1), "Broken strong ZIP source must not enter bounded reading");
+
   auto missing = TextFileSource::file(directory.path / "missing.txt", root);
   check(!worker([&] {
     return missing.source()->inspect();

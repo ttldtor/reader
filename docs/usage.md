@@ -572,3 +572,21 @@ public feeds and supported direct acquisition links. OPDS 2.0, logins, purchases
 lending and DRM are not implemented. TLS certificate and hostname verification
 stay enabled. Fetches, parsed feeds and downloads have finite limits; cancellation
 is cooperative and some DNS/filesystem calls may delay it.
+
+
+### Large TXT and source
+
+TXT/text and recognized source files above 64 MiB open through bounded byte windows.
+One/Two pages, navigation and literal Find reuse the native viewer. Large source
+uses plain text; smaller source retains syntax colors. Progress and bookmarks refer
+to original file bytes, with a separate position profile from eager text.
+
+Choose UTF-8/16/32 or Windows-1251/1252 explicitly when needed. Large-file AUTO is
+provisional BOM/UTF-8 projection, including after End; it does not claim whole-file
+validation or statistical legacy detection. Unsupported huge-file codecs and explicit
+TXT `--text-mode reflow` report an error. Source remains literal. Container limits
+are unchanged; large EPUB and Office streaming are not included.
+
+The Supported file filter retains book types and common `.cpp`, `.h`, `.py`,
+`.json` and `.js` source suffixes within the SDK limit. Use All Files or enter a
+path for the remaining recognized source names; filename recognition is unchanged.

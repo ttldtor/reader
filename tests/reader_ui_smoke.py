@@ -5,7 +5,7 @@
 Run: python tests/reader_ui_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY.
 Creates original fixtures and VT/text/color/JSON evidence in a new directory;
 starts and closes only owned hidden children, without user reading state or GUI.
---scenario selects commands, contents, themes, keymaps, library, opds, details, ux, settings, chooser or all (default). --conpty-dll optionally
+--scenario selects commands, contents, themes, keymaps, library, opds, details, ux, settings, chooser, source or all (default). --conpty-dll optionally
 selects an existing Windows runtime. Python3 and a built Reader are required.
 Exit: 0 pass/help, 1 assertion/runtime/I/O failure, 2 invalid arguments.
 Color observations reconstruct VT cells; they are not physical terminal screenshots.
@@ -1854,6 +1854,65 @@ def chooser(args, evidence, plain):
     return checks
 
 
+def source(args, evidence):
+    """Qualify eager source colors, chooser/recent and source-specific positions."""
+    from native_smoke import require, reading_mark
+    import xml.etree.ElementTree as ET
+
+    folder = evidence / 'source-files'
+    folder.mkdir()
+    cpp = folder / 'пример.CPP'
+    cpp.write_text('// SOURCE START\n' + ''.join(f'int value_{i:03d} = 42;\n' for i in range(100)), encoding='utf-8')
+    data = folder / 'source.json'
+    data.write_text('{"name": "SOURCE JSON", "enabled": true, "count": 42}\n', encoding='utf-8')
+    originals = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in (cpp, data)}
+    checks = []
+
+    for mode in ('dark', 'light'):
+        state = evidence / ('source-state-' + mode)
+        state.mkdir()
+        with Session(args, evidence, 'source-' + mode, cpp, state=state, theme=mode,
+                     extra_args=['--encoding', 'utf-8']) as session:
+            session.wait(lambda t: 'SOURCE START' in t and 'value_000' in t, 'source-literal-reading')
+            screen = session.capture('source-keyword-colors')
+            row = next(y for y, cells in enumerate(screen.grid) if 'int value_000' in ''.join(cells))
+            column = ''.join(screen.grid[row]).index('int value_000')
+            require(screen.colors[row][column][0] != screen.colors[row][column + 4][0],
+                    'Standalone C++ keyword did not retain syntax coloring')
+            session.send(b'\x1b[6~')
+            session.wait(lambda t: (reading_mark(t) or (0, 0)) > (1, 0), 'source-page-navigation')
+            saved = reading_mark(session.text())
+            openBook(session, data.resolve(), 'source-chooser-json')
+            session.wait(lambda t: 'SOURCE JSON' in t and 'Open file' not in t, 'source-json-opened')
+            screen = session.capture('source-json-colors')
+            row = next(y for y, cells in enumerate(screen.grid) if '"enabled": true' in ''.join(cells))
+            line = ''.join(screen.grid[row])
+            require(screen.colors[row][line.index('true')][0] != screen.colors[row][line.index('SOURCE JSON')][0],
+                    'JSON shared lexer roles did not reach the native viewport')
+            menuAction(session, 'Text encoding', 'source-encoding-menu')
+            session.wait(lambda t: 'Text encoding' in t and 'UTF-8' in t, 'source-encoding-chooser')
+            session.send(b'\x1b')
+            session.wait(lambda t: 'SOURCE JSON' in t and 'Suggested first; Tab for full list.' not in t,
+                         'source-encoding-cancel-keeps-source')
+            checks += session.checks
+
+        positions = list(state.glob('source-v1-*/*.xml'))
+        require(len(positions) == 2, 'Source files must save in their own encoding-specific profile')
+        require(all(ET.parse(path).getroot().get('version') == '3' for path in positions),
+                'Eager source must keep canonical paragraph-byte schema')
+        recent = state / 'recent.xml'
+        require(recent.exists() and cpp.resolve().as_posix() in recent.read_text(encoding='utf-8'),
+                'Source file did not survive recent-file persistence')
+        with Session(args, evidence, 'source-restore-' + mode, cpp, state=state, theme=mode,
+                     extra_args=['--encoding', 'utf-8']) as session:
+            session.wait(lambda t: reading_mark(t) == saved, 'source-position-restored')
+            checks += session.checks
+
+    require(all(hashlib.sha256(path.read_bytes()).hexdigest() == digest for path, digest in originals.items()),
+            'Source viewing modified an original fixture')
+    return checks
+
+
 def book_bytes():
     return (b'<?xml version="1.0" encoding="UTF-8"?>'
             b'<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'
@@ -1866,7 +1925,7 @@ def main():
     parser.add_argument('--exe', type=Path, required=True, help='Built native Reader executable.')
     parser.add_argument('--evidence-dir', type=Path, required=True, help='New directory for fixtures and VT/text/color/JSON results; must not exist.')
     parser.add_argument('--conpty-dll', type=Path, help='Windows only: existing ConPTY runtime; omitted uses system runtime.')
-    parser.add_argument('--scenario', choices=['commands', 'contents', 'themes', 'keymaps', 'library', 'opds', 'details', 'ux', 'settings', 'chooser', 'all'], default='all', help='Interaction group to check; default all.')
+    parser.add_argument('--scenario', choices=['commands', 'contents', 'themes', 'keymaps', 'library', 'opds', 'details', 'ux', 'settings', 'chooser', 'source', 'all'], default='all', help='Interaction group to check; default all.')
     args = parser.parse_args()
     try:
         evidence = args.evidence_dir.resolve()
@@ -1893,6 +1952,8 @@ def main():
             checks += settings(args, evidence, plain)
         if args.scenario in ('chooser', 'all'):
             checks += chooser(args, evidence, plain)
+        if args.scenario in ('source', 'all'):
+            checks += source(args, evidence)
         (evidence / 'summary.json').write_text(json.dumps({'passed': True, 'checks': checks, 'physical_pixels_verified': False, 'host_capabilities': synthetic_graphics_profile()}, indent=2) + '\n')
         print(f'Passed {len(checks)} Reader UI observations.')
     except Exception as error:

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include "../formats/source_probe.hpp"
+#include <reader/source_text.hpp>
 #include <reader/text_file.hpp>
 
 #include <algorithm>
@@ -15,6 +16,16 @@ namespace reader {
 namespace {
 constexpr std::size_t MAX_FILE_PAGE_BYTES = 64 * 1024;
 constexpr std::size_t MAX_CLASSIFICATION_BYTES = 4096;
+
+bool hasTextSuffix(const std::filesystem::path &path) {
+  auto extension = path.extension().u8string();
+
+  std::ranges::transform(extension, extension.begin(), [](char8_t value) {
+    return value >= u8'A' && value <= u8'Z' ? static_cast<char8_t>(value + (u8'a' - u8'A')) : value;
+  });
+
+  return extension == u8".txt" || extension == u8".text";
+}
 
 bool strongZipHeader(const std::filesystem::path &path) {
   std::ifstream input(path, std::ios::binary);
@@ -102,14 +113,14 @@ portals::DocumentDecoderOptions decoderOptions(const LoadOptions &load, const Te
 } // namespace
 
 bool isLargeTextFile(const std::filesystem::path &path, std::uint64_t eagerBytes) {
-  auto extension = path.extension().u8string();
+  return hasTextSuffix(path) && largeTextFileFormat(path, eagerBytes).has_value();
+}
 
-  std::ranges::transform(extension, extension.begin(), [](char8_t value) {
-    return value >= u8'A' && value <= u8'Z' ? static_cast<char8_t>(value + (u8'a' - u8'A')) : value;
-  });
+std::optional<BookFormat> largeTextFileFormat(const std::filesystem::path &path, std::uint64_t eagerBytes) {
+  const auto source = !sourceLanguageForPath(path).empty();
 
-  if (extension != u8".txt" && extension != u8".text") {
-    return false;
+  if (!source && !hasTextSuffix(path)) {
+    return std::nullopt;
   }
 
   std::error_code error;
@@ -120,21 +131,25 @@ bool isLargeTextFile(const std::filesystem::path &path, std::uint64_t eagerBytes
   }
 
   if (bytes <= eagerBytes) {
-    return false;
+    return std::nullopt;
   }
 
   if (strongZipHeader(path)) {
-    return false;
+    return std::nullopt;
   }
 
   try {
-    return formats::detectSource(path, formats::PROBE_MAX_ENTRIES, MAX_CLASSIFICATION_BYTES,
-                                 MAX_CLASSIFICATION_BYTES) == formats::SourceFormat::UNKNOWN;
+    if (formats::detectSource(path, formats::PROBE_MAX_ENTRIES, MAX_CLASSIFICATION_BYTES, MAX_CLASSIFICATION_BYTES,
+                              MAX_CLASSIFICATION_BYTES) == formats::SourceFormat::UNKNOWN) {
+      return source ? BookFormat::SOURCE : BookFormat::TEXT;
+    }
+
+    return std::nullopt;
   } catch (const ReaderError &failure) {
     if (failure.code == ErrorCode::LIMIT_EXCEEDED) {
       // A package marker that exceeds this small classification allowance must
       // remain on the container path rather than expanding into a text probe.
-      return false;
+      return std::nullopt;
     }
 
     throw;

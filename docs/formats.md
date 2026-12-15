@@ -547,3 +547,31 @@ search/reflow/selection, code highlighting, interactive forms or active page lin
 The selected native build is PDFium chromium/8179 without V8 or XFA. Its exact
 runtime archives, hashes and source/license inventory are maintained with the
 [dependency notices](../THIRD_PARTY_NOTICES.md).
+
+
+## Standalone source and large text
+
+Recognized source filenames and suffixes use the same language catalogue as embedded
+code highlighting. Source opens literally, retaining blank lines, tabs and language
+provenance; an explicit syntax language overrides a filename hint. Strong document
+signatures retain priority over misleading source suffixes. The chooser shows all
+files, including named files without a suffix such as `Makefile` and `Dockerfile`.
+
+Standalone TXT/text and recognized source files above the default eager 64 MiB limit
+use bounded original-byte windows. Their metadata does not contain a whole-file
+block list. Reader uses the SDK's shared `ByteDocumentSource`, native document viewer
+and literal search, retaining 64-bit original-byte bookmarks in a separate profile.
+Smaller source files keep the normal eager syntax highlighter. Large source uses a
+plain-text projection; it does not create a whole-file Lexilla token cache.
+
+Bounded decoding supports UTF-8, UTF-16LE/BE, UTF-32LE/BE and Windows-1251/1252.
+Other explicit codecs and explicit TXT reflow report unsupported format; increasing
+the eager limit or silently substituting another codec is not the fallback. Source
+layout remains literal. AUTO/strict AUTO use provisional BOM/UTF-8 projection;
+viewing a window or seeking to EOF never establishes complete-file validation.
+Malformed text and decoded U+0000 are rejected in the viewed window.
+
+Progress and search use original byte offsets and the known byte extent. No exact
+total line count is invented. One/Two pages use the native bounded viewer's columns,
+including its narrow-width fallback. This route does not enable streaming EPUB,
+Office or other containers and preserves their existing loader/resource limits.

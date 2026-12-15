@@ -3,6 +3,7 @@
 
 #include "../state_file.hpp"
 #include "book_card_service.hpp"
+#include "bounded_text_view.hpp"
 #include "catalogue_frame.hpp"
 #include "csv_table.hpp"
 #include "fixed_page_scroll.hpp"
@@ -23,6 +24,7 @@
 #include <portals/background.hpp>
 #include <portals/layout_snapshot.hpp>
 #include <portals/ui.hpp>
+#include <portals/ui_document_search.hpp>
 #include <portals/ui_file_dialog.hpp>
 #include <portals/ui_image_viewport.hpp>
 #include <portals/ui_mixed_document.hpp>
@@ -40,6 +42,7 @@
 #include <reader/preferences.hpp>
 #include <reader/recent.hpp>
 #include <reader/source_text.hpp>
+#include <reader/text_file.hpp>
 #include <type_traits>
 #include <utility>
 
@@ -330,6 +333,8 @@ public:
 
     std::shared_ptr<const PageSource> nextComic;
     std::shared_ptr<CsvTableState> nextCsv;
+    std::optional<BookFormat> nextBoundedFormat;
+    std::optional<TextFileSource> nextTextFile;
     auto next = std::make_unique<Document>();
 
     if (path.empty()) {
@@ -362,17 +367,32 @@ public:
       next->title = nextComic->title();
       next->format = nextComic->format();
     } else {
-      *next = loadBook(path, {}, nextLoad);
-      highlightCode(*next, options_.syntax);
+      nextBoundedFormat = largeTextFileFormat(path);
+      if (nextBoundedFormat) {
+        auto boundedLoad = nextLoad;
+        if (*nextBoundedFormat == BookFormat::SOURCE)
+          boundedLoad.textMode = TextMode::LITERAL;
+        nextTextFile = TextFileSource::file(path, budget_, boundedLoad);
+        nextLoad = boundedLoad;
+        next->source = path;
+        next->format = *nextBoundedFormat;
+        const auto title = path.stem().u8string();
+        next->title.assign(reinterpret_cast<const char *>(title.data()), title.size());
+        next->textLayout = TextLayoutInfo{TextMode::LITERAL, *nextBoundedFormat == BookFormat::TEXT &&
+                                                               boundedLoad.textMode == TextMode::AUTO};
+      } else {
+        *next = loadBook(path, {}, nextLoad);
+        highlightCode(*next, options_.syntax);
+      }
     }
 
     // Detection is an effective codec, not a global policy for later books.
     // Keep historical AUTO bookmark IDs for BOM/validated UTF-8 while sharing
     // the explicit-codec position profile for a heuristic legacy result.
-    if (nextLoad.textEncoding == TextEncoding::AUTO && next->textDecoding &&
+    if (!nextTextFile && nextLoad.textEncoding == TextEncoding::AUTO && next->textDecoding &&
         next->textDecoding->origin == TextEncodingOrigin::DETECTED)
       nextLoad.textEncoding = next->textDecoding->encoding;
-    else if (nextLoad.textEncoding == TextEncoding::STRICT_AUTO)
+    else if (!nextTextFile && nextLoad.textEncoding == TextEncoding::STRICT_AUTO)
       nextLoad.textEncoding = TextEncoding::AUTO;
 
     std::optional<ReadingPosition> restored;
@@ -380,7 +400,10 @@ public:
 
     if (options_.state && !next->source.empty()) {
       try {
-        restored = positionStoreFor(*next, nextLoad).load(next->source);
+        restored = positionStoreFor(*next, nextLoad,
+                                    nextTextFile ? std::optional(nextTextFile->requestedEncoding())
+                                                 : std::optional<TextEncoding>{})
+                     .load(next->source);
       } catch (const ReaderError &error) {
         warning = error.what();
       }
@@ -397,6 +420,14 @@ public:
       nextPreference.alignment = *options_.alignment;
     if (!options_.images)
       nextPreference.images = false;
+
+    if (nextTextFile) {
+      nextPreference.anchor = {};
+      nextPreference.pageId.clear();
+      nextPreference.pageView = {};
+      nextPreference.comicFingerprint = 0;
+      nextPreference.textByteOffset.reset();
+    }
 
     std::size_t nextPage{};
     if (nextComic && restored) {
@@ -416,7 +447,7 @@ public:
                                   "Could not admit the page source.");
     std::optional<MixedAnchor> nextAnchor;
 
-    if (!nextComic && !nextSdk.document()->blocks.empty()) {
+    if (!nextTextFile && !nextComic && !nextSdk.document()->blocks.empty()) {
       const auto block = std::min(nextPreference.anchor.block, nextSdk.document()->blocks.size() - 1);
       // Legacy conversion belongs to explicit loading, before publication. Frame hooks never scan a paragraph.
       if (nextPreference.textByteOffset) {
@@ -443,6 +474,7 @@ public:
     csv = std::move(nextCsv);
     comicPage = nextPage;
     sdk = std::move(nextSdk);
+    textFile = std::move(nextTextFile);
     pageSource = std::move(nextPageSource);
     fixedSpreadActive = nextSpread;
     pageSourceBackground = palette.background;
@@ -451,6 +483,8 @@ public:
     comicView = preference.pageView;
     currentText = nextAnchor;
     pendingReveal = nextAnchor;
+    currentSourceByte = 0;
+    pendingSourceSeek = textFile ? preference.sourceByteOffset : std::optional<std::uint64_t>{};
     pendingRows = 0;
     pendingTextPages = 0;
     textPageIntentChanged = false;
@@ -476,19 +510,27 @@ public:
     resumeSearch = false;
     searchOrigin.reset();
     searchOriginContents = false;
+    boundedLastSearchQuery.clear();
+    resumeBoundedSearch = false;
+    boundedSearchOrigin.reset();
+    boundedSearchOriginContents = false;
     unavailableImagesWarned = false;
     notice = std::move(warning);
     hasText = hasInternalLinks = false;
     hasIllustrations = static_cast<bool>(comic);
 
-    for (const auto &block : document->blocks) {
-      if (const auto *paragraph = std::get_if<Paragraph>(&block)) {
-        for (const auto &span : paragraph->spans) {
-          hasText = hasText || span.text.find_first_not_of(" \t\r\n") != std::string::npos;
-          hasInternalLinks = hasInternalLinks || (!span.link.empty() && document->anchors.contains(span.link));
+    if (textFile) {
+      hasText = true;
+    } else {
+      for (const auto &block : document->blocks) {
+        if (const auto *paragraph = std::get_if<Paragraph>(&block)) {
+          for (const auto &span : paragraph->spans) {
+            hasText = hasText || span.text.find_first_not_of(" \t\r\n") != std::string::npos;
+            hasInternalLinks = hasInternalLinks || (!span.link.empty() && document->anchors.contains(span.link));
+          }
+        } else {
+          hasIllustrations = true;
         }
-      } else {
-        hasIllustrations = true;
       }
     }
 
@@ -510,6 +552,12 @@ public:
       throw ReaderError(ErrorCode::IO_ERROR, message);
     if constexpr (!std::is_void_v<T>)
       return std::move(*result);
+  }
+
+  ui::DocumentSource boundedDocumentSource() const {
+    if (textFile)
+      return ui::document(textFile->source());
+    return ui::document(std::make_shared<const std::string>(), budget_);
   }
 
   bool recentAvailable() const {
@@ -566,6 +614,18 @@ public:
 
   ReadingPosition bookmark() const {
     auto value = preference;
+
+    value.sourceByteOffset.reset();
+    if (textFile) {
+      value.anchor = {};
+      value.pageId.clear();
+      value.pageView = {};
+      value.comicFingerprint = 0;
+      value.textByteOffset.reset();
+      value.sourceByteOffset = currentSourceByte;
+      return value;
+    }
+
     if (comic) {
       value.anchor = {comicPage, pendingComicFraction.value_or(comicFraction)};
       value.pageId = comic->pages()[comicPage].id;
@@ -596,6 +656,13 @@ public:
   void restoreBookmark(const ReadingPosition &value) {
     pendingTextPages = 0;
     deferredComicFraction.reset();
+    if (textFile) {
+      pendingRows = 0;
+      pendingSourceSeek = value.sourceByteOffset.value_or(0);
+      unsaved = true;
+      return;
+    }
+
     if (comic) {
       comicScroll.clear();
       pendingPan = {};
@@ -926,7 +993,7 @@ public:
   }
 
   void cycleAlignment() {
-    if (!hasText)
+    if (!hasText || textFile)
       return;
     preference.alignment = static_cast<Alignment>((static_cast<int>(preference.alignment) + 1) % 4);
     notice.clear();
@@ -946,8 +1013,17 @@ public:
   void save() {
     if (!document || csv || document->source.empty() || !options_.state || !unsaved)
       return;
+
+    // Metadata can precede viewport admission. Preserve an existing saved mark
+    // until the new source and its initial/history seek have been accepted.
+    if (textFile && (boundedSourceGeneration != bookGeneration || pendingSourceSeek)) {
+      return;
+    }
+
     try {
-      positionStoreFor(*document, activeLoad_).save(document->source, bookmark());
+      positionStoreFor(*document, activeLoad_,
+                       textFile ? std::optional(textFile->requestedEncoding()) : std::optional<TextEncoding>{})
+        .save(document->source, bookmark());
       unsaved = false;
     } catch (const ReaderError &error) {
       notice = std::string("Position not saved: ") + error.what();
@@ -957,8 +1033,13 @@ public:
   std::shared_ptr<const PageSource> comic;
   std::shared_ptr<CsvTableState> csv;
   std::optional<PortalsDocument> sdk;
+  std::optional<TextFileSource> textFile;
   std::shared_ptr<ImageViewportSource> pageSource;
   std::shared_ptr<const Document> document;
+  std::uint64_t currentSourceByte{};
+  std::optional<std::uint64_t> pendingSourceSeek;
+  Node<DocumentView> boundedSourceNode;
+  std::uint64_t boundedSourceGeneration{};
   std::size_t comicPage{}, pageRows{1}, tocIndex{}, recentIndex{};
   PageViewSettings comicView;
   PageLayout pageLayout{PageLayout::ONE_PAGE};
@@ -1165,6 +1246,10 @@ public:
   std::uint64_t catalogueSaveTicket{};
   std::optional<ReadingPosition> searchOrigin;
   bool searchOriginContents{};
+  std::string boundedLastSearchQuery;
+  bool resumeBoundedSearch{};
+  std::optional<ReadingPosition> boundedSearchOrigin;
+  bool boundedSearchOriginContents{};
   bool unavailableImagesWarned{};
   enum class ResumeFocus {
     BOOK,
@@ -1195,9 +1280,13 @@ public:
   }
 
 private:
-  PositionStore positionStoreFor(const Document &book, const LoadOptions &load) const {
+  PositionStore positionStoreFor(const Document &book, const LoadOptions &load,
+                                 std::optional<TextEncoding> boundedRequested = {}) const {
     auto directory = store_->directory();
-    if (book.format == BookFormat::HTML)
+    if (boundedRequested) {
+      directory /=
+        std::format("bounded-v1-{}-{}", static_cast<unsigned>(book.format), static_cast<unsigned>(*boundedRequested));
+    } else if (book.format == BookFormat::HTML)
       directory /= "html-v1-" + std::to_string(static_cast<unsigned>(load.textEncoding));
     else if (book.format == BookFormat::MARKDOWN)
       directory /= "markdown-v1-" + std::to_string(static_cast<unsigned>(load.textEncoding));
@@ -1254,6 +1343,8 @@ public:
     if (model_->csv && csv)
       return csv->body.node();
 
+    if (model_->textFile)
+      return Node<Widget>{bounded.node()};
     return model_->comic && model_->preference.images ? Node<Widget>{image.node()} : Node<Widget>{text.node()};
   }
 
@@ -1261,10 +1352,13 @@ public:
     if (model_->csv && csv)
       return csv->focus();
 
+    if (model_->textFile)
+      return bounded.focus();
     return model_->comic && model_->preference.images ? image.focus() : text.focus();
   }
 
   ui::Ref<MixedDocumentView> text;
+  ui::Ref<DocumentView> bounded;
   ui::Ref<ImageViewport> image;
   ui::Ref<Column> body;
   ui::Ref<Label> status;
@@ -1273,6 +1367,121 @@ public:
 private:
   std::shared_ptr<ReadingModel> model_;
 };
+
+bool admitBoundedAdmission(ReadingModel &model, const std::expected<void, ManagedError> &result, const char *message) {
+  if (result)
+    return true;
+  if (bounded_ui::wouldBlock(result.error())) {
+    model.notice.assign(bounded_ui::BUSY_NOTICE);
+    return false;
+  }
+  throw ReaderError(ErrorCode::IO_ERROR, message);
+}
+
+// A new book may publish metadata before the native viewport admits its source.
+// Never route a later input to the previous book's still-bound native owner.
+bool boundedBindingReady(ReadingModel &model, const ui::Ref<DocumentView> &view) {
+  if (model.boundedSourceGeneration == model.bookGeneration && model.boundedSourceNode == view.node()) {
+    return true;
+  }
+
+  model.notice.assign(bounded_ui::BUSY_NOTICE);
+
+  return false;
+}
+
+bool boundedSeek(ReadingModel &model, const ui::Ref<DocumentView> &view, std::uint64_t offset) {
+  if (!boundedBindingReady(model, view)) {
+    return false;
+  }
+
+  const auto result = view.seekByte(offset);
+
+  if (!admitBoundedAdmission(model, result, "Could not seek the bounded text.")) {
+    return false;
+  }
+
+  model.pendingSourceSeek.reset();
+  model.currentSourceByte = offset;
+  model.unsaved = true;
+  model.notice.clear();
+
+  return true;
+}
+
+// Drain the one deferred initial/history mark before admitting a newer relative
+// command. If the second admission fails, the accepted seek remains accepted.
+bool flushBoundedRestore(ReadingModel &model, const ui::Ref<DocumentView> &view) {
+  if (!boundedBindingReady(model, view)) {
+    return false;
+  }
+
+  return !model.pendingSourceSeek || boundedSeek(model, view, *model.pendingSourceSeek);
+}
+
+bool boundedMove(ReadingModel &model, const ui::Ref<DocumentView> &view, std::int64_t rows) {
+  if (!flushBoundedRestore(model, view)) {
+    return false;
+  }
+
+  const auto result = view.scrollRows(rows);
+
+  if (!admitBoundedAdmission(model, result, "Could not scroll the bounded text.")) {
+    return false;
+  }
+
+  model.notice.clear();
+
+  return true;
+}
+
+bool boundedPage(ReadingModel &model, const ui::Ref<DocumentView> &view, std::int64_t pages) {
+  if (!flushBoundedRestore(model, view)) {
+    return false;
+  }
+
+  const auto result = view.scrollPages(pages);
+
+  if (!admitBoundedAdmission(model, result, "Could not advance the bounded text page.")) {
+    return false;
+  }
+
+  model.notice.clear();
+
+  return true;
+}
+
+bool boundedEdge(ReadingModel &model, const ui::Ref<DocumentView> &view, bool end) {
+  if (!boundedBindingReady(model, view)) {
+    return false;
+  }
+
+  const auto result = end ? view.goEnd() : view.goHome();
+
+  if (!admitBoundedAdmission(model, result, "Could not move to the bounded text boundary.")) {
+    return false;
+  }
+
+  // A newer accepted absolute intent supersedes the older deferred mark.
+  model.pendingSourceSeek.reset();
+  model.notice.clear();
+
+  return true;
+}
+
+bool boundedSetColumns(ReadingModel &model, const ui::Ref<DocumentView> &view, std::uint8_t count) {
+  const auto result = view.setColumns(count);
+
+  if (!admitBoundedAdmission(model, result, "Could not change bounded text columns.")) {
+    return false;
+  }
+
+  if (model.notice == bounded_ui::BUSY_NOTICE) {
+    model.notice.clear();
+  }
+
+  return true;
+}
 
 enum class ContentsInput {
   IGNORED,
@@ -1915,7 +2124,7 @@ public:
 
   void focusAfterChooser(Application &app) {
     // A later command in the same batch may already have changed surfaces.
-    if (model_->resumeSearch)
+    if (model_->resumeSearch || model_->resumeBoundedSearch)
       return;
     const auto focused = app.router().focused();
     if (model_->contents && focused && *focused == contentsPane.node())
@@ -2295,7 +2504,7 @@ public:
   }
 
   void show() {
-    if (!model_->hasText) {
+    if (model_->textFile || !model_->hasText) {
       return;
     }
 
@@ -2380,7 +2589,7 @@ public:
   }
 
   void resume() {
-    if (!model_->resumeSearch || !model_->hasText)
+    if (model_->textFile || !model_->resumeSearch || !model_->hasText)
       return;
     const auto origin = model_->searchOrigin;
     const auto originContents = model_->searchOriginContents;
@@ -2409,6 +2618,9 @@ public:
   }
 
   bool input(const InputEvent &event) {
+    if (model_->textFile)
+      return false;
+
     const auto *key = std::get_if<KeyEvent>(&event);
 
     if (!visible_ || !key || key->action == KeyAction::RELEASE) {
@@ -2433,6 +2645,8 @@ public:
   }
 
   void validate() {
+    if (model_->textFile)
+      return;
     if (model_->searchMatch &&
         (!visible_ || model_->searchMatch.sourceRevision() != revision_ || generation_ != model_->bookGeneration ||
          !bar.current(model_->searchMatch).value_or(false))) {
@@ -2521,16 +2735,245 @@ private:
   bool visible_{}, originContents_{}, pendingReset_{};
 };
 
+// Bounded document search owns its native session; query/revision checks stay in Portals.
+class BoundedSearch final : public std::enable_shared_from_this<BoundedSearch> {
+public:
+  BoundedSearch(std::shared_ptr<ReadingModel> model, std::shared_ptr<ReaderChrome> chrome)
+      : model_(std::move(model)), chrome_(std::move(chrome)) {
+  }
+
+  ui::Ref<FindBar> bar;
+
+  void attach(ManagedScene &, Application &app) {
+    app_ = &app;
+  }
+
+  ui::FindBarConfig configuration() {
+    ui::FindBarConfig config;
+    const auto weak = weak_from_this();
+
+    config.previousLabel = TextValue{std::string_view{"Prev"}};
+    config.nextLabel = TextValue{std::string_view{"Next"}};
+    config.selected = [weak](FindMatch match) {
+      if (const auto self = weak.lock()) {
+        self->selected(std::move(match));
+      }
+    };
+
+    return config;
+  }
+
+  void show() {
+    if (!model_->textFile || !model_->hasText)
+      return;
+
+    if (!boundedBindingReady(*model_, chrome_->pane.bounded)) {
+      return;
+    }
+
+    model_->notice.clear();
+
+    if (!visible_) {
+      origin_ = model_->bookmark();
+      model_->boundedSearchOrigin = origin_;
+      originContents_ = model_->contents;
+      model_->boundedSearchOriginContents = originContents_;
+      generation_ = model_->bookGeneration;
+      visible_ = true;
+      model_->resumeBoundedSearch = true;
+    }
+
+    model_->contents = model_->contents && model_->contentsSidebar;
+    chrome_->read(*app_);
+    check(app_->tree().setVisible(bar.node(), true));
+
+    if (!lastQuery_.empty() && bar.text().get().value_or("").empty()) {
+      bar.text() = lastQuery_;
+    }
+
+    check(bar.editor().focus());
+    refresh();
+  }
+
+  void navigate(bool reverse) {
+    if (!model_->textFile)
+      return;
+
+    if (!visible_) {
+      show();
+      return;
+    }
+
+    const auto match = bar.navigate(reverse ? FindDirection::PREVIOUS : FindDirection::NEXT);
+
+    if (!match) {
+      if (bounded_ui::wouldBlock(match.error())) {
+        model_->notice.assign(bounded_ui::BUSY_NOTICE);
+        refresh();
+        return;
+      }
+
+      throw ReaderError(ErrorCode::IO_ERROR, "Could not navigate bounded text search.");
+    }
+  }
+
+  void resetBook() {
+    visible_ = false;
+    model_->resumeBoundedSearch = false;
+    model_->boundedSearchOrigin.reset();
+    model_->boundedSearchOriginContents = false;
+    generation_ = 0;
+    lastQuery_.clear();
+    model_->boundedLastSearchQuery.clear();
+    pendingReset_ = false;
+
+    if (app_ && bar.node().id().session) {
+      check(app_->tree().setVisible(bar.node(), false));
+      pendingReset_ = true;
+    }
+  }
+
+  void checkpoint() {
+    model_->boundedLastSearchQuery = bar.text().get().value_or("");
+    model_->resumeBoundedSearch = visible_;
+
+    if (visible_) {
+      model_->boundedSearchOrigin = origin_;
+      model_->boundedSearchOriginContents = originContents_;
+    }
+  }
+
+  void resume() {
+    if (visible_ || !model_->textFile || !model_->resumeBoundedSearch || !model_->hasText)
+      return;
+
+    if (!boundedBindingReady(*model_, chrome_->pane.bounded)) {
+      return;
+    }
+
+    const auto origin = model_->boundedSearchOrigin;
+    const auto originContents = model_->boundedSearchOriginContents;
+
+    lastQuery_ = model_->boundedLastSearchQuery;
+    show();
+
+    if (origin)
+      origin_ = *origin;
+    originContents_ = originContents;
+    model_->boundedSearchOrigin = origin_;
+    model_->boundedSearchOriginContents = originContents_;
+  }
+
+  void service() {
+    if (pendingReset_) {
+      const auto cleared = bar.text().set("");
+
+      if (!cleared.result()) {
+        throw ReaderError(ErrorCode::IO_ERROR, "Could not reset bounded search query.");
+      }
+
+      pendingReset_ = false;
+    }
+
+    // A resized scene mounts before ReaderScene admits its source binding.
+    // Retry the retained search intent only after that binding is ready.
+    if (!visible_ && model_->resumeBoundedSearch) {
+      resume();
+    }
+  }
+
+  bool input(const InputEvent &event) {
+    if (!model_->textFile)
+      return false;
+
+    const auto *key = std::get_if<KeyEvent>(&event);
+
+    if (!visible_ || !key || key->action == KeyAction::RELEASE)
+      return false;
+
+    if (key->key == InputKey::ESCAPE) {
+      close(true);
+      return true;
+    }
+
+    const auto focused = app_->router().focused();
+
+    if (key->key == InputKey::ENTER && focused && *focused == bar.editor().node()) {
+      close(false);
+      return true;
+    }
+
+    return false;
+  }
+
+private:
+  template <class Error> static void check(std::expected<void, Error> result) {
+    if (!result)
+      throw ReaderError(ErrorCode::IO_ERROR, "Could not arrange bounded text search.");
+  }
+
+  void selected(FindMatch match) {
+    if (!model_->textFile || !visible_ || !match || !match.sourceByteOffset())
+      return;
+
+    model_->notice.clear();
+    if (app_) {
+      const auto state = documentViewStatus(app_->tree(), chrome_->pane.bounded.node());
+      if (state && state->byteOffset != model_->currentSourceByte) {
+        model_->currentSourceByte = state->byteOffset;
+        model_->unsaved = true;
+      }
+    }
+    refresh();
+  }
+
+  void close(bool cancel) {
+    lastQuery_ = bar.text().get().value_or("");
+    model_->boundedLastSearchQuery = lastQuery_;
+    model_->resumeBoundedSearch = false;
+    visible_ = false;
+    model_->notice.clear();
+
+    if (!bar.clear())
+      throw ReaderError(ErrorCode::IO_ERROR, "Could not clear bounded text search.");
+
+    check(app_->tree().setVisible(bar.node(), false));
+
+    if (cancel && generation_ == model_->bookGeneration) {
+      model_->restoreBookmark(origin_);
+      model_->contents = originContents_;
+    }
+
+    check(chrome_->pane.focus());
+    refresh();
+  }
+
+  void refresh() {
+    check(app_->tree().invalidate(chrome_->pane.node(), Invalidation::PAINT));
+  }
+
+  std::shared_ptr<ReadingModel> model_;
+  std::shared_ptr<ReaderChrome> chrome_;
+  Application *app_{};
+  std::uint64_t generation_{};
+  ReadingPosition origin_;
+  std::string lastQuery_;
+  bool visible_{}, originContents_{}, pendingReset_{};
+};
+
 // Scene hooks coordinate domain intents; SDK activities perform all viewport preparation.
 class ReaderScene final : public ApplicationScene {
 public:
   ReaderScene(ManagedScene &managed, ReaderPane pane, std::shared_ptr<ReadingModel> model,
               std::shared_ptr<ReaderChrome> chrome, std::shared_ptr<BookSearch> search,
-              std::function<void()> synchronizeCommands, PixelSize cell, std::function<void()> checkpoint,
-              ReaderKeymap *keys = nullptr, std::function<void(std::string_view)> command = {})
+              std::shared_ptr<BoundedSearch> boundedSearch, std::function<void()> synchronizeCommands, PixelSize cell,
+              std::function<void()> checkpoint, ReaderKeymap *keys = nullptr,
+              std::function<void(std::string_view)> command = {})
       : managed_(managed), pane_(std::move(pane)), model_(std::move(model)), chrome_(std::move(chrome)),
-        search_(std::move(search)), synchronizeCommands_(std::move(synchronizeCommands)),
-        checkpoint_(std::move(checkpoint)), keys_(keys ? keys : &defaultKeys_), command_(std::move(command)) {
+        search_(std::move(search)), boundedSearch_(std::move(boundedSearch)),
+        synchronizeCommands_(std::move(synchronizeCommands)), checkpoint_(std::move(checkpoint)),
+        keys_(keys ? keys : &defaultKeys_), command_(std::move(command)) {
+    boundedViewActive_ = static_cast<bool>(model_->textFile);
     model_->comicCell = cell;
   }
 
@@ -2658,6 +3101,8 @@ public:
       }
       if (model_->resumeSearch && search_->input(event))
         return true;
+      if (model_->resumeBoundedSearch && boundedSearch_->input(event))
+        return true;
       if (chrome_->commandsVisible()) {
         chrome_->toggle(app);
         return true;
@@ -2750,6 +3195,8 @@ public:
 
     if (search_->input(event))
       return true;
+    if (boundedSearch_->input(event))
+      return true;
 
     // Navigation keys are owned by the active keymap, including unbound ones.
     // Do not let a view's built-in defaults resurrect a removed binding.
@@ -2766,8 +3213,12 @@ public:
       wheel_ += mouse->wheelDelta * model_->wheelLines() * (mouse->button == MouseButton::WHEEL_UP ? -1 : 1);
       const auto rows = static_cast<long long>(std::clamp(wheel_, -4096.0, 4096.0));
       wheel_ -= static_cast<double>(rows);
-      if (rows)
-        model_->move(rows);
+      if (rows) {
+        if (model_->textFile)
+          (void)boundedMove(*model_, pane_.bounded, rows);
+        else
+          model_->move(rows);
+      }
       return true;
     }
 
@@ -2803,6 +3254,20 @@ public:
     const auto bounds = reading->visible ? reading->geometry.surface.intersection(reading->geometry.clip) : CellRect{};
 
     if (bounds.size() != readingBounds_.size()) {
+      if (model_->textFile && !readingBounds_.empty() && !bounds.empty() &&
+          model_->boundedSourceGeneration == model_->bookGeneration &&
+          model_->boundedSourceNode == pane_.bounded.node() && !model_->pendingSourceSeek) {
+        const auto state =
+          require(documentViewStatus(app.tree(), pane_.bounded.node()), "Could not retain the bounded resize anchor.");
+
+        if (state.finalEnd && !state.preparing) {
+          // Native End remains a tail intent across reflow. Reader retains the
+          // accepted leftmost byte when a narrow window changes spread capacity.
+          model_->pendingSourceSeek = state.byteOffset;
+          (void)boundedSeek(*model_, pane_.bounded, state.byteOffset);
+        }
+      }
+
       model_->comicScroll.clear();
       model_->comicReady = false;
     }
@@ -2868,6 +3333,7 @@ public:
     }
     synchronize(app);
     search_->service();
+    boundedSearch_->service();
     service(app);
     model_->saveThemePreference();
     model_->save();
@@ -2889,9 +3355,24 @@ public:
     }
 
     if (chrome_->settingsLayout.node() != Node<Label>{}) {
-      const auto minimum = 2 * READING_VIEW.minColumnCells + READING_VIEW.columnGapCells + DOCUMENT_FOCUS_GUTTER;
-      const bool narrow =
-        model_->pageLayout == PageLayout::TWO_PAGES && !readingBounds_.empty() && readingBounds_.size().width < minimum;
+      bool narrow{};
+
+      if (model_->textFile) {
+        const auto state =
+          require(documentViewStatus(app.tree(), pane_.bounded.node()), "Could not inspect bounded layout status.");
+        const auto minimum = 2 * READING_VIEW.minColumnCells + READING_VIEW.columnGapCells;
+
+        narrow =
+          model_->pageLayout == PageLayout::TWO_PAGES &&
+          ((state.effectiveColumnCount == 1 && state.rowsPerColumn > 0) ||
+           (state.effectiveColumnCount == 0 && !readingBounds_.empty() && readingBounds_.size().width < minimum));
+      } else {
+        const auto minimum = 2 * READING_VIEW.minColumnCells + READING_VIEW.columnGapCells + DOCUMENT_FOCUS_GUTTER;
+
+        narrow = model_->pageLayout == PageLayout::TWO_PAGES && !readingBounds_.empty() &&
+                 readingBounds_.size().width < minimum;
+      }
+
       const auto label = model_->pageLayout == PageLayout::ONE_PAGE ? "Pages: One page"
                          : narrow                                   ? "Pages: Two (one in this window)"
                                                                     : "Pages: Two pages";
@@ -2961,6 +3442,7 @@ public:
     keys_->reset();
     checkpoint_();
     search_->checkpoint();
+    boundedSearch_->checkpoint();
     synchronize(app);
     model_->saveThemePreference();
     model_->save();
@@ -3018,6 +3500,20 @@ private:
   }
 
   void navigateBook(std::string_view command) {
+    if (model_->textFile) {
+      if (command == "up")
+        (void)boundedMove(*model_, pane_.bounded, -1);
+      else if (command == "down")
+        (void)boundedMove(*model_, pane_.bounded, 1);
+      else if (command == "previous-page" || command == "next-page")
+        (void)boundedPage(*model_, pane_.bounded, command == "previous-page" ? -1 : 1);
+      else if (command == "beginning" || command == "ending")
+        (void)boundedEdge(*model_, pane_.bounded, command == "ending");
+      else if (command == "scroll-page")
+        (void)boundedPage(*model_, pane_.bounded, 1);
+      return;
+    }
+
     if (command == "up")
       model_->move(-1);
     else if (command == "down")
@@ -3037,7 +3533,8 @@ private:
   }
 
   void serviceTextPageIntent(Application &app) {
-    if (!model_->pendingTextPages || model_->comic || model_->fullPageContents() || readingBounds_.empty()) {
+    if (model_->textFile || !model_->pendingTextPages || model_->comic || model_->fullPageContents() ||
+        readingBounds_.empty()) {
       return;
     }
 
@@ -3157,12 +3654,48 @@ private:
               "Could not allocate the reading body.");
       require(setMixedDocumentModel(managed_, pane_.text.node(), model_->sdk->source(), model_->sdk->revision()),
               "Could not bind the book viewport.");
-      require(app.tree().setVisible(pane_.text.node(), !model_->csv && (!model_->comic || !model_->preference.images)),
-              "Could not arrange the text viewport.");
-      require(app.tree().setVisible(pane_.image.node(), static_cast<bool>(model_->comic) && model_->preference.images),
+      if (model_->textFile) {
+        if (!admitBoundedAdmission(*model_, pane_.bounded.setModel(ui::document(model_->textFile->source())),
+                                   "Could not bind the bounded text viewport.")) {
+          return;
+        }
+
+        // Physical replacement has succeeded even if the decoder update below
+        // cannot yet be admitted. Keep this owner eligible for later release.
+        boundedViewActive_ = true;
+        const auto encoding = bounded_ui::documentEncoding(model_->textFile->requestedEncoding());
+        if (!encoding)
+          throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT,
+                            "This encoding is not supported by bounded large-file reading.");
+        const auto encoded = portals::setDocumentEncoding(managed_, pane_.bounded.node(), *encoding);
+        if (!encoded) {
+          if (bounded_ui::wouldBlock(encoded.error())) {
+            model_->notice.assign(bounded_ui::BUSY_NOTICE);
+            return;
+          }
+          throw ReaderError(ErrorCode::IO_ERROR, "Could not configure the bounded text encoding.");
+        }
+        boundedViewActive_ = true;
+      } else if (boundedViewActive_) {
+        if (!admitBoundedAdmission(*model_, pane_.bounded.setModel(model_->boundedDocumentSource()),
+                                   "Could not release the bounded text viewport.")) {
+          return;
+        }
+        boundedViewActive_ = false;
+      }
+      require(app.tree().setVisible(pane_.bounded.node(), static_cast<bool>(model_->textFile)),
+              "Could not arrange the bounded text viewport.");
+      require(
+        app.tree().setVisible(pane_.text.node(), !model_->textFile && !model_->csv && (!model_->comic || !model_->preference.images)),
+        "Could not arrange the text viewport.");
+      require(app.tree().setVisible(pane_.image.node(),
+                                    !model_->textFile && static_cast<bool>(model_->comic) && model_->preference.images),
               "Could not arrange the page viewport.");
       generation_ = model_->bookGeneration;
+      model_->boundedSourceNode = model_->textFile ? pane_.bounded.node() : Node<DocumentView>{};
+      model_->boundedSourceGeneration = model_->textFile ? generation_ : 0;
       lastDocumentError_.reset();
+      lastBoundedDocumentError_.reset();
       wheel_ = 0;
       model_->pageChanged = true;
     }
@@ -3172,76 +3705,98 @@ private:
       SizePolicy textPolicy = DEFAULT_VIEWPORT_POLICY;
 
       textPolicy.width.maximum = documentViewportColumns(model_->preference.columns, count);
-      require(setSizePolicy(app.tree(), pane_.text.node(), textPolicy), "Could not update the reading width.");
-      require(setMixedDocumentColumns(managed_, pane_.text.node(), count), "Could not change the reading layout.");
-      model_->layoutChanged = false;
+      if (model_->textFile) {
+        require(setSizePolicy(app.tree(), pane_.bounded.node(), textPolicy),
+                "Could not update the bounded reading width.");
+        if (boundedSetColumns(*model_, pane_.bounded, count)) {
+          model_->layoutChanged = false;
+        } else {
+          model_->layoutChanged = true;
+        }
+      } else {
+        require(setSizePolicy(app.tree(), pane_.text.node(), textPolicy), "Could not update the reading width.");
+        require(setMixedDocumentColumns(managed_, pane_.text.node(), count), "Could not change the reading layout.");
+        model_->layoutChanged = false;
+      }
     }
 
-    PortalsDocumentPresentation presentation{
-      model_->preference.alignment, model_->preference.images, {}, model_->palette};
-    if (model_->searchMatch)
-      presentation.selection = PortalsTextSelection{static_cast<std::size_t>(model_->searchMatch.rowId().value - 1),
-                                                    model_->searchMatch.begin(), model_->searchMatch.end()};
-    const auto previousPresentation = model_->sdk->presentation();
-    if (previousPresentation != presentation) {
-      const auto anchor = model_->pendingReveal ? model_->pendingReveal : model_->currentText;
-      const auto retention = previousPresentation.palette == presentation.palette
-                               ? MixedDocumentFrameRetention::PRESERVE
-                               : MixedDocumentFrameRetention::DISCARD;
-      const auto revision = require(model_->sdk->setPresentation(presentation), "Could not update book presentation.");
-      require(setMixedDocumentModel(managed_, pane_.text.node(), model_->sdk->source(), revision, retention),
-              "Could not update the book viewport.");
-      if (anchor)
-        model_->pendingReveal = currentRevision(*anchor);
-      require(app.tree().setVisible(pane_.image.node(), static_cast<bool>(model_->comic) && model_->preference.images),
-              "Could not update page visibility.");
-      require(app.tree().setVisible(pane_.text.node(), !model_->csv && (!model_->comic || !model_->preference.images)),
-              "Could not update text visibility.");
+    if (!model_->textFile) {
+      PortalsDocumentPresentation presentation{
+        model_->preference.alignment, model_->preference.images, {}, model_->palette};
+      if (model_->searchMatch)
+        presentation.selection = PortalsTextSelection{static_cast<std::size_t>(model_->searchMatch.rowId().value - 1),
+                                                      model_->searchMatch.begin(), model_->searchMatch.end()};
+      const auto previousPresentation = model_->sdk->presentation();
+      if (previousPresentation != presentation) {
+        const auto anchor = model_->pendingReveal ? model_->pendingReveal : model_->currentText;
+        const auto retention = previousPresentation.palette == presentation.palette
+                                 ? MixedDocumentFrameRetention::PRESERVE
+                                 : MixedDocumentFrameRetention::DISCARD;
+        const auto revision =
+          require(model_->sdk->setPresentation(presentation), "Could not update book presentation.");
+        require(setMixedDocumentModel(managed_, pane_.text.node(), model_->sdk->source(), revision, retention),
+                "Could not update the book viewport.");
+        if (anchor)
+          model_->pendingReveal = currentRevision(*anchor);
+        require(
+          app.tree().setVisible(pane_.image.node(), static_cast<bool>(model_->comic) && model_->preference.images),
+          "Could not update page visibility.");
+        require(app.tree().setVisible(pane_.text.node(), !model_->csv && (!model_->comic || !model_->preference.images)),
+                "Could not update text visibility.");
+      }
     }
     model_->dirty = false;
 
-    if (std::exchange(model_->textPageIntentChanged, false)) {
-      const auto state = require(mixedDocumentViewStatus(app.tree(), pane_.text.node()),
-                                 "Could not inspect the reading page retry state.");
-      if (state.error) {
-        // Retry only on fresh user input. Keep semantic page intent queued until
-        // the failed current allocation has produced its own accepted metrics.
-        require(scrollMixedDocument(managed_, pane_.text.node(), 0), "Could not retry the reading page layout.");
+    if (!model_->textFile) {
+      if (std::exchange(model_->textPageIntentChanged, false)) {
+        const auto state = require(mixedDocumentViewStatus(app.tree(), pane_.text.node()),
+                                   "Could not inspect the reading page retry state.");
+        if (state.error) {
+          // Retry only on fresh user input. Keep semantic page intent queued until
+          // the failed current allocation has produced its own accepted metrics.
+          require(scrollMixedDocument(managed_, pane_.text.node(), 0), "Could not retry the reading page layout.");
+        }
+        require(app.tree().invalidate(pane_.text.node(), Invalidation::PAINT),
+                "Could not schedule the reading page intent.");
       }
-      require(app.tree().invalidate(pane_.text.node(), Invalidation::PAINT),
-              "Could not schedule the reading page intent.");
+
+      if (model_->pendingSearchJump && model_->searchMatch) {
+        model_->pendingTextPages = 0;
+        model_->pendingReveal =
+          require(model_->sdk->anchor(static_cast<std::size_t>(model_->searchMatch.rowId().value - 1),
+                                      model_->searchMatch.begin()),
+                  "Could not reveal the search result.");
+        model_->pendingSearchJump = false;
+      }
+      if (model_->selectLink) {
+        require(selectMixedDocumentLink(managed_, pane_.text.node(), *model_->selectLink),
+                "Could not select the document link.");
+        model_->selectLink.reset();
+      }
+      if (model_->followLink) {
+        model_->followLink = false;
+        if (const auto target = require(selectedMixedDocumentLink(app.tree(), pane_.text.node()),
+                                        "Could not inspect the selected link.")) {
+          model_->remember();
+          model_->pendingTextPages = 0;
+          model_->pendingReveal = *target;
+        }
+      }
+      if (model_->pendingReveal && !model_->comic) {
+        require(revealMixedDocument(managed_, pane_.text.node(), currentRevision(*model_->pendingReveal)),
+                "Could not reveal the document anchor.");
+        model_->pendingReveal.reset();
+      }
+      if (model_->pendingRows && !model_->comic) {
+        require(scrollMixedDocument(managed_, pane_.text.node(), model_->pendingRows),
+                "Could not scroll the document.");
+        model_->pendingRows = 0;
+      }
     }
 
-    if (model_->pendingSearchJump && model_->searchMatch) {
-      model_->pendingTextPages = 0;
-      model_->pendingReveal =
-        require(model_->sdk->anchor(static_cast<std::size_t>(model_->searchMatch.rowId().value - 1),
-                                    model_->searchMatch.begin()),
-                "Could not reveal the search result.");
-      model_->pendingSearchJump = false;
-    }
-    if (model_->selectLink) {
-      require(selectMixedDocumentLink(managed_, pane_.text.node(), *model_->selectLink),
-              "Could not select the document link.");
-      model_->selectLink.reset();
-    }
-    if (model_->followLink) {
-      model_->followLink = false;
-      if (const auto target =
-            require(selectedMixedDocumentLink(app.tree(), pane_.text.node()), "Could not inspect the selected link.")) {
-        model_->remember();
-        model_->pendingTextPages = 0;
-        model_->pendingReveal = *target;
-      }
-    }
-    if (model_->pendingReveal && !model_->comic) {
-      require(revealMixedDocument(managed_, pane_.text.node(), currentRevision(*model_->pendingReveal)),
-              "Could not reveal the document anchor.");
-      model_->pendingReveal.reset();
-    }
-    if (model_->pendingRows && !model_->comic) {
-      require(scrollMixedDocument(managed_, pane_.text.node(), model_->pendingRows), "Could not scroll the document.");
-      model_->pendingRows = 0;
+    if (model_->textFile && model_->pendingSourceSeek) {
+      const auto offset = *model_->pendingSourceSeek;
+      (void)boundedSeek(*model_, pane_.bounded, offset);
     }
     if (model_->pageChanged) {
       const auto retention = newBook || model_->pageBackgroundChanged ? ImageViewportFrameRetention::DISCARD
@@ -3319,6 +3874,18 @@ private:
                          : model_->comic->format() == BookFormat::DJVU ? "DjVu"
                                                                        : "comic");
     }
+    if (model_->textFile) {
+      const auto state =
+        require(documentViewStatus(app.tree(), pane_.bounded.node()), "Could not inspect bounded text status.");
+      bounded_ui::StatusPresentation presentation;
+      presentation.format = model_->document->format;
+      presentation.requested = model_->textFile->requestedEncoding();
+      presentation.layout = model_->document->textLayout;
+      presentation.requestedColumns = static_cast<std::uint8_t>(model_->pageLayout == PageLayout::TWO_PAGES ? 2 : 1);
+      presentation.status = state;
+      return bounded_ui::statusText(presentation);
+    }
+
     const auto position = model_->bookmark();
     const auto block = model_->document->blocks.empty() ? 0 : position.anchor.block + 1;
     std::string encoding;
@@ -3352,6 +3919,25 @@ private:
 
     if (generation_ != model_->bookGeneration)
       return;
+    if (model_->textFile) {
+      const auto state =
+        require(documentViewStatus(app.tree(), pane_.bounded.node()), "Could not inspect bounded text status.");
+      if (state.byteOffset != model_->currentSourceByte) {
+        model_->currentSourceByte = state.byteOffset;
+        model_->unsaved = true;
+      }
+      if (state.effectiveColumnCount) {
+        model_->effectiveTextColumns = state.effectiveColumnCount;
+        model_->textVisibleRows = static_cast<std::size_t>(std::max(1, state.visibleRowCapacity));
+      }
+      const std::optional<SourceError> error =
+        state.error ? std::optional<SourceError>(state.error->code) : std::optional<SourceError>{};
+      if (error && error != lastBoundedDocumentError_) {
+        model_->notice = std::format("Document preparation failed ({}).", static_cast<int>(*error));
+      }
+      lastBoundedDocumentError_ = error;
+      return;
+    }
     if (!model_->comic) {
       const auto state =
         require(mixedDocumentViewStatus(app.tree(), pane_.text.node()), "Could not inspect document status.");
@@ -3443,6 +4029,7 @@ private:
   std::shared_ptr<ReadingModel> model_;
   std::shared_ptr<ReaderChrome> chrome_;
   std::shared_ptr<BookSearch> search_;
+  std::shared_ptr<BoundedSearch> boundedSearch_;
   std::function<void()> synchronizeCommands_;
   std::function<void()> checkpoint_;
   ReaderKeymap defaultKeys_;
@@ -3452,8 +4039,10 @@ private:
   std::uint64_t keyGeneration_{};
   CellSize keySize_{};
   std::optional<SourceError> lastDocumentError_;
+  std::optional<SourceError> lastBoundedDocumentError_;
   CellRect readingBounds_;
   std::uint64_t generation_{};
+  bool boundedViewActive_{};
   double wheel_{};
   std::string status_;
   std::string libraryStatus_;
@@ -3526,6 +4115,18 @@ std::string managedFailureText(const ManagedError &error) {
 
   if (error.cleanup) {
     detail += std::format(", cleanup error {}", static_cast<int>(*error.cleanup));
+  }
+
+  if (error.source) {
+    detail += std::format(", source error {}", static_cast<int>(*error.source));
+  }
+
+  if (error.operation) {
+    detail += std::format(", operation {}", error.operation);
+  }
+
+  if (error.registrationOrigin) {
+    detail += std::format(", registration line {}", error.registrationOrigin->line());
   }
 
   return std::format("Reader session failed (managed phase {}, {}).", static_cast<int>(error.phase), detail);
@@ -3786,6 +4387,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                       KeymapSelection &keymap) {
   if (!model->comic && model->currentText && !model->pendingReveal)
     model->pendingReveal = model->currentText;
+  if (model->textFile && !model->pendingSourceSeek && model->currentSourceByte)
+    model->pendingSourceSeek = model->currentSourceByte;
   model->searchMatch = {};
   model->pendingSearchJump = false;
   auto opened = openPortalsTerminal(options, *resources, budget, pool);
@@ -3824,6 +4427,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
   ReaderPane pane = chrome->pane;
   pane.csv->statusLabel = pane.status;
+  auto boundedSearch = std::make_shared<BoundedSearch>(model, chrome);
   ui::Ref<LineEdit> path;
   Application *application{};
   ManagedScene *themeScene{};
@@ -3841,12 +4445,15 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     chrome->closeSettings();
     ReadingModel::require(application->tree().setVisible(pane.csv->body.node(), static_cast<bool>(model->csv)),
                           "Could not activate the table viewport.");
-    ReadingModel::require(
-      application->tree().setVisible(pane.text.node(), !model->csv && (!model->comic || !model->preference.images)),
-      "Could not activate the text viewport.");
-    ReadingModel::require(
-      application->tree().setVisible(pane.image.node(), static_cast<bool>(model->comic) && model->preference.images),
-      "Could not activate the page viewport.");
+    ReadingModel::require(application->tree().setVisible(pane.bounded.node(), static_cast<bool>(model->textFile)),
+                          "Could not activate the bounded text viewport.");
+    ReadingModel::require(application->tree().setVisible(
+                            pane.text.node(), !model->textFile && !model->csv && (!model->comic || !model->preference.images)),
+                          "Could not activate the text viewport.");
+    ReadingModel::require(application->tree().setVisible(pane.image.node(), !model->textFile &&
+                                                                              static_cast<bool>(model->comic) &&
+                                                                              model->preference.images),
+                          "Could not activate the page viewport.");
     chrome->read(*application);
 
     if (auto result = model->fullPageContents() ? chrome->contentsPane.focus() : pane.focus(); !result) {
@@ -3858,6 +4465,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     try {
       model->open(submitted, encoding);
       search->resetBook();
+      boundedSearch->resetBook();
       focusPane();
     } catch (const TextEncodingError &error) {
       model->textEncodingCandidate = submitted;
@@ -3899,6 +4507,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   auto open = actions.action(
     "open", ui::Action{{.caption = commandCaption("Open book"), .shortcut = "Ctrl+O"}, [&] {
                          search->input(KeyEvent{.key = InputKey::ESCAPE});
+                         boundedSearch->input(KeyEvent{.key = InputKey::ESCAPE});
                          chrome->read(*application);
                          chrome->layout(*application, terminal->size().value());
                          if (auto result = chrome->bookChooser.open(model->document->source.parent_path()); !result)
@@ -3950,8 +4559,14 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   auto textEncoding = actions.action(
     "text-encoding", ui::Action{{.caption = commandCaption("Text encoding"), .shortcut = "Alt+E"}, [&] {
                                   chrome->closeSettings();
-                                  if ((model->csv || model->document->textDecoding) &&
-                                      !model->document->source.empty()) {
+                                  if (model->textFile && !model->document->source.empty()) {
+                                    model->textEncodingCandidate = model->document->source;
+                                    const auto requested = model->textFile->requestedEncoding();
+                                    if (requested != TextEncoding::AUTO && requested != TextEncoding::STRICT_AUTO)
+                                      model->textEncodingSuggestion = requested;
+                                    else
+                                      model->textEncodingSuggestion.reset();
+                                  } else if ((model->csv || model->document->textDecoding) && !model->document->source.empty()) {
                                     model->textEncodingCandidate = model->document->source;
                                     model->textEncodingSuggestion =
                                       model->csv ? model->csv->encoding : model->document->textDecoding->encoding;
@@ -4012,7 +4627,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                 }});
 
   auto move = [&](long long rows) {
-    model->move(rows);
+    if (model->textFile)
+      (void)boundedMove(*model, pane.bounded, rows);
+    else
+      model->move(rows);
     focusPane();
     refresh();
   };
@@ -4027,7 +4645,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                       }});
 
   auto movePage = [&](int direction) {
-    model->pageBy(direction);
+    if (model->textFile)
+      (void)boundedPage(*model, pane.bounded, direction);
+    else
+      model->pageBy(direction);
     focusPane();
     refresh();
   };
@@ -4044,13 +4665,19 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
   auto beginning =
     actions.action("beginning", ui::Action{{.caption = commandCaption("Beginning"), .shortcut = "Home"}, [&] {
-                                             model->edge(false);
+                                             if (model->textFile)
+                                               (void)boundedEdge(*model, pane.bounded, false);
+                                             else
+                                               model->edge(false);
                                              focusPane();
                                              refresh();
                                            }});
 
   auto ending = actions.action("ending", ui::Action{{.caption = commandCaption("End"), .shortcut = "End"}, [&] {
-                                                      model->edge(true);
+                                                      if (model->textFile)
+                                                        (void)boundedEdge(*model, pane.bounded, true);
+                                                      else
+                                                        model->edge(true);
                                                       focusPane();
                                                       refresh();
                                                     }});
@@ -4081,8 +4708,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                 }});
 
   auto library = actions.action("library", ui::Action{{.caption = commandCaption("Library")}, [&] {
-                                                        if (!model->libraryVisible)
+                                                        if (!model->libraryVisible) {
                                                           search->input(KeyEvent{.key = InputKey::ESCAPE});
+                                                          boundedSearch->input(KeyEvent{.key = InputKey::ESCAPE});
+                                                        }
                                                         chrome->showLibrary(*application);
                                                         refresh();
                                                       }});
@@ -4388,19 +5017,29 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                         } else {
                                           model->pathEditor = false;
                                           chrome->layout(*application, terminal->size().value());
-                                          search->show();
+                                          if (model->textFile)
+                                            boundedSearch->show();
+                                          else
+                                            search->show();
                                         }
                                       }});
 
-  auto findNext =
-    actions.action("find-next", ui::Action{{.caption = commandCaption("Next match"), .shortcut = "F3"}, [search] {
-                                             search->navigate(false);
-                                           }});
+  auto findNext = actions.action("find-next", ui::Action{{.caption = commandCaption("Next match"), .shortcut = "F3"},
+                                                         [search, boundedSearch, model] {
+                                                           if (model->textFile)
+                                                             boundedSearch->navigate(false);
+                                                           else
+                                                             search->navigate(false);
+                                                         }});
 
-  auto findPrevious = actions.action(
-    "find-previous", ui::Action{{.caption = commandCaption("Previous match"), .shortcut = "Shift+F3"}, [search] {
-                                  search->navigate(true);
-                                }});
+  auto findPrevious =
+    actions.action("find-previous", ui::Action{{.caption = commandCaption("Previous match"), .shortcut = "Shift+F3"},
+                                               [search, boundedSearch, model] {
+                                                 if (model->textFile)
+                                                   boundedSearch->navigate(true);
+                                                 else
+                                                   search->navigate(true);
+                                               }});
 
   std::function<void()> updateKeyLabels;
   auto reloadKeys = actions.action("reload-keymap", ui::Action{{.caption = commandCaption("Reload keys")}, [&] {
@@ -4496,7 +5135,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     }
 
     if (id == "scroll-page") {
-      model->scrollPage();
+      if (model->textFile)
+        (void)boundedPage(*model, pane.bounded, 1);
+      else
+        model->scrollPage();
       refresh();
 
       return;
@@ -4541,7 +5183,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     };
 
     const bool comic = static_cast<bool>(model->comic);
-    update(textEncoding, model->csv || model->document->textDecoding.has_value(), !model->document->source.empty());
+    update(textEncoding, model->csv || model->document->textDecoding.has_value() || model->textFile.has_value(),
+           !model->document->source.empty());
 
     for (const auto &action : {libraryAdd, libraryRescan, libraryCancel, librarySort, libraryNext, libraryPrevious})
       update(action, model->libraryVisible && !model->cardVisible && !model->opdsVisible);
@@ -4586,7 +5229,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
     update(recent, model->recentAvailable());
     update(contents, model->contentsCount() != 0);
-    update(align, model->hasText);
+    update(align, model->hasText && !model->textFile);
     update(images, model->hasIllustrations);
     update(nextLink, model->hasInternalLinks);
     update(previousLink, model->hasInternalLinks);
@@ -4615,8 +5258,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
     // Own the exact candidate before dismissal invokes its cancellation observer.
     ReaderChrome::EncodedOpen request{*model->textEncodingCandidate, encoding};
-    const bool unchanged = model->document->textDecoding && request.path == model->document->source &&
-                           model->document->textDecoding->encoding == encoding;
+    const bool unchanged =
+      model->textFile ? (request.path == model->document->source && model->textFile->requestedEncoding() == encoding)
+                      : (model->document->textDecoding && request.path == model->document->source &&
+                         model->document->textDecoding->encoding == encoding);
     auto dismissed = owner->textEncodingChooser.dismiss().result();
     const auto stillOpen = owner->textEncodingChooser.opened();
 
@@ -4629,9 +5274,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   };
 
   std::vector<ui::ActionRef> encodingActions;
-  chrome->encodingPreferred = actions.action("encoding-preferred", ui::Action{{.caption = "Suggested"}, [model, chooseEncoding] {
-    chooseEncoding(model->textEncodingSuggestion.value_or(TextEncoding::UTF8));
-  }});
+  chrome->encodingPreferred = actions.action(
+    "encoding-preferred", ui::Action{{.caption = "Suggested"}, [model, chooseEncoding] {
+                                       chooseEncoding(model->textEncodingSuggestion.value_or(TextEncoding::UTF8));
+                                     }});
   for (const auto &info : textEncodings()) {
     encodingActions.push_back(
       actions.action(std::string("encoding-") + std::string(info.name),
@@ -4672,6 +5318,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     application = &app;
     search->attach(managedScene, app);
     pane.csv->attach(app);
+    boundedSearch->attach(managedScene, app);
 
     // clang-format off
     auto body = ui::vbox(
@@ -4680,6 +5327,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
       ui::hbox(chrome->pathEntry, ui::label("Path ").fitWidth(), ui::lineEdit(path, model->pathDraft).flexX(1),
                ui::button("Cancel", [&] { model->notice.clear(); focusPane(); })).visible(false),
       ui::findBar(search->bar, search->source(), BookSearchProjection{}, "", search->configuration()).visible(false),
+      ui::findBar(boundedSearch->bar, pane.bounded, "", boundedSearch->configuration()).visible(false),
       ui::vbox(chrome->libraryContainer,
         ui::vbox(chrome->localLibraryControls,
         ui::hbox(ui::label("Search ").fitWidth(), ui::lineEdit(chrome->libraryFilter, model->libraryQuery.text).flexX(1),
@@ -4788,9 +5436,15 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
         ui::vbox(pane.body,
           ui::overlay(
             ui::mixedDocument(pane.text, model->sdk->source(), model->sdk->revision(), readingViewConfig(model->pageLayout))
-              .maxWidth(documentViewportColumns(model->preference.columns, model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1)).flexX(1).flexY(1).visible(!model->csv && (!model->comic || !model->preference.images)),
+              .maxWidth(documentViewportColumns(model->preference.columns, model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1)).flexX(1).flexY(1).visible(!model->textFile && !model->csv && (!model->comic || !model->preference.images)),
+            ui::viewer(pane.bounded, model->boundedDocumentSource(),
+                       bounded_ui::viewConfig(model->pageLayout,
+                                              model->textFile
+                                                ? std::optional(model->textFile->requestedEncoding())
+                                                : std::optional<TextEncoding>{}))
+              .maxWidth(documentViewportColumns(model->preference.columns, model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1)).flexX(1).flexY(1).visible(static_cast<bool>(model->textFile)),
             ui::imageViewport(pane.image, model->pageSource).flexX(1).flexY(1)
-              .visible(static_cast<bool>(model->comic) && model->preference.images),
+              .visible(!model->textFile && static_cast<bool>(model->comic) && model->preference.images),
             pane.csv->describe().visible(static_cast<bool>(model->csv)))
               .horizontalAlign(LayoutAlign::CENTER).flexX(1).flexY(1),
           ui::label(pane.status, "Loading...").classes("reader-status")
@@ -4991,6 +5645,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
   chrome->layout(*application, *size);
   search->resume();
+  boundedSearch->resume();
   if (model->cardVisible) {
     ReadingModel::require(chrome->cardText.focus(), "Could not restore book details focus.");
   } else if (model->libraryVisible) {
@@ -5028,7 +5683,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
         ReadingModel::require(pane.focus(), "Could not focus reading pane.");
       break;
     case ReadingModel::ResumeFocus::SEARCH:
-      if (!model->resumeSearch)
+      if (!model->resumeSearch && !model->resumeBoundedSearch)
         ReadingModel::require(pane.focus(), "Could not focus reading pane.");
       break;
     case ReadingModel::ResumeFocus::BOOK:
@@ -5075,9 +5730,11 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
       model->resumeFocus = ReadingModel::ResumeFocus::RECENT;
     else if (focused && *focused == search->bar.editor().node())
       model->resumeFocus = ReadingModel::ResumeFocus::SEARCH;
+    else if (focused && *focused == boundedSearch->bar.editor().node())
+      model->resumeFocus = ReadingModel::ResumeFocus::SEARCH;
   };
-  ReaderScene prepared(managed->get(), pane, model, chrome, search, synchronizeCommands, native.cell, checkpoint,
-                       &keymap.keys, invokeCommand);
+  ReaderScene prepared(managed->get(), pane, model, chrome, search, boundedSearch, synchronizeCommands, native.cell,
+                       checkpoint, &keymap.keys, invokeCommand);
   const auto result = managed->get().run(prepared, *terminal);
   if (!result) {
     if (reopenForGeometryChange(result.error())) {

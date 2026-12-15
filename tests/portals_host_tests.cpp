@@ -342,6 +342,7 @@ struct SceneFixture {
   std::unique_ptr<ManagedScene> managed;
   std::shared_ptr<ReaderChrome> chrome;
   std::shared_ptr<BookSearch> search;
+  std::shared_ptr<BoundedSearch> boundedSearch;
   std::unique_ptr<ReaderScene> scene;
   CellSize size{80, 24};
   std::string imageGeometry;
@@ -366,6 +367,8 @@ struct SceneFixture {
                                                                        }}));
     search = std::make_shared<BookSearch>(book.model, chrome);
     search->attach(*managed, *app);
+    boundedSearch = std::make_shared<BoundedSearch>(book.model, chrome);
+    boundedSearch->attach(*managed, *app);
     const auto pane = chrome->pane;
     pane.csv->statusLabel = pane.status;
     auto body = ui::vbox(
@@ -376,6 +379,7 @@ struct SceneFixture {
         ui::label(chrome->cardStatus, "fixture details"))
         .visible(false),
       ui::findBar(search->bar, search->source(), BookSearchProjection{}, "", search->configuration()).visible(false),
+      ui::findBar(boundedSearch->bar, pane.bounded, "", boundedSearch->configuration()).visible(false),
       ui::hbox(
         ui::vbox(chrome->commandContainer,
                  ui::scrollArea(chrome->commandScroll, ui::menu(chrome->menu, chrome->menuActions).flexX(1)).flexY(1)),
@@ -397,12 +401,20 @@ struct SceneFixture {
           .visible(false),
         ui::vbox(
           pane.body,
-          ui::overlay(
-            ui::mixedDocument(pane.text, book.model->sdk->source(), book.model->sdk->revision(), READING_VIEW)
-              .flex(1)
-              .visible(!book.model->csv && !book.model->comic),
-            ui::imageViewport(pane.image, book.model->pageSource).flex(1).visible(static_cast<bool>(book.model->comic)),
-            pane.csv->describe().visible(static_cast<bool>(book.model->csv)))
+          ui::overlay(ui::mixedDocument(pane.text, book.model->sdk->source(), book.model->sdk->revision(), READING_VIEW)
+                        .flex(1)
+                        .visible(!book.model->textFile && !book.model->csv && !book.model->comic),
+                      ui::viewer(pane.bounded, book.model->boundedDocumentSource(),
+                                 bounded_ui::viewConfig(book.model->pageLayout,
+                                                        book.model->textFile
+                                                          ? std::optional(book.model->textFile->requestedEncoding())
+                                                          : std::optional<TextEncoding>{}))
+                        .flex(1)
+                        .visible(static_cast<bool>(book.model->textFile)),
+                      ui::imageViewport(pane.image, book.model->pageSource)
+                        .flex(1)
+                        .visible(!book.model->textFile && static_cast<bool>(book.model->comic)),
+                       pane.csv->describe().visible(static_cast<bool>(book.model->csv)))
             .flex(1),
           ui::label(pane.status, "fixture")
             .framed(FrameOptions{.sides = {.top = true, .right = false, .bottom = false, .left = false}})
@@ -427,7 +439,7 @@ struct SceneFixture {
       ReadingModel::require(ui::mount(*managed, std::move(body)), "fixture widgets");
     }
     scene = std::make_unique<ReaderScene>(
-      *managed, pane, book.model, chrome, search,
+      *managed, pane, book.model, chrome, search, boundedSearch,
       [] {
       },
       PixelSize{1, 2},
@@ -857,6 +869,214 @@ auto acceptedPaint(SceneFixture &view) {
   }),
                         "Reference text frame");
   return captured.commands;
+}
+
+void sourceChooserOptions() {
+  const auto options = bookFileDialogOptions({}, {});
+
+  check(validFileDialogOptions(options) && options.suffixes.empty(),
+        "Source chooser must show all files, including extensionless names");
+}
+
+void boundedTextNavigation() {
+  StateDirectory fixture;
+  const auto file = fixture.path / "huge.txt";
+  constexpr std::size_t FILE_BYTES = 65 * 1024 * 1024;
+  constexpr std::string_view START = "HUGE START\n";
+  constexpr std::string_view END = "\nHUGE END\n";
+  const std::string row = "HUGE PAYLOAD 0123456789\n";
+  std::string chunk;
+
+  while (chunk.size() < 64 * 1024) {
+    chunk += row;
+  }
+
+  {
+    std::ofstream output(file, std::ios::binary);
+
+    output << START;
+
+    auto remaining = FILE_BYTES - START.size() - END.size();
+
+    while (remaining) {
+      const auto count = std::min(remaining, chunk.size());
+
+      output.write(chunk.data(), static_cast<std::streamsize>(count));
+      remaining -= count;
+    }
+
+    output << END;
+    check(static_cast<bool>(output), "Could not write real bounded UI fixture");
+  }
+
+  ModelFixture book(file, fixture.path / "positions", 40);
+
+  check(book.model->textFile && book.model->document->format == BookFormat::TEXT &&
+          book.model->document->blocks.empty() && !book.model->document->textDecoding,
+        "Huge TXT must open as metadata plus a provisional bounded source");
+  check(book.root->usage().bytes < 4 * 1024 * 1024, "Cold huge open must not admit a whole-file text copy");
+  const auto originalAlignment = book.model->preference.alignment;
+
+  book.model->cycleAlignment();
+  check(book.model->preference.alignment == originalAlignment,
+        "Bounded physical-line viewer must not offer an unsupported alignment mutation");
+  book.model->selectPageLayout(PageLayout::TWO_PAGES);
+
+  SceneFixture scene(book);
+
+  scene.size = {144, 24};
+  scene.settle();
+
+  const auto status = [&] {
+    return ReadingModel::require(documentViewStatus(scene.app->tree(), scene.chrome->pane.bounded.node()),
+                                 "Bounded fixture status");
+  };
+  auto initial = status();
+
+  check(!initial.error && !initial.preparing && initial.byteExtent == FILE_BYTES && initial.effectiveColumnCount == 2 &&
+          initial.visibleRowCapacity == 2 * initial.rowsPerColumn,
+        "Huge TXT must produce one accepted native two-column frame");
+  check(boundedPage(*book.model, scene.chrome->pane.bounded, 1), "Bounded page was not admitted");
+  scene.settle();
+
+  auto advanced = status();
+
+  check(advanced.byteOffset > initial.byteOffset && !advanced.error, "Native bounded paging did not advance");
+  check(book.model->bookmark().sourceByteOffset == advanced.byteOffset && !book.model->bookmark().textByteOffset,
+        "Bounded frame must synchronize only original-byte bookmarks");
+  check(boundedSeek(*book.model, scene.chrome->pane.bounded, FILE_BYTES - 128), "Far source-byte seek was rejected");
+  scene.settle();
+  check(!status().error && status().byteOffset == FILE_BYTES - 128, "Far seek narrowed or changed original bytes");
+  check(boundedEdge(*book.model, scene.chrome->pane.bounded, true), "Bounded End was rejected");
+  scene.settle();
+
+  const auto tail = status();
+  const auto text =
+    bounded_ui::statusText({BookFormat::TEXT, TextEncoding::AUTO, book.model->document->textLayout, 2, tail});
+
+  check(!tail.error && tail.finalEnd && text.find("provisional") != std::string::npos &&
+          text.find("validated") == std::string::npos,
+        "Far End must remain provisional without a hidden complete validation claim");
+  scene.size = {48, 24};
+  scene.settle();
+  const auto narrowStatus = status();
+
+  if (narrowStatus.effectiveColumnCount != 1 || narrowStatus.byteOffset != tail.byteOffset) {
+    std::cout << "Bounded narrow diagnostic: tail=" << tail.byteOffset << " narrow=" << narrowStatus.byteOffset
+              << " visible=" << narrowStatus.visibleByteOffset
+              << " columns=" << static_cast<unsigned>(narrowStatus.effectiveColumnCount)
+              << " rows=" << narrowStatus.rowsPerColumn << " preparing=" << narrowStatus.preparing
+              << " error=" << (narrowStatus.error ? static_cast<int>(narrowStatus.error->code) : -1) << '\n';
+  }
+
+  check(narrowStatus.effectiveColumnCount == 1 && narrowStatus.byteOffset == tail.byteOffset,
+        "Narrow bounded fallback lost its requested original-byte anchor");
+  scene.size = {144, 24};
+  scene.settle();
+  check(status().effectiveColumnCount == 2 && status().byteOffset == tail.byteOffset,
+        "Widening must restore the requested bounded columns and anchor");
+  check(boundedEdge(*book.model, scene.chrome->pane.bounded, false), "Bounded Home was rejected");
+  scene.settle();
+  check(status().byteOffset == 0, "Bounded Home did not supersede the tail intent");
+
+  bool rejected = false;
+
+  for (unsigned command = 0; command != 65; ++command) {
+    // Adjacent equal native intents may coalesce. Alternating row/page intents
+    // exercise actual mixed-order FIFO admission rather than a coalesced count.
+    const bool accepted = command % 2 == 0 ? boundedPage(*book.model, scene.chrome->pane.bounded, 1)
+                                           : boundedMove(*book.model, scene.chrome->pane.bounded, 1);
+
+    if (!accepted) {
+      rejected = true;
+      break;
+    }
+  }
+
+  check(rejected && book.model->notice == bounded_ui::BUSY_NOTICE,
+        "Rejected native FIFO admission must report backpressure without throwing");
+  check(boundedEdge(*book.model, scene.chrome->pane.bounded, false), "Home must supersede a full relative queue");
+  scene.settle();
+  check(status().byteOffset == 0, "A superseded page queue escaped after Home");
+
+  // Search cancellation restores a mark, then a later command arrives before
+  // the afterDispatch service turn. Newer absolute input must win this batch.
+  check(boundedSeek(*book.model, scene.chrome->pane.bounded, 1024), "Search-origin seek was rejected");
+  scene.settle();
+  scene.boundedSearch->show();
+  check(boundedSeek(*book.model, scene.chrome->pane.bounded, 4096), "Search-result seek was rejected");
+  scene.settle();
+  check(scene.boundedSearch->input(KeyEvent{.key = InputKey::ESCAPE}), "Bounded search Escape was ignored");
+  check(book.model->pendingSourceSeek == 1024, "Search cancel must retain its deferred original-byte origin");
+  check(boundedEdge(*book.model, scene.chrome->pane.bounded, false), "Home after search cancel was rejected");
+  scene.settle();
+  check(status().byteOffset == 0 && !book.model->pendingSourceSeek,
+        "Older search restore superseded newer accepted Home");
+
+  auto history = book.model->bookmark();
+
+  history.sourceByteOffset = 1024;
+  book.model->restoreBookmark(history);
+  check(boundedPage(*book.model, scene.chrome->pane.bounded, 1), "Page after history restore was rejected");
+  check(!book.model->pendingSourceSeek, "Relative input must first admit the older restore");
+  scene.settle();
+  check(status().byteOffset > 1024, "Older deferred restore cancelled a newer accepted page");
+
+  const auto source = fixture.path / "huge.cpp";
+
+  std::filesystem::copy_file(file, source);
+
+  const auto sourceProfile = fixture.path / "positions" /
+                             std::format("bounded-v1-{}-{}", static_cast<unsigned>(BookFormat::SOURCE),
+                                         static_cast<unsigned>(TextEncoding::AUTO));
+  PositionStore sourcePositions(sourceProfile);
+  ReadingPosition savedSource;
+
+  savedSource.sourceByteOffset = 2048;
+  sourcePositions.save(source, savedSource);
+  book.model->open(source);
+  check(!boundedPage(*book.model, scene.chrome->pane.bounded, 1),
+        "Input before source rebind must be rejected instead of targeting the previous book");
+  {
+    const auto usage = book.root->usage();
+    const auto capacity = book.root->options().maxBytes;
+    auto pressure = ReadingModel::require(book.root->reserve({capacity - usage.bytes}), "Bounded rebind pressure");
+
+    scene.afterDispatch();
+    check(book.model->notice == bounded_ui::BUSY_NOTICE &&
+            book.model->boundedSourceGeneration != book.model->bookGeneration,
+          "Source rebind backpressure must retain pending generation without throwing");
+    book.model->save();
+    check(sourcePositions.load(source)->sourceByteOffset == 2048 && book.model->unsaved,
+          "Refused rebind/stop must preserve the previous nonzero persisted original-byte mark");
+    scene.boundedSearch->show();
+    check(!book.model->resumeBoundedSearch, "Search before rebind must not target the previous book's source");
+  }
+  scene.settle();
+  check(book.model->boundedSourceGeneration == book.model->bookGeneration && status().byteOffset == 2048,
+        "Releasing pressure did not admit the pending source and its saved nonzero original-byte mark");
+  check(book.model->textFile && book.model->document->format == BookFormat::SOURCE &&
+          book.model->document->blocks.empty() && status().language == DocumentLanguage::PLAIN,
+        "Huge source must retain its classified format without eager syntax materialization");
+
+  const auto eager = fixture.path / "small.cpp";
+
+  std::ofstream(eager) << "int main() { return 0; }\n";
+  book.model->open(eager);
+  {
+    const auto usage = book.root->usage();
+    const auto capacity = book.root->options().maxBytes;
+    auto pressure = ReadingModel::require(book.root->reserve({capacity - usage.bytes}), "Bounded release pressure");
+
+    scene.afterDispatch();
+    check(book.model->notice == bounded_ui::BUSY_NOTICE,
+          "Releasing bounded source under pressure must defer without throwing");
+  }
+  scene.settle();
+  check(!book.model->textFile && book.model->document->format == BookFormat::SOURCE &&
+          !book.model->document->blocks.empty() &&
+          scene.chrome->pane.node() == Node<Widget>(scene.chrome->pane.text.node()),
+        "Opening eager source after huge source did not return to the ordinary viewport");
 }
 
 void twoColumnTextNavigation() {
@@ -2002,6 +2222,8 @@ int main(int argc, char **argv) {
     fixedSpreadZeroRangeAnchor(argv[1]);
     pendingTextPageGeometry();
     twoColumnTextNavigation();
+    sourceChooserOptions();
+    boundedTextNavigation();
     managedRunnerFailures();
     nativeRasterUpdates();
     cardAdmissionFallback(argv[1]);

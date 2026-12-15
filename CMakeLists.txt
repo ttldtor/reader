@@ -350,7 +350,7 @@ endif()
 
 add_library(reader_portals STATIC src/render/portals_document.cpp src/render/portals_page.cpp src/render/text_file.cpp)
 reader_options(reader_portals)
-target_link_libraries(reader_portals PUBLIC portals::core reader_images reader_theme PRIVATE reader_probe)
+target_link_libraries(reader_portals PUBLIC portals::core reader_images reader_theme PRIVATE reader_probe reader_formats)
 
 add_library(reader_csv STATIC src/formats/csv_file.cpp src/render/csv_window_model.cpp)
 reader_options(reader_csv)

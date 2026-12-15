@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <portals/document_encoding.hpp>
 #include <portals/document_source.hpp>
 
@@ -23,6 +24,18 @@ struct TextFileOptions {
  * @throws ReaderError On genuine filesystem/probe errors. Known container signatures are never admitted as text.
  */
 bool isLargeTextFile(const std::filesystem::path &path, std::uint64_t eagerBytes = Limits{}.maxFileBytes);
+
+/** @brief Classify large standalone plain text or recognized source without eager loading.
+ * Filename/source mappings match the eager source loader. Strong signatures veto this
+ * route even for generic or malformed ZIP packages; probes are bounded to 4 KiB.
+ * @param path Existing candidate; TXT/text or a sourceLanguageForPath-recognized name.
+ * @param eagerBytes Largest input kept on the existing eager loader.
+ * @return TEXT or SOURCE above the threshold, otherwise nullopt. No content is retained.
+ * @throws ReaderError On genuine filesystem/probe errors; resource-limited containers
+ * remain excluded instead of bypassing their original limits.
+ */
+std::optional<BookFormat> largeTextFileFormat(const std::filesystem::path &path,
+                                              std::uint64_t eagerBytes = Limits{}.maxFileBytes);
 
 /** @brief SDK admission failure retaining the exact native/budget cause. */
 class TextFileSourceError final : public ReaderError {
