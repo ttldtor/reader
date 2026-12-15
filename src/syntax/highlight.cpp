@@ -9,7 +9,7 @@
 #include <ILexer.h>
 
 #include <Lexilla.h>
-#include <SciLexer.h>
+#include <portals/code_language.hpp>
 
 #include <algorithm>
 #include <array>
@@ -93,83 +93,6 @@ void normalizeCodeSpaces(std::string &text) {
     // identical to the authored UTF-8, including spaces split across spans.
     std::fill_n(text.data() + offset, width, ' ');
     offset += width;
-  }
-}
-
-CodeToken legacyLispToken(int style) noexcept {
-  // The pinned legacy Lisp module has numeric styles but no named-style metadata.
-  switch (style) {
-  case SCE_LISP_COMMENT:
-  case SCE_LISP_MULTI_COMMENT:
-    return CodeToken::COMMENT;
-  case SCE_LISP_NUMBER:
-    return CodeToken::NUMBER;
-  case SCE_LISP_KEYWORD:
-  case SCE_LISP_KEYWORD_KW:
-    return CodeToken::KEYWORD;
-  case SCE_LISP_STRING:
-    return CodeToken::STRING;
-  case SCE_LISP_STRINGEOL:
-    return CodeToken::ERROR;
-  case SCE_LISP_OPERATOR:
-    return CodeToken::OPERATOR;
-  case SCE_LISP_SYMBOL:
-  case SCE_LISP_SPECIAL:
-    return CodeToken::VARIABLE;
-  default:
-    return CodeToken::TEXT;
-  }
-}
-
-CodeToken legacyJsonToken(int style) noexcept {
-  // The pinned legacy JSON module exposes numeric styles without named-style metadata.
-  switch (style) {
-  case SCE_JSON_DEFAULT:
-    return CodeToken::TEXT;
-  case SCE_JSON_NUMBER:
-    return CodeToken::NUMBER;
-  case SCE_JSON_STRING:
-  case SCE_JSON_ESCAPESEQUENCE:
-  case SCE_JSON_URI:
-  case SCE_JSON_COMPACTIRI:
-    return CodeToken::STRING;
-  case SCE_JSON_PROPERTYNAME:
-    return CodeToken::ATTRIBUTE;
-  case SCE_JSON_LINECOMMENT:
-  case SCE_JSON_BLOCKCOMMENT:
-    return CodeToken::COMMENT;
-  case SCE_JSON_OPERATOR:
-    return CodeToken::OPERATOR;
-  case SCE_JSON_KEYWORD:
-  case SCE_JSON_LDKEYWORD:
-    return CodeToken::KEYWORD;
-  case SCE_JSON_STRINGEOL:
-  case SCE_JSON_ERROR:
-    return CodeToken::ERROR;
-  default:
-    return CodeToken::TEXT;
-  }
-}
-
-CodeToken diffToken(int style) noexcept {
-  switch (style) {
-  case SCE_DIFF_ADDED:
-  case SCE_DIFF_PATCH_ADD:
-    return CodeToken::DIFF_ADDED;
-  case SCE_DIFF_DELETED:
-  case SCE_DIFF_PATCH_DELETE:
-  case SCE_DIFF_REMOVED_PATCH_ADD:
-  case SCE_DIFF_REMOVED_PATCH_DELETE:
-    return CodeToken::DIFF_REMOVED;
-  case SCE_DIFF_HEADER:
-  case SCE_DIFF_POSITION:
-  case SCE_DIFF_COMMAND:
-  case SCE_DIFF_CHANGED:
-    return CodeToken::DIFF_HEADER;
-  case SCE_DIFF_COMMENT:
-    return CodeToken::COMMENT;
-  default:
-    return CodeToken::TEXT;
   }
 }
 
@@ -270,8 +193,9 @@ bool lexicalTokens(std::string_view text, const LanguageRecord &language, std::v
     return false;
   }
 
-  for (std::size_t index = 0; index < language.keywords.size(); ++index) {
-    lexer->WordListSet(static_cast<int>(index), language.keywords[index]);
+  const auto keywords = portals::codeLanguageKeywords(language.name);
+  for (std::size_t index = 0; index < keywords.size(); ++index) {
+    lexer->WordListSet(static_cast<int>(index), keywords[index]);
   }
 
   // Inactive-code preprocessing needs project definitions, which book examples
@@ -323,13 +247,8 @@ bool lexicalTokens(std::string_view text, const LanguageRecord &language, std::v
     const auto *tags = lexer->TagsOfStyle(static_cast<int>(index));
     const auto *name = lexer->NameOfStyle(static_cast<int>(index));
 
-    const bool legacyLisp = language.lexer == "lisp" && (!tags || !*tags) && (!name || !*name);
-    const bool legacyJson = language.lexer == "json" && (!tags || !*tags) && (!name || !*name);
-
-    roles[index] = language.lexer == "diff" ? diffToken(static_cast<int>(index))
-                   : legacyLisp             ? legacyLispToken(static_cast<int>(index))
-                   : legacyJson             ? legacyJsonToken(static_cast<int>(index))
-                                            : syntax::semanticToken(tags ? tags : "", name ? name : "");
+    roles[index] = codeAnnotationToken(
+      portals::codeStyleRole(language.lexer, static_cast<int>(index), tags ? tags : "", name ? name : ""));
   }
 
   const auto &styles = bridge.styles();

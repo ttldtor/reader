@@ -97,7 +97,9 @@ Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits) {
 
   pugi::xml_document xml;
 
-  parseXml(xml, bytes);
+  // CODE may contain whitespace-only nodes between links or emphasis spans.
+  // Ordinary paragraphs still normalize whitespace in BlockWriter.
+  parseXml(xml, bytes, pugi::parse_default | pugi::parse_ws_pcdata);
 
   const auto root = xml.document_element();
 

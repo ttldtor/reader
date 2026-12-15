@@ -3,6 +3,7 @@
 
 #pragma once
 #include "document.hpp"
+#include <portals/code_language.hpp>
 #include <span>
 #include <string>
 #include <string_view>
@@ -29,11 +30,8 @@ struct SyntaxOptions {
   std::size_t maxSharedBytes{64 * 1024 * 1024}; ///< Shared snapshot/result/bridge admission for highlightCode; not RSS.
 };
 
-/** @brief One supported lexer-backed language or conservative fallback family. */
-struct CodeLanguage {
-  std::string_view name;  ///< Canonical user-visible identifier, borrowed from static registry storage.
-  std::string_view lexer; ///< Lexilla lexer identity, or the explicit plain/family implementation.
-};
+/** @brief Shared immutable metadata; runtime coverage is qualified separately. */
+using CodeLanguage = portals::CodeLanguageProfile;
 
 /** @param document Owning book, exclusively borrowed for this synchronous call.
  * @param options Syntax mode, optional fallback language and positive work bounds.

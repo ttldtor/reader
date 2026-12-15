@@ -3,14 +3,9 @@
 
 #pragma once
 #include "reader/syntax.hpp"
-#include <array>
 
 namespace reader::syntax {
-struct LanguageRecord {
-  std::string_view name;
-  std::string_view lexer;
-  std::array<const char *, 9> keywords;
-};
+using LanguageRecord = portals::CodeLanguageProfile;
 
 struct Selection {
   const LanguageRecord *language{};

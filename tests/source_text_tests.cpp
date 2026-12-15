@@ -5,6 +5,7 @@
 #include "reader/source_text.hpp"
 #include "reader/syntax.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -13,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -20,9 +22,9 @@ namespace fs = std::filesystem;
 using namespace reader;
 using Bytes = std::vector<std::uint8_t>;
 
-void check(bool condition, const char *message) {
+void check(bool condition, std::string_view message) {
   if (!condition) {
-    throw std::runtime_error(message);
+    throw std::runtime_error(std::string(message));
   }
 }
 
@@ -192,6 +194,9 @@ void mappingAndFilenames() {
     {"main.go", "go"},           {"App.java", "java"},
     {"Program.cs", "csharp"},    {"styles.css", "css"},
     {"notes.toml", "toml"},      {".bashrc", "bash"},
+    {"module.D", "d"},           {"module.di", "d"},
+    {"Program.fs", "fsharp"},    {"Library.FSI", "fsharp"},
+    {"script.fsx", "fsharp"},
   };
   for (const auto &item : mapped) {
     check(sourceLanguageForPath(item.path) == item.language, "Source filename/extension mapping mismatch");
@@ -308,6 +313,107 @@ void sampleLoadingAndTokens(Fixtures &fixtures) {
   check(shell.format == BookFormat::SOURCE && !fs::exists(fixtures.path / "sentinel.txt") &&
           !fs::exists(fixtures.path / "sentinel2.txt"),
         "Source layer evaluated or spawned shell commands");
+}
+
+void additionalLanguageSources(Fixtures &fixtures) {
+  struct Case {
+    const char *filename;
+    const char *language;
+    const char *source;
+    const char *keyword;
+  };
+
+  const Case examples[]{
+    {"sample.d", "d", "module sample;\nimmutable int answer = 42;\nstring title = \"D\";\n", "immutable"},
+    {"sample.fs", "fsharp", "module Sample\nlet answer = 42\nlet title = \"FSharp\"\n", "let"},
+  };
+
+  for (const auto &example : examples) {
+    const auto path = writeText(fixtures, example.filename, example.source);
+    auto document = loadBook(path);
+
+    check(document.format == BookFormat::SOURCE, "D/F# file did not route to standalone source");
+    highlightCode(document);
+    checkAllLanguages(document, example.language, CodeLanguageSource::FILENAME,
+                      "D/F# filename provenance did not reach the shared lexer");
+    check(hasToken(document, CodeToken::KEYWORD, example.keyword), std::string(example.filename) + ": keyword role missing for " + example.keyword);
+    check(hasToken(document, CodeToken::NUMBER, "42"),
+          std::string(example.filename) + ": numeric literal was not colored");
+    check(hasToken(document, CodeToken::STRING), std::string(example.filename) + ": string literal was not colored");
+  }
+}
+
+void embeddedLanguageBlocks(Fixtures &fixtures) {
+  const auto markdown =
+    writeText(fixtures, "code-blocks.md",
+              "Before prose.\n\n```f#\nlet answer = 42\nlet title = \"Markdown\"\n```\n\nAfter prose.\n");
+  auto markdownDocument = loadBook(markdown);
+
+  highlightCode(markdownDocument);
+  check(hasToken(markdownDocument, CodeToken::KEYWORD, "let") && hasToken(markdownDocument, CodeToken::NUMBER, "42") &&
+          hasToken(markdownDocument, CodeToken::STRING, "Markdown"),
+        "F# Markdown fence did not share the source language/role pipeline");
+
+  const std::string expected = "  let answer = 42\n\n  let title = \"Book\"\n";
+  const auto fb2 = writeText(fixtures, "code-blocks.fb2", R"xml(<?xml version="1.0"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+<description><title-info><book-title>FSharp samples</book-title></title-info></description>
+<body><section><p>Prose <code>inline code</code>
+
+  <emphasis>stays prose.</emphasis></p><p id="sample">
+<code data-language="f#">  <a l:href="#note">let</a> <a l:href="#note">answer</a><a l:href="#note"> = 42</a>
+
+  <a l:href="#note">let title = "Book"</a>
+</code>
+</p><p>After prose.</p><p id="note">A note.</p></section></body></FictionBook>)xml");
+  auto document = loadBook(fb2);
+  std::size_t codeIndex = document.blocks.size();
+
+  for (std::size_t index = 0; index < document.blocks.size(); ++index) {
+    if (const auto *paragraph = std::get_if<Paragraph>(&document.blocks[index]);
+        paragraph && paragraph->codeLanguage == "f#") {
+      codeIndex = index;
+      check(paragraph->preformatted && paragraph->codeGroup != 0 && !paragraph->codeCandidate,
+            "Authored XML code must retain literal layout and one explicit group");
+    }
+  }
+
+  check(codeIndex != document.blocks.size() && blockText(document, codeIndex) == expected,
+        "FB2 code lost indentation, a newline or the blank line before highlighting");
+  const auto linkProjection = [](const Paragraph &paragraph) {
+    std::vector<std::pair<std::string, bool>> links;
+    for (const auto &span : paragraph.spans) {
+      links.insert(links.end(), span.text.size(), {span.link, span.underline});
+    }
+    return links;
+  };
+  const auto originalLinks = linkProjection(std::get<Paragraph>(document.blocks[codeIndex]));
+  check(originalLinks.at(expected.find("answer")) == std::pair<std::string, bool>{"#note", true},
+        "FB2 loader did not preserve the authored answer link before highlighting");
+  const auto &prose = std::get<Paragraph>(document.blocks.front());
+
+  check(prose.codeGroup == 0 && !prose.preformatted && blockText(document, 0) == "Prose inline code stays prose.",
+        "Inline FB2 code changed its enclosing prose into a source block");
+  highlightCode(document);
+  check(blockText(document, codeIndex) == expected, "FB2 highlighting changed logical code bytes");
+  check(hasToken(document, CodeToken::KEYWORD, "let") && hasToken(document, CodeToken::NUMBER, "42") &&
+          hasToken(document, CodeToken::STRING, "Book"),
+        "FB2 code roles did not use the authored F# language");
+  const auto &highlighted = std::get<Paragraph>(document.blocks[codeIndex]);
+
+  check(highlighted.syntaxLanguage == "fsharp" && highlighted.languageSource == CodeLanguageSource::AUTHOR,
+        "FB2 source language provenance was not preserved");
+  check(linkProjection(highlighted) == originalLinks,
+        "Code highlighting changed an authored FB2 link or underline at an original byte offset");
+
+  const auto pretty = writeText(fixtures, "pretty-code-contents.fb2", R"xml(<?xml version="1.0"?>
+<FictionBook><description><title-info><book-title>Code samples</book-title></title-info></description>
+<body><section id="chapter"><title>
+  <p>Source examples</p>
+</title><p><code data-language="d">int value = 42;</code></p></section></body></FictionBook>)xml");
+  const auto prettyDocument = loadBook(pretty);
+  check(!prettyDocument.contents.empty() && prettyDocument.contents.front().title == "Source examples",
+        "Preserving CODE whitespace changed a formatted FB2 contents caption");
 }
 
 void encodingAndStandaloneLoader(Fixtures &fixtures) {
@@ -550,6 +656,8 @@ int main() {
     Fixtures fixtures;
     mappingAndFilenames();
     sampleLoadingAndTokens(fixtures);
+    additionalLanguageSources(fixtures);
+    embeddedLanguageBlocks(fixtures);
     encodingAndStandaloneLoader(fixtures);
     provenanceOverrideAndIdempotence(fixtures);
     rejectionsAndLimits(fixtures);

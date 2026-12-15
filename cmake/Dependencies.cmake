@@ -26,6 +26,19 @@ if(READER_PORTALS_PROVIDER STREQUAL "PACKAGE")
   include(CheckCXXSourceCompiles)
   function(reader_check_portals_sdk)
     set(CMAKE_REQUIRED_LIBRARIES portals::core)
+    unset(READER_PORTALS_CODE_STYLES_API CACHE)
+    check_cxx_source_compiles("#include <portals/code_language.hpp>
+int main() {
+ auto keywords = portals::codeLanguageKeywords(\"d\");
+ auto aliases = portals::codeLanguageAliases();
+ return portals::findCodeLanguage(\"d\") == nullptr || keywords.empty() || aliases.empty() ||
+        portals::codeStyleRole(\"d\", 6) != \"syntax.keyword\";
+}
+" READER_PORTALS_CODE_STYLES_API)
+    if(NOT READER_PORTALS_CODE_STYLES_API)
+      message(FATAL_ERROR "Shared source and embedded code styles require matching Portals code-language headers and libraries. Install the coherent SDK before configuring Reader.")
+    endif()
+
     unset(READER_PORTALS_BOUNDED_TABLE_API CACHE)
     check_cxx_source_compiles("#include <portals/document_encoding.hpp>
 #include <portals/document_source.hpp>
