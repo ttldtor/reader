@@ -329,10 +329,10 @@ existing background executor. The descriptor contains no whole-file text copy.
 The defining decoder contract includes `DocumentDecoderOptions::rejectNul`;
 configure against the matching SDK rather than an older package missing that member.
 
-`largeTextFileFormat` classifies `.txt`/`.text` and recognized source filenames
-above a configurable eager threshold (64 MiB by default), using a bounded 4 KiB
-signature probe. It returns TEXT or SOURCE; the TXT-only `isLargeTextFile` helper
-retains its suffix behavior. Generic/broken strong ZIP headers are vetoed before
+`boundedTextFileFormat` classifies recognized source filenames at any size and
+`.txt`/`.text` above a configurable eager threshold (64 MiB by default), using a
+bounded 4 KiB signature probe. `largeTextFileFormat` retains its threshold for
+both kinds; the TXT-only `isLargeTextFile` helper retains its suffix behavior. Generic/broken strong ZIP headers are vetoed before
 role classification. Containers remain on their existing size-limited loaders.
 The UI owns only metadata plus the cold backend, and uses the native bounded
 DocumentView/findBar. EPUB, Office and other container streaming is not implied.
