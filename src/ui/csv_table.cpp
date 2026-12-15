@@ -300,7 +300,8 @@ void CsvTableController::cancel() {
 
   pendingModel_.reset();
 
-  state_->error = "Loading cancelled; the accepted window remains readable.";
+  state_->error = sourceSwitch_ ? "Loading cancelled; choose Retry to open this table."
+                                : "Loading cancelled; the accepted window remains readable.";
 }
 
 void CsvTableController::submit() {
