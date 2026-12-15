@@ -26,6 +26,29 @@ if(READER_PORTALS_PROVIDER STREQUAL "PACKAGE")
   include(CheckCXXSourceCompiles)
   function(reader_check_portals_sdk)
     set(CMAKE_REQUIRED_LIBRARIES portals::core)
+    unset(READER_PORTALS_CODE_SYNTAX_API CACHE)
+    check_cxx_source_compiles("#include <portals/code_syntax.hpp>
+#include <portals/document_view.hpp>
+int main() {
+ portals::DocumentViewConfig config;
+ config.codeSyntax.emplace().language = portals::findCodeLanguage(\"d\");
+ portals::DocumentViewStatus status;
+ status.sourceHighlighting = false;
+ config.decoder.recognizeBom = false;
+ portals::ByteDocumentCapabilities capabilities{true, true, true, true};
+ portals::CodeSyntaxPreviewOptions preview{.language = config.codeSyntax->language};
+ auto root = portals::SourceBudget::create();
+ if (!root || !capabilities.independentReadSessions) return 2;
+ auto empty = portals::previewCodeSyntax({}, *root, preview, {});
+ if (!empty) return 3;
+ auto invalid = portals::CodeSyntaxDocument::create({}, {});
+ return invalid || config.codeSyntax->language == nullptr || !status.codeLanguage.empty();
+}
+" READER_PORTALS_CODE_SYNTAX_API)
+    if(NOT READER_PORTALS_CODE_SYNTAX_API)
+      message(FATAL_ERROR "Shared bounded source and embedded code require a coherent Portals code-syntax SDK. Install matching worker and managed-view headers and libraries before configuring Reader.")
+    endif()
+
     unset(READER_PORTALS_CODE_STYLES_API CACHE)
     check_cxx_source_compiles("#include <portals/code_language.hpp>
 int main() {
@@ -230,19 +253,6 @@ target_include_directories(reader_sqlite SYSTEM PUBLIC "${reader_sqlite_source_S
 target_compile_definitions(reader_sqlite PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION SQLITE_DQS=0
   SQLITE_DEFAULT_MEMSTATUS=0 SQLITE_TEMP_STORE=3)
 set_target_properties(reader_sqlite PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
-
-set(READER_LEXILLA_REVISION "4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8")
-FetchContent_Declare(lexilla
-  URL https://codeload.github.com/ScintillaOrg/lexilla/tar.gz/${READER_LEXILLA_REVISION}
-  URL_HASH SHA256=00f322c3240b709e8c123866acc9d9c421fb56744f8eba821b290116cd686a4c
-  SOURCE_SUBDIR reader-no-cmake-subdirectory)
-
-FetchContent_Declare(scintilla
-  URL https://codeload.github.com/mirror/scintilla/tar.gz/c4f161912f4afff81b0697f52f78ad7f0620ac25
-  URL_HASH SHA256=a2c29f976062f3431efeed8c5b9ee49a0ee5a0fca328a9da272f3ec48e539b84
-  SOURCE_SUBDIR reader-no-cmake-subdirectory)
-
-FetchContent_MakeAvailable(lexilla scintilla)
 
 # Native parser only; no md2html executable or browser dependency.
 FetchContent_Declare(md4c

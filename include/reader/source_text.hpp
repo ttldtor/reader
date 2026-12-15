@@ -16,7 +16,9 @@ namespace reader {
  * Existing book extensions (including .txt, .md and .html) are not treated as source unless
  * an explicit source filename matches. The function never accesses the filesystem.
  * @param path Local or virtual path; only its final filename component is inspected.
- * @return Canonical language identifier from codeLanguages(), or an empty view when unrecognized.
+ * @return Canonical language identifier from codeLanguages(), including "plain"
+ * for a recognized source suffix shared by multiple languages. An explicit code
+ * language override can replace that filename hint. Returns an empty view when unrecognized.
  */
 std::string_view sourceLanguageForPath(const std::filesystem::path &path);
 

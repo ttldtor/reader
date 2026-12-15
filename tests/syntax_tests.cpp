@@ -1,7 +1,6 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
-#include "../src/syntax/lexer_document.hpp"
 #include "reader/syntax.hpp"
 #include <algorithm>
 #include <atomic>
@@ -436,47 +435,6 @@ void concurrentInitialization() {
   check(success, "Independent first-call lexer instances failed concurrently");
 }
 
-void adapterBoundaries() {
-  using reader::syntax::LexerDocument;
-  LexerDocument empty({});
-  char bytes[4]{1, 1, 1, 1};
-
-  empty.GetCharRange(bytes, -1, 4);
-  check(std::all_of(std::begin(bytes), std::end(bytes),
-                    [](char ch) {
-                      return ch == 0;
-                    }),
-        "Out-of-range reads were not padded safely");
-  check(empty.Length() == 0 && empty.StyleAt(-1) == 0 && empty.StyleAt(4) == 0, "Empty adapter bounds failed");
-  check(empty.LineStart(-1) == 0 && empty.LineStart(100) == 0 && empty.GetRelativePosition(0, 1) == -1,
-        "Empty adapter positions failed");
-  empty.StartStyling(0);
-  check(!empty.SetStyleFor(2, 1), "Empty adapter accepted out-of-range styles");
-  LexerDocument lines("a\r\nb\n");
-
-  check(lines.LineFromPosition(2) == 0 && lines.LineFromPosition(3) == 1 && lines.LineFromPosition(5) == 2,
-        "CRLF line positions wrong");
-  check(lines.LineEnd(0) == 1 && lines.LineEnd(1) == 4 && lines.LineEnd(2) == 5, "CRLF line ends wrong");
-  lines.StartStyling(-1);
-  check(!lines.SetStyleFor(1, 2), "Negative style start accepted");
-  lines.StartStyling(4);
-  check(!lines.SetStyleFor(2, 2), "Styles extended beyond the source buffer");
-  lines.StartStyling(0);
-  check(lines.SetStyleFor(5, 2) && lines.StyleAt(4) == 2, "Valid style sink failed");
-  const std::string utf8 = "A\xc3\xa9\xf0\x9f\x98\x80Z";
-  LexerDocument unicode(utf8);
-  Sci_Position width{};
-
-  check(unicode.GetCharacterAndWidth(3, &width) == 0x1f600 && width == 4, "Four-byte UTF8 scalar decoded incorrectly");
-  check(unicode.GetRelativePosition(1, 1) == 3 && unicode.GetRelativePosition(3, 1) == 7 &&
-          unicode.GetRelativePosition(7, -1) == 3,
-        "UTF8 relative positions wrong");
-  LexerDocument malformed("x\xe2\x82");
-
-  check(malformed.GetCharacterAndWidth(1, &width) == 0xe2 && width == 1, "Truncated UTF8 was read beyond its extent");
-  check(malformed.GetCharacterAndWidth(9, &width) == 0 && width == 1,
-        "Outside UTF8 position did not return the sentinel");
-}
 
 void catalogue() {
   check(codeLanguages().size() >= 100, "Broad lexical catalogue missing");
@@ -806,7 +764,7 @@ void exactAnnotationBounds() {
 
   highlightCode(maximum, options);
   check(first(maximum).syntaxLanguage == "cpp", "Maximum byte budget overflowed its accounting");
-  options.maxBlockBytes = static_cast<std::size_t>(std::numeric_limits<Sci_Position>::max());
+  options.maxBlockBytes = static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max());
 
   try {
     highlightCode(maximum, options);
@@ -962,6 +920,14 @@ void kotlinNumericLiterals() {
 }
 
 void sourcePreservationAndLimits() {
+  auto deferred = code("const int value = 42;", "cpp");
+  const auto deferredText = text(deferred);
+  prepareCodeHighlighting(deferred);
+  check(first(deferred).codeProfile && first(deferred).codeProfile->name == "cpp" &&
+          first(deferred).syntaxLanguage.empty() && !hasToken(deferred, CodeToken::KEYWORD) &&
+          text(deferred) == deferredText,
+        "Deferred preparation ran eager annotation or lost its shared profile");
+
   auto document = code("const char *", "cpp");
   auto &paragraph = std::get<Paragraph>(document.blocks[0]);
 
@@ -1001,12 +967,21 @@ void sourcePreservationAndLimits() {
   check(first(document).syntaxLanguage.empty() && !hasToken(document, CodeToken::KEYWORD),
         "Oversized block retained computed tokens");
   check(text(document) == original, "Limit fallback changed source");
+  check(first(document).codeProfile && first(document).codeProfile->name == "cpp" &&
+          first(document).codeProfileSource == CodeLanguageSource::AUTHOR,
+        "Finite eager limit discarded asynchronous language selection");
 
   SyntaxOptions author;
 
   author.mode = SyntaxMode::AUTHOR;
   highlightCode(document, author);
   check(!hasToken(document, CodeToken::KEYWORD), "AUTHOR mode inferred keyword roles");
+  check(first(document).codeProfile == nullptr && first(document).codeProfileSource == CodeLanguageSource::NONE,
+        "AUTHOR mode retained automatic refinement intent");
+  SyntaxOptions off;
+  off.mode = SyntaxMode::OFF;
+  highlightCode(document, off);
+  check(first(document).codeProfile == nullptr, "OFF retained asynchronous refinement intent");
 
   for (const auto invalid : {"bogus-language", "unknown"}) {
     SyntaxOptions options;
@@ -1041,7 +1016,6 @@ int main() {
 #endif
   try {
     concurrentInitialization();
-    adapterBoundaries();
     catalogue();
     bookLanguageContext();
     conservativeLanguageCaptions();

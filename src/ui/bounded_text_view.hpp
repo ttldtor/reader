@@ -114,23 +114,52 @@ inline portals::DocumentLanguage sourceLanguage(const std::filesystem::path &pat
            : language;
 }
 
+/** @brief Select the shared static code profile for a classified standalone source.
+ * @param path Original source name; no source content is loaded.
+ * @param format Already classified format, after strong container signatures.
+ * @param options Explicit syntax policy and optional language override.
+ * @param dialect Existing bounded SQL dialect evidence; explicit language selection retains precedence.
+ * @return Static shared profile, or nullptr for OFF/AUTHOR/plain/unknown selections.
+ */
+inline const portals::CodeLanguageProfile *
+sourceCodeProfile(const std::filesystem::path &path, BookFormat format, const SyntaxOptions &options,
+                  portals::DocumentLanguage dialect = portals::DocumentLanguage::PLAIN) {
+  if (format != BookFormat::SOURCE || options.mode != SyntaxMode::AUTO)
+    return nullptr;
+  const auto hint = options.language.empty() ? sourceLanguageForPath(path) : std::string_view(options.language);
+  const auto *profile = portals::findCodeLanguage(hint);
+  if (profile && profile->name == "sql" && options.language.empty() &&
+      dialect == portals::DocumentLanguage::MYSQL_LEXICAL)
+    return portals::findCodeLanguage("mysql");
+  return profile && profile->name != "plain" ? profile : nullptr;
+}
+
 /** @brief Build the bounded viewer policy shared by mounted scenes.
  * @param layout Reader page layout; two pages requests two native columns.
  * @param requested Active bounded source codec, or empty before any bounded source binds.
  * @param language Native profile already selected for the current source.
  * @param source Show proven physical-line numbers for standalone source files.
+ * @param code Static shared source-code profile; null preserves the native-only policy.
  * @return Strict NUL-rejecting bounded projection config; construction performs no source I/O.
  */
 inline portals::DocumentViewConfig viewConfig(PageLayout layout, std::optional<TextEncoding> requested = {},
                                               portals::DocumentLanguage language = portals::DocumentLanguage::PLAIN,
-                                              bool source = false) {
+                                              bool source = false, const portals::CodeLanguageProfile *code = nullptr) {
   portals::DocumentViewConfig config;
 
   config.columnCount = layout == PageLayout::TWO_PAGES ? 2 : 1;
-  config.language = language;
+  // The shared profile owns both local preview and full refinement. Running
+  // legacy AUTO prefix recovery beside it would duplicate I/O and workspace.
+  config.language = code ? portals::DocumentLanguage::PLAIN : language;
   config.lineNumbers = source;
   // Keep source colors local; recovery from a distant prefix is not a reading prerequisite.
   config.syntax = portals::DocumentSyntaxPolicy::PREVIEW;
+  if (code) {
+    config.codeSyntax.emplace();
+    config.codeSyntax->language = code;
+    config.syntax = portals::DocumentSyntaxPolicy::AUTO;
+  }
+
   config.decoder.hint = portals::DocumentEncoding::UTF8;
   config.decoder.policy = portals::DocumentDecodePolicy::STRICT_MODE;
   config.decoder.workLimit = TextFileOptions{}.workBytes;
@@ -160,7 +189,8 @@ inline std::string syntaxText(const portals::DocumentViewStatus &status) {
   using portals::DocumentSyntaxAccuracy;
   using portals::DocumentSyntaxState;
 
-  if (status.language == portals::DocumentLanguage::PLAIN || status.highlighting == DocumentSyntaxState::DISABLED) {
+  if ((status.language == portals::DocumentLanguage::PLAIN && status.codeLanguage.empty()) ||
+      status.highlighting == DocumentSyntaxState::DISABLED) {
     return "plain";
   }
 
@@ -168,6 +198,8 @@ inline std::string syntaxText(const portals::DocumentViewStatus &status) {
                      : status.syntaxAccuracy == DocumentSyntaxAccuracy::PREVIEW ? "preview"
                                                                                 : "plain";
 
+  if (status.sourceHighlighting && status.syntaxAccuracy != DocumentSyntaxAccuracy::EXACT)
+    return status.syntaxAccuracy == DocumentSyntaxAccuracy::NONE ? "pending" : text + " (refining)";
   switch (status.highlighting) {
   case DocumentSyntaxState::PENDING:
     return status.syntaxAccuracy == DocumentSyntaxAccuracy::NONE ? "pending" : text + " (refining)";

@@ -86,7 +86,7 @@ never fabricates author language metadata. Both prepared maps die before the
 DOM and the returned `Document` owns all resulting text/navigation.
 
 `highlightCode` resets effective annotations, selects bounded author/override/
-heading/content evidence, and invokes a headless static Lexilla lexer. Weak book
+heading/content evidence, and invokes the shared Portals finite syntax API. Weak book
 language context is computed once from a bounded title and borrows immutable
 registry storage only during this synchronous operation. It is not global
 mutable document state. Recognized transcripts use one same-byte-length private
@@ -100,8 +100,9 @@ spans. Authored token roles take precedence. Layout keeps roles through grapheme
 segmentation and applies the first code point's style to a complete grapheme.
 The presentation theme maps roles to colors and preserves link selection styling.
 
-The keyword/language catalogue is generated from pinned permissively licensed
-Lexilla/SciTE data and checked in. Runtime and normal native builds need no Python,
+The keyword/language catalogue and lexical implementation belong to Portals;
+Reader has no separately linked Lexilla backend. The catalogue is generated from
+pinned permissively licensed Lexilla/SciTE data and reviewed keyword facts. Runtime and normal native builds need no Python,
 external highlighting process, editor, JavaScript engine or working-directory
 configuration files. Catalogue entries describe supported modes, while inference
 confidence is assessed separately. See [code presentation](formats.md#code-presentation).
@@ -520,3 +521,41 @@ replace its stylesheet. The unchanged F12 action still cycles the same modes.
 A native geometry restart recreates an open settings/appearance layer after
 layout. The Reader model retains only which modal to reopen, never a borrowed
 widget or temporary preview. The new scene starts from the committed palette.
+
+
+## Deferred source and book syntax
+
+Standalone recognized source uses cold TextFileSource and DocumentView at every
+size. Reader resolves filename/override metadata and dialect hints; Portals owns
+the bounded decoder, local preview, full-source job and finite exact projections.
+Original encoded source offsets remain separate from paragraph-relative canonical
+UTF-8 offsets and eager book positions.
+
+Book opening prepares code-language intent without lexing entire regions. The
+mixed provider retains authored/published roles and requests finite shared previews
+for deferred code paragraphs. CodeGroupSource exposes an existing immutable group
+as canonical UTF-8 spans with one virtual LF between paragraphs. It neither joins
+the book into a new string nor rereads its container. A four-entry syntax cache
+keeps pending jobs independent of the visible fragment and retires completed entries
+by LRU. The existing worker pool reserves interactive capacity beside the long job.
+Completed source artifacts live in worker storage; UI copies own cancellation tokens
+and finite availability epochs. No UI thread waits for lexing or source reads.
+
+The syntax epoch advances presentation availability, not canonical content bytes.
+Reflow restores the existing typed anchor. Source jobs end on source/profile/codec
+replacement or final UI-owner retirement; terminal scene reopen does not cancel the
+still-active book. Source-budget admission failures remain optional syntax limits.
+These bounds cover additional highlighting storage: parsed book text and its normal
+container limits remain unchanged.
+
+Recognized interactive Python/shell transcripts retain the existing Reader
+prompt/output presentation. A worker classifies their complete finite group through
+the shared Portals-backed annotation adapter, masking transcript output only in its
+private same-byte-length lexer view. The immutable annotation artifact is sealed
+before publication and checked again before projection; UI owners retain no snapshot.
+This compatibility path retains the existing 128 KiB group limit. A truncated
+whitespace/banner/prompt probe is inconclusive, and an oversized/inconclusive
+transcript receives a typed readable fallback rather than raw-code EXACT.
+Ordinary source-code groups keep the scalable source backend. Book admission keeps
+its existing control-byte policy (preformatted LF/TAB preserved, CR mapped to space);
+standalone literal source decoding remains a separate original-byte path.

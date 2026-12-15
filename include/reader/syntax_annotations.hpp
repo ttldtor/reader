@@ -34,7 +34,9 @@ struct CodeAnnotationOptions {
   std::size_t maxSourceBytes{128 * 1024};       ///< Input region cap for a nonpreemptible Lexilla invocation.
   std::size_t maxRuns{250000};                  ///< Maximum retained common semantic intervals.
   std::size_t maxResultBytes{32 * 1024 * 1024}; ///< Common role/run arena ceiling, including metadata.
-  std::size_t maxBridgeBytes{8 * 1024 * 1024 + 64 * 1024}; ///< Admission ceiling for known bridge buffers.
+  std::size_t maxBridgeBytes{12 * 1024 * 1024}; ///< Admission ceiling for known bridge buffers.
+  std::size_t maxLexerBytes{4 * 1024 *
+                            1024}; ///< Shared-engine requested heap capacity, separate from root/bridge bounds.
 };
 
 /** @param token Reader role, including authored and transcript roles.
@@ -56,7 +58,7 @@ CodeToken codeAnnotationToken(std::string_view key) noexcept;
  * @param stop Cancellation checked before and after the bounded nonpreemptible Lexilla call.
  * @return Validated owning source-byte annotations or a typed failure; source bytes are never edited.
  * An unavailable optional lexer returns UNSUPPORTED rather than exact plain classification.
- * Lexilla remains a Reader dependency. This synchronous finite-region adapter does not provide
+ * The shared Portals engine classifies the complete finite region. This synchronous adapter does not provide
  * incremental checkpoints or preempt a lexer already executing. The caller serializes access to
  * borrowed inputs during this call; a returned result owns everything it needs thereafter.
  */

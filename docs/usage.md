@@ -581,22 +581,34 @@ is cooperative and some DNS/filesystem calls may delay it.
 
 ### Large TXT and source
 
-TXT/text and recognized source files above 64 MiB open through bounded byte windows.
-One/Two pages, navigation and literal Find reuse the native viewer. Large SQL source
-uses the native bounded syntax projection (PostgreSQL by default;
-a leading ASCII/UTF-8 MySQL dump/executable-comment header selects MySQL).
-Other large source languages currently remain plain unless `--code-language` explicitly
-selects another supported native profile, such as `markdown`. Smaller source retains
-the shared lexer colors.
-The bounded viewer uses local preview syntax without recovering a distant file prefix.
-The status reports `syntax preview`, including cold opening and Home; it reports
-exact syntax only if source-qualified roles are already retained. `--syntax off` disables colors and
-`--syntax author` retains authored roles only. Source line gutters distinguish
-proven physical line numbers from unknown context (`?`); `+` means a proven number
-exceeds the seven-digit gutter. Wrapped rows repeat the same known physical line number.
-Original newlines and blank lines are preserved; visual wrapping never changes the file.
-Progress and bookmarks refer
-to original file bytes, with a separate position profile from eager text.
+Recognized source files of every size and TXT/text above 64 MiB open through
+bounded byte windows. One/Two pages, navigation and literal Find reuse the native
+viewer. Original newlines, blank lines and tabs are preserved; visual wrapping
+never changes the file. Progress and bookmarks refer to original encoded file
+bytes, with a separate position profile from eager book paragraphs.
+
+Source syntax uses the shared Portals engine and catalogue, including D and F#.
+The viewer shows immediate local PREVIEW colors and automatically qualifies
+full-source context on a background worker using bounded RAM and quota-controlled
+temporary disk storage. Navigation and resizing do not restart that source job.
+EXACT is published only after the complete lexical pass and a source revision
+seal. At a cold distant position PREVIEW can change as context becomes available;
+opening or seeking does not wait for a whole-file scan. The status distinguishes
+preview, refinement and exact roles. Closing/replacing the source cancels its job.
+A memory/disk/codec/backend limit leaves a typed syntax limitation rather than
+claiming exact colors. SQL uses PostgreSQL by default; a bounded leading
+ASCII/UTF-8 MySQL dump header selects MySQL.
+
+Use --list-code-languages for canonical names and --code-language ID to override
+a filename hint. Ambiguous extensions such as .m, .st, .pb and .bas open as literal
+source with plain colors until a language is selected. Existing .fs, .r and .pl
+hints select F#, R and Perl respectively. Author language labels in book code
+blocks take precedence over the override. --syntax off disables lexical colors;
+--syntax author retains authored token roles only.
+
+Source line gutters distinguish proven physical line numbers from unknown context
+(?); + means a proven number exceeds the seven-digit gutter. Wrapped rows repeat
+the same known physical line number.
 
 Choose UTF-8/16/32 or Windows-1251/1252 explicitly when needed. Large-file AUTO is
 provisional BOM/UTF-8 projection, including after End; it does not claim whole-file

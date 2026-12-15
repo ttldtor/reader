@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -182,21 +183,48 @@ void mappingAndFilenames() {
   };
 
   const Case mapped[]{
-    {"src/sample.cpp", "cpp"},   {"include/sample.h", "cpp"},
-    {"dir/Sample.PY", "python"}, {"main.JSON", "json"},
-    {"CMakeLists.txt", "cmake"}, {"build/CMakeLists.txt", "cmake"},
-    {"rules.CMAKE", "cmake"},    {"Makefile", "makefile"},
-    {"GNUmakefile", "makefile"}, {"Dockerfile", "dockerfile"},
-    {"run.sh", "bash"},          {"query.sql", "sql"},
-    {"config.YML", "yaml"},      {"schema.xml", "xml"},
-    {"settings.ini", "ini"},     {"app.ts", "typescript"},
-    {"app.tsx", "typescript"},   {"lib.rs", "rust"},
-    {"main.go", "go"},           {"App.java", "java"},
-    {"Program.cs", "csharp"},    {"styles.css", "css"},
-    {"notes.toml", "toml"},      {".bashrc", "bash"},
-    {"module.D", "d"},           {"module.di", "d"},
-    {"Program.fs", "fsharp"},    {"Library.FSI", "fsharp"},
+    {"src/sample.cpp", "cpp"},
+    {"include/sample.h", "cpp"},
+    {"dir/Sample.PY", "python"},
+    {"main.JSON", "json"},
+    {"CMakeLists.txt", "cmake"},
+    {"build/CMakeLists.txt", "cmake"},
+    {"rules.CMAKE", "cmake"},
+    {"Makefile", "makefile"},
+    {"GNUmakefile", "makefile"},
+    {"Dockerfile", "dockerfile"},
+    {"run.sh", "bash"},
+    {"query.sql", "sql"},
+    {"config.YML", "yaml"},
+    {"schema.xml", "xml"},
+    {"settings.ini", "ini"},
+    {"app.ts", "typescript"},
+    {"app.tsx", "typescript"},
+    {"lib.rs", "rust"},
+    {"main.go", "go"},
+    {"App.java", "java"},
+    {"Program.cs", "csharp"},
+    {"styles.css", "css"},
+    {"notes.toml", "toml"},
+    {".bashrc", "bash"},
+    {"module.D", "d"},
+    {"module.di", "d"},
+    {"Program.fs", "fsharp"},
+    {"Library.FSI", "fsharp"},
     {"script.fsx", "fsharp"},
+    {"sum.R", "r"},
+    {"legacy.pl", "perl"},
+    {"choose.forth", "forth"},
+    {"legacy.reb", "rebol"},
+    {"sample.wxm", "maxima"},
+    {"script.osx", "oscript"},
+    {"window.gui", "gui4cli"},
+    {"Greeter.mm", "objective-c"},
+    {"source.mod", "modula"},
+    {"source.m3", "modula"},
+    {"source.mg", "modula"},
+    {"source.i3", "modula"},
+    {"source.ig", "modula"},
   };
   for (const auto &item : mapped) {
     check(sourceLanguageForPath(item.path) == item.language, "Source filename/extension mapping mismatch");
@@ -206,6 +234,202 @@ void mappingAndFilenames() {
        {"book.md", "book.markdown", "page.html", "page.htm", "page.xhtml", "book.txt", "book.text", "book.fb2",
         "book.epub", "book.mobi", "archive.zip", "unknown.unknown", "data.bin", "README"}) {
     check(sourceLanguageForPath(path).empty(), "Non-source or existing book path was classified as source");
+  }
+}
+
+void testedLanguageFilenames() {
+  struct Case {
+    std::string_view profile;
+    std::string_view filename;
+    std::string_view hint;
+  };
+
+  // One representative name per previously tested language, not an alias count.
+  // Forth/Rebol preserve the established .fs/F# and .r/R mappings.
+  // OScript .osx and Gui4Cli .gui use actual source suffixes instead of sample-only names.
+  constexpr Case cases[]{
+    {"d", "main.d", "d"},
+    {"fsharp", "Program.fsx", "fsharp"},
+    {"cpp", "main.cpp", "cpp"},
+    {"python", "hello.py", "python"},
+    {"rust", "main.rs", "rust"},
+    {"c", "add.c", "c"},
+    {"csharp", "Program.cs", "csharp"},
+    {"java", "Main.java", "java"},
+    {"javascript", "app.js", "javascript"},
+    {"typescript", "point.ts", "typescript"},
+    {"go", "main.go", "go"},
+    {"kotlin", "Main.kt", "kotlin"},
+    {"swift", "main.swift", "swift"},
+    {"scala", "Main.scala", "scala"},
+    {"solidity", "Counter.sol", "plain"},
+    {"objective-c", "Greeter.m", "plain"},
+    {"ruby", "add.rb", "ruby"},
+    {"php", "hello.php", "php"},
+    {"perl", "hello.pl", "perl"},
+    {"lua", "add.lua", "lua"},
+    {"haskell", "Main.hs", "haskell"},
+    {"ocaml", "add.ml", "ocaml"},
+    {"sml", "add.sml", "sml"},
+    {"clojure", "add.clj", "clojure"},
+    {"scheme", "add.scm", "scheme"},
+    {"lisp", "add.lisp", "lisp"},
+    {"erlang", "demo.erl", "erlang"},
+    {"elixir", "demo.ex", "elixir"},
+    {"julia", "add.jl", "julia"},
+    {"r", "sum.R", "r"},
+    {"matlab", "add.m", "plain"},
+    {"octave", "add.m", "plain"},
+    {"maxima", "sample.mac", "plain"},
+    {"sql", "report.sql", "sql"},
+    {"bash", "hello.sh", "bash"},
+    {"powershell", "hello.ps1", "powershell"},
+    {"batch", "hello.cmd", "batch"},
+    {"tcmd", "hello.btm", "tcmd"},
+    {"cmake", "CMakeLists.txt", "cmake"},
+    {"makefile", "Makefile", "makefile"},
+    {"dockerfile", "Dockerfile", "dockerfile"},
+    {"zig", "add.zig", "zig"},
+    {"nim", "add.nim", "nim"},
+    {"nix", "default.nix", "nix"},
+    {"fortran", "sum.f90", "fortran"},
+    {"pascal", "add.pas", "pascal"},
+    {"ada", "hello.adb", "ada"},
+    {"cobol", "hello.cob", "cobol"},
+    {"eiffel", "hello.e", "plain"},
+    {"modula", "add.mod", "modula"},
+    {"smalltalk", "sum.st", "plain"},
+    {"forth", "choose.forth", "forth"},
+    {"postscript", "hello.ps", "postscript"},
+    {"metapost", "path.mp", "metapost"},
+    {"asy", "circle.asy", "asy"},
+    {"pov", "scene.pov", "pov"},
+    {"csound", "tone.csd", "csound"},
+    {"vhdl", "demo.vhd", "vhdl"},
+    {"verilog", "demo.v", "verilog"},
+    {"specman", "packet.e", "plain"},
+    {"fcst", "fb_add.st", "plain"},
+    {"gdscript", "add.gd", "gdscript"},
+    {"dart", "add.dart", "dart"},
+    {"groovy", "add.groovy", "groovy"},
+    {"coffeescript", "add.coffee", "coffeescript"},
+    {"raku", "hello.raku", "raku"},
+    {"rebol", "add.reb", "rebol"},
+    {"tcl", "add.tcl", "tcl"},
+    {"vbscript", "hello.vbs", "vbscript"},
+    {"visualbasic", "Program.vb", "visualbasic"},
+    {"visualprolog", "demo.pro", "plain"},
+    {"pl/m", "add.plm", "pl/m"},
+    {"flagship", "sum.prg", "flagship"},
+    {"scriptol", "sum.sol", "plain"},
+    {"oscript", "add.osx", "oscript"},
+    {"magiksf", "add.magik", "magiksf"},
+    {"kix", "add.kix", "kix"},
+    {"kvirc", "add.kvs", "kvirc"},
+    {"inno", "setup.iss", "inno"},
+    {"nsis", "installer.nsi", "nsis"},
+    {"gui4cli", "demo.gui", "gui4cli"},
+    {"apdl", "beam.mac", "plain"},
+    {"ecl", "filter.ecl", "ecl"},
+    {"gap", "fact.g", "gap"},
+    {"blitzbasic", "demo.bb", "blitzbasic"},
+    {"freebasic", "sum.bas", "plain"},
+    {"powerbasic", "sum.pb", "plain"},
+    {"purebasic", "sum.pb", "plain"},
+    {"clarion", "add.clw", "clarion"},
+    {"dataflex", "demo.vw", "dataflex"},
+    {"baan", "add.bc", "baan"},
+    {"tads3", "hello.t", "plain"},
+    {"tal", "add.tal", "tal"},
+    {"tacl", "demo.tacl", "tacl"},
+    {"stata", "demo.do", "stata"},
+    {"sas", "numbers.sas", "sas"},
+    {"au3", "sum.au3", "au3"},
+    {"abl", "sum.p", "plain"},
+    {"cil", "add.il", "cil"},
+    {"asm", "add.s", "asm"},
+  };
+
+  std::set<std::string_view> profiles;
+
+  for (const auto &item : cases) {
+    check(profiles.insert(item.profile).second, "Filename coverage counted a language profile twice");
+    check(canonicalCodeLanguage(item.profile) == item.profile, "Tested filename language is absent from the registry");
+
+    const auto hint = sourceLanguageForPath(fs::path("virtual") / item.filename);
+
+    check(hint == item.hint, "Tested language filename or documented alternative has the wrong source hint");
+    check(!hint.empty() && canonicalCodeLanguage(hint) == hint, "Filename hint is not a canonical registered language");
+
+    auto uppercase = std::string(item.filename);
+
+    for (auto &character : uppercase)
+      if (character >= 'a' && character <= 'z')
+        character = static_cast<char>(character - ('a' - 'A'));
+
+    check(sourceLanguageForPath(fs::path("virtual") / uppercase) == hint,
+          "Source filename matching lost ASCII case folding");
+  }
+
+  check(profiles.size() == 100, "Filename coverage must contain exactly 100 distinct tested language profiles");
+
+  std::set<std::string_view> suffixes;
+
+  for (const auto suffix : sourceFileSuffixes()) {
+    check(suffix.size() > 1 && suffix.front() == '.', "File chooser suffix must contain a leading dot");
+    check(suffixes.insert(suffix).second, "File chooser source suffix is duplicated");
+
+    const auto hint = sourceLanguageForPath("example" + std::string(suffix));
+
+    check(!hint.empty() && canonicalCodeLanguage(hint) == hint,
+          "Chooser suffix diverged from its canonical source mapping");
+  }
+
+  for (const auto name : {"Makefile", "Dockerfile", "CMakeLists.txt"})
+    check(!suffixes.contains(name), "Explicit source filename leaked into the suffix-only chooser filter");
+
+  for (const auto suffix : {".txt", ".md", ".html", ".htm", ".xhtml", ".fb2", ".epub"})
+    check(!suffixes.contains(suffix), "Source chooser table captured an existing book suffix");
+}
+
+void ambiguousSourceHintsKeepExplicitOverride() {
+  const std::string source = "immutable value = 42;\n";
+  const Bytes bytes(source.begin(), source.end());
+  const auto *selected = portals::findCodeLanguage("d");
+
+  check(selected != nullptr, "Explicit override profile is unavailable");
+
+  for (const auto suffix : {".m", ".e", ".st", ".sol", ".mac", ".pb", ".bas", ".pro", ".t", ".p"}) {
+    const auto hint = sourceLanguageForPath("ambiguous" + std::string(suffix));
+
+    check(hint == "plain", "Ambiguous source suffix silently selected one competing language");
+
+    auto document = loadSourceText(bytes, {}, {}, hint);
+
+    check(document.format == BookFormat::SOURCE, "Ambiguous source hint did not retain SOURCE format");
+    prepareCodeHighlighting(document);
+
+    for (const auto &block : document.blocks) {
+      const auto &paragraph = std::get<Paragraph>(block);
+
+      check(paragraph.codeLanguage == "plain" && paragraph.codeLanguageHintSource == CodeLanguageSource::FILENAME,
+            "Ambiguous source lost its retained filename/plain provenance");
+      check(paragraph.codeProfile == nullptr, "Plain filename hint started an arbitrary lexer");
+    }
+
+    SyntaxOptions overrideOptions;
+
+    overrideOptions.language = "d";
+    prepareCodeHighlighting(document, overrideOptions);
+
+    for (const auto &block : document.blocks) {
+      const auto &paragraph = std::get<Paragraph>(block);
+
+      check(paragraph.codeProfile == selected && paragraph.codeProfileSource == CodeLanguageSource::OVERRIDE,
+            "Explicit code language did not replace an ambiguous filename/plain hint");
+      check(paragraph.codeLanguage == "plain" && paragraph.codeLanguageHintSource == CodeLanguageSource::FILENAME,
+            "Explicit override changed the retained filename/plain provenance");
+    }
   }
 }
 
@@ -655,6 +879,8 @@ int main() {
   try {
     Fixtures fixtures;
     mappingAndFilenames();
+    testedLanguageFilenames();
+    ambiguousSourceHintsKeepExplicitOverride();
     sampleLoadingAndTokens(fixtures);
     additionalLanguageSources(fixtures);
     embeddedLanguageBlocks(fixtures);

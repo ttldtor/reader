@@ -412,7 +412,8 @@ struct SceneFixture {
                                    book.model->pageLayout,
                                    book.model->textFile ? std::optional(book.model->textFile->requestedEncoding())
                                                         : std::optional<TextEncoding>{},
-                                   book.model->boundedLanguage, book.model->document->format == BookFormat::SOURCE))
+                                   book.model->boundedLanguage, book.model->document->format == BookFormat::SOURCE,
+                                   book.model->boundedCodeProfile))
                         .maxWidth(documentViewportColumns(book.model->preference.columns,
                                                           book.model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1))
                         .flex(1)
@@ -1073,7 +1074,7 @@ void boundedTextNavigation() {
           book.model->document->blocks.empty() && status().language == DocumentLanguage::PLAIN,
         "Huge source must retain its classified format without eager syntax materialization");
 
-  const auto eager = fixture.path / "small.cpp";
+  const auto eager = fixture.path / "small.txt";
 
   std::ofstream(eager) << "int main() { return 0; }\n";
   book.model->open(eager);
@@ -1095,10 +1096,18 @@ void boundedTextNavigation() {
   }
   scene.settle();
   check(book.model->notice != bounded_ui::BUSY_NOTICE, "Successful source release must clear stale busy status");
-  check(!book.model->textFile && book.model->document->format == BookFormat::SOURCE &&
+  check(!book.model->textFile && book.model->document->format == BookFormat::TEXT &&
           !book.model->document->blocks.empty() &&
           scene.chrome->pane.node() == Node<Widget>(scene.chrome->pane.text.node()),
-        "Opening eager source after huge source did not return to the ordinary viewport");
+        "Opening small TXT after huge source did not return to the ordinary viewport");
+  const auto smallSource = fixture.path / "small.cpp";
+  std::ofstream(smallSource) << "int main() { return 0; }\n";
+  book.model->open(smallSource);
+  scene.settle();
+  check(book.model->textFile && book.model->document->format == BookFormat::SOURCE &&
+          book.model->document->blocks.empty() && !book.model->boundedCodeProfile &&
+          scene.chrome->pane.node() == Node<Widget>(scene.chrome->pane.bounded.node()),
+        "Small SOURCE did not reuse the cold viewer while preserving explicit OFF");
 }
 
 void checkReadingDivider(SceneFixture &scene, bool visible) {
@@ -1213,6 +1222,30 @@ void boundedSqlSyntax() {
   check(bounded_ui::sourceLanguage("unknown.cpp", BookFormat::SOURCE, {}) == DocumentLanguage::PLAIN,
         "An unsupported native language must keep the bounded plain fallback");
 
+  check(bounded_ui::sourceCodeProfile("example.d", BookFormat::SOURCE, {}) == findCodeLanguage("d") &&
+          bounded_ui::sourceCodeProfile("example.fs", BookFormat::SOURCE, {}) == findCodeLanguage("fsharp"),
+        "D and FSharp standalone sources must use shared profiles");
+  check(bounded_ui::sourceCodeProfile("example.d", BookFormat::TEXT, {}) == nullptr &&
+          bounded_ui::sourceCodeProfile("example.d", BookFormat::SOURCE, {.mode = SyntaxMode::OFF}) == nullptr &&
+          bounded_ui::sourceCodeProfile("example.d", BookFormat::SOURCE, {.mode = SyntaxMode::AUTHOR}) == nullptr &&
+          bounded_ui::sourceCodeProfile("example.d", BookFormat::SOURCE, {.language = "plain"}) == nullptr,
+        "Plain formats and explicit syntax policies must not start a shared source job");
+  check(bounded_ui::sourceCodeProfile("example.d", BookFormat::SOURCE, {.language = "F#"}) ==
+          findCodeLanguage("fsharp"),
+        "An explicit shared source profile must precede the filename hint");
+  check(bounded_ui::sourceCodeProfile("dump.sql", BookFormat::SOURCE, {}, DocumentLanguage::MYSQL_LEXICAL) ==
+            findCodeLanguage("mysql") &&
+          bounded_ui::sourceCodeProfile("dump.sql", BookFormat::SOURCE, {.language = "sql"},
+                                        DocumentLanguage::MYSQL_LEXICAL) == findCodeLanguage("sql"),
+        "Bounded dialect evidence must select MySQL without overriding an explicit SQL choice");
+  const auto sharedConfig = bounded_ui::viewConfig(PageLayout::TWO_PAGES, TextEncoding::UTF16_LE,
+                                                   DocumentLanguage::PLAIN, true, findCodeLanguage("d"));
+  check(sharedConfig.language == DocumentLanguage::PLAIN && sharedConfig.codeSyntax &&
+          sharedConfig.codeSyntax->language == findCodeLanguage("d") &&
+          sharedConfig.syntax == DocumentSyntaxPolicy::AUTO && sharedConfig.columnCount == 2 &&
+          sharedConfig.decoder.explicitEncoding == DocumentEncoding::UTF16LE && sharedConfig.decoder.rejectNul,
+        "Shared code must retain two pages, codec and NUL policy with automatic source refinement");
+
   DocumentViewStatus limited;
 
   limited.language = DocumentLanguage::MYSQL_LEXICAL;
@@ -1228,13 +1261,28 @@ void boundedSqlSyntax() {
   check(bounded_ui::syntaxText(limited) == "preview (context unavailable)",
         "Retained preview roles must preserve their accuracy independently of the recovery failure");
 
+  DocumentViewStatus sharedStatus;
+  sharedStatus.codeLanguage = "d";
+  sharedStatus.highlighting = DocumentSyntaxState::PREVIEW;
+  sharedStatus.syntaxAccuracy = DocumentSyntaxAccuracy::PREVIEW;
+  sharedStatus.sourceHighlighting = true;
+  check(bounded_ui::syntaxText(sharedStatus) == "preview (refining)",
+        "Generic source progress must not be mislabeled plain by the legacy native enum");
+
+  constexpr std::size_t SYNTAX_WINDOW_BYTES = 8 * 1024 * 1024;
   ModelFixture book(file, {}, 72, {}, false, SyntaxMode::AUTO);
 
+  check(book.root->usage().bytes < SYNTAX_WINDOW_BYTES, "Cold SQL opening must not retain a whole-source copy");
   check(book.model->textFile && book.model->document->blocks.empty() &&
           book.model->boundedLanguage == DocumentLanguage::MYSQL_LEXICAL,
         "Large SQL must retain metadata only and its selected native profile");
 
   SceneFixture scene(book);
+  // The scene also owns a fixed CSV presentation reservation unrelated to SQL.
+  // Measure syntax preparation against this cold infrastructure baseline.
+  check(scene.executor.submissions == 0 && !scene.executor.job,
+        "Cold scene baseline must precede all SQL worker preparation");
+  const auto coldSceneBytes = book.root->usage().bytes;
 
   scene.size = {120, 28};
   scene.settle();
@@ -1245,11 +1293,14 @@ void boundedSqlSyntax() {
   };
   const auto initial = status();
 
-  check(!initial.error && !initial.preparing && initial.language == DocumentLanguage::MYSQL_LEXICAL &&
-          initial.syntax == DocumentSyntaxPolicy::PREVIEW &&
-          initial.syntaxAccuracy == DocumentSyntaxAccuracy::PREVIEW &&
-          initial.highlighting == DocumentSyntaxState::PREVIEW,
-        "Cold SQL must finish local preview without an automatic prefix-recovery job");
+  const bool qualifiedInitial =
+    (initial.syntaxAccuracy == DocumentSyntaxAccuracy::PREVIEW &&
+     initial.highlighting == DocumentSyntaxState::PREVIEW) ||
+    (initial.syntaxAccuracy == DocumentSyntaxAccuracy::EXACT && initial.highlighting == DocumentSyntaxState::READY);
+  check(!initial.error && !initial.preparing && initial.language == DocumentLanguage::PLAIN &&
+          initial.codeLanguage == "mysql" && initial.syntax == DocumentSyntaxPolicy::AUTO &&
+          !initial.codeLanguage.empty() && qualifiedInitial,
+        "Cold SQL AUTO must preserve a qualified native EXACT frame or completed local PREVIEW");
   const auto paint = [&] {
     TextCapture captured;
 
@@ -1288,18 +1339,21 @@ void boundedSqlSyntax() {
 
   check(!far.error && !far.preparing && far.byteOffset == FILE_BYTES - 96 &&
           far.syntaxAccuracy == DocumentSyntaxAccuracy::PREVIEW && far.highlighting == DocumentSyntaxState::PREVIEW &&
-          far.syntax == DocumentSyntaxPolicy::PREVIEW,
+          far.syntax == DocumentSyntaxPolicy::AUTO,
         "A cold distant SQL seek must remain a bounded, honestly marked preview");
-  check(book.root->usage().bytes < 8 * 1024 * 1024,
-        "SQL syntax must not materialize the whole source under the shared budget");
+  const auto farBytes = book.root->usage().bytes;
+  const auto preparedBytes = farBytes > coldSceneBytes ? farBytes - coldSceneBytes : 0;
+  std::cout << "SQL retained reservations: cold-scene=" << coldSceneBytes << ", far=" << farBytes
+            << ", incremental=" << preparedBytes << ", limit=" << SYNTAX_WINDOW_BYTES << '\n';
+  check(preparedBytes < SYNTAX_WINDOW_BYTES,
+        "SQL syntax preparation must not materialize the whole source under the shared budget");
   check(bounded_ui::statusText({BookFormat::SOURCE, TextEncoding::AUTO, {}, 1, far}).find("syntax preview") !=
           std::string::npos,
         "The visible SQL status must distinguish provisional lexical context");
   check(boundedEdge(*book.model, scene.chrome->pane.bounded, false), "SQL Home was rejected");
   scene.settle();
-  check(status().syntaxAccuracy == DocumentSyntaxAccuracy::PREVIEW &&
-          status().highlighting == DocumentSyntaxState::PREVIEW && status().byteOffset == 0,
-        "SQL Home must retain the completed local policy without starting prefix recovery");
+  check(status().syntaxAccuracy != DocumentSyntaxAccuracy::NONE && status().byteOffset == 0 && !status().error,
+        "SQL Home must retain qualified colors at the original-byte origin");
 
   const auto text = fixture.path / "same-content.txt";
 
@@ -1315,10 +1369,9 @@ void boundedSqlSyntax() {
         "Rebinding to ordinary text must remove the source line gutter");
   book.model->open(file);
   scene.settle();
-  check(status().language == DocumentLanguage::MYSQL_LEXICAL &&
-          status().syntaxAccuracy == DocumentSyntaxAccuracy::PREVIEW &&
-          status().highlighting == DocumentSyntaxState::PREVIEW,
-        "Rebinding from TXT to source must restore the selected native SQL preview profile");
+  check(status().language == DocumentLanguage::PLAIN && status().codeLanguage == "mysql" &&
+          status().syntaxAccuracy != DocumentSyntaxAccuracy::NONE && !status().codeLanguage.empty(),
+        "Rebinding from TXT to source must restore its native dialect and shared lexical profile");
 }
 
 void twoColumnTextNavigation() {

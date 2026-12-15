@@ -16,6 +16,10 @@
 #include <variant>
 #include <vector>
 
+namespace portals {
+struct CodeLanguageProfile;
+}
+
 namespace reader {
 /** @brief Supported local book containers and standalone source formats. */
 enum class BookFormat {
@@ -184,6 +188,10 @@ struct Paragraph {
   ParagraphGeometry geometry{}; ///< Optional source insets/spacing; zero preserves the normal reflow.
   CodeLanguageSource codeLanguageHintSource{
     CodeLanguageSource::AUTHOR}; ///< Retained provenance of codeLanguage; ignored when codeLanguage is empty.
+  const portals::CodeLanguageProfile
+    *codeProfile{}; ///< Static shared profile selected for asynchronous code refinement.
+  CodeLanguageSource codeProfileSource{
+    CodeLanguageSource::NONE}; ///< Selection provenance independent of published tokens.
 };
 
 /** @brief A block illustration referencing a resource in Document::resources. */

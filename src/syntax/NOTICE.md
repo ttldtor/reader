@@ -1,6 +1,6 @@
 # Syntax data and engine sources
 
-The language catalogue uses Lexilla module names and keyword facts extracted from SciTE properties. Keyword profiles marked in the generator supplement the older SciTE data with first-party keyword lists. The IDocument bridge follows Scintilla interface semantics; its implementation is local and bounded to one synchronous highlighting call.
+Reader uses the public Portals code-language catalogue and bounded syntax engine. It does not compile a separate Lexilla library or IDocument bridge. Reader retains format-specific language evidence, transcript overlays and byte-preserving annotation adaptation; lexer implementation and keyword facts are supplied by the coherent Portals SDK.
 
 Pinned sources:
 
