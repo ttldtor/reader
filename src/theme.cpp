@@ -38,6 +38,42 @@ RgbColor readable(RgbColor preferred, RgbColor background) noexcept {
   return contrast(BLACK, background) >= contrast(WHITE, background) ? BLACK : WHITE;
 }
 
+// Preserve syntax hue when raising contrast. Replacing every insufficient
+// role with one endpoint makes keyword/type/number/comment indistinguishable.
+RgbColor readableCode(RgbColor preferred, RgbColor background) noexcept {
+  if (contrast(preferred, background) >= MIN_TEXT_CONTRAST) {
+    return preferred;
+  }
+
+  constexpr unsigned CHANNEL_MAX = 255;
+  const auto endpoint = contrast(BLACK, background) >= contrast(WHITE, background) ? BLACK : WHITE;
+  const auto blend = [&](unsigned amount) {
+    const auto channel = [amount](unsigned first, unsigned last) {
+      return static_cast<std::uint8_t>((first * (CHANNEL_MAX - amount) + last * amount + CHANNEL_MAX / 2) /
+                                       CHANNEL_MAX);
+    };
+
+    return RgbColor{channel(preferred.red, endpoint.red), channel(preferred.green, endpoint.green),
+                    channel(preferred.blue, endpoint.blue)};
+  };
+  unsigned first = 0;
+  unsigned last = CHANNEL_MAX;
+
+  // Along this endpoint blend the failed starting contrast reaches the
+  // threshold once; retain the least adjustment at the RGB byte precision.
+  while (first < last) {
+    const auto middle = first + (last - first) / 2;
+
+    if (contrast(blend(middle), background) >= MIN_TEXT_CONTRAST) {
+      last = middle;
+    } else {
+      first = middle + 1;
+    }
+  }
+
+  return blend(first);
+}
+
 // A selected surface must remain visible even when the source was already bold.
 // Keep the requested surface when possible, otherwise find the nearest blend
 // toward either endpoint that preserves the required foreground contrast.
@@ -74,7 +110,8 @@ std::optional<RgbColor> distinctSurface(RgbColor preferred, RgbColor paper, RgbC
   return {};
 }
 
-ThemePalette palette(bool light, RgbColor foreground, RgbColor background) noexcept {
+ThemePalette palette(bool light, RgbColor foreground, RgbColor background,
+                     std::optional<RgbColor> codeBackground = {}) noexcept {
   ThemePalette result;
 
   result.background = background;
@@ -82,7 +119,7 @@ ThemePalette palette(bool light, RgbColor foreground, RgbColor background) noexc
   result.accent = readable(light ? RgbColor{30, 102, 153} : RgbColor{136, 192, 208}, background);
   result.muted = readable(light ? RgbColor{108, 111, 133} : RgbColor{146, 156, 175}, background);
   result.heading = readable(light ? RgbColor{114, 40, 130} : RgbColor{180, 142, 173}, background);
-  result.codeSurface = light ? RgbColor{230, 233, 239} : RgbColor{59, 66, 82};
+  result.codeSurface = codeBackground.value_or(light ? RgbColor{230, 233, 239} : RgbColor{59, 66, 82});
   const auto preferredSelection = light ? RgbColor{204, 208, 218} : RgbColor{67, 76, 94};
   auto selected = distinctSurface(preferredSelection, background, background, result.foreground);
 
@@ -107,7 +144,7 @@ ThemePalette palette(bool light, RgbColor foreground, RgbColor background) noexc
   result.codeColors.fill(readable(result.foreground, result.codeSurface));
 
   const auto assign = [&](CodeToken token, RgbColor color) {
-    result.codeColors[static_cast<std::size_t>(token)] = readable(color, result.codeSurface);
+    result.codeColors[static_cast<std::size_t>(token)] = readableCode(color, result.codeSurface);
   };
 
   const auto keyword = light ? RgbColor{136, 57, 162} : RgbColor{180, 142, 173};
@@ -160,6 +197,14 @@ std::optional<ThemeMode> parseThemeMode(std::string_view text) noexcept {
     return ThemeMode::DARK;
   }
 
+  if (text == "paper") {
+    return ThemeMode::PAPER;
+  }
+
+  if (text == "midnight") {
+    return ThemeMode::MIDNIGHT;
+  }
+
   return {};
 }
 
@@ -171,6 +216,10 @@ std::string_view themeModeName(ThemeMode mode) noexcept {
     return "light";
   case ThemeMode::DARK:
     return "dark";
+  case ThemeMode::PAPER:
+    return "paper";
+  case ThemeMode::MIDNIGHT:
+    return "midnight";
   }
 
   return {};
@@ -190,12 +239,20 @@ ThemePalette resolveReaderTheme(ThemeMode mode, std::optional<RgbColor> terminal
     result.searchForeground = readable(BLACK, result.searchBackground);
 
     for (auto &color : result.codeColors) {
-      color = readable(color, result.codeSurface);
+      color = readableCode(color, result.codeSurface);
     }
 
     result.inlineCode = readable(result.inlineCode, result.codeSurface);
 
     return result;
+  }
+
+  if (mode == ThemeMode::PAPER) {
+    return palette(true, {72, 57, 45}, {250, 244, 227}, RgbColor{236, 226, 205});
+  }
+
+  if (mode == ThemeMode::MIDNIGHT) {
+    return palette(false, {221, 226, 229}, {16, 19, 25}, RgbColor{35, 38, 47});
   }
 
   const bool light = mode == ThemeMode::LIGHT;

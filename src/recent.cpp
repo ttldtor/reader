@@ -92,7 +92,7 @@ bool validText(std::string_view text, std::size_t limit) {
 bool validFormat(BookFormat value) {
   const auto ordinal = static_cast<int>(value);
 
-  return ordinal >= static_cast<int>(BookFormat::FB2) && ordinal <= static_cast<int>(BookFormat::CHM);
+  return ordinal >= static_cast<int>(BookFormat::FB2) && ordinal <= static_cast<int>(BookFormat::TSV);
 }
 
 bool samePath(const std::filesystem::path &left, const std::filesystem::path &right) {

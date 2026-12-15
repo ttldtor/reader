@@ -2,6 +2,21 @@
 
 ## Native build
 
+`python tests/csv_smoke.py --help` describes the focused native table smoke
+runner. With `--exe` and a new `--evidence-dir`, it captures light/dark windows,
+Prev/Next, pointer selection, narrow layout, cross-format file opening, later column pages, complete-cell
+parts, UTF-16 BOM input, explicit Windows-1251 choice and a valid 160 MiB source under a 128 MiB admission root.
+`--conpty-dll` optionally selects an existing Windows runtime. It closes only
+its own children, removes the generated large fixture, retains transport
+evidence and reports exit codes. Captures do not measure RSS or physical pixels.
+
+The bounded delimited-table targets are `reader_csv_file_tests` and
+`reader_csv_window_model_tests`; `reader_portals_host_tests` also covers real
+finite-table preparation, model replacement, column pages, full cells and input.
+See [CSV and TSV tables](delimited-tables.md) for the source/model ownership
+contract. These targets require a coherent installed Portals SDK with sealed
+document read sessions and `DocumentDecoderOptions::rejectNul`.
+
 Use a Visual Studio Developer PowerShell configured for the installed C++ toolset. Required tools are a compiler with C++23 support, Ninja, and CMake supporting preset schema 6. No machine-specific Visual Studio installation path is part of the project commands.
 
 ```powershell
@@ -101,6 +116,11 @@ Keep local test evidence and machine-specific helper scripts outside user-facing
 
 | Program | Purpose and help |
 | --- | --- |
+| `python tools/ci/select_checks.py --help` | Select focused keymap/preferences or full native checks from a Git commit range; writes a CI output file. Exit 0 success/help, 1 Git/I/O error, 2 arguments. |
+| `python tools/ci/check_docs.py --help` | Check relative documentation file links; reads only. Exit 0 success/help, 1 missing link, 2 arguments. |
+| `python tools/ci/fetch_portals.py --help` | Download or unpack a SHA-256-pinned Portals SDK/source into a new directory; exit 0 success/help, 1 archive/I/O/hash error, 2 arguments. |
+| `python tools/release/package.py --help` | Build and smoke-check a portable release archive from an existing Release build; writes a new output directory. Exit 0 success/help, 1 packaging/smoke error, 2 arguments. |
+| `python tools/ci/test_release_helpers.py` | Run isolated helper contract tests; no builds, network or user state. Exit 0 pass, 1 failure. |
 | `reader --help` | End-user CLI, input formats, preferences, limits, exit statuses and local state side effects. |
 | `reader --inspect BOOK` | Parse a local book and report document/navigation counts without opening a terminal session or writing reading state. |
 | `reader --list-code-languages` | List built-in language/format/family identifiers without book I/O or state. |
@@ -110,9 +130,19 @@ Keep local test evidence and machine-specific helper scripts outside user-facing
 | `python tests/pdf_smoke.py --help` | Windows ConPTY / Linux PTY PDF interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional Windows `--conpty-dll FILE` selects an existing runtime. Help requires no executable and writes no evidence. Creates original private PDF/state/VT/JSON fixtures and only owned hidden child processes; no GUI or user state. Checks fixed-page navigation, outline/page contents, fit/zoom/pan, format replacement, resize, hidden images, positions and orderly exit. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Protocol captures do not judge physical terminal pixels. |
 | `python tests/text_smoke.py --help` | Windows ConPTY / Linux PTY plain-text checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`, optional `--conpty-dll FILE`. Creates only original private text/state/VT/JSON fixtures and owned hidden children. Checks reflow/literal indentation, Unicode/legacy decoding, automatic and ambiguous choices, modal keyboard/wheel navigation, search and separate bookmark policies. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error; no GUI or user state. |
 | `python tests/search_smoke.py --help` | Windows ConPTY / Linux PTY literal-search interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional `--conpty-dll FILE` selects an existing Windows runtime. Creates original EPUBs and private VT/text/JSON, never reading state or GUI windows. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Checks next/previous, Unicode, no-match, commit/cancel, compact resize, source replacement and orderly exit. |
-| `python tests/reader_ui_smoke.py --help` | Windows ConPTY / Linux PTY chrome checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`, optional Windows `--conpty-dll FILE` and `--scenario commands`, `contents`, `themes`, `keymaps`, `library`, `opds`, `details`, `ux`, `settings`, `chooser` or `all` (default). Checks status separation, command capability/shortcut consistency, alignment, notice/editor cancellation, menu scrolling, format replacement, full-page activation and wide/narrow contents navigation by keyboard and mouse. The library group uses synthetic FB2 files and checks catalogue interactions without touching user books. The ux group checks clean reading defaults, on-demand path/folder/catalogue forms, cancellation, focus and delayed-save navigation at48/80/144 columns in both themes. The details group checks local and remote descriptions/covers, card-only state preservation, focus/scroll/reopen, error/cancellation paths and explicit acquisition with original fixtures. The OPDS group runs a loopback HTTP server with original feed and book fixtures, checks saved catalogue management and persistence, navigation, search, download, cancellation and local metadata, then closes only its own server and child processes. The keymaps group exercises profile routing, reload and fallback with synthetic books. The chooser group creates 2500 directories and 17000 unsupported files, checks complete paging and a Unicode filename query beyond legacy limits, Back/Up selection and page restoration, Home, type-policy switching, cancellation/focus and native-path activation at48/144 columns. Real bidirectional and rapid resizing checks page/selection, applied query and unfinished editor text/focus across scene recreation. The settings group checks menu discovery, native appearance preview/apply/cancel, persistence, resize and recovery-close without changing the book or leaking modal navigation. The themes group supplies synthetic OSC10/11 replies and checks fallback, manual precedence, cached F12 switching, editor focus and persistence. Creates original fixtures and private VT/text/color/JSON evidence with owned hidden processes; no GUI or user state. Exit0 pass/help,1 runtime/assertion/I/O failure,2 usage error. Colors reconstruct captured VT cells, not physical terminal pixels. |
+| `python tests/reader_ui_smoke.py --help` | Windows ConPTY / Linux PTY chrome checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`, optional Windows `--conpty-dll FILE` and `--scenario commands`, `contents`, `themes`, `keymaps`, `library`, `opds`, `details`, `ux`, `settings`, `chooser`, `source` or `all` (default). Checks status separation, command capability/shortcut consistency, alignment, notice/editor cancellation, menu scrolling, format replacement, full-page activation and wide/narrow contents navigation by keyboard and mouse. The library group uses synthetic FB2 files and checks catalogue interactions without touching user books. The ux group checks clean reading defaults, on-demand path/folder/catalogue forms, cancellation, focus and delayed-save navigation at48/80/144 columns in both themes. The details group checks local and remote descriptions/covers, card-only state preservation, focus/scroll/reopen, error/cancellation paths and explicit acquisition with original fixtures. The OPDS group runs a loopback HTTP server with original feed and book fixtures, checks saved catalogue management and persistence, navigation, search, download, cancellation and local metadata, then closes only its own server and child processes. The keymaps group exercises profile routing, reload and fallback with synthetic books. The chooser group creates 2500 directories and 17000 unsupported files, checks complete paging and a Unicode filename query beyond legacy limits, Back/Up selection and page restoration, Home, type-policy switching, cancellation/focus and native-path activation at48/144 columns. Real bidirectional and rapid resizing checks page/selection, applied query and unfinished editor text/focus across scene recreation. The source group checks native C++/JSON colors, Unicode source paths, chooser admission, recent persistence and source-specific exact positions in both themes. The settings group checks menu discovery, native appearance preview/apply/cancel, persistence, resize and recovery-close without changing the book or leaking modal navigation. The themes group supplies synthetic OSC10/11 replies and checks fallback, manual precedence, cached F12 switching, editor focus and persistence. Creates original fixtures and private VT/text/color/JSON evidence with owned hidden processes; no GUI or user state. Exit0 pass/help,1 runtime/assertion/I/O failure,2 usage error. Colors reconstruct captured VT cells, not physical terminal pixels. |
+| `python tests/two_page_smoke.py --help` | Focused Windows ConPTY / Linux PTY two-page checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional Windows `--conpty-dll FILE` selects an existing runtime. Requires native PDF/DjVu support. Checks Settings persistence, consecutive native TXT/FB2/EPUB text columns, PDF/DjVu/CBZ adjacent pages, odd terminal spreads, both themes, narrow fallback and wide restoration. Creates original fixtures, private state and VT/text/color/JSON evidence through owned hidden processes. Exit0 pass/help,1 runtime/assertion/I/O failure,2 usage error. Transport reconstruction does not verify physical pixels. |
 | `python tests/native_smoke.py --help` | Windows-only headless ConPTY regression harness. Creates only its own child processes and test artifacts; no desktop window is opened. Includes preserved TXT wrapping from wide and narrow startup sizes without keyboard input, navigation after resizing, and a delayed cell reply that changes the viewport during native opening. Python is a test dependency, not a Reader runtime dependency. |
 | `python tests/djvu_smoke.py --help` | Windows ConPTY / Linux PTY DjVu interaction checks. Run with `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional Windows `--conpty-dll FILE` selects an existing runtime. Help requires no executable and writes no evidence. Uses the committed original DjVu sample and private state/VT/JSON evidence with only owned hidden child processes; no GUI or user state. Checks fixed-page navigation, outline/page contents, subsampling, fit/zoom/pan, format replacement, resize, positions and orderly exit. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Protocol captures do not judge physical terminal pixels. |
+
+Проверка двух страниц: `python tests/two_page_smoke.py --help` показывает справку
+без исполняемого файла и записи результатов. Для запуска нужны `--exe BUILD/reader[.exe]`
+и новый каталог `--evidence-dir NEW_DIRECTORY`; в Windows необязательный
+`--conpty-dll FILE` выбирает установленную среду ConPTY. Проверяются TXT, FB2, EPUB,
+PDF, DjVu и CBZ, обе темы, узкое окно и восстановление выбора. Сохраняются только
+собственные фикстуры, состояние и VT/text/color/JSON; закрываются только собственные
+скрытые процессы. Коды: 0 — успех/справка, 1 — ошибка проверки, выполнения или I/O,
+2 — ошибка аргументов. Реконструкция протокола не проверяет физические пиксели терминала.
 
 The CTest-owned `tests/cli_tests.py` helper receives the built executable and sample directory from CMake. It returns nonzero for process-contract failures. Tests never use a user's actual reading-state directory.
 
@@ -266,3 +296,56 @@ source coordinates, authored span fragments and synchronous Lexilla limitations.
 Portals' shared-model/scanner tests cover the common publication and storage
 protocol; Reader tests do not establish editable TextArea rendering or physical
 terminal speed.
+
+See the [CI and release guide](releasing.md) for workflow triggers, qualified SDK configurations, release artifacts and publication.
+
+## CI console runtime
+
+`python tools/ci/fetch_conpty.py OUTPUT [--archive FILE]` prepares Microsoft's
+pinned x64 ConPTY test runtime. It verifies the complete package and both runtime
+files, creates a new output directory and writes a provenance receipt. The parent
+of OUTPUT must exist. Without `--archive` it downloads the official NuGet package;
+`--help` is available without input or side effects. Exit codes: 0 success/help,
+1 I/O or verification error, 2 invalid arguments. It never installs system files
+or changes console settings. `python tools/ci/test_fetch_conpty.py` runs its
+small offline fixture suite.
+
+Windows CI passes the resulting `conpty.dll` through each smoke tool's
+`--conpty-dll` option; `OpenConsole.exe` stays beside it. The runtime is a test
+input and is not included in Reader release packages. Linux CI explicitly uses
+GCC 14, matching the published SDK's toolchain; runtime compatibility still needs
+the native release checks.
+
+## Bounded raw-text backend
+
+`reader/text_file.hpp` provides a cold `TextFileSource` owner over the SDK's
+`FileDocumentProvider` and `ByteDocumentSource`. It reuses the caller's aggregate
+`SourceBudget`; source inspection, reads, decoding and search belong on the
+existing background executor. The descriptor contains no whole-file text copy.
+The defining decoder contract includes `DocumentDecoderOptions::rejectNul`;
+configure against the matching SDK rather than an older package missing that member.
+
+`largeTextFileFormat` classifies `.txt`/`.text` and recognized source filenames
+above a configurable eager threshold (64 MiB by default), using a bounded 4 KiB
+signature probe. It returns TEXT or SOURCE; the TXT-only `isLargeTextFile` helper
+retains its suffix behavior. Generic/broken strong ZIP headers are vetoed before
+role classification. Containers remain on their existing size-limited loaders.
+The UI owns only metadata plus the cold backend, and uses the native bounded
+DocumentView/findBar. EPUB, Office and other container streaming is not implied.
+
+The initial projection preserves physical lines (AUTO/literal). Explicit reflow
+and codecs outside UTF-8/16/32 or Windows-1251/1252 fail with a typed diagnostic.
+AUTO retains a provisional BOM/UTF-8 projection policy, even when a byte seek reaches
+EOF. Only a proven uninterrupted scan from origin through EOF at one sealed source
+revision could establish complete validity; this backend does not perform that scan.
+Malformed input and decoded NUL are rejected in the viewed window. Original byte
+offsets stay 64-bit. ReadingPosition::sourceByteOffset uses XML version 4 and
+`source_byte`, mutually exclusive with paragraph-relative canonical UTF-8
+`textByteOffset` and page IDs. Bounded positions use a separate format/encoding
+profile; eager XML versions 1–3 remain readable. Exact total line counts are optional.
+
+The focused `reader.text_file` CTest covers a deterministic 5 GiB logical valid-text
+provider, a generated valid TXT above 64 MiB, bounded window reads, cold/UI affinity,
+shared-root pressure, cancellation, retained-page ownership, source changes and the
+strict decoded-NUL policy. It creates and removes only its private temporary
+fixtures. SourceBudget observations measure admitted SDK storage, not process RSS.

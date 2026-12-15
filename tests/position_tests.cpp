@@ -135,8 +135,58 @@ int main() {
       write(state, malformed);
       check(!store.load(book), "Invalid exact bookmark accepted");
     }
+    auto raw = original;
+
+    raw.sourceByteOffset = 4294967313ULL;
+    store.save(book, raw);
+
+    auto rawLoaded = store.load(book);
+
+    check(rawLoaded && rawLoaded->sourceByteOffset == raw.sourceByteOffset && !rawLoaded->textByteOffset,
+          "Original-file bookmark above 4 GiB must remain distinct and lossless");
+
+    const auto rawXml = read(state);
+
+    check(rawXml.find("version=\"4\"") != std::string::npos, "Original bytes need their own schema version");
+
+    for (const auto invalidOffset : {"-1", "18446744073709551616", "4junk", ""}) {
+      auto malformed = rawXml;
+
+      replace(malformed, "source_byte=\"4294967313\"", std::string("source_byte=\"") + invalidOffset + "\"");
+      write(state, malformed);
+      check(!store.load(book), "Invalid original-byte bookmark accepted");
+    }
+
+    auto ambiguousXml = rawXml;
+
+    replace(ambiguousXml, "source_byte=\"4294967313\"", "source_byte=\"4294967313\" text_byte=\"17\"");
+    write(state, ambiguousXml);
+    check(!store.load(book), "Ambiguous byte coordinate systems must not be loaded");
+
+    for (const bool page : {false, true}) {
+      auto ambiguous = raw;
+
+      if (page) {
+        ambiguous.pageId = "page.png";
+      } else {
+        ambiguous.textByteOffset = 17;
+      }
+
+      bool rejected = false;
+
+      try {
+        store.save(book, ambiguous);
+      } catch (const ReaderError &) {
+        rejected = true;
+      }
+
+      check(rejected, "Original bytes must not coexist with paragraph or fixed-page coordinates");
+      check(read(state) == ambiguousXml, "Invalid save must not overwrite previous state");
+    }
+
     write(state, good);
-    check(!store.load(book)->textByteOffset, "Version-two bookmark must retain legacy fallback");
+    check(!store.load(book)->textByteOffset && !store.load(book)->sourceByteOffset,
+          "Version-two bookmark must retain legacy fallback");
 
     auto legacy = good;
 

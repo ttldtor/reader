@@ -5,6 +5,7 @@
 #include "local_source.hpp"
 #include "markdown.hpp"
 #include "plain_text.hpp"
+#include "reader/source_text.hpp"
 #include "source_probe.hpp"
 
 #include <algorithm>
@@ -36,7 +37,8 @@ std::optional<BookFormat> extensionFormat(std::string_view extension) {
 [[noreturn]] void unsupportedBook() {
   throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT,
                     "Supported local book extensions: .fb2, .fb2.zip, .epub, .mobi, .azw, .azw3, .txt, .text, "
-                    ".md, .markdown, .html, .htm, .xhtml, .docx, .odt, .rtf, .doc, .chm");
+                    ".md, .markdown, .html, .htm, .xhtml, .docx, .odt, .rtf, .doc, .chm; recognized standalone "
+                    "source files are also supported");
 }
 } // namespace
 
@@ -52,12 +54,13 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
   });
 
   const auto hint = extensionFormat(extension);
+  const auto sourceLanguage = sourceLanguageForPath(path);
 
   // Admit source size before the probe reads a directory or inflates a marker.
   std::error_code sourceError;
   const auto sourceBytes = std::filesystem::file_size(path, sourceError);
   if (sourceError) {
-    if (!hint) {
+    if (!hint && sourceLanguage.empty()) {
       unsupportedBook();
     }
 
@@ -101,6 +104,8 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
              detected == formats::SourceFormat::SEVEN_ZIP_COMIC || detected == formats::SourceFormat::PDF ||
              detected == formats::SourceFormat::DJVU)
     throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT, "Fixed-page sources must be opened through the paged reader");
+  else if (!sourceLanguage.empty())
+    format = BookFormat::SOURCE;
   else if (hint)
     format = *hint;
   else
@@ -138,13 +143,16 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
       local.resolveImages(document);
     } else if (format == BookFormat::TEXT)
       document = formats::loadText(bytes, options, limits);
+    else if (format == BookFormat::SOURCE)
+      document = loadSourceText(bytes, options, limits, sourceLanguage);
     else
       document = formats::loadArchive(std::move(bytes), format, limits);
   } catch (const TextEncodingError &error) {
     // Only standalone text encodings can be selected by the reader. A renamed
     // container may internally decode text, but retrying its outer file under
     // another standalone encoding would not repair the container.
-    if (format == BookFormat::TEXT || format == BookFormat::MARKDOWN || format == BookFormat::HTML)
+    if (format == BookFormat::TEXT || format == BookFormat::MARKDOWN || format == BookFormat::HTML ||
+        format == BookFormat::SOURCE)
       throw;
 
     throw ReaderError(error.code, error.what());
@@ -204,6 +212,12 @@ std::string_view formatName(BookFormat format) noexcept {
     return "ODT";
   case BookFormat::DOCX:
     return "DOCX";
+  case BookFormat::SOURCE:
+    return "Source";
+  case BookFormat::CSV:
+    return "CSV";
+  case BookFormat::TSV:
+    return "TSV";
   }
 
   return "Unknown";

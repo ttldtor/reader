@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 
 namespace {
@@ -39,6 +40,25 @@ void checkPalette(const ThemePalette &palette) {
   check(readable(palette.background, palette.accent), "Focus contrast too low");
   for (auto color : palette.codeColors) {
     check(readable(color, palette.codeSurface), "Code token contrast too low");
+  }
+}
+
+void distinctCodeRoles() {
+  for (const auto mode : {ThemeMode::LIGHT, ThemeMode::PAPER, ThemeMode::DARK, ThemeMode::MIDNIGHT}) {
+    const auto palette = resolveReaderTheme(mode);
+    constexpr CodeToken ROLES[]{CodeToken::KEYWORD, CodeToken::TYPE, CodeToken::NUMBER, CodeToken::COMMENT,
+                                CodeToken::STRING};
+
+    for (std::size_t first = 0; first < std::size(ROLES); ++first) {
+      const auto color = palette.codeColors[static_cast<std::size_t>(ROLES[first])];
+
+      check(readable(color, palette.codeSurface), "Syntax role lost required text contrast");
+
+      for (std::size_t next = first + 1; next < std::size(ROLES); ++next) {
+        check(color != palette.codeColors[static_cast<std::size_t>(ROLES[next])],
+              "Readable syntax role colors collapsed to one fallback color");
+      }
+    }
   }
 }
 
@@ -79,13 +99,19 @@ void constrainedSelectionForeground() {
 
 void contracts() {
   check(parseThemeMode("auto") == ThemeMode::AUTO && parseThemeMode("light") == ThemeMode::LIGHT &&
-          parseThemeMode("dark") == ThemeMode::DARK && !parseThemeMode("unknown"),
+          parseThemeMode("dark") == ThemeMode::DARK && parseThemeMode("paper") == ThemeMode::PAPER &&
+          parseThemeMode("midnight") == ThemeMode::MIDNIGHT && !parseThemeMode("unknown"),
         "Invalid mode parsing");
-  for (auto mode : {ThemeMode::AUTO, ThemeMode::LIGHT, ThemeMode::DARK}) {
+  for (auto mode : {ThemeMode::AUTO, ThemeMode::LIGHT, ThemeMode::DARK, ThemeMode::PAPER, ThemeMode::MIDNIGHT}) {
     check(parseThemeMode(themeModeName(mode)) == mode, "Theme mode did not round-trip");
   }
   const auto dark = resolveReaderTheme(ThemeMode::DARK);
   const auto light = resolveReaderTheme(ThemeMode::LIGHT);
+  const auto paper = resolveReaderTheme(ThemeMode::PAPER);
+  const auto midnight = resolveReaderTheme(ThemeMode::MIDNIGHT);
+  check(paper != light && midnight != dark && paper.background != light.background &&
+          midnight.background != dark.background,
+        "New themes must remain distinct from the original palettes");
   check(dark != light && resolveReaderTheme(ThemeMode::AUTO) == dark, "Dark fallback changed");
   check(resolveReaderTheme(ThemeMode::AUTO, RgbColor{1, 2, 3}, {}) == dark &&
           resolveReaderTheme(ThemeMode::AUTO, {}, RgbColor{1, 2, 3}) == dark,
@@ -97,9 +123,11 @@ void contracts() {
   const auto corrected = resolveReaderTheme(ThemeMode::AUTO, white, white);
   check(corrected.background == white && corrected.foreground != white, "Unreadable foreground was not corrected");
   check(resolveReaderTheme(ThemeMode::LIGHT, foreground, background) == light &&
-          resolveReaderTheme(ThemeMode::DARK, white, white) == dark,
+          resolveReaderTheme(ThemeMode::DARK, white, white) == dark &&
+          resolveReaderTheme(ThemeMode::PAPER, foreground, background) == paper &&
+          resolveReaderTheme(ThemeMode::MIDNIGHT, white, white) == midnight,
         "Manual mode used terminal colors");
-  for (const auto &colors : {dark, light, automatic, corrected}) {
+  for (const auto &colors : {dark, light, paper, midnight, automatic, corrected}) {
     checkPalette(colors);
     const auto tokens = readerThemeTokens(colors);
     check(tokens.foreground == colors.foreground && tokens.background == colors.background &&
@@ -111,6 +139,7 @@ void contracts() {
 
 int main() {
   try {
+    distinctCodeRoles();
     contracts();
     visibleSelection();
     constrainedSelectionForeground();

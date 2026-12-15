@@ -20,6 +20,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 sys.dont_write_bytecode = True
 from native_smoke import rasters as sixel_frames, contents_visible, synthetic_graphics_profile
+from reader_ui_smoke import openBook
 if os.name == 'nt':
     from native_smoke import ConPty, require
 else:
@@ -27,9 +28,9 @@ else:
 
 class Session:
 
-    def __init__(self, command, dll):
+    def __init__(self, command, dll, columns=90, rows=30):
         self.session = (
-            ConPty(command, 90, 30, conpty_dll=dll) if os.name == 'nt' else PtyReader(command, columns=90, rows=30)
+            ConPty(command, columns, rows, conpty_dll=dll) if os.name == 'nt' else PtyReader(command, columns=columns, rows=rows)
         )
 
     def __enter__(self):
@@ -68,7 +69,7 @@ class Session:
 
 def saved_position(state):
     """Observe the current logical page at a rendered Contents input barrier."""
-    entries = [p for p in state.rglob('*.xml') if p.name != 'recent.xml']
+    entries = [p for p in state.rglob('*.xml') if p.name not in ('recent.xml', 'layout-selection.xml')]
     require(len(entries) == 1, 'Expected one private comic position at the input barrier')
     return ET.parse(entries[0]).getroot().attrib
 
@@ -172,6 +173,34 @@ def scroll_checks(exe, evidence, dll):
         require(len(saved) == 1 and int(ET.parse(saved[0]).getroot().attrib['pan_y']) == expected,
                 'One wheel notch did not move the configured number of cell rows')
     checks.append('comic wheel defaults to one row and honors explicit distance')
+    for name, columns, two_pages in [('single', 90, False), ('spread', 90, True), ('narrow', 50, True)]:
+        burst_state = evidence / f'wheel-preparing-{name}-state'
+        if two_pages:
+            burst_state.mkdir()
+            (burst_state / 'layout-selection.xml').write_text(
+                '<reading-layout version="1" mode="two-pages"/>', encoding='utf-8')
+        command = [exe.resolve(), '--cell-size', '10x20', '--state-dir', burst_state, comic]
+        expected_page = 'pages 1-2/3' if two_pages and columns == 90 else 'page 1/3'
+        with Session(command, dll, columns=columns) as s:
+            s.wait(lambda t: expected_page in t and s.rasters() > 0, 'Burst initial page/layout')
+            s.send(b'\x1b[19~')
+            s.wait(lambda t: 'fit-width 100%' in t, 'Burst fit width')
+            before = s.rasters()
+            # One transport write dispatches a complete burst. The old code keeps
+            # only its first row and discards the rest while geometry is unready.
+            s.send(b'\x1b[B' + b'\x1b[<65;10;10M' * 4)
+            s.wait(lambda t: expected_page in t and s.rasters() > before and
+                   int(saved_position(burst_state).get('pan_y', '-1')) == 100,
+                   'Queued whole-row burst reaches the exact accepted saved pan')
+            s.send(b'\x1bOS')
+            s.wait(contents_visible, 'Burst saved-position barrier')
+            position = saved_position(burst_state)
+            require(position['page'] == '01.bmp' and int(position['pan_y']) == 100,
+                    f'Raster preparation dropped or duplicated whole wheel/key rows ({name})')
+            (evidence / f'wheel-preparing-{name}.vt').write_bytes(s.raw())
+            s.send(b'\x11')
+            s.exit()
+    checks.append('whole wheel/key burst survives preparing single/spread/narrow views with exact saved pan')
     return checks
 
 
@@ -249,20 +278,32 @@ def main():
             s.send(b'\x1bOQ')
             s.wait(lambda t: 'page 1/3' in t and 'Menu / Tab focus' not in t, 'Return to comic')
             checks.append('resize and command layout')
-            s.send(b'\x0f\x01' + str(samples / 'format-original.epub').encode() + b'\r')
+            openBook(s, samples / 'format-original.epub', 'Comic to EPUB file chooser')
             s.wait(lambda t: 'Spine first' in t and '| reading' in t, 'Switch to reflow EPUB')
-            s.send(b'\x0f\x01' + str(samples / 'comic-demo').encode() + b'\r')
-            s.wait(lambda t: 'page 1/3' in t, 'Open image folder')
+            openBook(s, samples / 'comic-demo.cbz', 'EPUB to CBZ file chooser')
+            s.wait(lambda t: 'page 1/3' in t and '125%' in t and '| comic' in t,
+                   'Return to saved CBZ page and zoom')
+            (evidence / 'interactive.txt').write_text(s.text(), encoding='utf-8')
+            s.send(b'\x11')
+            s.exit()
+            (evidence / 'interactive.vt').write_bytes(s.raw())
+            checks.append('file chooser switches CBZ to EPUB and back while restoring CBZ page and zoom')
+
+        # Open-file mode accepts regular files. Folder reading is exercised by
+        # its existing CLI argument in a fresh owned session, not by a dialog.
+        folder_command = command[:-1] + [samples / 'comic-demo']
+        with Session(folder_command, args.conpty_dll) as s:
+            s.wait(lambda t: 'page 1/3' in t and s.rasters() > 0, 'CLI image folder initial page')
             previous = s.rasters()
             s.send(b'\x1b[6~')
             s.wait(lambda t: 'page 2/3' in t and s.rasters() > previous, 'Folder second page')
             s.send(b'+')
             s.wait(lambda t: '125%' in t, 'Folder zoom before persistence')
-            (evidence / 'interactive.txt').write_text(s.text(), encoding='utf-8')
+            (evidence / 'folder.txt').write_text(s.text(), encoding='utf-8')
             s.send(b'\x11')
             s.exit()
-            (evidence / 'interactive.vt').write_bytes(s.raw())
-            checks.append('EPUB switching and folder reading')
+            (evidence / 'folder.vt').write_bytes(s.raw())
+            checks.append('CLI image-folder reading preserves page 2 and zoom 125% for restart')
         cb7_command = [args.exe.resolve(), '--cell-size', '10x20', '--state-dir', evidence / 'cb7-state',
                        samples / 'comic-demo.cb7']
         with Session(cb7_command, args.conpty_dll) as s:
@@ -280,13 +321,12 @@ def main():
             s.send(b'\x11')
             s.exit()
         checks.append('CB7 solid image decode, navigation, zoom and saved restart')
-        command[-1] = samples / 'comic-demo'
-        with Session(command, args.conpty_dll) as s:
-            s.wait(lambda t: 'page 2/3' in t and '125%' in t and (s.rasters() > 0), 'Saved comic page and zoom')
+        with Session(folder_command, args.conpty_dll) as s:
+            s.wait(lambda t: 'page 2/3' in t and '125%' in t and (s.rasters() > 0), 'Saved CLI folder page and zoom')
             s.send(b'\x11')
             s.exit()
             (evidence / 'restart.vt').write_bytes(s.raw())
-            checks.append('saved stable page and zoom with orderly cleanup')
+            checks.append('CLI image-folder restart restores stable page and zoom with orderly cleanup')
         result = {'passed': True, 'count': len(checks), 'checks': checks, 'physical_rendering_verified': False,
                   'host_capabilities': synthetic_graphics_profile()}
     except Exception as error:

@@ -21,11 +21,27 @@ set(READER_PORTALS_SOURCE_DIR "" CACHE PATH "Portals development checkout for th
 
 if(READER_PORTALS_PROVIDER STREQUAL "PACKAGE")
   # The shipping host is qualified against exported SDK targets, not private source headers.
-  find_package(Portals 0.8.1 CONFIG REQUIRED COMPONENTS sixel)
+  find_package(Portals 0.9.0 CONFIG REQUIRED COMPONENTS sixel)
   # Package versions alone do not describe the optional document API surface.
   include(CheckCXXSourceCompiles)
   function(reader_check_portals_sdk)
     set(CMAKE_REQUIRED_LIBRARIES portals::core)
+    unset(READER_PORTALS_BOUNDED_TABLE_API CACHE)
+    check_cxx_source_compiles("#include <portals/document_encoding.hpp>
+#include <portals/document_source.hpp>
+int main() {
+  portals::DocumentDecoderOptions options;
+  options.rejectNul = true;
+  options.policy = portals::DocumentDecodePolicy::STRICT_MODE;
+  portals::DocumentDecoder decoder(options);
+  portals::ByteDocumentCapabilities capabilities;
+  capabilities.readSessions = true;
+  portals::DocumentReadBatch *batch = nullptr;
+  return decoder.bomMismatch() || !capabilities.readSessions || batch != nullptr;
+}" READER_PORTALS_BOUNDED_TABLE_API)
+    if(NOT READER_PORTALS_BOUNDED_TABLE_API)
+      message(FATAL_ERROR "CSV/TSV and bounded text reading require a coherent Portals SDK with sealed document read batches and decoded-NUL rejection. Install matching headers and libraries before configuring Reader.")
+    endif()
     unset(READER_PORTALS_TEXT_ANNOTATIONS_API CACHE)
     check_cxx_source_compiles("#include <portals/text_annotations.hpp>
 int main() {

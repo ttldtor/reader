@@ -121,6 +121,36 @@ CodeToken legacyLispToken(int style) noexcept {
   }
 }
 
+CodeToken legacyJsonToken(int style) noexcept {
+  // The pinned legacy JSON module exposes numeric styles without named-style metadata.
+  switch (style) {
+  case SCE_JSON_DEFAULT:
+    return CodeToken::TEXT;
+  case SCE_JSON_NUMBER:
+    return CodeToken::NUMBER;
+  case SCE_JSON_STRING:
+  case SCE_JSON_ESCAPESEQUENCE:
+  case SCE_JSON_URI:
+  case SCE_JSON_COMPACTIRI:
+    return CodeToken::STRING;
+  case SCE_JSON_PROPERTYNAME:
+    return CodeToken::ATTRIBUTE;
+  case SCE_JSON_LINECOMMENT:
+  case SCE_JSON_BLOCKCOMMENT:
+    return CodeToken::COMMENT;
+  case SCE_JSON_OPERATOR:
+    return CodeToken::OPERATOR;
+  case SCE_JSON_KEYWORD:
+  case SCE_JSON_LDKEYWORD:
+    return CodeToken::KEYWORD;
+  case SCE_JSON_STRINGEOL:
+  case SCE_JSON_ERROR:
+    return CodeToken::ERROR;
+  default:
+    return CodeToken::TEXT;
+  }
+}
+
 CodeToken diffToken(int style) noexcept {
   switch (style) {
   case SCE_DIFF_ADDED:
@@ -294,9 +324,11 @@ bool lexicalTokens(std::string_view text, const LanguageRecord &language, std::v
     const auto *name = lexer->NameOfStyle(static_cast<int>(index));
 
     const bool legacyLisp = language.lexer == "lisp" && (!tags || !*tags) && (!name || !*name);
+    const bool legacyJson = language.lexer == "json" && (!tags || !*tags) && (!name || !*name);
 
     roles[index] = language.lexer == "diff" ? diffToken(static_cast<int>(index))
                    : legacyLisp             ? legacyLispToken(static_cast<int>(index))
+                   : legacyJson             ? legacyJsonToken(static_cast<int>(index))
                                             : syntax::semanticToken(tags ? tags : "", name ? name : "");
   }
 
@@ -318,6 +350,7 @@ struct Region {
   std::string text;
   std::vector<std::size_t> paragraphStarts;
   std::string_view authorLanguage;
+  CodeLanguageSource languageHintSource{CodeLanguageSource::AUTHOR};
   bool candidate{true};
   bool oversized{};
 };
@@ -342,6 +375,7 @@ Region collectRegion(const Document &document, std::size_t first, const SyntaxOp
 
     if (region.authorLanguage.empty() && !paragraph->codeLanguage.empty()) {
       region.authorLanguage = paragraph->codeLanguage;
+      region.languageHintSource = paragraph->codeLanguageHintSource;
     }
 
     if (region.end != first && !region.oversized) {
@@ -377,9 +411,16 @@ Region collectRegion(const Document &document, std::size_t first, const SyntaxOp
 Selection selectLanguage(const Region &region, std::string_view heading, const SyntaxOptions &options,
                          const LanguageRecord *bookContext) {
   if (!region.authorLanguage.empty()) {
+    const bool filenameHint = region.languageHintSource == CodeLanguageSource::FILENAME;
+
+    if (filenameHint && !options.language.empty()) {
+      return {syntax::findLanguage(options.language), CodeLanguageSource::OVERRIDE, true};
+    }
+
     const auto *language = syntax::findLanguage(region.authorLanguage);
 
-    return {language ? language : syntax::findLanguage("plain"), CodeLanguageSource::AUTHOR, true};
+    return {language ? language : syntax::findLanguage("plain"),
+            filenameHint ? CodeLanguageSource::FILENAME : CodeLanguageSource::AUTHOR, true};
   }
 
   if (!options.language.empty()) {

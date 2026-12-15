@@ -98,6 +98,7 @@ bool valid(const ReadingPosition &position) {
          position.pageView.zoomPercent >= 25 && position.pageView.zoomPercent <= 800 &&
          position.pageView.offsetX >= 0 && position.pageView.offsetY >= 0 && position.pageView.offsetX <= 131072 &&
          position.pageView.offsetY <= 131072 && (!position.textByteOffset || position.pageId.empty()) &&
+         (!position.sourceByteOffset || (!position.textByteOffset && position.pageId.empty())) &&
          (position.pageView.fit == PageFit::PAGE || position.pageView.fit == PageFit::WIDTH ||
           position.pageView.fit == PageFit::ACTUAL) &&
          position.columns >= MIN_COLUMNS && position.columns <= MAX_COLUMNS &&
@@ -168,7 +169,8 @@ std::optional<ReadingPosition> PositionStore::load(const std::filesystem::path &
 
   auto root = xml.child("position");
   const std::string_view version = root.attribute("version").value();
-  if (!root || (version != "1" && version != "2" && version != "3") || source->path != root.attribute("source").value())
+  if (!root || (version != "1" && version != "2" && version != "3" && version != "4") ||
+      source->path != root.attribute("source").value())
     return std::nullopt;
   std::uintmax_t savedSize{};
   decltype(source->modified) modified{};
@@ -182,7 +184,7 @@ std::optional<ReadingPosition> PositionStore::load(const std::filesystem::path &
       !parseNumber(root.attribute("columns").value(), position.columns) ||
       !parseNumber(root.attribute("images").value(), images) || (images != 0 && images != 1))
     return std::nullopt;
-  if (version == "2" || version == "3") {
+  if (version == "2" || version == "3" || version == "4") {
     int fit{};
     position.pageId = root.attribute("page").value();
     if (!parseNumber(root.attribute("fit").value(), fit) || fit < 0 || fit > 2 ||
@@ -201,6 +203,18 @@ std::optional<ReadingPosition> PositionStore::load(const std::filesystem::path &
 
     position.textByteOffset = offset;
   }
+  if (version == "4") {
+    std::uint64_t offset{};
+
+    if (root.attribute("text_byte") || !parseNumber(root.attribute("source_byte").value(), offset)) {
+      return std::nullopt;
+    }
+
+    position.sourceByteOffset = offset;
+  } else if (root.attribute("source_byte")) {
+    return std::nullopt;
+  }
+
   position.alignment = static_cast<Alignment>(alignment);
   position.images = images != 0;
   if (!valid(position))
@@ -231,7 +245,11 @@ void PositionStore::save(const std::filesystem::path &book, const ReadingPositio
       ioError("Cannot allocate position XML");
   };
 
-  attribute("version", position.textByteOffset ? "3" : "2");
+  attribute("version", position.sourceByteOffset ? "4" : position.textByteOffset ? "3" : "2");
+  if (position.sourceByteOffset) {
+    attribute("source_byte", std::to_string(*position.sourceByteOffset));
+  }
+
   if (position.textByteOffset)
     attribute("text_byte", std::to_string(*position.textByteOffset));
   attribute("source", source->path);

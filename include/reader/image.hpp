@@ -5,6 +5,7 @@
 #include "document.hpp"
 #include "layout.hpp"
 #include <memory>
+#include <portals/cell_buffer.hpp>
 #include <portals/source_budget.hpp>
 #include <span>
 
@@ -63,6 +64,21 @@ RgbImage scaleCrop(const RgbImage &source, PixelSize target, int firstY, int hei
  * @return Owning bilinearly resampled RGB crop; throws ReaderError for invalid geometry/limits.
  */
 RgbImage scaleCrop(const RgbImage &source, PixelSize target, int firstX, int firstY, PixelSize crop);
+/** @brief Resample only the visible tile of two adjacent pages.
+ * The caller accounts for the output and at most one equally sized temporary
+ * crop before this operation; no full combined spread bitmap is allocated.
+ * @param first Left page, borrowed for this call.
+ * @param second Right page, or null for a final blank slot.
+ * @param target Full scaled spread extent. @param firstX First scaled crop column.
+ * @param firstY First scaled crop row. @param crop Positive visible crop extent.
+ * @param gutter Nonnegative gap in original source pixels.
+ * @param background RGB fill for the gap and unoccupied page areas.
+ * @return Owning exact visible RGB24 tile.
+ * @throws ReaderError If source pixels, geometry or bounded crop arguments are invalid.
+ */
+RgbImage pageSpreadCrop(const RgbImage &first, const RgbImage *second, PixelSize target, int firstX, int firstY,
+                        PixelSize crop, int gutter, portals::RgbColor background);
+
 /** @param image Validated opaque RGB image. @param maxBytes Complete DCS output cap.
  * @return Self-contained SIXEL with RGB332 palette and transparent untouched background.
  * Throws ReaderError before returning oversized output; input is unchanged.

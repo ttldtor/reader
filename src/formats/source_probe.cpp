@@ -15,7 +15,6 @@
 
 namespace reader::formats {
 namespace {
-constexpr std::size_t HEADER_BYTES = 64 * 1024;
 constexpr std::size_t IO_CHUNK_BYTES = 64 * 1024;
 
 [[noreturn]] void probeError(ErrorCode code, const char *message) {
@@ -278,16 +277,16 @@ private:
 } // namespace
 
 SourceFormat detectSource(const std::filesystem::path &path, std::size_t maxEntries, std::size_t maxIndexBytes,
-                          std::size_t maxMarkerBytes) {
-  if (!maxEntries || !maxIndexBytes) {
+                          std::size_t maxMarkerBytes, std::size_t maxHeaderBytes) {
+  if (!maxEntries || !maxIndexBytes || !maxHeaderBytes) {
     probeError(ErrorCode::LIMIT_EXCEEDED, "Format detection limits must be positive");
   }
   std::ifstream input(path, std::ios::binary);
   if (!input) {
     probeError(ErrorCode::IO_ERROR, "Cannot open source for format detection");
   }
-  std::array<char, HEADER_BYTES> buffer{};
-  input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+  std::array<char, PROBE_MAX_HEADER_BYTES> buffer{};
+  input.read(buffer.data(), static_cast<std::streamsize>(std::min(buffer.size(), maxHeaderBytes)));
   if (input.bad()) {
     probeError(ErrorCode::IO_ERROR, "Cannot read source signature");
   }

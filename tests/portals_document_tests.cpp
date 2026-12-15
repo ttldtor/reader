@@ -4,6 +4,8 @@
 #include <reader/portals_document.hpp>
 #include <reader/portals_page.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <future>
 #include <iostream>
@@ -591,7 +593,8 @@ void pageAdmissionAndOwnership() {
   check(frame.has_value() && book->allocations == 2);
   second->reset();
   frame = std::unexpected(SourceError::CLOSED);
-  check(book->destructions == 2 && (*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
+  check(book->destructions == 2 && book->destructionWasCharged &&
+        (*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
 
   book->fault = MockPages::Fault::DUPLICATE_ADMISSION;
   auto duplicate = createPortalsPage(book, 0, resources.root, resources.raster, {}, {}, *cache);
@@ -624,6 +627,134 @@ void pageAdmissionAndOwnership() {
   });
   check(!failed && failed.error() == SourceError::CANCELLED);
   check(book->destructions == 4 && book->destructionWasCharged);
+  check((*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
+}
+
+class MockSpreadPages final : public PageSource {
+public:
+  mutable unsigned calls{}, allocations{}, destructions{};
+  mutable bool destructionCharged{true};
+  bool rejectSecond{};
+  std::shared_ptr<SourceBudget> cache;
+
+  const std::filesystem::path &sourcePath() const noexcept override {
+    return path_;
+  }
+
+  const std::string &title() const noexcept override {
+    return title_;
+  }
+
+  BookFormat format() const noexcept override {
+    return BookFormat::CBZ;
+  }
+
+  std::span<const PageInfo> pages() const noexcept override {
+    return pages_;
+  }
+
+  std::uint64_t fingerprint() const noexcept override {
+    return 17;
+  }
+
+  std::shared_ptr<const RgbImage> renderPage(std::size_t page, const Limits &, const PagePixelAdmission &admit,
+                                             std::stop_token) const override {
+    check(page < pages_.size());
+    ++calls;
+
+    if (rejectSecond && page == 1) {
+      throw ReaderError(ErrorCode::IO_ERROR, "Second spread page fixture failed");
+    }
+
+    admit(12);
+    auto *pixels = new RgbImage{{2, 2}, std::vector<std::uint8_t>(12, static_cast<std::uint8_t>(40 + page * 40))};
+
+    ++allocations;
+
+    return std::shared_ptr<const RgbImage>(pixels, [this](const RgbImage *image) {
+      destructionCharged = destructionCharged && cache->usage().bytes >= SourceBudget::ROOT_METADATA_BYTES + 12;
+      delete image;
+      ++destructions;
+    });
+  }
+
+private:
+  std::filesystem::path path_{"spread-fixture.cbz"};
+  std::string title_{"Original adjacent spread pages"};
+  std::array<PageInfo, 3> pages_{{{"first", 0}, {"second", 0}, {"third", 0}}};
+};
+
+void spreadAdmissionAndOwnership() {
+  Resources resources;
+  auto cache = SourceBudget::create({.maxBytes = SourceBudget::ROOT_METADATA_BYTES + 24});
+  auto book = std::make_shared<MockSpreadPages>();
+
+  check(cache.has_value());
+  book->cache = *cache;
+  const PortalsPagePresentation presentation{.twoPages = true, .gutterPixels = 1, .background = {7, 8, 9}};
+  auto source = createPortalsPage(book, 0, resources.root, resources.raster, {}, {}, *cache, presentation);
+
+  check(source.has_value() && book->calls == 0);
+  auto request = pageRequest(*source, resources);
+
+  request.viewport = {5, 2};
+  request.settings.mode = ImageViewportMode::ACTUAL_SIZE;
+  auto frame = worker([source = *source, request] {
+    return source->prepare(request);
+  });
+
+  check(frame.has_value() && book->calls == 2 && book->allocations == 2);
+  check((*frame)->metadata.originalExtent == RasterExtent{5, 2});
+  check((*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES + 24);
+  const auto pixels = (*frame)->tile.pixels();
+  const std::array<std::uint8_t, 15> row{40, 40, 40, 40, 40, 40, 7, 8, 9, 80, 80, 80, 80, 80, 80};
+
+  check(pixels.size() == 30 && std::equal(row.begin(), row.end(), pixels.begin()) &&
+        std::equal(row.begin(), row.end(), pixels.begin() + 15));
+  source->reset();
+  check(book->destructions == 2 && book->destructionCharged &&
+        (*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
+  frame = std::unexpected(SourceError::CLOSED);
+  source = createPortalsPage(book, 2, resources.root, resources.raster, {}, {}, *cache, presentation);
+  request = pageRequest(*source, resources);
+  request.viewport = {5, 2};
+  request.settings.mode = ImageViewportMode::ACTUAL_SIZE;
+  frame = worker([source = *source, request] {
+    return source->prepare(request);
+  });
+
+  check(frame.has_value() && book->calls == 3 && book->allocations == 3);
+  check((*frame)->metadata.originalExtent == RasterExtent{5, 2});
+  check((*frame)->tile.pixels()[9] == 7);
+  source->reset();
+  frame = std::unexpected(SourceError::CLOSED);
+  check(book->destructions == 3 && (*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
+
+  auto smallCache = SourceBudget::create({.maxBytes = SourceBudget::ROOT_METADATA_BYTES + 12});
+  auto deniedBook = std::make_shared<MockSpreadPages>();
+
+  check(smallCache.has_value());
+  deniedBook->cache = *smallCache;
+  source = createPortalsPage(deniedBook, 0, resources.root, resources.raster, {}, {}, *smallCache, presentation);
+  request = pageRequest(*source, resources);
+  auto rejected = worker([source = *source, request] {
+    return source->prepare(request);
+  });
+
+  check(!rejected && rejected.error() == SourceError::PAGE_TOO_LARGE);
+  check(deniedBook->calls == 2 && deniedBook->allocations == 1 && deniedBook->destructions == 1 &&
+        deniedBook->destructionCharged);
+  check((*smallCache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
+  source->reset();
+  book->rejectSecond = true;
+  source = createPortalsPage(book, 0, resources.root, resources.raster, {}, {}, *cache, presentation);
+  request = pageRequest(*source, resources);
+  rejected = worker([source = *source, request] {
+    return source->prepare(request);
+  });
+
+  check(!rejected && rejected.error() == SourceError::IO_ERROR);
+  check(book->allocations == 4 && book->destructions == 4);
   check((*cache)->usage().bytes == SourceBudget::ROOT_METADATA_BYTES);
 }
 
@@ -843,6 +974,7 @@ int main() {
     failedAdoptionRetainsCreditThroughDestruction();
     hiddenImageAnchorsAndHeading();
     pageAdmissionAndOwnership();
+    spreadAdmissionAndOwnership();
     unavailableImageKeepsItsKind();
     decoderAllocationFailureIsNotAnUnavailableImage();
     decoderCapacityRetainsItsTypedCause();

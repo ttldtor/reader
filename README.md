@@ -17,6 +17,7 @@ Built with **[Portals](https://github.com/ttldtor/portals)**, the native C++ lib
 | Type | Supported files |
 | --- | --- |
 | Plain text | `.txt`, `.text` |
+| Tables | [Bounded CSV/TSV viewing](docs/delimited-tables.md), with column pages and complete-cell details |
 | Markup | Markdown (`.md`, `.markdown`), HTML/XHTML (`.html`, `.htm`, `.xhtml`) |
 | E-books and documents | `.fb2`, `.fb2.zip` / `.zip` (FB2), `.epub`, `.chm`, `.doc`, `.docx`, `.odt`, `.rtf` |
 | Kindle books | Unencrypted `.mobi`, `.azw` and `.azw3` |
@@ -33,15 +34,15 @@ Open the **local library** to add book folders and search their catalogue. Reade
 
 - Reflowed text, table of contents, footnotes and internal links.
 - Literal text search and saved reading positions.
-- Light, dark and automatic themes; Standard, Vim and Emacs keymaps.
+- Two light and two dark palettes, plus automatic appearance; Standard, Vim and Emacs keymaps.
 - SIXEL illustrations rendered in the terminal beside the book text.
 - A standalone C++23 [MOBI6/KF8 core](libs/mobi/README.md).
 
-**Planned:** two-page reading mode.
+Choose one-page or two-page reading in **Menu → Settings**. Narrow windows temporarily fall back to one page; the selected layout is restored when space permits.
 
 ## Build and open a sample
 
-Reader runs on **Windows x64** or **Linux x64 in WSL2**. You need a C++23 compiler, CMake 3.25 or newer, Ninja, a compatible **[Portals SDK 0.8.1 or newer](https://github.com/ttldtor/portals/releases/tag/v0.8.1)** with SIXEL support, and a terminal that supports SIXEL graphics. The first CMake configure downloads pinned dependencies and needs network access.
+Reader runs on **Windows x64** or **Linux x64 in WSL2**. You need a C++23 compiler, CMake 3.25 or newer, Ninja, a compatible **[Portals SDK 0.9.0 or newer](https://github.com/ttldtor/portals/releases/tag/v0.9.0)** with SIXEL support, and a terminal that supports SIXEL graphics. The first CMake configure downloads pinned dependencies and needs network access.
 
 In a Visual Studio Developer PowerShell, with the Portals SDK installed:
 
@@ -64,7 +65,7 @@ Replace `C:/SDK/Portals/lib/cmake/Portals` with the directory containing `Portal
 | `F1` | Open the local library. |
 | `F4` | Open the table of contents. |
 | `Ctrl+F` | Find text in the current book. |
-| `F12` | Cycle automatic, light and dark themes. |
+| `F12` | Cycle automatic appearance and the four palettes. |
 | `F10` | Quit Reader. |
 
 See the [detailed usage guide](docs/usage.md) for navigation, keymaps, libraries, OPDS, formats and their limits.

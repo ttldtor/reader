@@ -4,8 +4,8 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
-#include <random>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -133,7 +133,10 @@ void extendedCodecs() {
       throw std::runtime_error("Codec reference failed: " + std::string(textEncodingName(reference.encoding)));
   }
   check(decode({0x80}, TextEncoding::ISO_8859_1) == "\xc2\x80", "True Latin-1 differs from Windows-1252");
+  // WHATWG Big5 includes HKSCS extension mappings, not exact historical CP950 identity.
   check(decode({0x88, 0x62}, TextEncoding::BIG5) == "\xc3\x8a\xcc\x84", "Big5 emits both mapped scalars");
+  check(decode({0x87, 0x45}, TextEncoding::BIG5) == "\xf0\xa7\x89\xa7",
+        "WHATWG Big5 includes HKSCS extension mapping U+27267");
 
   Bytes big5Boundary(255, 'a');
 
@@ -175,6 +178,15 @@ void encodingRegistry() {
   check(parseTextEncoding("latin1") == TextEncoding::ISO_8859_1, "Latin-1 alias is not Windows-1252");
   check(parseTextEncoding("cp932") == TextEncoding::SHIFT_JIS, "Common Shift JIS alias");
   check(!parseTextEncoding("unknown") && !parseTextEncoding(std::string_view("utf8\0", 5)), "Invalid names");
+  check(parseTextEncoding("iso-8859-9") == TextEncoding::WINDOWS_1254, "Detector MIME alias for Windows-1254");
+  check(parseTextEncoding("iso-8859-11") == TextEncoding::WINDOWS_874, "Detector MIME alias for Windows-874");
+  // Lexbor's WHATWG Big5 includes HKSCS extensions, not exact historical CP950 identity.
+  check(parseTextEncoding("big5-cp950") == TextEncoding::BIG5, "Detector MIME alias for Big5 CP950");
+  check(parseTextEncoding("big5-hkscs") == TextEncoding::BIG5, "Detector MIME alias for Big5 HKSCS");
+  // CED documents CHINESE_EUC_CN's "EUC-CN" MIME name as misnamed EUC-TW;
+  // keep it unmapped rather than decoding Traditional CNS bytes as GBK.
+  check(!parseTextEncoding("euc-cn") && !parseTextEncoding("EUC-CN"),
+        "Unsupported detector EUC-CN MIME name is rejected");
 }
 
 void unicodeAndStrictPolicy() {
@@ -390,6 +402,460 @@ void automaticDetection() {
     ErrorCode::INVALID_DOCUMENT);
 }
 
+void automaticLegacyReferences() {
+  struct Reference {
+    const char *name;
+    TextEncoding encoding;
+    Bytes bytes;
+    std::string expected;
+    std::size_t repeats;
+    bool expectAmbiguous{};
+  };
+
+  // Original sentences encoded with independent Python standard codec references.
+  // Each block is repeated to provide finite statistical evidence for AUTO.
+  const std::vector<Reference> references{
+    {"cp866 Russian",
+     TextEncoding::CP866,
+     {0x9d, 0xe2, 0xae, 0x20, 0xa4, 0xae, 0xe1, 0xe2, 0xa0, 0xe2, 0xae, 0xe7, 0xad, 0xae, 0x20, 0xa4, 0xab, 0xa8, 0xad,
+      0xad, 0xeb, 0xa9, 0x20, 0xe0, 0xe3, 0xe1, 0xe1, 0xaa, 0xa8, 0xa9, 0x20, 0xe2, 0xa5, 0xaa, 0xe1, 0xe2, 0x2c, 0x20,
+      0xaa, 0xae, 0xe2, 0xae, 0xe0, 0xeb, 0xa9, 0x20, 0xaf, 0xae, 0xa7, 0xa2, 0xae, 0xab, 0xef, 0xa5, 0xe2, 0x20, 0xaf,
+      0xe0, 0xae, 0xa2, 0xa5, 0xe0, 0xa8, 0xe2, 0xec, 0x20, 0xa4, 0xa5, 0xaa, 0xae, 0xa4, 0xa8, 0xe0, 0xae, 0xa2, 0xa0,
+      0xad, 0xa8, 0xa5, 0x20, 0xe1, 0xe2, 0xa0, 0xe0, 0xae, 0xa9, 0x20, 0xaa, 0xae, 0xa4, 0xa8, 0xe0, 0xae, 0xa2, 0xaa,
+      0xa8, 0x20, 0xa1, 0xa5, 0xa7, 0x20, 0xae, 0xe8, 0xa8, 0xa1, 0xae, 0xaa, 0x2e, 0x20},
+     "\xd0\xad\xd1\x82\xd0\xbe\x20\xd0\xb4\xd0\xbe\xd1\x81\xd1\x82\xd0\xb0\xd1"
+     "\x82\xd0\xbe\xd1\x87\xd0\xbd\xd0\xbe\x20\xd0\xb4\xd0\xbb\xd0\xb8\xd0\xbd"
+     "\xd0\xbd\xd1\x8b\xd0\xb9\x20\xd1\x80\xd1\x83\xd1\x81\xd1\x81\xd0\xba\xd0"
+     "\xb8\xd0\xb9\x20\xd1\x82\xd0\xb5\xd0\xba\xd1\x81\xd1\x82\x2c\x20\xd0\xba"
+     "\xd0\xbe\xd1\x82\xd0\xbe\xd1\x80\xd1\x8b\xd0\xb9\x20\xd0\xbf\xd0\xbe\xd0"
+     "\xb7\xd0\xb2\xd0\xbe\xd0\xbb\xd1\x8f\xd0\xb5\xd1\x82\x20\xd0\xbf\xd1\x80"
+     "\xd0\xbe\xd0\xb2\xd0\xb5\xd1\x80\xd0\xb8\xd1\x82\xd1\x8c\x20\xd0\xb4\xd0"
+     "\xb5\xd0\xba\xd0\xbe\xd0\xb4\xd0\xb8\xd1\x80\xd0\xbe\xd0\xb2\xd0\xb0\xd0"
+     "\xbd\xd0\xb8\xd0\xb5\x20\xd1\x81\xd1\x82\xd0\xb0\xd1\x80\xd0\xbe\xd0\xb9"
+     "\x20\xd0\xba\xd0\xbe\xd0\xb4\xd0\xb8\xd1\x80\xd0\xbe\xd0\xb2\xd0\xba\xd0"
+     "\xb8\x20\xd0\xb1\xd0\xb5\xd0\xb7\x20\xd0\xbe\xd1\x88\xd0\xb8\xd0\xb1\xd0"
+     "\xbe\xd0\xba\x2e\x20",
+     38},
+    {"koi8-r Russian",
+     TextEncoding::KOI8_R,
+     {0xfc, 0xd4, 0xcf, 0x20, 0xc4, 0xcf, 0xd3, 0xd4, 0xc1, 0xd4, 0xcf, 0xde, 0xce, 0xcf, 0x20, 0xc4, 0xcc, 0xc9, 0xce,
+      0xce, 0xd9, 0xca, 0x20, 0xd2, 0xd5, 0xd3, 0xd3, 0xcb, 0xc9, 0xca, 0x20, 0xd4, 0xc5, 0xcb, 0xd3, 0xd4, 0x2c, 0x20,
+      0xcb, 0xcf, 0xd4, 0xcf, 0xd2, 0xd9, 0xca, 0x20, 0xd0, 0xcf, 0xda, 0xd7, 0xcf, 0xcc, 0xd1, 0xc5, 0xd4, 0x20, 0xd0,
+      0xd2, 0xcf, 0xd7, 0xc5, 0xd2, 0xc9, 0xd4, 0xd8, 0x20, 0xc4, 0xc5, 0xcb, 0xcf, 0xc4, 0xc9, 0xd2, 0xcf, 0xd7, 0xc1,
+      0xce, 0xc9, 0xc5, 0x20, 0xd3, 0xd4, 0xc1, 0xd2, 0xcf, 0xca, 0x20, 0xcb, 0xcf, 0xc4, 0xc9, 0xd2, 0xcf, 0xd7, 0xcb,
+      0xc9, 0x20, 0xc2, 0xc5, 0xda, 0x20, 0xcf, 0xdb, 0xc9, 0xc2, 0xcf, 0xcb, 0x2e, 0x20},
+     "\xd0\xad\xd1\x82\xd0\xbe\x20\xd0\xb4\xd0\xbe\xd1\x81\xd1\x82\xd0\xb0\xd1"
+     "\x82\xd0\xbe\xd1\x87\xd0\xbd\xd0\xbe\x20\xd0\xb4\xd0\xbb\xd0\xb8\xd0\xbd"
+     "\xd0\xbd\xd1\x8b\xd0\xb9\x20\xd1\x80\xd1\x83\xd1\x81\xd1\x81\xd0\xba\xd0"
+     "\xb8\xd0\xb9\x20\xd1\x82\xd0\xb5\xd0\xba\xd1\x81\xd1\x82\x2c\x20\xd0\xba"
+     "\xd0\xbe\xd1\x82\xd0\xbe\xd1\x80\xd1\x8b\xd0\xb9\x20\xd0\xbf\xd0\xbe\xd0"
+     "\xb7\xd0\xb2\xd0\xbe\xd0\xbb\xd1\x8f\xd0\xb5\xd1\x82\x20\xd0\xbf\xd1\x80"
+     "\xd0\xbe\xd0\xb2\xd0\xb5\xd1\x80\xd0\xb8\xd1\x82\xd1\x8c\x20\xd0\xb4\xd0"
+     "\xb5\xd0\xba\xd0\xbe\xd0\xb4\xd0\xb8\xd1\x80\xd0\xbe\xd0\xb2\xd0\xb0\xd0"
+     "\xbd\xd0\xb8\xd0\xb5\x20\xd1\x81\xd1\x82\xd0\xb0\xd1\x80\xd0\xbe\xd0\xb9"
+     "\x20\xd0\xba\xd0\xbe\xd0\xb4\xd0\xb8\xd1\x80\xd0\xbe\xd0\xb2\xd0\xba\xd0"
+     "\xb8\x20\xd0\xb1\xd0\xb5\xd0\xb7\x20\xd0\xbe\xd1\x88\xd0\xb8\xd0\xb1\xd0"
+     "\xbe\xd0\xba\x2e\x20",
+     38,
+     true},
+    {"windows-1252 Western",
+     TextEncoding::WINDOWS_1252,
+     {0x4c, 0x27, 0x9c, 0x75, 0x76, 0x72, 0x65, 0x20, 0x63, 0x6f, 0xfb, 0x74, 0x65, 0x20, 0x32, 0x30, 0x20, 0x80, 0x20,
+      0x65, 0x74, 0x20, 0x6c, 0x65, 0x20, 0x63, 0x61, 0x66, 0xe9, 0x20, 0x63, 0x72, 0xe8, 0x6d, 0x65, 0x20, 0x65, 0x73,
+      0x74, 0x20, 0x64, 0xe9, 0x6a, 0xe0, 0x20, 0x70, 0x72, 0xe9, 0x70, 0x61, 0x72, 0xe9, 0x2c, 0x20, 0x74, 0x61, 0x6e,
+      0x64, 0x69, 0x73, 0x20, 0x71, 0x75, 0x65, 0x20, 0x6c, 0x27, 0xe9, 0x71, 0x75, 0x69, 0x70, 0x65, 0x20, 0x70, 0x72,
+      0xe9, 0x70, 0x61, 0x72, 0x65, 0x20, 0x6c, 0x61, 0x20, 0x73, 0x6f, 0x69, 0x72, 0xe9, 0x65, 0x2e, 0x20},
+     "\x4c\x27\xc5\x93\x75\x76\x72\x65\x20\x63\x6f\xc3\xbb\x74\x65\x20\x32\x30"
+     "\x20\xe2\x82\xac\x20\x65\x74\x20\x6c\x65\x20\x63\x61\x66\xc3\xa9\x20\x63"
+     "\x72\xc3\xa8\x6d\x65\x20\x65\x73\x74\x20\x64\xc3\xa9\x6a\xc3\xa0\x20\x70"
+     "\x72\xc3\xa9\x70\x61\x72\xc3\xa9\x2c\x20\x74\x61\x6e\x64\x69\x73\x20\x71"
+     "\x75\x65\x20\x6c\x27\xc3\xa9\x71\x75\x69\x70\x65\x20\x70\x72\xc3\xa9\x70"
+     "\x61\x72\x65\x20\x6c\x61\x20\x73\x6f\x69\x72\xc3\xa9\x65\x2e\x20",
+     45},
+    {"windows-1250 Central European",
+     TextEncoding::WINDOWS_1250,
+     {0x5a, 0x61, 0xbf, 0xf3, 0xb3, 0xe6, 0x20, 0x67, 0xea, 0x9c, 0x6c, 0xb9, 0x20, 0x6a, 0x61, 0x9f, 0xf1, 0x2c, 0x20,
+      0x61, 0x20, 0x70, 0x6f, 0x74, 0x65, 0x6d, 0x20, 0x70, 0x72, 0x7a, 0x65, 0x63, 0x7a, 0x79, 0x74, 0x61, 0x6a, 0x20,
+      0x6b, 0x69, 0x6c, 0x6b, 0x61, 0x20, 0x7a, 0x64, 0x61, 0xf1, 0x20, 0x6f, 0x20, 0x70, 0x6f, 0x6c, 0x73, 0x6b, 0x69,
+      0x6d, 0x20, 0x74, 0x65, 0x6b, 0x9c, 0x63, 0x69, 0x65, 0x20, 0x69, 0x20, 0x6a, 0x65, 0x67, 0x6f, 0x20, 0x6b, 0x6f,
+      0x64, 0x6f, 0x77, 0x61, 0x6e, 0x69, 0x75, 0x20, 0x7a, 0x6e, 0x61, 0x6b, 0xf3, 0x77, 0x2e, 0x20},
+     "\x5a\x61\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87\x20\x67\xc4\x99\xc5\x9b\x6c\xc4"
+     "\x85\x20\x6a\x61\xc5\xba\xc5\x84\x2c\x20\x61\x20\x70\x6f\x74\x65\x6d\x20"
+     "\x70\x72\x7a\x65\x63\x7a\x79\x74\x61\x6a\x20\x6b\x69\x6c\x6b\x61\x20\x7a"
+     "\x64\x61\xc5\x84\x20\x6f\x20\x70\x6f\x6c\x73\x6b\x69\x6d\x20\x74\x65\x6b"
+     "\xc5\x9b\x63\x69\x65\x20\x69\x20\x6a\x65\x67\x6f\x20\x6b\x6f\x64\x6f\x77"
+     "\x61\x6e\x69\x75\x20\x7a\x6e\x61\x6b\xc3\xb3\x77\x2e\x20",
+     45},
+    {"windows-874 Thai",
+     TextEncoding::WINDOWS_874,
+     {0xb9, 0xd5, 0xe8, 0xa4, 0xd7, 0xcd, 0xa2, 0xe9, 0xcd, 0xa4, 0xc7, 0xd2, 0xc1, 0xc0, 0xd2, 0xc9, 0xd2, 0xe4,
+      0xb7, 0xc2, 0xb5, 0xd1, 0xc7, 0xcd, 0xc2, 0xe8, 0xd2, 0xa7, 0xca, 0xd3, 0xcb, 0xc3, 0xd1, 0xba, 0xb7, 0xb4,
+      0xca, 0xcd, 0xba, 0xa1, 0xd2, 0xc3, 0xb5, 0xc3, 0xc7, 0xa8, 0xa8, 0xd1, 0xba, 0xc3, 0xcb, 0xd1, 0xca, 0xcd,
+      0xd1, 0xa1, 0xa2, 0xc3, 0xd0, 0xe1, 0xc5, 0xd0, 0xb5, 0xc3, 0xc7, 0xa8, 0xca, 0xcd, 0xba, 0xbc, 0xc5, 0xc5,
+      0xd1, 0xbe, 0xb8, 0xec, 0xa1, 0xd2, 0xc3, 0xb6, 0xcd, 0xb4, 0xc3, 0xcb, 0xd1, 0xca, 0x20},
+     "\xe0\xb8\x99\xe0\xb8\xb5\xe0\xb9\x88\xe0\xb8\x84\xe0\xb8\xb7\xe0\xb8\xad"
+     "\xe0\xb8\x82\xe0\xb9\x89\xe0\xb8\xad\xe0\xb8\x84\xe0\xb8\xa7\xe0\xb8\xb2"
+     "\xe0\xb8\xa1\xe0\xb8\xa0\xe0\xb8\xb2\xe0\xb8\xa9\xe0\xb8\xb2\xe0\xb9\x84"
+     "\xe0\xb8\x97\xe0\xb8\xa2\xe0\xb8\x95\xe0\xb8\xb1\xe0\xb8\xa7\xe0\xb8\xad"
+     "\xe0\xb8\xa2\xe0\xb9\x88\xe0\xb8\xb2\xe0\xb8\x87\xe0\xb8\xaa\xe0\xb8\xb3"
+     "\xe0\xb8\xab\xe0\xb8\xa3\xe0\xb8\xb1\xe0\xb8\x9a\xe0\xb8\x97\xe0\xb8\x94"
+     "\xe0\xb8\xaa\xe0\xb8\xad\xe0\xb8\x9a\xe0\xb8\x81\xe0\xb8\xb2\xe0\xb8\xa3"
+     "\xe0\xb8\x95\xe0\xb8\xa3\xe0\xb8\xa7\xe0\xb8\x88\xe0\xb8\x88\xe0\xb8\xb1"
+     "\xe0\xb8\x9a\xe0\xb8\xa3\xe0\xb8\xab\xe0\xb8\xb1\xe0\xb8\xaa\xe0\xb8\xad"
+     "\xe0\xb8\xb1\xe0\xb8\x81\xe0\xb8\x82\xe0\xb8\xa3\xe0\xb8\xb0\xe0\xb9\x81"
+     "\xe0\xb8\xa5\xe0\xb8\xb0\xe0\xb8\x95\xe0\xb8\xa3\xe0\xb8\xa7\xe0\xb8\x88"
+     "\xe0\xb8\xaa\xe0\xb8\xad\xe0\xb8\x9a\xe0\xb8\x9c\xe0\xb8\xa5\xe0\xb8\xa5"
+     "\xe0\xb8\xb1\xe0\xb8\x9e\xe0\xb8\x98\xe0\xb9\x8c\xe0\xb8\x81\xe0\xb8\xb2"
+     "\xe0\xb8\xa3\xe0\xb8\x96\xe0\xb8\xad\xe0\xb8\x94\xe0\xb8\xa3\xe0\xb8\xab"
+     "\xe0\xb8\xb1\xe0\xb8\xaa\x20",
+     48},
+    {"windows-1254 Turkish",
+     TextEncoding::WINDOWS_1254,
+     {0x54, 0xfc, 0x72, 0x6b, 0xe7, 0x65, 0x20, 0x6d, 0x65, 0x74, 0x69, 0x6e, 0x6c, 0x65, 0x72, 0x69, 0x20, 0x64,
+      0x6f, 0xf0, 0x72, 0x75, 0x20, 0xe7, 0xf6, 0x7a, 0x6d, 0x65, 0x6b, 0x20, 0x69, 0xe7, 0x69, 0x6e, 0x20, 0xfe,
+      0x2c, 0x20, 0xf0, 0x2c, 0x20, 0xfd, 0x2c, 0x20, 0xdd, 0x2c, 0x20, 0xf6, 0x2c, 0x20, 0xfc, 0x20, 0x76, 0x65,
+      0x20, 0xe7, 0x20, 0x68, 0x61, 0x72, 0x66, 0x6c, 0x65, 0x72, 0x69, 0x6e, 0x69, 0x20, 0x69, 0xe7, 0x65, 0x72,
+      0x65, 0x6e, 0x20, 0x75, 0x7a, 0x75, 0x6e, 0x20, 0x62, 0x69, 0x72, 0x20, 0xf6, 0x72, 0x6e, 0x65, 0x6b, 0x20,
+      0x63, 0xfc, 0x6d, 0x6c, 0x65, 0x20, 0x68, 0x61, 0x7a, 0xfd, 0x72, 0x6c, 0x61, 0x64, 0xfd, 0x6b, 0x2e, 0x20},
+     "\x54\xc3\xbc\x72\x6b\xc3\xa7\x65\x20\x6d\x65\x74\x69\x6e\x6c\x65\x72\x69"
+     "\x20\x64\x6f\xc4\x9f\x72\x75\x20\xc3\xa7\xc3\xb6\x7a\x6d\x65\x6b\x20\x69"
+     "\xc3\xa7\x69\x6e\x20\xc5\x9f\x2c\x20\xc4\x9f\x2c\x20\xc4\xb1\x2c\x20\xc4"
+     "\xb0\x2c\x20\xc3\xb6\x2c\x20\xc3\xbc\x20\x76\x65\x20\xc3\xa7\x20\x68\x61"
+     "\x72\x66\x6c\x65\x72\x69\x6e\x69\x20\x69\xc3\xa7\x65\x72\x65\x6e\x20\x75"
+     "\x7a\x75\x6e\x20\x62\x69\x72\x20\xc3\xb6\x72\x6e\x65\x6b\x20\x63\xc3\xbc"
+     "\x6d\x6c\x65\x20\x68\x61\x7a\xc4\xb1\x72\x6c\x61\x64\xc4\xb1\x6b\x2e\x20",
+     38,
+     true},
+    {"shift-jis Japanese",
+     TextEncoding::SHIFT_JIS,
+     {0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea, 0x82, 0xcc, 0x95, 0xb6, 0x8f, 0xcd, 0x82, 0xf0, 0x90, 0xb3, 0x82, 0xb5, 0x82,
+      0xad, 0x8c, 0x9f, 0x8f, 0x6f, 0x82, 0xb7, 0x82, 0xe9, 0x82, 0xbd, 0x82, 0xdf, 0x82, 0xc9, 0x81, 0x41, 0x82, 0xa2,
+      0x82, 0xad, 0x82, 0xc2, 0x82, 0xa9, 0x82, 0xcc, 0x88, 0xea, 0x94, 0xca, 0x93, 0x49, 0x82, 0xc8, 0x8a, 0xbf, 0x8e,
+      0x9a, 0x82, 0xc6, 0x89, 0xbc, 0x96, 0xbc, 0x82, 0xf0, 0x8a, 0xdc, 0x82, 0xde, 0x92, 0xb7, 0x82, 0xa2, 0x97, 0xe1,
+      0x95, 0xb6, 0x82, 0xf0, 0x97, 0x70, 0x88, 0xd3, 0x82, 0xb5, 0x82, 0xdc, 0x82, 0xb5, 0x82, 0xbd, 0x81, 0x42, 0x20},
+     "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe3\x81\xae\xe6\x96\x87\xe7\xab\xa0"
+     "\xe3\x82\x92\xe6\xad\xa3\xe3\x81\x97\xe3\x81\x8f\xe6\xa4\x9c\xe5\x87\xba"
+     "\xe3\x81\x99\xe3\x82\x8b\xe3\x81\x9f\xe3\x82\x81\xe3\x81\xab\xe3\x80\x81"
+     "\xe3\x81\x84\xe3\x81\x8f\xe3\x81\xa4\xe3\x81\x8b\xe3\x81\xae\xe4\xb8\x80"
+     "\xe8\x88\xac\xe7\x9a\x84\xe3\x81\xaa\xe6\xbc\xa2\xe5\xad\x97\xe3\x81\xa8"
+     "\xe4\xbb\xae\xe5\x90\x8d\xe3\x82\x92\xe5\x90\xab\xe3\x82\x80\xe9\x95\xb7"
+     "\xe3\x81\x84\xe4\xbe\x8b\xe6\x96\x87\xe3\x82\x92\xe7\x94\xa8\xe6\x84\x8f"
+     "\xe3\x81\x97\xe3\x81\xbe\xe3\x81\x97\xe3\x81\x9f\xe3\x80\x82\x20",
+     44},
+    {"euc-jp Japanese",
+     TextEncoding::EUC_JP,
+     {0xc6, 0xfc, 0xcb, 0xdc, 0xb8, 0xec, 0xa4, 0xce, 0xca, 0xb8, 0xbe, 0xcf, 0xa4, 0xf2, 0xc0, 0xb5, 0xa4, 0xb7, 0xa4,
+      0xaf, 0xb8, 0xa1, 0xbd, 0xd0, 0xa4, 0xb9, 0xa4, 0xeb, 0xa4, 0xbf, 0xa4, 0xe1, 0xa4, 0xcb, 0xa1, 0xa2, 0xa4, 0xa4,
+      0xa4, 0xaf, 0xa4, 0xc4, 0xa4, 0xab, 0xa4, 0xce, 0xb0, 0xec, 0xc8, 0xcc, 0xc5, 0xaa, 0xa4, 0xca, 0xb4, 0xc1, 0xbb,
+      0xfa, 0xa4, 0xc8, 0xb2, 0xbe, 0xcc, 0xbe, 0xa4, 0xf2, 0xb4, 0xde, 0xa4, 0xe0, 0xc4, 0xb9, 0xa4, 0xa4, 0xce, 0xe3,
+      0xca, 0xb8, 0xa4, 0xf2, 0xcd, 0xd1, 0xb0, 0xd5, 0xa4, 0xb7, 0xa4, 0xde, 0xa4, 0xb7, 0xa4, 0xbf, 0xa1, 0xa3, 0x20},
+     "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe3\x81\xae\xe6\x96\x87\xe7\xab\xa0"
+     "\xe3\x82\x92\xe6\xad\xa3\xe3\x81\x97\xe3\x81\x8f\xe6\xa4\x9c\xe5\x87\xba"
+     "\xe3\x81\x99\xe3\x82\x8b\xe3\x81\x9f\xe3\x82\x81\xe3\x81\xab\xe3\x80\x81"
+     "\xe3\x81\x84\xe3\x81\x8f\xe3\x81\xa4\xe3\x81\x8b\xe3\x81\xae\xe4\xb8\x80"
+     "\xe8\x88\xac\xe7\x9a\x84\xe3\x81\xaa\xe6\xbc\xa2\xe5\xad\x97\xe3\x81\xa8"
+     "\xe4\xbb\xae\xe5\x90\x8d\xe3\x82\x92\xe5\x90\xab\xe3\x82\x80\xe9\x95\xb7"
+     "\xe3\x81\x84\xe4\xbe\x8b\xe6\x96\x87\xe3\x82\x92\xe7\x94\xa8\xe6\x84\x8f"
+     "\xe3\x81\x97\xe3\x81\xbe\xe3\x81\x97\xe3\x81\x9f\xe3\x80\x82\x20",
+     44,
+     true},
+    {"gbk Simplified Chinese",
+     TextEncoding::GBK,
+     {0xd5, 0xe2, 0xca, 0xc7, 0xd2, 0xbb, 0xb6, 0xce, 0xd3, 0xc3, 0xd3, 0xda, 0xbc, 0xec, 0xd1, 0xe9, 0xd6, 0xd0, 0xce,
+      0xc4, 0xb1, 0xe0, 0xc2, 0xeb, 0xca, 0xb6, 0xb1, 0xf0, 0xb5, 0xc4, 0xca, 0xbe, 0xc0, 0xfd, 0xce, 0xc4, 0xd7, 0xd6,
+      0xa3, 0xac, 0xc6, 0xe4, 0xd6, 0xd0, 0xb0, 0xfc, 0xba, 0xac, 0xb3, 0xa3, 0xd3, 0xc3, 0xba, 0xba, 0xd7, 0xd6, 0xa1,
+      0xa2, 0xb4, 0xca, 0xd3, 0xef, 0xba, 0xcd, 0xb1, 0xea, 0xb5, 0xe3, 0xb7, 0xfb, 0xba, 0xc5, 0xa1, 0xa3, 0x20},
+     "\xe8\xbf\x99\xe6\x98\xaf\xe4\xb8\x80\xe6\xae\xb5\xe7\x94\xa8\xe4\xba\x8e"
+     "\xe6\xa3\x80\xe9\xaa\x8c\xe4\xb8\xad\xe6\x96\x87\xe7\xbc\x96\xe7\xa0\x81"
+     "\xe8\xaf\x86\xe5\x88\xab\xe7\x9a\x84\xe7\xa4\xba\xe4\xbe\x8b\xe6\x96\x87"
+     "\xe5\xad\x97\xef\xbc\x8c\xe5\x85\xb6\xe4\xb8\xad\xe5\x8c\x85\xe5\x90\xab"
+     "\xe5\xb8\xb8\xe7\x94\xa8\xe6\xb1\x89\xe5\xad\x97\xe3\x80\x81\xe8\xaf\x8d"
+     "\xe8\xaf\xad\xe5\x92\x8c\xe6\xa0\x87\xe7\x82\xb9\xe7\xac\xa6\xe5\x8f\xb7"
+     "\xe3\x80\x82\x20",
+     55},
+    {"big5 Traditional Chinese",
+     TextEncoding::BIG5,
+     {0xb3, 0x6f, 0xac, 0x4f, 0xa4, 0x40, 0xac, 0x71, 0xa5, 0xce, 0xa9, 0xf3, 0xc0, 0xcb, 0xc5, 0xe7,
+      0xc1, 0x63, 0xc5, 0xe9, 0xa4, 0xa4, 0xa4, 0xe5, 0xbd, 0x73, 0xbd, 0x58, 0xc3, 0xd1, 0xa7, 0x4f,
+      0xaa, 0xba, 0xbd, 0x64, 0xa8, 0xd2, 0xa4, 0xe5, 0xa6, 0x72, 0xa1, 0x41, 0xa8, 0xe4, 0xa4, 0xa4,
+      0xa5, 0x5d, 0xa7, 0x74, 0xb1, 0x60, 0xa5, 0xce, 0xba, 0x7e, 0xa6, 0x72, 0xa1, 0x42, 0xb5, 0xfc,
+      0xbb, 0x79, 0xa9, 0x4d, 0xbc, 0xd0, 0xc2, 0x49, 0xb2, 0xc5, 0xb8, 0xb9, 0xa1, 0x43, 0x20},
+     "\xe9\x80\x99\xe6\x98\xaf\xe4\xb8\x80\xe6\xae\xb5\xe7\x94\xa8\xe6\x96\xbc"
+     "\xe6\xaa\xa2\xe9\xa9\x97\xe7\xb9\x81\xe9\xab\x94\xe4\xb8\xad\xe6\x96\x87"
+     "\xe7\xb7\xa8\xe7\xa2\xbc\xe8\xad\x98\xe5\x88\xa5\xe7\x9a\x84\xe7\xaf\x84"
+     "\xe4\xbe\x8b\xe6\x96\x87\xe5\xad\x97\xef\xbc\x8c\xe5\x85\xb6\xe4\xb8\xad"
+     "\xe5\x8c\x85\xe5\x90\xab\xe5\xb8\xb8\xe7\x94\xa8\xe6\xbc\xa2\xe5\xad\x97"
+     "\xe3\x80\x81\xe8\xa9\x9e\xe8\xaa\x9e\xe5\x92\x8c\xe6\xa8\x99\xe9\xbb\x9e"
+     "\xe7\xac\xa6\xe8\x99\x9f\xe3\x80\x82\x20",
+     52},
+    {"euc-kr Korean",
+     TextEncoding::EUC_KR,
+     {0xc7, 0xd1, 0xb1, 0xb9, 0xbe, 0xee, 0x20, 0xb9, 0xae, 0xc0, 0xe5, 0xc0, 0xbb, 0x20, 0xbf, 0xc3, 0xb9,
+      0xd9, 0xb8, 0xa3, 0xb0, 0xd4, 0x20, 0xb0, 0xa8, 0xc1, 0xf6, 0xc7, 0xcf, 0xb1, 0xe2, 0x20, 0xc0, 0xa7,
+      0xc7, 0xd8, 0x20, 0xbf, 0xa9, 0xb7, 0xaf, 0x20, 0xb0, 0xa1, 0xc1, 0xf6, 0x20, 0xc0, 0xcf, 0xb9, 0xdd,
+      0xc0, 0xfb, 0xc0, 0xce, 0x20, 0xb1, 0xdb, 0xc0, 0xda, 0xbf, 0xcd, 0x20, 0xb4, 0xdc, 0xbe, 0xee, 0xb8,
+      0xa6, 0x20, 0xc6, 0xf7, 0xc7, 0xd4, 0xc7, 0xd1, 0x20, 0xb1, 0xe4, 0x20, 0xbf, 0xb9, 0xb9, 0xae, 0xc0,
+      0xbb, 0x20, 0xc1, 0xd8, 0xba, 0xf1, 0xc7, 0xdf, 0xbd, 0xc0, 0xb4, 0xcf, 0xb4, 0xd9, 0x2e, 0x20},
+     "\xed\x95\x9c\xea\xb5\xad\xec\x96\xb4\x20\xeb\xac\xb8\xec\x9e\xa5\xec\x9d"
+     "\x84\x20\xec\x98\xac\xeb\xb0\x94\xeb\xa5\xb4\xea\xb2\x8c\x20\xea\xb0\x90"
+     "\xec\xa7\x80\xed\x95\x98\xea\xb8\xb0\x20\xec\x9c\x84\xed\x95\xb4\x20\xec"
+     "\x97\xac\xeb\x9f\xac\x20\xea\xb0\x80\xec\xa7\x80\x20\xec\x9d\xbc\xeb\xb0"
+     "\x98\xec\xa0\x81\xec\x9d\xb8\x20\xea\xb8\x80\xec\x9e\x90\xec\x99\x80\x20"
+     "\xeb\x8b\xa8\xec\x96\xb4\xeb\xa5\xbc\x20\xed\x8f\xac\xed\x95\xa8\xed\x95"
+     "\x9c\x20\xea\xb8\xb4\x20\xec\x98\x88\xeb\xac\xb8\xec\x9d\x84\x20\xec\xa4"
+     "\x80\xeb\xb9\x84\xed\x96\x88\xec\x8a\xb5\xeb\x8b\x88\xeb\x8b\xa4\x2e\x20",
+     41},
+  };
+  for (const auto &reference : references) {
+    Bytes input;
+    std::string expected;
+
+    for (std::size_t index = 0; index < reference.repeats; ++index) {
+      input.insert(input.end(), reference.bytes.begin(), reference.bytes.end());
+      expected += reference.expected;
+    }
+    try {
+      if (decode(input, reference.encoding) != expected)
+        throw std::runtime_error(std::string("Explicit fixture decoded to wrong Unicode: ") + reference.name);
+    } catch (const TextEncodingError &error) {
+      throw std::runtime_error(std::string("Explicit fixture failed validation: ") + reference.name + ": " +
+                               error.what());
+    } catch (const ReaderError &error) {
+      throw std::runtime_error(std::string("Explicit fixture raised an ordinary error: ") + reference.name + ": " +
+                               error.what());
+    }
+    if (reference.expectAmbiguous) {
+      // Concrete fixtures where pinned CED reports reliable=false: require
+      // typed ambiguity feedback instead of accepting a guess or weakening it.
+      try {
+        (void)formats::decodeTextDetailed(input, TextEncoding::AUTO, {});
+      } catch (const TextEncodingError &) {
+        continue;
+      } catch (const ReaderError &error) {
+        throw std::runtime_error(std::string("AUTO fixture raised a non-encoding error: ") + reference.name + ": " +
+                                 error.what());
+      }
+      throw std::runtime_error(std::string("AUTO fixture accepted an unreliable guess: ") + reference.name);
+    }
+    try {
+      const auto detected = formats::decodeTextDetailed(input, TextEncoding::AUTO, {});
+      if (detected.text != expected)
+        throw std::runtime_error(std::string("AUTO fixture decoded to wrong Unicode: ") + reference.name);
+      if (detected.info.origin != TextEncodingOrigin::DETECTED || detected.info.encoding == TextEncoding::AUTO ||
+          detected.info.encoding == TextEncoding::STRICT_AUTO || textEncodingName(detected.info.encoding) == "unknown")
+        throw std::runtime_error(std::string("AUTO fixture did not report a detected codec: ") + reference.name);
+    } catch (const TextEncodingError &error) {
+      throw std::runtime_error(std::string("AUTO fixture rejected a reliable detection: ") + reference.name + ": " +
+                               error.what());
+    } catch (const ReaderError &error) {
+      throw std::runtime_error(std::string("AUTO fixture raised an ordinary error: ") + reference.name + ": " +
+                               error.what());
+    }
+  }
+}
+
+void explicitChunkBoundaries() {
+  struct SingleByteBoundary {
+    const char *name;
+    TextEncoding encoding;
+    std::uint8_t byte;
+    std::string expected;
+  };
+
+  const std::vector<SingleByteBoundary> singleByte{
+    {"windows-1250 boundary", TextEncoding::WINDOWS_1250, 0x9a, "\xc5\xa1"},
+    {"windows-874 boundary", TextEncoding::WINDOWS_874, 0xa1, "\xe0\xb8\x81"},
+    {"windows-1254 boundary", TextEncoding::WINDOWS_1254, 0xfe, "\xc5\x9f"},
+    {"iso-8859-2 boundary", TextEncoding::ISO_8859_2, 0xb9, "\xc5\xa1"},
+    {"koi8-u boundary", TextEncoding::KOI8_U, 0xa7, "\xd1\x97"},
+    {"macintosh boundary", TextEncoding::MACINTOSH, 0x8e, "\xc3\xa9"},
+  };
+  for (const auto &reference : singleByte) {
+    Bytes input(256, 'a');
+
+    input.push_back(reference.byte);
+    input.push_back('b');
+    const std::string expected = std::string(256, 'a') + reference.expected + "b";
+    Limits exact;
+    exact.maxExpandedBytes = expected.size();
+    if (decode(input, reference.encoding, exact) != expected)
+      throw std::runtime_error(std::string("Single-byte chunk boundary decoded wrong Unicode: ") + reference.name);
+    Limits shortLimit = exact;
+    shortLimit.maxExpandedBytes = expected.size() - 1;
+    rejects(
+      [&] {
+        decode(input, reference.encoding, shortLimit);
+      },
+      ErrorCode::LIMIT_EXCEEDED);
+  }
+
+  struct MultibyteBoundary {
+    const char *name;
+    TextEncoding encoding;
+    Bytes tail;
+    std::string expectedTail;
+  };
+
+  const std::vector<MultibyteBoundary> multibyte{
+    {"shift-jis chunk boundary", TextEncoding::SHIFT_JIS, {0x93, 0xfa}, "\xe6\x97\xa5"},
+    {"big5 chunk boundary", TextEncoding::BIG5, {0x88, 0x62}, "\xc3\x8a\xcc\x84"},
+    {"gbk chunk boundary", TextEncoding::GBK, {0xd6, 0xd0}, "\xe4\xb8\xad"},
+    {"euc-jp chunk boundary", TextEncoding::EUC_JP, {0xc6, 0xfc}, "\xe6\x97\xa5"},
+    {"euc-kr chunk boundary", TextEncoding::EUC_KR, {0xc7, 0xd1}, "\xed\x95\x9c"},
+  };
+  for (const auto &reference : multibyte) {
+    Bytes input(255, 'a');
+
+    input.insert(input.end(), reference.tail.begin(), reference.tail.end());
+    input.push_back('b');
+    const std::string expected = std::string(255, 'a') + reference.expectedTail + "b";
+    if (decode(input, reference.encoding) != expected)
+      throw std::runtime_error(std::string("Multibyte chunk boundary decoded wrong Unicode: ") + reference.name);
+    Bytes truncated(255, 'a');
+
+    truncated.push_back(reference.tail.front());
+    try {
+      (void)decode(truncated, reference.encoding);
+      throw std::runtime_error(std::string("Truncated chunk-boundary fixture was accepted: ") + reference.name);
+    } catch (const TextEncodingError &error) {
+      check(error.code == ErrorCode::INVALID_DOCUMENT, "Chunk-boundary rejection category");
+    }
+  }
+
+  // Exact regression: Big5 carries the first lead across the chunk boundary,
+  // emits a two-scalar HKSCS pair, and finishes with another pair at global EOF.
+  Bytes big5Carry(255, 'a');
+
+  big5Carry.insert(big5Carry.end(), {0x88, 0x62});
+  big5Carry.insert(big5Carry.end(), 253, 'b');
+  big5Carry.insert(big5Carry.end(), {0x88, 0x62});
+  const std::string big5CarryExpected =
+    std::string(255, 'a') + "\xc3\x8a\xcc\x84" + std::string(253, 'b') + "\xc3\x8a\xcc\x84";
+  Limits big5ExactLimit;
+  big5ExactLimit.maxExpandedBytes = big5CarryExpected.size();
+  if (decode(big5Carry, TextEncoding::BIG5, big5ExactLimit) != big5CarryExpected)
+    throw std::runtime_error("Big5 carried HKSCS mapping at EOF decoded wrong Unicode");
+  Limits big5ShortLimit = big5ExactLimit;
+  big5ShortLimit.maxExpandedBytes = big5CarryExpected.size() - 1;
+  rejects(
+    [&] {
+      decode(big5Carry, TextEncoding::BIG5, big5ShortLimit);
+    },
+    ErrorCode::LIMIT_EXCEEDED);
+}
+
+void bomlessUnicodeReferences() {
+  struct Reference {
+    const char *name;
+    TextEncoding encoding;
+    Bytes bytes;
+    std::string expected;
+  };
+
+  const std::string cyrillicBomless = "\xd0\xa0\xd1\x83\xd1\x81\xd1\x81\xd0\xba\xd0\xb8\xd0\xb9\x20\xd1\x82\xd0"
+                                      "\xb5\xd0\xba\xd1\x81\xd1\x82\x20\xd0\xb1\xd0\xb5\xd0\xb7\x20\xd0\xbc\xd0"
+                                      "\xb5\xd1\x82\xd0\xba\xd0\xb8\x20\xd0\xbf\xd0\xbe\xd1\x80\xd1\x8f\xd0\xb4"
+                                      "\xd0\xba\xd0\xb0\x20\xd0\xb1\xd0\xb0\xd0\xb9\xd1\x82\xd0\xbe\xd0\xb2\x20"
+                                      "\xd0\xbf\xd1\x80\xd0\xbe\xd0\xb2\xd0\xb5\xd1\x80\xd1\x8f\xd0\xb5\xd1\x82"
+                                      "\xd1\x81\xd1\x8f\x20\xd1\x82\xd0\xbe\xd0\xbb\xd1\x8c\xd0\xba\xd0\xbe\x20"
+                                      "\xd0\xbf\xd0\xbe\x20\xd1\x81\xd1\x82\xd1\x80\xd1\x83\xd0\xba\xd1\x82\xd1"
+                                      "\x83\xd1\x80\xd0\xb5\x20\xd0\xb1\xd0\xb0\xd0\xb9\xd1\x82\xd0\xbe\xd0\xb2"
+                                      "\x2e";
+  const std::string chineseBomless = "\xe4\xb8\xad\xe6\x96\x87\xe6\x96\x87\xe6\x9c\xac\xe5\x9c\xa8\xe6\xb2\xa1"
+                                     "\xe6\x9c\x89\xe5\xad\x97\xe8\x8a\x82\xe9\xa1\xba\xe5\xba\x8f\xe6\xa0\x87"
+                                     "\xe8\xae\xb0\xe6\x97\xb6\xe4\xbb\x8d\xe7\x84\xb6\xe5\x8f\xaf\xe4\xbb\xa5"
+                                     "\xe4\xbe\x9d\xe6\x8d\xae\xe9\x9b\xb6\xe5\xad\x97\xe8\x8a\x82\xe5\x88\x86"
+                                     "\xe5\xb8\x83\xe8\xbf\x9b\xe8\xa1\x8c\xe8\xaf\x86\xe5\x88\xab\xe3\x80\x82";
+  const std::vector<Reference> references{
+    {"UTF-16LE Cyrillic",
+     TextEncoding::UTF16_LE,
+     {0x20, 0x04, 0x43, 0x04, 0x41, 0x04, 0x41, 0x04, 0x3a, 0x04, 0x38, 0x04, 0x39, 0x04, 0x20, 0x00, 0x42, 0x04,
+      0x35, 0x04, 0x3a, 0x04, 0x41, 0x04, 0x42, 0x04, 0x20, 0x00, 0x31, 0x04, 0x35, 0x04, 0x37, 0x04, 0x20, 0x00,
+      0x3c, 0x04, 0x35, 0x04, 0x42, 0x04, 0x3a, 0x04, 0x38, 0x04, 0x20, 0x00, 0x3f, 0x04, 0x3e, 0x04, 0x40, 0x04,
+      0x4f, 0x04, 0x34, 0x04, 0x3a, 0x04, 0x30, 0x04, 0x20, 0x00, 0x31, 0x04, 0x30, 0x04, 0x39, 0x04, 0x42, 0x04,
+      0x3e, 0x04, 0x32, 0x04, 0x20, 0x00, 0x3f, 0x04, 0x40, 0x04, 0x3e, 0x04, 0x32, 0x04, 0x35, 0x04, 0x40, 0x04,
+      0x4f, 0x04, 0x35, 0x04, 0x42, 0x04, 0x41, 0x04, 0x4f, 0x04, 0x20, 0x00, 0x42, 0x04, 0x3e, 0x04, 0x3b, 0x04,
+      0x4c, 0x04, 0x3a, 0x04, 0x3e, 0x04, 0x20, 0x00, 0x3f, 0x04, 0x3e, 0x04, 0x20, 0x00, 0x41, 0x04, 0x42, 0x04,
+      0x40, 0x04, 0x43, 0x04, 0x3a, 0x04, 0x42, 0x04, 0x43, 0x04, 0x40, 0x04, 0x35, 0x04, 0x20, 0x00, 0x31, 0x04,
+      0x30, 0x04, 0x39, 0x04, 0x42, 0x04, 0x3e, 0x04, 0x32, 0x04, 0x2e, 0x00},
+     cyrillicBomless},
+    {"UTF-16BE Cyrillic",
+     TextEncoding::UTF16_BE,
+     {0x04, 0x20, 0x04, 0x43, 0x04, 0x41, 0x04, 0x41, 0x04, 0x3a, 0x04, 0x38, 0x04, 0x39, 0x00, 0x20, 0x04, 0x42,
+      0x04, 0x35, 0x04, 0x3a, 0x04, 0x41, 0x04, 0x42, 0x00, 0x20, 0x04, 0x31, 0x04, 0x35, 0x04, 0x37, 0x00, 0x20,
+      0x04, 0x3c, 0x04, 0x35, 0x04, 0x42, 0x04, 0x3a, 0x04, 0x38, 0x00, 0x20, 0x04, 0x3f, 0x04, 0x3e, 0x04, 0x40,
+      0x04, 0x4f, 0x04, 0x34, 0x04, 0x3a, 0x04, 0x30, 0x00, 0x20, 0x04, 0x31, 0x04, 0x30, 0x04, 0x39, 0x04, 0x42,
+      0x04, 0x3e, 0x04, 0x32, 0x00, 0x20, 0x04, 0x3f, 0x04, 0x40, 0x04, 0x3e, 0x04, 0x32, 0x04, 0x35, 0x04, 0x40,
+      0x04, 0x4f, 0x04, 0x35, 0x04, 0x42, 0x04, 0x41, 0x04, 0x4f, 0x00, 0x20, 0x04, 0x42, 0x04, 0x3e, 0x04, 0x3b,
+      0x04, 0x4c, 0x04, 0x3a, 0x04, 0x3e, 0x00, 0x20, 0x04, 0x3f, 0x04, 0x3e, 0x00, 0x20, 0x04, 0x41, 0x04, 0x42,
+      0x04, 0x40, 0x04, 0x43, 0x04, 0x3a, 0x04, 0x42, 0x04, 0x43, 0x04, 0x40, 0x04, 0x35, 0x00, 0x20, 0x04, 0x31,
+      0x04, 0x30, 0x04, 0x39, 0x04, 0x42, 0x04, 0x3e, 0x04, 0x32, 0x00, 0x2e},
+     cyrillicBomless},
+    {"UTF-32LE CJK",
+     TextEncoding::UTF32_LE,
+     {0x2d, 0x4e, 0x00, 0x00, 0x87, 0x65, 0x00, 0x00, 0x87, 0x65, 0x00, 0x00, 0x2c, 0x67, 0x00, 0x00, 0x28, 0x57,
+      0x00, 0x00, 0xa1, 0x6c, 0x00, 0x00, 0x09, 0x67, 0x00, 0x00, 0x57, 0x5b, 0x00, 0x00, 0x82, 0x82, 0x00, 0x00,
+      0x7a, 0x98, 0x00, 0x00, 0x8f, 0x5e, 0x00, 0x00, 0x07, 0x68, 0x00, 0x00, 0xb0, 0x8b, 0x00, 0x00, 0xf6, 0x65,
+      0x00, 0x00, 0xcd, 0x4e, 0x00, 0x00, 0x36, 0x71, 0x00, 0x00, 0xef, 0x53, 0x00, 0x00, 0xe5, 0x4e, 0x00, 0x00,
+      0x9d, 0x4f, 0x00, 0x00, 0x6e, 0x63, 0x00, 0x00, 0xf6, 0x96, 0x00, 0x00, 0x57, 0x5b, 0x00, 0x00, 0x82, 0x82,
+      0x00, 0x00, 0x06, 0x52, 0x00, 0x00, 0x03, 0x5e, 0x00, 0x00, 0xdb, 0x8f, 0x00, 0x00, 0x4c, 0x88, 0x00, 0x00,
+      0xc6, 0x8b, 0x00, 0x00, 0x2b, 0x52, 0x00, 0x00, 0x02, 0x30, 0x00, 0x00},
+     chineseBomless},
+    {"UTF-32BE CJK",
+     TextEncoding::UTF32_BE,
+     {0x00, 0x00, 0x4e, 0x2d, 0x00, 0x00, 0x65, 0x87, 0x00, 0x00, 0x65, 0x87, 0x00, 0x00, 0x67, 0x2c, 0x00, 0x00,
+      0x57, 0x28, 0x00, 0x00, 0x6c, 0xa1, 0x00, 0x00, 0x67, 0x09, 0x00, 0x00, 0x5b, 0x57, 0x00, 0x00, 0x82, 0x82,
+      0x00, 0x00, 0x98, 0x7a, 0x00, 0x00, 0x5e, 0x8f, 0x00, 0x00, 0x68, 0x07, 0x00, 0x00, 0x8b, 0xb0, 0x00, 0x00,
+      0x65, 0xf6, 0x00, 0x00, 0x4e, 0xcd, 0x00, 0x00, 0x71, 0x36, 0x00, 0x00, 0x53, 0xef, 0x00, 0x00, 0x4e, 0xe5,
+      0x00, 0x00, 0x4f, 0x9d, 0x00, 0x00, 0x63, 0x6e, 0x00, 0x00, 0x96, 0xf6, 0x00, 0x00, 0x5b, 0x57, 0x00, 0x00,
+      0x82, 0x82, 0x00, 0x00, 0x52, 0x06, 0x00, 0x00, 0x5e, 0x03, 0x00, 0x00, 0x8f, 0xdb, 0x00, 0x00, 0x88, 0x4c,
+      0x00, 0x00, 0x8b, 0xc6, 0x00, 0x00, 0x52, 0x2b, 0x00, 0x00, 0x30, 0x02},
+     chineseBomless},
+  };
+  for (const auto &reference : references) {
+    check(decode(reference.bytes, reference.encoding) == reference.expected, "BOMless fixture matches explicit codec");
+    const auto detected = formats::decodeTextDetailed(reference.bytes, TextEncoding::AUTO, {});
+    if (detected.text != reference.expected || detected.info.encoding != reference.encoding ||
+        detected.info.origin != TextEncodingOrigin::DETECTED)
+      throw std::runtime_error(std::string("BOMless Unicode fixture failed: ") + reference.name);
+  }
+}
+
+void automaticRejections() {
+  const std::string privet = "\xd0\x9f\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82";
+  const Bytes cp866Short{0x8f, 0xe0, 0xa8, 0xa2, 0xa5, 0xe2};
+  const Bytes koi8Short{0xf0, 0xd2, 0xc9, 0xd7, 0xc5, 0xd4};
+  check(decode(cp866Short, TextEncoding::CP866) == privet, "CP866 short reference");
+  check(decode(koi8Short, TextEncoding::KOI8_R) == privet, "KOI8-R short reference");
+  for (const auto *bytes : {&cp866Short, &koi8Short}) {
+    try {
+      (void)decode(*bytes);
+      throw std::runtime_error("Short ambiguous legacy input was accepted");
+    } catch (const TextEncodingError &) {
+    }
+  }
+  const Bytes png{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52};
+  rejects(
+    [&] {
+      decode(png);
+    },
+    ErrorCode::INVALID_DOCUMENT);
+  try {
+    (void)decode(png);
+    throw std::runtime_error("Binary NUL was accepted");
+  } catch (const TextEncodingError &) {
+    throw std::runtime_error("Binary NUL triggered an encoding retry");
+  } catch (const ReaderError &error) {
+    check(error.code == ErrorCode::INVALID_DOCUMENT, "Binary rejection category");
+  }
+  const Bytes jpeg{0xff, 0xd8, 0xff, 0xe0, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48};
+  try {
+    (void)decode(jpeg);
+    throw std::runtime_error("Binary signature without NUL was accepted");
+  } catch (const TextEncodingError &) {
+  }
+}
+
 void legacyTables() {
   Bytes highBytes;
 
@@ -478,8 +944,10 @@ void selectedFormatControlsRetry() {
     folder.clear();
   }
   check(!folder.empty(), "Could not create private encoding fixture directory");
+
   struct Cleanup {
     std::filesystem::path path;
+
     ~Cleanup() {
       std::error_code ignored;
       std::filesystem::remove_all(path, ignored);
@@ -544,7 +1012,8 @@ void selectedFormatControlsRetry() {
     check(static_cast<bool>(out), "Could not write XHTML metadata fixture");
   }
 
-  check(!loadBook(xhtml, {}, explicitOptions).textDecoding, "XHTML keeps XML encoding rules and no standalone metadata");
+  check(!loadBook(xhtml, {}, explicitOptions).textDecoding,
+        "XHTML keeps XML encoding rules and no standalone metadata");
 }
 
 void errors() {
@@ -632,25 +1101,31 @@ void paragraphs() {
 }
 
 void automaticLayout() {
-  const std::string source =
-    "  Author\r\n"
-    "     Title\r\n"
-    "\r\n"
-    "     First  paragraph starts with an indent and  repeated spaces.\r\n"
-    "A soft source wrap follows this first line.\r\n"
-    "     Second paragraph starts with five spaces.\r\n"
-    "\tA tabbed continuation.\r\n"
-    "     Uniform margin remains.\r\n"
-    "     Another uniform margin.\r\n"
-    "  A verse line,\r\n"
-    "       A shorter line!\r\n"
-    "\xd0\x9b\xd1\x83\xd0\xbd\xd0\xb0,\r\n";
+  const std::string source = "  Author\r\n"
+                             "     Title\r\n"
+                             "\r\n"
+                             "     First  paragraph starts with an indent and  repeated spaces.\r\n"
+                             "A soft source wrap follows this first line.\r\n"
+                             "     Second paragraph starts with five spaces.\r\n"
+                             "\tA tabbed continuation.\r\n"
+                             "     Uniform margin remains.\r\n"
+                             "     Another uniform margin.\r\n"
+                             "  A verse line,\r\n"
+                             "       A shorter line!\r\n"
+                             "\xd0\x9b\xd1\x83\xd0\xbd\xd0\xb0,\r\n";
   const Bytes input(source.begin(), source.end());
-  const std::vector<std::string> lines{
-    "  Author", "     Title", "", "     First  paragraph starts with an indent and  repeated spaces.",
-    "A soft source wrap follows this first line.", "     Second paragraph starts with five spaces.",
-    "\tA tabbed continuation.", "     Uniform margin remains.", "     Another uniform margin.",
-    "  A verse line,", "       A shorter line!", "\xd0\x9b\xd1\x83\xd0\xbd\xd0\xb0,"};
+  const std::vector<std::string> lines{"  Author",
+                                       "     Title",
+                                       "",
+                                       "     First  paragraph starts with an indent and  repeated spaces.",
+                                       "A soft source wrap follows this first line.",
+                                       "     Second paragraph starts with five spaces.",
+                                       "\tA tabbed continuation.",
+                                       "     Uniform margin remains.",
+                                       "     Another uniform margin.",
+                                       "  A verse line,",
+                                       "       A shorter line!",
+                                       "\xd0\x9b\xd1\x83\xd0\xbd\xd0\xb0,"};
   const auto automatic = formats::loadText(input, {}, {});
 
   check(automatic.textLayout && automatic.textLayout->mode == TextMode::LITERAL && automatic.textLayout->automatic,
@@ -678,10 +1153,11 @@ void automaticLayout() {
 
   const auto reflow = formats::loadText(input, options, {});
 
-  check(reflow.textLayout && reflow.textLayout->mode == TextMode::REFLOW && !reflow.textLayout->automatic &&
-          reflow.blocks.size() == 2 && block(reflow, 0) == "Author Title" &&
-          block(reflow, 1).starts_with("First  paragraph starts with an indent and  repeated spaces. A soft source wrap"),
-        "Explicit reflow still joins adjacent nonblank lines");
+  check(
+    reflow.textLayout && reflow.textLayout->mode == TextMode::REFLOW && !reflow.textLayout->automatic &&
+      reflow.blocks.size() == 2 && block(reflow, 0) == "Author Title" &&
+      block(reflow, 1).starts_with("First  paragraph starts with an indent and  repeated spaces. A soft source wrap"),
+    "Explicit reflow still joins adjacent nonblank lines");
   const auto ending = formats::loadText(Bytes{'a', '\n', '\n'}, {}, {});
 
   check(ending.blocks.size() == 2 && block(ending, 1).empty(), "Final terminator creates no phantom line");
@@ -787,6 +1263,10 @@ int main() {
     unicodeAndStrictPolicy();
     invalidMultibyte();
     automaticDetection();
+    automaticLegacyReferences();
+    explicitChunkBoundaries();
+    bomlessUnicodeReferences();
+    automaticRejections();
     legacyTables();
     encodingErrorKinds();
     selectedFormatControlsRetry();

@@ -1,9 +1,11 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include <reader/image.hpp>
+#include <reader/page_view.hpp>
 #include <reader/portals_page.hpp>
 
 #include <algorithm>
+#include <array>
 #include <limits>
 
 namespace reader {
@@ -21,9 +23,10 @@ class PageProvider final : public ImageViewportProvider {
 public:
   PageProvider(SourceCredit credit, std::shared_ptr<const PageSource> book, std::size_t page,
                std::shared_ptr<SourceBudget> root, std::shared_ptr<RasterContext> raster, Limits limits,
-               std::shared_ptr<SourceBudget> decodedBudget)
+               std::shared_ptr<SourceBudget> decodedBudget, PortalsPagePresentation presentation)
       : credit_(std::move(credit)), book_(std::move(book)), page_(page), root_(std::move(root)),
-        raster_(std::move(raster)), limits_(limits), decodedBudget_(std::move(decodedBudget)) {
+        raster_(std::move(raster)), limits_(limits), decodedBudget_(std::move(decodedBudget)),
+        presentation_(presentation) {
   }
 
   std::shared_ptr<SourceBudget> budget() const noexcept override {
@@ -44,7 +47,18 @@ public:
     if (!ready) {
       return std::unexpected(ready.error());
     }
-    return ImageViewportMetadata{1, {decoded_->size.width, decoded_->size.height}};
+    if (!presentation_.twoPages) {
+      return ImageViewportMetadata{1, {decoded_[0]->size.width, decoded_[0]->size.height}};
+    }
+
+    try {
+      const auto spread = pageSpreadGeometry(
+        decoded_[0]->size, decoded_[1] ? std::optional(decoded_[1]->size) : std::nullopt, presentation_.gutterPixels);
+
+      return ImageViewportMetadata{1, {spread.extent.width, spread.extent.height}};
+    } catch (const ReaderError &) {
+      return std::unexpected(SourceError::PAGE_TOO_LARGE);
+    }
   }
 
   std::expected<ImageViewportSample, SourceError> sample(const ImageViewportSampleRequest &request,
@@ -73,13 +87,23 @@ public:
       return std::unexpected(SourceError::INVALID_ARGUMENT);
     }
     const auto cropBytes = static_cast<std::size_t>(request.crop.width) * request.crop.height * 3;
-    auto work = root_->reserve({cropBytes + PAGE_OWNER_BYTES});
+    const auto buffers = presentation_.twoPages ? std::size_t{2} : std::size_t{1};
+
+    if (cropBytes > (std::numeric_limits<std::size_t>::max() - PAGE_OWNER_BYTES) / buffers) {
+      return std::unexpected(SourceError::PAGE_TOO_LARGE);
+    }
+
+    auto work = root_->reserve({cropBytes * buffers + PAGE_OWNER_BYTES});
     if (!work) {
       return std::unexpected(work.error());
     }
     try {
-      auto crop = scaleCrop(*decoded_, {request.scaledExtent.width, request.scaledExtent.height}, request.crop.x,
-                            request.crop.y, {request.crop.width, request.crop.height});
+      const PixelSize scaled{request.scaledExtent.width, request.scaledExtent.height};
+      const PixelSize visible{request.crop.width, request.crop.height};
+      auto crop = presentation_.twoPages
+                    ? pageSpreadCrop(*decoded_[0], decoded_[1].get(), scaled, request.crop.x, request.crop.y, visible,
+                                     presentation_.gutterPixels, presentation_.background)
+                    : scaleCrop(*decoded_[0], scaled, request.crop.x, request.crop.y, visible);
       if (stop.stop_requested()) {
         return std::unexpected(SourceError::CANCELLED);
       }
@@ -98,7 +122,26 @@ public:
 
 private:
   std::expected<void, SourceError> ensureDecoded(std::stop_token stop) {
-    if (decoded_) {
+    const auto count = presentation_.twoPages && page_ + 1 < book_->pages().size() ? std::size_t{2} : std::size_t{1};
+
+    for (std::size_t slot = 0; slot < count; ++slot) {
+      auto ready = decodePage(slot, stop);
+
+      if (!ready) {
+        if (presentation_.twoPages) {
+          // Do not pin a partial spread while waiting for the second page's credit.
+          decoded_ = {};
+        }
+
+        return ready;
+      }
+    }
+
+    return {};
+  }
+
+  std::expected<void, SourceError> decodePage(std::size_t slot, std::stop_token stop) {
+    if (decoded_[slot]) {
       return {};
     }
     try {
@@ -106,11 +149,24 @@ private:
       SourceCredit cacheCredit;
       bool admitted{};
       auto pixels = book_->renderPage(
-        page_, limits_,
+        page_ + slot, limits_,
         [&](std::size_t bytes) {
           if (admitted || bytes > std::numeric_limits<std::size_t>::max() - PAGE_OWNER_BYTES) {
             throw ReaderError(ErrorCode::INVALID_IMAGE, "Invalid page pixel admission");
           }
+          knownBytes_[slot] = bytes;
+
+          if (presentation_.twoPages && decodedBudget_) {
+            const auto capacity = decodedBudget_->options().maxBytes;
+            const auto available =
+              capacity > SourceBudget::ROOT_METADATA_BYTES ? capacity - SourceBudget::ROOT_METADATA_BYTES : 0;
+            const auto other = knownBytes_[1 - slot];
+
+            if (other > available || bytes > available - other) {
+              throw SourceError::PAGE_TOO_LARGE;
+            }
+          }
+
           auto credit = root_->reserve({bytes + PAGE_OWNER_BYTES});
           if (!credit) {
             throw credit.error();
@@ -138,7 +194,7 @@ private:
         return std::unexpected(SourceError::CANCELLED);
       }
       auto owner = std::make_shared<DecodedOwner>(std::move(pixelsCredit), std::move(cacheCredit), std::move(pixels));
-      decoded_ = std::shared_ptr<const RgbImage>(owner, owner->pixels.get());
+      decoded_[slot] = std::shared_ptr<const RgbImage>(owner, owner->pixels.get());
       return {};
     } catch (SourceError error) {
       return std::unexpected(error);
@@ -156,15 +212,18 @@ private:
   std::shared_ptr<RasterContext> raster_;
   Limits limits_;
   std::shared_ptr<SourceBudget> decodedBudget_;
-  std::shared_ptr<const RgbImage> decoded_;
+  PortalsPagePresentation presentation_;
+  std::array<std::shared_ptr<const RgbImage>, 2> decoded_;
+  std::array<std::size_t, 2> knownBytes_{};
 };
 } // namespace
 
 std::expected<std::shared_ptr<ImageViewportSource>, SourceError>
 createPortalsPage(std::shared_ptr<const PageSource> book, std::size_t page, std::shared_ptr<SourceBudget> budget,
                   std::shared_ptr<RasterContext> raster, Limits limits, ImageViewportSourceOptions options,
-                  std::shared_ptr<SourceBudget> decodedBudget) {
-  if (!budget || !raster || !raster->domainId() || (book && page >= book->pages().size()) || (!book && page)) {
+                  std::shared_ptr<SourceBudget> decodedBudget, PortalsPagePresentation presentation) {
+  if (!budget || !raster || !raster->domainId() || (book && page >= book->pages().size()) || (!book && page) ||
+      presentation.gutterPixels < 0) {
     return std::unexpected(SourceError::INVALID_ARGUMENT);
   }
   auto credit = budget->reserve({PAGE_OWNER_BYTES});
@@ -173,7 +232,7 @@ createPortalsPage(std::shared_ptr<const PageSource> book, std::size_t page, std:
   }
   try {
     auto provider = std::make_shared<PageProvider>(std::move(*credit), std::move(book), page, budget, raster, limits,
-                                                   std::move(decodedBudget));
+                                                   std::move(decodedBudget), presentation);
     return ImageViewportSource::create(std::move(provider), std::move(budget), raster->domainId(), options);
   } catch (const std::bad_alloc &) {
     return std::unexpected(SourceError::NO_MEMORY);

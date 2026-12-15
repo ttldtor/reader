@@ -19,6 +19,8 @@ struct ReadingPosition {
   std::uint64_t comicFingerprint{};     ///< Index identity used to reject a changed comic manifest.
   std::optional<std::uint64_t>
     textByteOffset; ///< Canonical paragraph UTF-8 byte mark; provider validates the grapheme boundary.
+  std::optional<std::uint64_t>
+    sourceByteOffset; ///< Original-file byte mark for bounded text; mutually exclusive with textByteOffset and pageId.
 };
 
 /** @brief Owning small per-book local position store; no network or implicit terminal I/O. */

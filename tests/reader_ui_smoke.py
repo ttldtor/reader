@@ -5,7 +5,7 @@
 Run: python tests/reader_ui_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY.
 Creates original fixtures and VT/text/color/JSON evidence in a new directory;
 starts and closes only owned hidden children, without user reading state or GUI.
---scenario selects commands, contents, themes, keymaps, library, opds, details, ux, settings, chooser or all (default). --conpty-dll optionally
+--scenario selects commands, contents, themes, keymaps, library, opds, details, ux, settings, chooser, source or all (default). --conpty-dll optionally
 selects an existing Windows runtime. Python3 and a built Reader are required.
 Exit: 0 pass/help, 1 assertion/runtime/I/O failure, 2 invalid arguments.
 Color observations reconstruct VT cells; they are not physical terminal screenshots.
@@ -429,7 +429,9 @@ def themes(args, evidence, plain):
             require(body_colors(s.capture(name + '-colors')) == expected, 'Unexpected body colors in ' + name)
             require(s.child.color_queries == {10: 1, 11: 1}, 'Startup must observe each default color once')
             if name == 'auto-light':
-                for next_mode, next_colors in [('light', ('#4c4f69', '#eff1f5')), ('dark', dark),
+                for next_mode, next_colors in [('light', ('#4c4f69', '#eff1f5')),
+                                               ('paper', ('#48392d', '#faf4e3')), ('dark', dark),
+                                               ('midnight', ('#dde2e5', '#101319')),
                                                ('auto', ('#202020', '#f4f4f4'))]:
                     s.send(b'\x1b[24~')
                     s.wait(lambda t, m=next_mode: 'Theme: ' + m in t, 'cycle-' + next_mode)
@@ -1515,9 +1517,33 @@ def settings(args, evidence, plain):
             session.send(b'\x1b[B\r')
             session.wait(settings_visible, 'settings-keyboard-open')
             require('Theme: ' + mode in session.text(), 'Settings does not describe the committed theme')
+            require('Keymap: standard' in session.text(), 'Settings omits the current keymap')
+            clickCaption(session, '[ Vim ]')
+            session.wait(lambda t: 'Keymap: vim' in t and (state / 'keymap-selection.xml').exists(),
+                         'settings-keymap-vim')
+            require(ET.parse(state / 'keymap-selection.xml').getroot().get('profile') == 'vim',
+                    'Vim selection was not persisted')
+            clickCaption(session, '[ Emacs ]')
+            session.wait(lambda t: 'Keymap: emacs' in t and
+                         ET.parse(state / 'keymap-selection.xml').getroot().get('profile') == 'emacs',
+                         'settings-keymap-emacs')
+            clickCaption(session, '[ Standard ]')
+            session.wait(lambda t: 'Keymap: standard' in t and
+                         ET.parse(state / 'keymap-selection.xml').getroot().get('profile') == 'standard',
+                         'settings-keymap-standard')
+            clickCaption(session, '[ Vim ]')
+            session.wait(lambda t: 'Keymap: vim' in t and
+                         ET.parse(state / 'keymap-selection.xml').getroot().get('profile') == 'vim',
+                         'settings-keymap-final-vim')
             session.send(b'\x1bOS\x1b[20~\x1bOP\x1b[6~')
             session.idle()
-            require(settings_visible(session.text()), 'Reader navigation escaped the settings modal')
+            session.capture('settings-page-input-stays-modal')
+            require('Settings' in session.text() and '[ Close ]' in session.text(),
+                    'Reader navigation escaped the settings modal')
+            # PageDown legitimately scrolls the narrow dialog's content. Return
+            # to its top before activating the appearance control.
+            session.send(b'\x1b[5~')
+            session.wait(settings_visible, 'settings-scroll-return')
             clickCaption(session, '[ Appearance... ]')
             session.wait(appearance_visible, 'settings-appearance')
             clickCaption(session, 'Light' if changed == 'light' else 'Dark')
@@ -1532,8 +1558,11 @@ def settings(args, evidence, plain):
             session.send(b'\x1b')
             session.wait(lambda t: not settings_visible(t) and 'Menu / Tab focus' in t, 'settings-close-restores-menu')
             session.send(b'\x1b')
-            session.wait(lambda t: 'Menu / Tab focus' not in t and reading_mark(t) == original,
-                         'settings-cancel-preserves-book')
+            session.wait(lambda t: 'Menu / Tab focus' not in t and 'TEXT START' in t,
+                         'settings-close-restores-book')
+            # Keymap selection reports feedback in the progress line until Esc.
+            session.send(b'\x1b')
+            session.wait(lambda t: reading_mark(t) == original, 'settings-cancel-preserves-book')
 
             menuAction(session, 'Settings', 'settings-mouse-menu')
             session.wait(settings_visible, 'settings-mouse-open')
@@ -1603,6 +1632,67 @@ def settings(args, evidence, plain):
             session.wait(lambda t: (reading_mark(t) or (0, 0)) > original,
                          'settings-return-restores-reading-focus')
             checks += session.checks
+
+        with Session(args, evidence, f'settings-keymap-restart-{columns}', plain, columns=columns,
+                     rows=20 if columns == 48 else 32, theme=mode, state=state) as session:
+            session.wait(lambda t: 'TEXT START' in t, 'settings-keymap-restart-reading')
+            menuAction(session, 'Settings', 'settings-keymap-restart-menu')
+            session.wait(lambda t: settings_visible(t) and 'Keymap: vim' in t,
+                         'settings-keymap-restart-restored')
+            checks += session.checks
+        # Preview/cancel and commit each additional palette in both widths.
+        for extra in ('paper', 'midnight'):
+            # Palette persistence must not inherit the earlier navigation case's
+            # saved reading position or its different literal/reflow block IDs.
+            state = evidence / f'settings-extra-state-{columns}-{extra}'
+            state.mkdir()
+            preferences = state / 'preferences.xml'
+            with Session(args, evidence, f'settings-{columns}-{extra}', plain, columns=columns,
+                         rows=20 if columns == 48 else 32, theme=mode, state=state,
+                         extra_args=['--text-mode', 'reflow']) as session:
+                session.wait(lambda t: 'TEXT START' in t, 'extra-theme-reading')
+                menuAction(session, 'Settings', 'extra-theme-menu')
+                session.wait(settings_visible, 'extra-theme-settings')
+                clickCaption(session, '[ Appearance... ]')
+                session.wait(appearance_visible, 'extra-theme-dialog')
+                clickCaption(session, 'Paper' if extra == 'paper' else 'Midnight')
+                session.wait(lambda t: 'Preview dialog colors.' in t, 'extra-theme-preview')
+                colors = ('#48392d', '#faf4e3') if extra == 'paper' else ('#dde2e5', '#101319')
+                screen = session.capture('extra-theme-preview-colors')
+                row = next(y for y, cells in enumerate(screen.grid) if 'Preview dialog colors.' in ''.join(cells))
+                column = ''.join(screen.grid[row]).index('Preview dialog colors.')
+                require(screen.colors[row][column][:2] == colors, 'Extra theme preview has wrong palette')
+                old = saved_theme()
+                session.resize(80 if columns == 48 else 100, 24 if columns == 48 else 32)
+                session.wait(appearance_visible, 'extra-theme-resize-restores-dialog')
+                screen = session.capture('extra-theme-resize-discarded-preview')
+                row = next(y for y, cells in enumerate(screen.grid) if 'Preview dialog colors.' in ''.join(cells))
+                column = ''.join(screen.grid[row]).index('Preview dialog colors.')
+                committed = ('#d8dee9', '#2e3440') if mode == 'dark' else ('#4c4f69', '#eff1f5')
+                require(screen.colors[row][column][:2] == committed, 'Resize retained the uncommitted preview')
+                clickCaption(session, 'Paper' if extra == 'paper' else 'Midnight')
+                session.wait(lambda t: 'Preview dialog colors.' in t, 'extra-theme-preview-after-resize')
+                clickCaption(session, '[ Cancel ]')
+                session.wait(settings_visible, 'extra-theme-cancel')
+                require(saved_theme() == old, 'Preview cancel changed the persisted theme')
+                clickCaption(session, '[ Appearance... ]')
+                session.wait(appearance_visible, 'extra-theme-dialog-apply')
+                clickCaption(session, 'Paper' if extra == 'paper' else 'Midnight')
+                session.wait(lambda t: 'Preview dialog colors.' in t, 'extra-theme-preview-apply')
+                clickCaption(session, '[ Apply ]')
+                session.wait(lambda t: settings_visible(t) and 'Theme: ' + extra in t and saved_theme() == extra,
+                             'extra-theme-apply')
+                checks += session.checks
+
+            with Session(args, evidence, f'settings-{columns}-{extra}-restart', plain, columns=columns,
+                         rows=20 if columns == 48 else 32, state=state,
+                         extra_args=['--text-mode', 'reflow']) as session:
+                session.wait(lambda t: 'TEXT START' in t, 'extra-theme-restart-reading')
+                screen = session.capture('extra-theme-restart-colors')
+                row = next(y for y, cells in enumerate(screen.grid) if 'TEXT START' in ''.join(cells))
+                column = ''.join(screen.grid[row]).index('TEXT START')
+                require(screen.colors[row][column][:2] == colors, 'Saved extra theme was not restored')
+                checks += session.checks
     return checks
 
 
@@ -1618,11 +1708,13 @@ def chooser(args, evidence, plain):
     folder.mkdir()
     for index in range(2500):
         (folder / f'folder-{index:05d}').mkdir()
-    # Exceed the legacy visit limit even when unsupported file types are hidden.
+    # Exceed the legacy visit limit with a large unfiltered directory.
     for index in range(17000):
         (folder / f'noise-{index:05d}.bin').write_bytes(b'')
     target = folder / 'Пушкин — полное имя.fb2'
     target.write_bytes(book_bytes().replace(b'OPDS ORIGINAL READING BODY', b'CHOOSER TARGET BOOK'))
+    source = folder / 'Makefile'
+    source.write_text('all:\n\t@echo CHOOSER_SOURCE_MARKER\n', encoding='utf-8')
     before = hashlib.sha256(target.read_bytes()).hexdigest()
     checks = []
 
@@ -1661,7 +1753,7 @@ def chooser(args, evidence, plain):
             for caption in ['Path', 'Find']:
                 require(caption in session.text(), 'Chooser field clipped at ' + str(columns) + ': ' + caption)
             for caption in ['Back', 'Up', 'Drives' if os.name == 'nt' else 'Root', 'Home', 'Clear',
-                            'First', 'Previous', 'Next', 'File types: Supported', 'Open', 'Cancel']:
+                            'First', 'Previous', 'Next', 'Open', 'Cancel']:
                 require(re.search(r'\[ *' + re.escape(caption) + r' *\]', session.text()) is not None,
                         'Chooser button contour or caption clipped at ' + str(columns) + ': ' + caption)
             clickDialogControl(session, 'Next', line_contains='First')
@@ -1721,13 +1813,7 @@ def chooser(args, evidence, plain):
             clickDialogControl(session, 'First', line_contains='Next')
             session.wait(lambda t: 'folder-00000' in t and 'Page 1' in t, 'chooser-first-page')
             field(session, 'Find', 'noise-16999.bin')
-            session.wait(lambda t: '0 items' in t, 'chooser-supported-types-hide-noise')
-            clickDialogControl(session, 'File types: Supported')
-            session.wait(lambda t: 'noise-16999.bin' in t and 'File types: All' in t,
-                         'chooser-all-types-finds-native-tail')
-            clickDialogControl(session, 'File types: All')
-            session.wait(lambda t: '0 items' in t and 'File types: Supported' in t,
-                         'chooser-supported-types-restored')
+            session.wait(lambda t: 'noise-16999.bin' in t, 'chooser-all-files-finds-native-tail')
             field(session, 'Find', 'пУШКИН')
             session.wait(lambda t: target.name in t and 'folder-00000' not in t,
                          'chooser-unicode-filter-scans-whole-folder')
@@ -1748,8 +1834,82 @@ def chooser(args, evidence, plain):
             session.send(b'\r')
             session.wait(lambda t: 'CHOOSER TARGET BOOK' in t and 'Open file' not in t,
                          'chooser-opens-filtered-native-path')
+            openFileDialog(session, 'chooser-open-source')
+            replaceDialogPath(session, folder.resolve())
+            session.send(b'\r')
+            session.wait(lambda t: 'Open file' in t and 'folder-00000' in t, 'chooser-source-folder')
+            field(session, 'Find', 'Makefile')
+            session.wait(lambda t: any('Makefile' in row and 'Find' not in row and 'Path' not in row
+                                       for row in t.splitlines()), 'chooser-finds-extensionless-source')
+            rows = session.text().splitlines()
+            row = next(i for i, text in enumerate(rows) if 'Makefile' in text and 'Find' not in text and 'Path' not in text)
+            column = rows[row].index('Makefile') + len('Makefile') // 2
+            session.send(f'\x1b[<0;{column + 1};{row + 1}M\x1b[<0;{column + 1};{row + 1}m'.encode())
+            session.idle()
+            session.send(b'\r')
+            session.wait(lambda t: 'CHOOSER_SOURCE_MARKER' in t and 'Open file' not in t,
+                         'chooser-opens-extensionless-source')
             require(hashlib.sha256(target.read_bytes()).hexdigest() == before, 'Chooser modified a book fixture')
             checks += session.checks
+    return checks
+
+
+def source(args, evidence):
+    """Qualify eager source colors, chooser/recent and source-specific positions."""
+    from native_smoke import require, reading_mark
+    import xml.etree.ElementTree as ET
+
+    folder = evidence / 'source-files'
+    folder.mkdir()
+    cpp = folder / 'пример.CPP'
+    cpp.write_text('// SOURCE START\n' + ''.join(f'int value_{i:03d} = 42;\n' for i in range(100)), encoding='utf-8')
+    data = folder / 'source.json'
+    data.write_text('{"name": "SOURCE JSON", "enabled": true, "count": 42}\n', encoding='utf-8')
+    originals = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in (cpp, data)}
+    checks = []
+
+    for mode in ('dark', 'light'):
+        state = evidence / ('source-state-' + mode)
+        state.mkdir()
+        with Session(args, evidence, 'source-' + mode, cpp, state=state, theme=mode,
+                     extra_args=['--encoding', 'utf-8']) as session:
+            session.wait(lambda t: 'SOURCE START' in t and 'value_000' in t, 'source-literal-reading')
+            screen = session.capture('source-keyword-colors')
+            row = next(y for y, cells in enumerate(screen.grid) if 'int value_000' in ''.join(cells))
+            column = ''.join(screen.grid[row]).index('int value_000')
+            require(screen.colors[row][column][0] != screen.colors[row][column + 4][0],
+                    'Standalone C++ keyword did not retain syntax coloring')
+            session.send(b'\x1b[6~')
+            session.wait(lambda t: (reading_mark(t) or (0, 0)) > (1, 0), 'source-page-navigation')
+            saved = reading_mark(session.text())
+            openBook(session, data.resolve(), 'source-chooser-json')
+            session.wait(lambda t: 'SOURCE JSON' in t and 'Open file' not in t, 'source-json-opened')
+            screen = session.capture('source-json-colors')
+            row = next(y for y, cells in enumerate(screen.grid) if '"enabled": true' in ''.join(cells))
+            line = ''.join(screen.grid[row])
+            require(screen.colors[row][line.index('true')][0] != screen.colors[row][line.index('SOURCE JSON')][0],
+                    'JSON shared lexer roles did not reach the native viewport')
+            menuAction(session, 'Text encoding', 'source-encoding-menu')
+            session.wait(lambda t: 'Text encoding' in t and 'UTF-8' in t, 'source-encoding-chooser')
+            session.send(b'\x1b')
+            session.wait(lambda t: 'SOURCE JSON' in t and 'Suggested first; Tab for full list.' not in t,
+                         'source-encoding-cancel-keeps-source')
+            checks += session.checks
+
+        positions = list(state.glob('source-v1-*/*.xml'))
+        require(len(positions) == 2, 'Source files must save in their own encoding-specific profile')
+        require(all(ET.parse(path).getroot().get('version') == '3' for path in positions),
+                'Eager source must keep canonical paragraph-byte schema')
+        recent = state / 'recent.xml'
+        require(recent.exists() and cpp.resolve().as_posix() in recent.read_text(encoding='utf-8'),
+                'Source file did not survive recent-file persistence')
+        with Session(args, evidence, 'source-restore-' + mode, cpp, state=state, theme=mode,
+                     extra_args=['--encoding', 'utf-8']) as session:
+            session.wait(lambda t: reading_mark(t) == saved, 'source-position-restored')
+            checks += session.checks
+
+    require(all(hashlib.sha256(path.read_bytes()).hexdigest() == digest for path, digest in originals.items()),
+            'Source viewing modified an original fixture')
     return checks
 
 
@@ -1765,7 +1925,7 @@ def main():
     parser.add_argument('--exe', type=Path, required=True, help='Built native Reader executable.')
     parser.add_argument('--evidence-dir', type=Path, required=True, help='New directory for fixtures and VT/text/color/JSON results; must not exist.')
     parser.add_argument('--conpty-dll', type=Path, help='Windows only: existing ConPTY runtime; omitted uses system runtime.')
-    parser.add_argument('--scenario', choices=['commands', 'contents', 'themes', 'keymaps', 'library', 'opds', 'details', 'ux', 'settings', 'chooser', 'all'], default='all', help='Interaction group to check; default all.')
+    parser.add_argument('--scenario', choices=['commands', 'contents', 'themes', 'keymaps', 'library', 'opds', 'details', 'ux', 'settings', 'chooser', 'source', 'all'], default='all', help='Interaction group to check; default all.')
     args = parser.parse_args()
     try:
         evidence = args.evidence_dir.resolve()
@@ -1792,6 +1952,8 @@ def main():
             checks += settings(args, evidence, plain)
         if args.scenario in ('chooser', 'all'):
             checks += chooser(args, evidence, plain)
+        if args.scenario in ('source', 'all'):
+            checks += source(args, evidence)
         (evidence / 'summary.json').write_text(json.dumps({'passed': True, 'checks': checks, 'physical_pixels_verified': False, 'host_capabilities': synthetic_graphics_profile()}, indent=2) + '\n')
         print(f'Passed {len(checks)} Reader UI observations.')
     except Exception as error:
