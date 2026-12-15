@@ -42,7 +42,7 @@ Choose one-page or two-page reading in **Menu → Settings**. Narrow windows tem
 
 ## Build and open a sample
 
-Reader runs on **Windows x64** or **Linux x64 in WSL2**. You need a C++23 compiler, CMake 3.25 or newer, Ninja, a compatible **[Portals SDK 0.8.1 or newer](https://github.com/ttldtor/portals/releases/tag/v0.8.1)** with SIXEL support, and a terminal that supports SIXEL graphics. The first CMake configure downloads pinned dependencies and needs network access.
+Reader runs on **Windows x64** or **Linux x64 in WSL2**. You need a C++23 compiler, CMake 3.25 or newer, Ninja, a compatible **[Portals SDK 0.9.0 or newer](https://github.com/ttldtor/portals/releases/tag/v0.9.0)** with SIXEL support, and a terminal that supports SIXEL graphics. The first CMake configure downloads pinned dependencies and needs network access.
 
 In a Visual Studio Developer PowerShell, with the Portals SDK installed:
 
