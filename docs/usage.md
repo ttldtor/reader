@@ -582,8 +582,20 @@ is cooperative and some DNS/filesystem calls may delay it.
 ### Large TXT and source
 
 TXT/text and recognized source files above 64 MiB open through bounded byte windows.
-One/Two pages, navigation and literal Find reuse the native viewer. Large source
-uses plain text; smaller source retains syntax colors. Progress and bookmarks refer
+One/Two pages, navigation and literal Find reuse the native viewer. Large SQL source
+uses the native bounded syntax projection (PostgreSQL by default;
+a leading ASCII/UTF-8 MySQL dump/executable-comment header selects MySQL).
+Other large source languages currently remain plain unless `--code-language` explicitly
+selects another supported native profile, such as `markdown`. Smaller source retains
+the shared lexer colors.
+The bounded viewer uses local preview syntax without recovering a distant file prefix.
+The status reports `syntax preview`, including cold opening and Home; it reports
+exact syntax only if source-qualified roles are already retained. `--syntax off` disables colors and
+`--syntax author` retains authored roles only. Source line gutters distinguish
+proven physical line numbers from unknown context (`?`); `+` means a proven number
+exceeds the seven-digit gutter. Wrapped rows repeat the same known physical line number.
+Original newlines and blank lines are preserved; visual wrapping never changes the file.
+Progress and bookmarks refer
 to original file bytes, with a separate position profile from eager text.
 
 Choose UTF-8/16/32 or Windows-1251/1252 explicitly when needed. Large-file AUTO is

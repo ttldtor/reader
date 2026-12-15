@@ -352,6 +352,7 @@ public:
     std::optional<TextFileSource> nextTextFile;
     const auto nextView =
       view.value_or(encoding && document && document->source == path ? delimitedView : DelimitedView::TABLE);
+    auto nextSourceLanguage = DocumentLanguage::PLAIN;
     auto next = std::make_unique<Document>();
 
     if (path.empty()) {
@@ -400,6 +401,7 @@ public:
           boundedLoad.textMode = TextMode::LITERAL;
         nextTextFile = TextFileSource::file(path, budget_, boundedLoad);
         nextLoad = boundedLoad;
+        nextSourceLanguage = bounded_ui::sourceLanguage(path, *nextBoundedFormat, options_.syntax);
         next->source = path;
         next->format = *nextBoundedFormat;
         const auto title = path.stem().u8string();
@@ -502,6 +504,7 @@ public:
     comicPage = nextPage;
     sdk = std::move(nextSdk);
     textFile = std::move(nextTextFile);
+    boundedLanguage = nextSourceLanguage;
     pageSource = std::move(nextPageSource);
     fixedSpreadActive = nextSpread;
     pageSourceBackground = palette.background;
@@ -1067,6 +1070,7 @@ public:
   DelimitedView delimitedView{DelimitedView::TABLE}; ///< Current delimited-file presentation; new opens use TABLE.
   std::optional<PortalsDocument> sdk;
   std::optional<TextFileSource> textFile;
+  DocumentLanguage boundedLanguage{DocumentLanguage::PLAIN}; ///< Native profile; textFile owns the source.
   std::shared_ptr<ImageViewportSource> pageSource;
   std::shared_ptr<const Document> document;
   std::uint64_t currentSourceByte{};
@@ -3726,6 +3730,19 @@ private:
           }
           throw ReaderError(ErrorCode::IO_ERROR, "Could not configure the bounded text encoding.");
         }
+        if (!admitBoundedAdmission(
+              *model_, portals::setDocumentLanguage(managed_, pane_.bounded.node(), model_->boundedLanguage),
+              "Could not configure bounded source syntax.")) {
+          return;
+        }
+
+        if (!admitBoundedAdmission(*model_,
+                                   portals::setDocumentLineNumbers(managed_, pane_.bounded.node(),
+                                                                   model_->document->format == BookFormat::SOURCE),
+                                   "Could not configure bounded source line numbers.")) {
+          return;
+        }
+
         boundedViewActive_ = true;
       } else if (boundedViewActive_) {
         if (!admitBoundedAdmission(*model_, pane_.bounded.setModel(model_->boundedDocumentSource()),
@@ -5651,7 +5668,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                        bounded_ui::viewConfig(model->pageLayout,
                                               model->textFile
                                                 ? std::optional(model->textFile->requestedEncoding())
-                                                : std::optional<TextEncoding>{}))
+                                                : std::optional<TextEncoding>{},
+                                              model->boundedLanguage, model->document->format == BookFormat::SOURCE))
               .maxWidth(documentViewportColumns(model->preference.columns, model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1)).flexX(1).flexY(1).visible(static_cast<bool>(model->textFile)),
             ui::imageViewport(pane.image, model->pageSource).flexX(1).flexY(1)
               .visible(!model->textFile && static_cast<bool>(model->comic) && model->preference.images),

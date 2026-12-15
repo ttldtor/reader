@@ -4,11 +4,15 @@
 
 #include "reader/document.hpp"
 #include "reader/page_layout.hpp"
+#include "reader/source_text.hpp"
+#include "reader/syntax.hpp"
 #include "reader/text_encoding.hpp"
 #include "reader/text_file.hpp"
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <fstream>
 #include <optional>
 #include <portals/document_view.hpp>
 #include <portals/managed_diagnostics.hpp>
@@ -64,17 +68,69 @@ inline std::optional<portals::DocumentEncoding> documentEncoding(TextEncoding en
   }
 }
 
+/** @brief Select an available native source profile without whole-file lexical work.
+ * @param path Source filename; only SQL may read a prefix of at most 4096 bytes for dialect evidence.
+ * @param format Classified format; ordinary text never acquires syntax by filename.
+ * @param options Existing source syntax controls; AUTHOR and OFF do not infer lexical roles.
+ * @return Supported native language, or PLAIN for disabled/unsupported source languages.
+ * A MySQL executable-comment or dump header selects its native profile; generic SQL uses PostgreSQL.
+ * The prefix is a heuristic language choice, never proof of a later fragment's lexical context.
+ */
+inline portals::DocumentLanguage sourceLanguage(const std::filesystem::path &path, BookFormat format,
+                                                const SyntaxOptions &options) {
+  using portals::DocumentLanguage;
+
+  if (format != BookFormat::SOURCE || options.mode != SyntaxMode::AUTO) {
+    return DocumentLanguage::PLAIN;
+  }
+
+  const auto hint = options.language.empty() ? sourceLanguageForPath(path) : std::string_view(options.language);
+  const auto language = portals::documentLanguageFromName(hint);
+
+  if (language != DocumentLanguage::POSTGRESQL_LEXICAL || !options.language.empty()) {
+    return language;
+  }
+
+  constexpr std::size_t DIALECT_PROBE_BYTES = 4096;
+  std::array<char, DIALECT_PROBE_BYTES> bytes{};
+  std::ifstream input(path, std::ios::binary);
+
+  input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+
+  auto prefix = std::string_view(bytes.data(), static_cast<std::size_t>(input.gcount()));
+
+  if (prefix.starts_with("\xef\xbb\xbf")) {
+    prefix.remove_prefix(3);
+  }
+
+  const auto first = prefix.find_first_not_of(" \t\r\n");
+
+  if (first != std::string_view::npos) {
+    prefix.remove_prefix(first);
+  }
+
+  return prefix.starts_with("/*!") || prefix.starts_with("-- MySQL dump") || prefix.starts_with("-- MariaDB dump")
+           ? DocumentLanguage::MYSQL_LEXICAL
+           : language;
+}
+
 /** @brief Build the bounded viewer policy shared by mounted scenes.
  * @param layout Reader page layout; two pages requests two native columns.
  * @param requested Active bounded source codec, or empty before any bounded source binds.
- * @return Strict NUL-rejecting plain projection config; construction performs no source I/O.
+ * @param language Native profile already selected for the current source.
+ * @param source Show proven physical-line numbers for standalone source files.
+ * @return Strict NUL-rejecting bounded projection config; construction performs no source I/O.
  */
-inline portals::DocumentViewConfig viewConfig(PageLayout layout, std::optional<TextEncoding> requested = {}) {
+inline portals::DocumentViewConfig viewConfig(PageLayout layout, std::optional<TextEncoding> requested = {},
+                                              portals::DocumentLanguage language = portals::DocumentLanguage::PLAIN,
+                                              bool source = false) {
   portals::DocumentViewConfig config;
 
   config.columnCount = layout == PageLayout::TWO_PAGES ? 2 : 1;
-  config.language = portals::DocumentLanguage::PLAIN;
-  config.syntax = portals::DocumentSyntaxPolicy::AUTO;
+  config.language = language;
+  config.lineNumbers = source;
+  // Keep source colors local; recovery from a distant prefix is not a reading prerequisite.
+  config.syntax = portals::DocumentSyntaxPolicy::PREVIEW;
   config.decoder.hint = portals::DocumentEncoding::UTF8;
   config.decoder.policy = portals::DocumentDecodePolicy::STRICT_MODE;
   config.decoder.workLimit = TextFileOptions{}.workBytes;
@@ -96,6 +152,38 @@ struct StatusPresentation {
   portals::DocumentViewStatus status;         ///< Last admitted scalar status.
 };
 
+/** @brief Describe displayed syntax accuracy and any stopped optional preparation.
+ * @param status Last owning native observation; this function never starts lexical work.
+ * @return Plain, exact or preview projection with a terminal limitation or active pending state.
+ */
+inline std::string syntaxText(const portals::DocumentViewStatus &status) {
+  using portals::DocumentSyntaxAccuracy;
+  using portals::DocumentSyntaxState;
+
+  if (status.language == portals::DocumentLanguage::PLAIN || status.highlighting == DocumentSyntaxState::DISABLED) {
+    return "plain";
+  }
+
+  std::string text = status.syntaxAccuracy == DocumentSyntaxAccuracy::EXACT     ? "exact"
+                     : status.syntaxAccuracy == DocumentSyntaxAccuracy::PREVIEW ? "preview"
+                                                                                : "plain";
+
+  switch (status.highlighting) {
+  case DocumentSyntaxState::PENDING:
+    return status.syntaxAccuracy == DocumentSyntaxAccuracy::NONE ? "pending" : text + " (refining)";
+  case DocumentSyntaxState::UNSUPPORTED_PROFILE:
+    return text + " (unsupported profile)";
+  case DocumentSyntaxState::RESOURCE_LIMIT:
+    return text + " (resource limit)";
+  case DocumentSyntaxState::UNAVAILABLE:
+    return text + " (unavailable)";
+  case DocumentSyntaxState::REPLAY_UNAVAILABLE:
+    return text + " (context unavailable)";
+  default:
+    return text;
+  }
+}
+
 /** @brief Format original-byte progress and bounded flags for the reader status bar.
  * @param value Owned status inputs; no source operation or text materialization occurs.
  * @return Single-line English status with original byte progress, known extent and honest provisional state.
@@ -107,6 +195,14 @@ inline std::string statusText(const StatusPresentation &value) {
     text += std::format(" | byte {} / {}", value.status.byteOffset, *value.status.byteExtent);
   } else {
     text += std::format(" | byte {} / extent unknown", value.status.byteOffset);
+  }
+
+  if (value.format == BookFormat::SOURCE) {
+    text += std::format(" | syntax {}", syntaxText(value.status));
+
+    if (value.status.highlightErrorOffset) {
+      text += std::format(" (limited at byte {})", *value.status.highlightErrorOffset);
+    }
   }
 
   if (value.status.logicalLine) {
