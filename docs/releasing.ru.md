@@ -2,7 +2,7 @@
 
 Для изменений только Markdown и документации workflow `Documentation` проверяет
 локальные ссылки без сборки C++. Остальные PR проходят `Reader native CI`:
-Windows x64 (MSVC) и Linux x64 (Ubuntu 24.04, GCC 13), сборка Release с проверенным
+Windows x64 (MSVC) и Linux x64 (Ubuntu 24.04, GCC 14), сборка Release с проверенным
 SHA-256 SDK Portals 0.8.1 и сценарии настроек, клавиш и тем. Для известных
 изменений только keymap/preferences собираются Reader и пять профильных тестов;
 общий UI, viewport и прочие изменения кода и сборки проходят полный CTest.
