@@ -75,6 +75,9 @@ def extract(archive: Path, kind: str, output: Path) -> None:
 
 
 def main() -> int:
+    # Keep bilingual help usable when the console encoding cannot represent it.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("kind", choices=ASSETS)
     parser.add_argument("output", type=Path, help="New output directory; must not exist")

@@ -145,6 +145,10 @@ class ReleaseHelperTests(unittest.TestCase):
             with self.subTest(script=script):
                 process = subprocess.run([sys.executable, "-E", str(script), "--help"], capture_output=True, timeout=10)
                 self.assertEqual(process.returncode, 0, process.stderr.decode(errors="replace"))
+                bootstrap = "import runpy,sys; sys.stdout.reconfigure(encoding='cp1252'); sys.argv=[sys.argv[1], '--help']; runpy.run_path(sys.argv[0], run_name='__main__')"
+                restricted = subprocess.run([sys.executable, "-E", "-c", bootstrap, str(script)], capture_output=True, timeout=10)
+                self.assertEqual(restricted.returncode, 0, restricted.stderr.decode(errors="replace"))
+                self.assertIn(b"Usage:", restricted.stdout)
 
     def test_wrong_digest_does_not_create_destination(self):
         with tempfile.TemporaryDirectory() as temporary:

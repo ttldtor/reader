@@ -171,6 +171,9 @@ def verify_archive(archive: Path, name: str, required: dict[str, str]) -> None:
 
 
 def main() -> int:
+    # Keep bilingual help usable when the console encoding cannot represent it.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--platform", choices=("windows", "linux"), required=True)
     parser.add_argument("--build", type=Path, required=True)

@@ -18,6 +18,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def main() -> int:
+    # Keep bilingual help usable when the console encoding cannot represent it.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     count = 0
     errors = []

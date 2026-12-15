@@ -39,6 +39,9 @@ def select(paths: list[str]) -> str:
 
 
 def main() -> int:
+    # Keep bilingual help usable when the console encoding cannot represent it.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", required=True, help="Base commit SHA")
     parser.add_argument("--head", required=True, help="Head commit SHA")
