@@ -587,6 +587,4 @@ validation or statistical legacy detection. Unsupported huge-file codecs and exp
 TXT `--text-mode reflow` report an error. Source remains literal. Container limits
 are unchanged; large EPUB and Office streaming are not included.
 
-The Supported file filter retains book types and common `.cpp`, `.h`, `.py`,
-`.json` and `.js` source suffixes within the SDK limit. Use All Files or enter a
-path for the remaining recognized source names; filename recognition is unchanged.
+The chooser shows all files, including recognized source names without an extension.
