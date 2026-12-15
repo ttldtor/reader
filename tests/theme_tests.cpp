@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 
 namespace {
@@ -39,6 +40,25 @@ void checkPalette(const ThemePalette &palette) {
   check(readable(palette.background, palette.accent), "Focus contrast too low");
   for (auto color : palette.codeColors) {
     check(readable(color, palette.codeSurface), "Code token contrast too low");
+  }
+}
+
+void distinctCodeRoles() {
+  for (const auto mode : {ThemeMode::LIGHT, ThemeMode::PAPER, ThemeMode::DARK, ThemeMode::MIDNIGHT}) {
+    const auto palette = resolveReaderTheme(mode);
+    constexpr CodeToken ROLES[]{CodeToken::KEYWORD, CodeToken::TYPE, CodeToken::NUMBER, CodeToken::COMMENT,
+                                CodeToken::STRING};
+
+    for (std::size_t first = 0; first < std::size(ROLES); ++first) {
+      const auto color = palette.codeColors[static_cast<std::size_t>(ROLES[first])];
+
+      check(readable(color, palette.codeSurface), "Syntax role lost required text contrast");
+
+      for (std::size_t next = first + 1; next < std::size(ROLES); ++next) {
+        check(color != palette.codeColors[static_cast<std::size_t>(ROLES[next])],
+              "Readable syntax role colors collapsed to one fallback color");
+      }
+    }
   }
 }
 
@@ -119,6 +139,7 @@ void contracts() {
 
 int main() {
   try {
+    distinctCodeRoles();
     contracts();
     visibleSelection();
     constrainedSelectionForeground();
