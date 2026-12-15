@@ -9,6 +9,7 @@
 #include "fixed_page_scroll.hpp"
 #include "library_service.hpp"
 #include "opds_service.hpp"
+#include "reading_divider.hpp"
 #include "search_source.hpp"
 #include <random>
 #include <sstream>
@@ -1392,6 +1393,7 @@ public:
   ui::Ref<MixedDocumentView> text;
   ui::Ref<DocumentView> bounded;
   ui::Ref<ImageViewport> image;
+  ui::Ref<ReadingDivider> divider;
   ui::Ref<Column> body;
   ui::Ref<Label> status;
   std::shared_ptr<CsvTableController> csv;
@@ -3324,6 +3326,8 @@ public:
     if (auto result = managed_.prepareViews(app, snapshot); !result)
       return result;
     serviceTextPageIntent(app);
+    if (auto result = prepareReadingDivider(app, snapshot); !result)
+      return result;
     if (auto result = chrome_->revealSelection(app, snapshot); !result)
       return result;
     search_->validate();
@@ -4091,6 +4095,112 @@ private:
   CellSize keySize_{};
   std::optional<SourceError> lastDocumentError_;
   std::optional<SourceError> lastBoundedDocumentError_;
+
+  std::expected<void, TreeError> prepareReadingDivider(Application &app, const LayoutSnapshot &snapshot) {
+    if (pane_.divider.node() == Node<ReadingDivider>{})
+      return {};
+
+    const auto decoration = snapshot.geometry(pane_.divider.node());
+
+    if (!decoration)
+      return std::unexpected(decoration.error());
+
+    bool show{};
+    int bodyRows{};
+    const bool textVisible = !model_->csv && (!model_->comic || !model_->preference.images);
+
+    if (model_->pageLayout == PageLayout::TWO_PAGES && textVisible) {
+      const Node<Widget> node = model_->textFile ? Node<Widget>(pane_.bounded.node()) : Node<Widget>(pane_.text.node());
+      const auto source = snapshot.geometry(node);
+
+      if (!source)
+        return std::unexpected(source.error());
+
+      auto viewport = source->visible ? source->geometry.surface : CellRect{};
+
+      if (model_->textFile && source->visible) {
+        if (!source->scrollArea)
+          return std::unexpected(TreeError::INVALID_GEOMETRY);
+
+        const auto &placement = source->scrollArea->placement;
+        const auto origin = source->geometry.surface.origin();
+        const auto inner = CellRect::from(
+          {origin.x + placement.viewportOrigin.x, origin.y + placement.viewportOrigin.y}, placement.viewport);
+
+        if (!inner)
+          return std::unexpected(TreeError::INVALID_GEOMETRY);
+
+        viewport = *inner;
+      }
+
+      std::uint8_t columns{};
+      int rows{};
+      bool preparing{}, failed{};
+
+      if (model_->textFile) {
+        const auto status = documentViewStatus(app.tree(), pane_.bounded.node());
+
+        if (!status)
+          return std::unexpected(status.error());
+
+        columns = status->effectiveColumnCount;
+        rows = status->rowsPerColumn;
+        preparing = status->preparing;
+        failed = status->error.has_value();
+      } else {
+        const auto status = mixedDocumentViewStatus(app.tree(), pane_.text.node());
+
+        if (!status)
+          return std::unexpected(status.error());
+
+        columns = status->effectiveColumnCount;
+        rows = status->rowsPerColumn;
+        preparing = status->preparing;
+        failed = status->error.has_value();
+      }
+
+      auto style = paperStyle(model_->palette);
+
+      style.foreground = model_->palette.muted;
+
+      std::expected<bool, TreeError> prepared;
+
+      if (auto result = app.tree().edit(pane_.divider.node(),
+                                        [&](ReadingDivider &divider) {
+                                          prepared = divider.prepare(viewport, columns, rows, preparing, failed, style,
+                                                                     app.widthPolicy());
+                                        });
+          !result)
+        return result;
+
+      if (!prepared)
+        return std::unexpected(prepared.error());
+
+      show = *prepared;
+      bodyRows = rows;
+    } else {
+      if (auto result = app.tree().edit(pane_.divider.node(),
+                                        [](ReadingDivider &divider) {
+                                          divider.reset();
+                                        });
+          !result)
+        return result;
+    }
+
+    if (show && decoration->geometry.surface.size().height != bodyRows) {
+      const SizePolicy policy{.width = {.preferred = 1, .maximum = 1, .mode = SizeMode::FIXED},
+                              .height = {.preferred = bodyRows, .maximum = bodyRows, .mode = SizeMode::FIXED}};
+
+      if (auto result = setSizePolicy(app.tree(), pane_.divider.node(), policy); !result)
+        return result;
+    }
+
+    if (decoration->visible != show)
+      return app.tree().setVisible(pane_.divider.node(), show);
+
+    return {};
+  }
+
   CellRect readingBounds_;
   std::uint64_t generation_{};
   bool boundedViewActive_{};
@@ -5545,8 +5655,9 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
               .maxWidth(documentViewportColumns(model->preference.columns, model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1)).flexX(1).flexY(1).visible(static_cast<bool>(model->textFile)),
             ui::imageViewport(pane.image, model->pageSource).flexX(1).flexY(1)
               .visible(!model->textFile && static_cast<bool>(model->comic) && model->preference.images),
-            pane.csv->describe().visible(static_cast<bool>(model->csv)))
-              .horizontalAlign(LayoutAlign::CENTER).flexX(1).flexY(1),
+            pane.csv->describe().visible(static_cast<bool>(model->csv)),
+            ui::custom<ReadingDivider>(pane.divider).width(1).flexY(1).visible(false))
+              .horizontalAlign(LayoutAlign::CENTER).verticalAlign(LayoutAlign::CENTER).flexX(1).flexY(1),
           ui::label(pane.status, "Loading...").classes("reader-status")
             .framed(FrameOptions{.sides = {.top = true, .right = false, .bottom = false, .left = false}})
             .height(2).flexX(1))

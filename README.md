@@ -33,12 +33,30 @@ Open the **local library** to add book folders and search their catalogue. Reade
 ## Reading features
 
 - Reflowed text, table of contents, footnotes and internal links.
+- One-page or two-page reading for text, PDF, DjVu and comics, with automatic narrow-window fallback.
 - Literal text search and saved reading positions.
 - Two light and two dark palettes, plus automatic appearance; Standard, Vim and Emacs keymaps.
 - SIXEL illustrations rendered in the terminal beside the book text.
 - A standalone C++23 [MOBI6/KF8 core](libs/mobi/README.md).
 
-Choose one-page or two-page reading in **Menu → Settings**. Narrow windows temporarily fall back to one page; the selected layout is restored when space permits.
+### Two-page reading
+
+Choose **Two pages** in **Menu → Settings** for a side-by-side spread. Text flows
+down the left page and then the right; **PageDown / PageUp** turns a complete
+spread. Text pages have a thin divider in the blank gutter, so their boundary
+stays visible without covering text or illustrations.
+
+The mode works with plain text, source code, e-books, PDF, DjVu and comics. Narrow windows temporarily show one page and hide the text
+divider; the saved two-page choice returns when space permits. CSV/TSV keeps
+its separate table view.
+
+| Light spread | Dark spread |
+| --- | --- |
+| ![Alice in two-page reading, light theme](docs/images/reader-two-page-light.png) | ![Alice in two-page reading, dark theme](docs/images/reader-two-page-dark.png) |
+
+*The illustrated Alice edition shown above, opened as a two-page spread. These
+images render captured Reader terminal cells and SIXEL output; they are not
+desktop screenshots.*
 
 ## Build and open a sample
 
