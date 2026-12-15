@@ -2004,6 +2004,98 @@ void explicitTextEncoding(const std::filesystem::path &fixture) {
 }
 
 namespace {
+void csvLiteralView() {
+  StateDirectory fixture;
+  const auto file = fixture.path / "literal.csv";
+  const std::string bytes = "ROW0,\"quoted\ncell\",=literal\r\nROW1,\"a,b\",42\r\n";
+
+  std::ofstream(file, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+
+  ModelFixture book(file, fixture.path / "positions");
+  SceneFixture scene(book);
+
+  scene.settle();
+  check(book.model->isDelimited() && book.model->csv && !book.model->textFile,
+        "A new CSV must still default to the parsed table");
+
+  auto table = book.model->csv;
+  const auto window = table->window;
+
+  check(window && window->rows()[0].cells[1] == "quoted\ncell", "Literal-view fixture table was not parsed");
+  check(scene.chrome->pane.csv->command(*scene.app, "ending"), "CSV last-record request");
+  scene.settle();
+  check(table->window->info().firstRecord == 1, "CSV last record did not leave the first table window");
+  book.model->open(file, TextEncoding::UTF8, DelimitedView::TEXT);
+  scene.settle();
+
+  check(book.model->textFile.has_value(), "CSV literal source was not created");
+  const auto raw = ReadingModel::require(documentViewStatus(scene.app->tree(), scene.chrome->pane.bounded.node()),
+                                         "CSV literal frame status");
+  ThemePaintCapture paint;
+
+  ReadingModel::require(scene.app->tree().frame([&] {
+    ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.bounded.node(), paint), "CSV literal frame paint");
+  }),
+                        "CSV literal frame");
+  check(book.model->isDelimited() && !book.model->csv && book.model->textFile && book.model->document->blocks.empty() &&
+          book.model->document->format == BookFormat::CSV && book.model->hasText,
+        "Literal CSV must use the existing bounded text owner and retain CSV metadata");
+  check(!raw.error && !raw.preparing && raw.byteExtent == bytes.size() && paint.contains("ROW0,\"quoted") &&
+          paint.contains("cell\",=literal") && paint.contains("ROW1,\"a,b\",42"),
+        "Literal CSV must display authored quotes, separators and physical lines");
+  check(window->rows()[0].cells[1] == "quoted\ncell", "Switching view mutated an old pinned table window");
+
+  book.model->open(file, TextEncoding::WINDOWS_1252);
+  scene.settle();
+  check(book.model->textFile && !book.model->csv &&
+          book.model->textFile->requestedEncoding() == TextEncoding::WINDOWS_1252,
+        "Encoding reopen must retain literal view and the requested codec");
+  const auto savedByte = bytes.find("ROW1");
+
+  check(boundedSeek(*book.model, scene.chrome->pane.bounded, savedByte), "CSV literal byte seek");
+  scene.settle();
+  check(book.model->currentSourceByte == savedByte, "CSV literal seek was not synchronized");
+  book.model->open(file, TextEncoding::WINDOWS_1252, DelimitedView::TABLE);
+  scene.settle();
+  check(book.model->csv && !book.model->textFile && book.model->csv->encoding == TextEncoding::WINDOWS_1252 &&
+          book.model->csv->window && book.model->csv->window->info().firstRecord == 0 &&
+          book.model->csv->window->rows()[1].cells[1] == "a,b",
+        "Switching back must release literal presentation and parse with the selected codec");
+  check(book.model->csv != table && book.model->csv->epoch > table->epoch,
+        "A view switch must use a fresh table identity, never an old source generation");
+  book.model->open(file, TextEncoding::WINDOWS_1252, DelimitedView::TEXT);
+  scene.settle();
+  check(book.model->currentSourceByte == savedByte && book.model->bookmark().sourceByteOffset == savedByte,
+        "Table/text roundtrip must restore the separately saved literal byte position");
+
+  // Reject table grammar independently of the ordinary source viewer.
+  const auto malformed = fixture.path / "malformed.tsv";
+
+  std::ofstream(malformed, std::ios::binary) << "RAW\t\"unterminated\n";
+  book.model->open(malformed, TextEncoding::UTF8, DelimitedView::TEXT);
+  scene.settle();
+  paint.runs.clear();
+  ReadingModel::require(scene.app->tree().frame([&] {
+    ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.bounded.node(), paint),
+                          "Malformed TSV literal paint");
+  }),
+                        "Malformed TSV literal frame");
+  check(book.model->document->format == BookFormat::TSV && paint.contains("unterminated"),
+        "Literal TSV must remain readable when its table quote grammar is invalid");
+
+  const auto plain = fixture.path / "ordinary.txt";
+
+  std::ofstream(plain) << "Ordinary text";
+  book.model->open(plain);
+  scene.settle();
+  check(!book.model->isDelimited() && !book.model->csv && !book.model->textFile,
+        "Delimited view selection must not alter ordinary text loading");
+  book.model->open(file);
+  scene.settle();
+  check(book.model->csv && book.model->delimitedView == DelimitedView::TABLE,
+        "An explicit new open must return to the default table mode");
+}
+
 void csvWindowsAndColumns() {
   const auto chooser = bookFileDialogOptions({}, {});
   check(validFileDialogOptions(chooser) && chooser.suffixes.empty(),
@@ -2254,6 +2346,7 @@ void csvWindowsAndColumns() {
 int main(int argc, char **argv) {
   try {
     check(argc == 2, "Expected the original demo FB2 fixture path");
+    csvLiteralView();
     std::cout << "CSV windows and columns\n";
     csvWindowsAndColumns();
     themePreferences(argv[1]);
