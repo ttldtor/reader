@@ -6,8 +6,10 @@
 #include "markup_node.hpp"
 #include <reader/syntax.hpp>
 
+#include <cmath>
 #include <functional>
 #include <iostream>
+#include <source_location>
 #include <stdexcept>
 
 namespace {
@@ -246,6 +248,209 @@ void authoredDecoratorMarkup() {
         "Decorator highlighting changed source, navigation or author precedence");
 }
 
+void paragraphStyleContracts() {
+  const auto near = [](std::optional<double> actual, double expected,
+                       std::source_location location = std::source_location::current()) {
+    if (!actual || !std::isfinite(*actual) || std::abs(*actual - expected) >= 1e-9)
+      throw std::runtime_error(
+        "Publisher paragraph metric changed: actual=" + (actual ? std::to_string(*actual) : "<unset>") +
+        " expected=" + std::to_string(expected) + " at line " + std::to_string(location.line()));
+  };
+  pugi::xml_document xml;
+  auto node = xml.append_child("p");
+  node.append_attribute("id") = "chosen";
+  auto inlineStyle = node.append_attribute("style");
+  XmlNamespaces namespaces;
+  CodeStyles styles;
+  styles.append("p { text-indent: 1.25em; margin: .75em 0; }"
+                "#chosen { text-indent: 5% !important; margin-bottom: 32px; }");
+  auto value = styles.evaluate(MarkupNode(node, &namespaces, true));
+  near(value.firstLineIndent, .05);
+  near(value.spaceBefore, .75);
+  near(value.spaceAfter, 2);
+  inlineStyle.set_value("text-indent:0; margin-top:0; margin-bottom:12pt");
+  value = styles.evaluate(MarkupNode(node, &namespaces, true));
+  near(value.firstLineIndent, .05);
+  near(value.spaceBefore, 0);
+  near(value.spaceAfter, 1);
+  inlineStyle.set_value("text-indent:-2ch !important; margin:0 !important");
+  value = styles.evaluate(MarkupNode(node, &namespaces, true));
+  near(value.firstLineIndent, -1.0 / 45);
+  near(value.spaceBefore, 0);
+  near(value.spaceAfter, 0);
+
+  CodeStyles unsupported;
+  inlineStyle.set_value("text-indent:calc(1em + 2px); margin-top:-1em; margin-bottom:10%");
+  value = unsupported.evaluate(MarkupNode(node, &namespaces, true));
+  check(!value.firstLineIndent && !value.spaceBefore && !value.spaceAfter,
+        "Unsupported paragraph lengths acquired fabricated geometry");
+  inlineStyle.set_value("text-indent:2em hanging; margin: auto");
+  value = unsupported.evaluate(MarkupNode(node, &namespaces, true));
+  check(!value.firstLineIndent && !value.spaceBefore && !value.spaceAfter,
+        "Unsupported hanging/auto request acquired fabricated geometry");
+
+  const std::string source =
+    "<html xmlns='http://www.w3.org/1999/xhtml'><head>"
+    "<link rel='stylesheet' href='book.css'/></head><body>"
+    "<p id='start'>First <b>bold</b> paragraph.</p><p><a href='#start'>Second paragraph.</a></p>"
+    "<img src='picture.png' alt='picture'/><p class='zero'>Reset paragraph.</p>"
+    "<div style='text-indent:10%;margin-top:9em'><section>Inherited indent.</section></div>"
+    "<pre>  code\n    next</pre></body></html>";
+  const auto bytes = std::span(reinterpret_cast<const std::uint8_t *>(source.data()), source.size());
+
+  for (const bool xhtml : {false, true}) {
+    Limits limits;
+    Document document;
+    BlockWriter writer(document, limits);
+    MarkupOptions options;
+    unsigned calls{};
+    options.stylesheet = [&](std::string_view href) {
+      check(href == "book.css", "Linked paragraph CSS path changed");
+      ++calls;
+      return std::string("p {text-indent:1.25em; margin-top:.75em; margin-bottom:.75em}"
+                         ".zero {text-indent:0; margin:0}");
+    };
+    const auto image = [](std::string_view) {
+      return std::string("picture.png");
+    };
+    if (xhtml)
+      appendXhtml(
+        bytes, writer, image, "chapter.xhtml", limits,
+        [](std::size_t) {
+        },
+        options);
+    else
+      appendHtml(bytes, writer, image, "chapter.html", options);
+    writer.flush();
+    check(calls == 1 && document.blocks.size() == 6, "Paragraph styling changed content boundaries");
+    const auto &first = std::get<Paragraph>(document.blocks[0]);
+    const auto &second = std::get<Paragraph>(document.blocks[1]);
+    const auto &reset = std::get<Paragraph>(document.blocks[3]);
+    const auto &inherited = std::get<Paragraph>(document.blocks[4]);
+    const auto &code = std::get<Paragraph>(document.blocks[5]);
+    near(first.geometry.firstLineIndent, 1.25 / 45);
+    near(first.geometry.spaceBefore, .75);
+    near(first.geometry.spaceAfter, 0);
+    near(second.geometry.spaceBefore, .75);
+    near(second.geometry.spaceAfter, .75); // Image interrupts margin collapsing.
+    check(reset.geometry == ParagraphGeometry{}, "Zero paragraph reset failed across an image");
+    near(inherited.geometry.firstLineIndent, .1);
+    near(inherited.geometry.spaceBefore, 0); // A parent's block margins are not inherited.
+    near(code.geometry.firstLineIndent, 0);  // Sibling indentation does not leak.
+    check(first.spans.size() == 3 && first.spans[0].text == "First" && first.spans[1].bold &&
+            first.spans[2].text == " paragraph.",
+          "Paragraph CSS altered text or inline styles");
+    check(second.spans[0].link.ends_with("#start") && !document.anchors.empty(),
+          "Paragraph CSS altered links or anchors");
+    check(code.preformatted && code.spans[0].text == "  code\n    next", "Paragraph CSS altered preformatted source");
+  }
+
+  // Ordinary non-markup writer users retain their original additive spacing.
+  Limits limits;
+  Document document;
+  BlockWriter writer(document, limits);
+  writer.paragraph(0, {}, false, {.spaceAfter = .75});
+  writer.text("one", {});
+  writer.flush();
+  writer.paragraph(0, {}, false, {.spaceBefore = .75});
+  writer.text("two", {});
+  writer.flush();
+  near(std::get<Paragraph>(document.blocks[0]).geometry.spaceAfter, .75);
+  near(std::get<Paragraph>(document.blocks[1]).geometry.spaceBefore, .75);
+}
+
+void paragraphStyleBoundaries() {
+  pugi::xml_document xml;
+  auto node = xml.append_child("p");
+  auto inlineStyle = node.append_attribute("style");
+  XmlNamespaces namespaces;
+  CodeStyles styles;
+  styles.append("p {text-indent:1em}");
+  const auto near = [](std::optional<double> actual, double expected) {
+    check(actual && std::abs(*actual - expected) < 1e-9, "Paragraph CSS boundary metric changed");
+  };
+  const auto evaluate = [&](const char *css) {
+    inlineStyle.set_value(css);
+    return styles.evaluate(MarkupNode(node, &namespaces, true));
+  };
+  for (const auto css : {"margin:1em 2em 3em", "margin:1em 2em 3em 4em"}) {
+    const auto value = evaluate(css);
+    near(value.spaceBefore, 1);
+    near(value.spaceAfter, 3);
+  }
+  auto value = evaluate("margin:.75em 0; text-indent:0");
+  near(value.spaceBefore, .75);
+  near(value.spaceAfter, .75);
+  near(value.firstLineIndent, 0);
+  for (const auto css : {"text-indent:1rem", "text-indent:16px", "text-indent:12pt", "text-indent:2ch"})
+    near(evaluate(css).firstLineIndent, 1.0 / 45);
+  near(evaluate("margin-top:2ch; margin-bottom:1rem").spaceBefore, 1);
+  near(evaluate("margin-top:2ch; margin-bottom:1rem").spaceAfter, 1);
+  near(evaluate("text-indent:0px; margin:0em").firstLineIndent, 0);
+
+  std::size_t remaining = 10000;
+  CodeStyleLimits bounds;
+  bounds.sharedWorkRemaining = &remaining;
+  CodeStyles metered(bounds);
+  inlineStyle.set_value("text-indent:1em");
+  remaining = std::string_view(inlineStyle.value()).size();
+  limit([&] {
+    metered.evaluate(MarkupNode(node, &namespaces, true));
+  });
+
+  const std::string html = "<style>p {text-indent:1em; margin:1em}</style>"
+                           "<div style='text-indent:10%'><p style='text-indent:0'>reset</p></div>"
+                           "<p>next</p>";
+  const auto bytes = std::span(reinterpret_cast<const std::uint8_t *>(html.data()), html.size());
+  for (int mode = 0; mode != 4; ++mode) {
+    Limits limits;
+    Document document;
+    BlockWriter writer(document, limits);
+    MarkupOptions options;
+    std::size_t work = 0;
+    if (mode == 1)
+      options.maxStyledNodes = 1;
+    if (mode == 2)
+      options.styles.maxMatchSteps = 1;
+    if (mode == 3)
+      options.styles.sharedWorkRemaining = &work;
+    appendHtml(
+      bytes, writer,
+      [](std::string_view) {
+        return std::string{};
+      },
+      {}, options);
+    writer.flush();
+    check(document.blocks.size() == 2, "Optional paragraph CSS fallback changed semantic blocks");
+    const auto &first = std::get<Paragraph>(document.blocks[0]);
+    const auto &second = std::get<Paragraph>(document.blocks[1]);
+    check(first.spans[0].text == "reset" && second.spans[0].text == "next",
+          "Optional paragraph CSS fallback changed semantic text");
+    if (mode == 0) {
+      near(first.geometry.firstLineIndent, 0); // Explicit zero overrides inherited nonzero indent.
+      near(second.geometry.firstLineIndent, 1.0 / 45);
+    } else {
+      check(first.geometry == ParagraphGeometry{} && second.geometry == ParagraphGeometry{},
+            "Optional paragraph CSS fallback leaked partially evaluated geometry");
+    }
+  }
+
+  // A non-markup paragraph on the same writer interrupts markup margin collapse.
+  Limits limits;
+  Document document;
+  BlockWriter writer(document, limits);
+  for (const bool markup : {true, false, true}) {
+    writer.paragraph(0, {}, false, {.spaceBefore = .75, .spaceAfter = .75}, markup);
+    writer.text("one", {});
+    writer.flush();
+  }
+  for (const auto &block : document.blocks) {
+    const auto &geometry = std::get<Paragraph>(block).geometry;
+    near(geometry.spaceBefore, .75);
+    near(geometry.spaceAfter, .75);
+  }
+}
+
 void canonicalLinks() {
   Limits limits;
   Document document;
@@ -304,6 +509,8 @@ int main() {
     fontFamilyContracts();
     monospaceMarkupContracts();
     authoredDecoratorMarkup();
+    paragraphStyleContracts();
+    paragraphStyleBoundaries();
     canonicalLinks();
     std::cout << "Markup resolver, writer and cumulative-work contracts passed\n";
     return 0;

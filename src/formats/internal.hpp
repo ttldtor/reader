@@ -64,8 +64,10 @@ public:
   void flush();
   void preserveWhitespace();
   void image(std::string resource, std::string alternative);
+  // Markup may collapse adjacent nonnegative margins before model publication;
+  // other format callers keep additive spacing by default.
   void paragraph(unsigned heading, std::optional<Alignment> alignment, bool preformatted = false,
-                 ParagraphGeometry geometry = {});
+                 ParagraphGeometry geometry = {}, bool collapseMarkupMargins = false);
   void codeRegion(std::size_t group, bool candidate, std::string_view language);
   std::size_t nextCodeGroup();
   void anchor(std::string target);
@@ -80,6 +82,8 @@ private:
   const Limits &limits;
   Paragraph current;
   bool pendingSpace{};
+  bool collapseMarkupMargins{};
+  bool previousMarkupParagraph{};
   std::size_t codeGroups{};
   bool boundedOutput{};
   std::size_t maxParagraphBytes{};

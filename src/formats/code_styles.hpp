@@ -21,6 +21,9 @@ enum class StyleWhiteSpace {
 struct CodeStyle {
   std::optional<StyleWhiteSpace> whiteSpace;
   std::optional<bool> monospace;
+  std::optional<double> firstLineIndent; ///< Specified indent as a terminal viewport fraction; inherited by traversal.
+  std::optional<double> spaceBefore;     ///< Nonnegative specified top margin in nominal rows; not inherited.
+  std::optional<double> spaceAfter;      ///< Nonnegative specified bottom margin in nominal rows; not inherited.
 };
 
 /** Per-instance cumulative bounds, including repeated inline-style evaluation. */
