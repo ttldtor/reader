@@ -2079,6 +2079,38 @@ void csvWindowsAndColumns() {
   check(state->window->info().firstRecord == 0, "Cancel applied a previously unaccepted model replacement");
   ReadingModel::require(pressureScope.close(), "CSV pressure close");
 
+  // Rebind an already loaded source while publication is refused, then cancel.
+  auto switchScope = ReadingModel::require(scene.app->scheduler().makeScope(), "CSV switch pressure scope");
+  auto switchPressure = ReadingModel::require(scene.app->scheduler().connect<int>(
+    switchScope, [](std::shared_ptr<const int>) {}, SchedulerLane::DATA, SchedulerOverflow::REJECT),
+    "CSV switch pressure channel");
+  bool switchFilled = false;
+  for (unsigned index = 0; index < 4096; ++index) {
+    if (!switchPressure.publisher.publish(value)) {
+      switchFilled = true;
+      break;
+    }
+  }
+  check(switchFilled, "CSV switch fixture did not fill scheduler queue");
+  check(scene.chrome->pane.csv->setSource({}), "CSV switch must detach the previous binding");
+  check(scene.chrome->pane.csv->setSource(state), "CSV switch must rebind the loaded source");
+  ReadingModel::require(scene.scene->afterDispatch(*scene.app), "CSV switch under scheduler pressure");
+  scene.chrome->pane.csv->cancel();
+  ReadingModel::require(switchScope.close(), "CSV switch pressure close");
+  scene.settle();
+  ReadingModel::require(scene.chrome->pane.csv->focus(), "CSV cancelled switch focus");
+  check(scene.app->router().focused() != scene.chrome->pane.csv->view(),
+        "Cancelled unaccepted source switch must not reveal the table");
+  check(scene.chrome->pane.csv->status().find("Retry") != std::string::npos,
+        "Cancelled source switch must explain how to retry");
+  ReadingModel::require(scene.app->router().dispatch(KeyEvent{.key = InputKey::ENTER}), "CSV retry button");
+  scene.pump();
+  scene.executor.runOne();
+  scene.settle();
+  ReadingModel::require(scene.chrome->pane.csv->focus(), "CSV retried switch focus");
+  check(scene.app->router().focused() == scene.chrome->pane.csv->view(),
+        "Retry must reveal the table after cancelled source switch");
+
   ReadingModel::require(scene.scene->input(*scene.app, KeyEvent{.key = InputKey::PAGE_DOWN}), "CSV next shortcut");
   scene.pump();
   scene.executor.runOne();
