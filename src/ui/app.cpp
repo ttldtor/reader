@@ -3695,9 +3695,9 @@ private:
       }
       require(app.tree().setVisible(pane_.bounded.node(), static_cast<bool>(model_->textFile)),
               "Could not arrange the bounded text viewport.");
-      require(
-        app.tree().setVisible(pane_.text.node(), !model_->textFile && !model_->csv && (!model_->comic || !model_->preference.images)),
-        "Could not arrange the text viewport.");
+      require(app.tree().setVisible(pane_.text.node(), !model_->textFile && !model_->csv &&
+                                                         (!model_->comic || !model_->preference.images)),
+              "Could not arrange the text viewport.");
       require(app.tree().setVisible(pane_.image.node(),
                                     !model_->textFile && static_cast<bool>(model_->comic) && model_->preference.images),
               "Could not arrange the page viewport.");
@@ -3751,8 +3751,9 @@ private:
         require(
           app.tree().setVisible(pane_.image.node(), static_cast<bool>(model_->comic) && model_->preference.images),
           "Could not update page visibility.");
-        require(app.tree().setVisible(pane_.text.node(), !model_->csv && (!model_->comic || !model_->preference.images)),
-                "Could not update text visibility.");
+        require(
+          app.tree().setVisible(pane_.text.node(), !model_->csv && (!model_->comic || !model_->preference.images)),
+          "Could not update text visibility.");
       }
     }
     model_->dirty = false;
@@ -4457,9 +4458,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                           "Could not activate the table viewport.");
     ReadingModel::require(application->tree().setVisible(pane.bounded.node(), static_cast<bool>(model->textFile)),
                           "Could not activate the bounded text viewport.");
-    ReadingModel::require(application->tree().setVisible(
-                            pane.text.node(), !model->textFile && !model->csv && (!model->comic || !model->preference.images)),
-                          "Could not activate the text viewport.");
+    ReadingModel::require(
+      application->tree().setVisible(pane.text.node(),
+                                     !model->textFile && !model->csv && (!model->comic || !model->preference.images)),
+      "Could not activate the text viewport.");
     ReadingModel::require(application->tree().setVisible(pane.image.node(), !model->textFile &&
                                                                               static_cast<bool>(model->comic) &&
                                                                               model->preference.images),
@@ -4576,7 +4578,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                       model->textEncodingSuggestion = requested;
                                     else
                                       model->textEncodingSuggestion.reset();
-                                  } else if ((model->csv || model->document->textDecoding) && !model->document->source.empty()) {
+                                  } else if ((model->csv || model->document->textDecoding) &&
+                                             !model->document->source.empty()) {
                                     model->textEncodingCandidate = model->document->source;
                                     model->textEncodingSuggestion =
                                       model->csv ? model->csv->encoding : model->document->textDecoding->encoding;
@@ -5276,11 +5279,17 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
     // Own the exact candidate before dismissal invokes its cancellation observer.
     ReaderChrome::EncodedOpen request{*model->textEncodingCandidate, encoding};
-    const bool unchanged =
-      model->csv ? (request.path == model->document->source && model->csv->encoding == encoding)
-      : model->textFile ? (request.path == model->document->source && model->textFile->requestedEncoding() == encoding)
-                      : (model->document->textDecoding && request.path == model->document->source &&
-                         model->document->textDecoding->encoding == encoding);
+    bool unchanged = false;
+
+    if (request.path == model->document->source) {
+      if (model->csv)
+        unchanged = model->csv->encoding == encoding;
+      else if (model->textFile)
+        unchanged = model->textFile->requestedEncoding() == encoding;
+      else if (model->document->textDecoding)
+        unchanged = model->document->textDecoding->encoding == encoding;
+    }
+
     auto dismissed = owner->textEncodingChooser.dismiss().result();
     const auto stillOpen = owner->textEncodingChooser.opened();
 

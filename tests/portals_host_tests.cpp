@@ -414,7 +414,7 @@ struct SceneFixture {
                       ui::imageViewport(pane.image, book.model->pageSource)
                         .flex(1)
                         .visible(!book.model->textFile && static_cast<bool>(book.model->comic)),
-                       pane.csv->describe().visible(static_cast<bool>(book.model->csv)))
+                      pane.csv->describe().visible(static_cast<bool>(book.model->csv)))
             .flex(1),
           ui::label(pane.status, "fixture")
             .framed(FrameOptions{.sides = {.top = true, .right = false, .bottom = false, .left = false}})
@@ -1072,9 +1072,11 @@ void boundedTextNavigation() {
     check(book.model->notice == bounded_ui::BUSY_NOTICE,
           "Releasing bounded source under pressure must defer without throwing");
     bool busyStatus = false;
-    ReadingModel::require(scene.app->tree().read(scene.chrome->pane.status.node(), [&](const Label &label) {
-      busyStatus = label.text().bytes() == bounded_ui::BUSY_NOTICE;
-    }), "Bounded busy status read");
+    ReadingModel::require(scene.app->tree().read(scene.chrome->pane.status.node(),
+                                                 [&](const Label &label) {
+                                                   busyStatus = label.text().bytes() == bounded_ui::BUSY_NOTICE;
+                                                 }),
+                          "Bounded busy status read");
     check(busyStatus, "Backpressure must update the status while source release is deferred");
   }
   scene.settle();
@@ -2082,8 +2084,11 @@ void csvWindowsAndColumns() {
   // Rebind an already loaded source while publication is refused, then cancel.
   auto switchScope = ReadingModel::require(scene.app->scheduler().makeScope(), "CSV switch pressure scope");
   auto switchPressure = ReadingModel::require(scene.app->scheduler().connect<int>(
-    switchScope, [](std::shared_ptr<const int>) {}, SchedulerLane::DATA, SchedulerOverflow::REJECT),
-    "CSV switch pressure channel");
+                                                switchScope,
+                                                [](std::shared_ptr<const int>) {
+                                                },
+                                                SchedulerLane::DATA, SchedulerOverflow::REJECT),
+                                              "CSV switch pressure channel");
   bool switchFilled = false;
   for (unsigned index = 0; index < 4096; ++index) {
     if (!switchPressure.publisher.publish(value)) {
