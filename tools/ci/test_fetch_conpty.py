@@ -98,6 +98,10 @@ class FetchConptyTests(unittest.TestCase):
             )
             self.assertEqual(process.returncode, 0, process.stderr.decode(errors="replace"))
             self.assertIn(b"Microsoft.Windows.Console.ConPTY", process.stdout)
+            bootstrap = "import runpy,sys; sys.stdout.reconfigure(encoding='cp1252'); sys.argv=[sys.argv[1], '--help']; runpy.run_path(sys.argv[0], run_name='__main__')"
+            restricted = subprocess.run([sys.executable, "-E", "-c", bootstrap, str(HERE / "fetch_conpty.py")], cwd=temporary, capture_output=True, timeout=20)
+            self.assertEqual(restricted.returncode, 0, restricted.stderr.decode(errors="replace"))
+            self.assertIn(b"Microsoft.Windows.Console.ConPTY", restricted.stdout)
             self.assertEqual(list(Path(temporary).iterdir()), [])
 
     def test_success_extracts_two_colocated_files_and_receipt(self):

@@ -245,6 +245,9 @@ def _install_archive(archive: Path, output: Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Keep bilingual help usable when the console encoding cannot represent it.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(
         description=HELP_TEXT,
         formatter_class=argparse.RawDescriptionHelpFormatter,
