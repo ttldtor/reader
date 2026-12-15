@@ -204,7 +204,7 @@ PreparedStyles prepareMarkupStyles(MarkupNode root, MarkupNode body, const Marku
 
     const auto style = styles.evaluate(node);
 
-    if (style.whiteSpace || style.monospace) {
+    if (style.whiteSpace || style.monospace || style.firstLineIndent || style.spaceBefore || style.spaceAfter) {
       if (prepared.size() == options.maxStyledNodes) {
         return false;
       }

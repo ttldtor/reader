@@ -5,6 +5,7 @@
 #include "markup_node.hpp"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <functional>
 #include <lexbor/css/css.h>
 #include <lexbor/css/declaration.h>
@@ -322,12 +323,64 @@ template <class T> struct Specified {
   }
 };
 
+// Publisher lengths are adapted to the existing proportional paragraph model,
+// not browser pixels. A nominal 90-cell line is 45 em (two cells per em).
+constexpr double NOMINAL_LINE_EMS = 45.0;
+constexpr double CSS_PIXELS_PER_EM = 16.0;
+constexpr double CSS_POINTS_PER_EM = 12.0;
+constexpr double CELLS_PER_EM = 2.0;
+
+std::optional<double> paragraphLength(const lxb_css_value_length_percentage_t &value, bool horizontal) {
+  if (value.type == LXB_CSS_VALUE__PERCENTAGE) {
+    const auto fraction = value.u.percentage.num / 100.0;
+
+    return horizontal && std::isfinite(fraction) ? std::optional(fraction) : std::nullopt;
+  }
+
+  // Lexbor represents valid unitless CSS zero as NUMBER rather than LENGTH.
+  if (value.type == LXB_CSS_VALUE__NUMBER)
+    return value.u.length.num == 0 ? std::optional(0.0) : std::nullopt;
+
+  if (value.type != LXB_CSS_VALUE__LENGTH || !std::isfinite(value.u.length.num))
+    return std::nullopt;
+
+  double ems{};
+
+  // Lexbor declares unit ids separately from its sentinel-only enum.
+  switch (static_cast<lxb_css_type_t>(value.u.length.unit)) {
+  case LXB_CSS_UNIT_EM:
+  case LXB_CSS_UNIT_REM:
+    ems = value.u.length.num;
+    break;
+  case LXB_CSS_UNIT_PX:
+    ems = value.u.length.num / CSS_PIXELS_PER_EM;
+    break;
+  case LXB_CSS_UNIT_PT:
+    ems = value.u.length.num / CSS_POINTS_PER_EM;
+    break;
+  case LXB_CSS_UNIT_CH:
+    ems = value.u.length.num / CELLS_PER_EM;
+    break;
+  default:
+    if (value.u.length.num != 0)
+      return std::nullopt;
+  }
+
+  const auto result = horizontal ? ems / NOMINAL_LINE_EMS : ems;
+
+  if (!std::isfinite(result) || (!horizontal && result < 0))
+    return std::nullopt;
+
+  return result;
+}
+
 struct Declarations {
   Specified<StyleWhiteSpace> whiteSpace;
   Specified<bool> monospace;
+  Specified<double> firstLineIndent, spaceBefore, spaceAfter;
 
   bool empty() const {
-    return !whiteSpace.value && !monospace.value;
+    return !whiteSpace.value && !monospace.value && !firstLineIndent.value && !spaceBefore.value && !spaceAfter.value;
   }
 };
 
@@ -358,6 +411,29 @@ Declarations declarationValues(const lxb_css_rule_declaration_list_t *list, Budg
       if (value) {
         values.whiteSpace.apply(*value, declaration->important);
       }
+    } else if (declaration->type == LXB_CSS_PROPERTY_TEXT_INDENT && declaration->u.text_indent) {
+      const auto &indent = *declaration->u.text_indent;
+
+      if (indent.hanging == LXB_CSS_VALUE__UNDEF && indent.each_line == LXB_CSS_VALUE__UNDEF) {
+        if (const auto value = paragraphLength(indent.length, true))
+          values.firstLineIndent.apply(*value, declaration->important);
+      }
+    } else if (declaration->type == LXB_CSS_PROPERTY_MARGIN_TOP && declaration->u.margin_top) {
+      if (const auto value = paragraphLength(*declaration->u.margin_top, false))
+        values.spaceBefore.apply(*value, declaration->important);
+    } else if (declaration->type == LXB_CSS_PROPERTY_MARGIN_BOTTOM && declaration->u.margin_bottom) {
+      if (const auto value = paragraphLength(*declaration->u.margin_bottom, false))
+        values.spaceAfter.apply(*value, declaration->important);
+    } else if (declaration->type == LXB_CSS_PROPERTY_MARGIN && declaration->u.margin) {
+      if (const auto value = paragraphLength(declaration->u.margin->top, false))
+        values.spaceBefore.apply(*value, declaration->important);
+      // Omitted shorthand components remain UNDEF in Lexbor's specified values.
+      // For both one- and two-value margin syntax, bottom repeats top.
+      const auto &margin = *declaration->u.margin;
+      const auto &bottom = margin.bottom.type == LXB_CSS_VALUE__UNDEF ? margin.top : margin.bottom;
+
+      if (const auto value = paragraphLength(bottom, false))
+        values.spaceAfter.apply(*value, declaration->important);
     } else if (declaration->type == LXB_CSS_PROPERTY__CUSTOM && declaration->u.custom &&
                stringView(declaration->u.custom->name) == FONT_MARKER) {
       const auto hint = fontHint(stringView(declaration->u.custom->value), budget);
@@ -589,6 +665,7 @@ CodeStyle CodeStyles::evaluate(MarkupNode node) {
 
   Winner<StyleWhiteSpace> whiteSpace;
   Winner<bool> monospace;
+  Winner<double> firstLineIndent, spaceBefore, spaceAfter;
 
   const auto applyIndex = [&](const Index &index, std::string_view key) {
     impl->budget.step();
@@ -605,6 +682,9 @@ CodeStyle CodeStyles::evaluate(MarkupNode node) {
       if (matches(rule.selector, node, tag, id, classes, impl->budget)) {
         whiteSpace.apply(rule.declarations.whiteSpace, rule.selector, position);
         monospace.apply(rule.declarations.monospace, rule.selector, position);
+        firstLineIndent.apply(rule.declarations.firstLineIndent, rule.selector, position);
+        spaceBefore.apply(rule.declarations.spaceBefore, rule.selector, position);
+        spaceAfter.apply(rule.declarations.spaceAfter, rule.selector, position);
       }
     }
   };
@@ -661,8 +741,11 @@ CodeStyle CodeStyles::evaluate(MarkupNode node) {
 
     whiteSpace.apply(values.whiteSpace, inlineSelector, 0, true);
     monospace.apply(values.monospace, inlineSelector, 0, true);
+    firstLineIndent.apply(values.firstLineIndent, inlineSelector, 0, true);
+    spaceBefore.apply(values.spaceBefore, inlineSelector, 0, true);
+    spaceAfter.apply(values.spaceAfter, inlineSelector, 0, true);
   }
 
-  return {whiteSpace.value, monospace.value};
+  return {whiteSpace.value, monospace.value, firstLineIndent.value, spaceBefore.value, spaceAfter.value};
 }
 } // namespace reader::formats

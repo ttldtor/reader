@@ -112,6 +112,7 @@ struct MarkupPresentation {
   bool semanticPreformatted{};
   StyleWhiteSpace whiteSpace{StyleWhiteSpace::NORMAL};
   bool monospace{};
+  double firstLineIndent{};
 };
 
 struct PreparedMarkup {
@@ -419,6 +420,9 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
     presentation.monospace = *specified->second.monospace;
   }
 
+  if (specified != prepared.styles.end() && specified->second.firstLineIndent)
+    presentation.firstLineIndent = *specified->second.firstLineIndent;
+
   const bool whitespaceContainer = name == "body" || name == "pre" || blockTag(name);
 
   if (whitespaceContainer) {
@@ -483,8 +487,15 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
     writer.flush();
     // CSS containers may contain only child blocks; do not invent a blank row.
     // Literal text enables whitespace preservation when it is actually emitted.
+    ParagraphGeometry geometry{.firstLineIndent = presentation.firstLineIndent};
+
+    if (specified != prepared.styles.end()) {
+      geometry.spaceBefore = specified->second.spaceBefore.value_or(0);
+      geometry.spaceAfter = specified->second.spaceAfter.value_or(0);
+    }
+
     writer.paragraph(headingLevel(name), alignment(htmlAttribute(node, "align")),
-                     name == "pre" || region.preserveWhitespace);
+                     name == "pre" || region.preserveWhitespace, geometry, true);
     writer.codeRegion(region.group, region.candidate, region.language);
   }
 
@@ -1003,10 +1014,26 @@ void BlockWriter::flush() {
       current.codeCandidate = true;
     }
 
+    // Collapse only adjacent markup paragraph margins before publication. Retain
+    // one maximum request so native rounding/clamping occurs once, not twice.
+    const bool collapse = collapseMarkupMargins && previousMarkupParagraph && !document.blocks.empty() &&
+                          std::holds_alternative<Paragraph>(document.blocks.back());
+
+    if (collapse)
+      current.geometry.spaceBefore =
+        std::max(current.geometry.spaceBefore, std::get<Paragraph>(document.blocks.back()).geometry.spaceAfter);
+
     document.blocks.emplace_back(std::move(current));
+
+    // Look up again after growth: emplace may invalidate the previous block.
+    if (collapse)
+      std::get<Paragraph>(document.blocks[document.blocks.size() - 2]).geometry.spaceAfter = 0;
+
+    previousMarkupParagraph = collapseMarkupMargins;
   }
 
   current = {};
+  collapseMarkupMargins = false;
   pendingSpace = false;
   paragraphBytes = 0;
 }
@@ -1021,6 +1048,7 @@ void BlockWriter::image(std::string resource, std::string alternative) {
   reserveOutput(resource.size());
   reserveOutput(alternative.size());
   document.blocks.emplace_back(ImageBlock{std::move(resource), std::move(alternative)});
+  previousMarkupParagraph = false;
 }
 
 void BlockWriter::preserveWhitespace() {
@@ -1028,7 +1056,8 @@ void BlockWriter::preserveWhitespace() {
 }
 
 void BlockWriter::paragraph(unsigned heading, std::optional<Alignment> alignment, bool preformatted,
-                            ParagraphGeometry geometry) {
+                            ParagraphGeometry geometry, bool collapseMargins) {
+  collapseMarkupMargins = collapseMargins;
   current.heading = heading;
   current.alignment = alignment;
   current.preformatted = preformatted;

@@ -353,3 +353,28 @@ provider, a generated valid TXT above 64 MiB, bounded window reads, cold/UI affi
 shared-root pressure, cancellation, retained-page ownership, source changes and the
 strict decoded-NUL policy. It creates and removes only its private temporary
 fixtures. SourceBudget observations measure admitted SDK storage, not process RSS.
+
+
+### Standing real-book formatting reference
+
+Use the Arthur Rackham illustrated edition of Lewis Carroll's *Alice's Adventures
+in Wonderland*, [Project Gutenberg 28885](https://www.gutenberg.org/ebooks/28885),
+as the standing real-book example for relevant formatting changes. The qualified
+EPUB has SHA-256
+`8fc0e5991b8d9b94d70c06026d804e80852e766554ca162bd4fbba2dc093b605`
+and size 1,475,470 bytes. This pins the existing reference copy; future downloads
+may have different packaging. The book binary is not stored in this repository.
+
+For touched behavior, check ordinary prose/dialogue, paragraph indentation and
+spacing, inline emphasis/links, illustration order and continuation during
+scrolling, one/two-page layouts, narrow fallback and light/dark themes. These are
+focused examples, not a requirement to reread the entire book or repeat an
+unrelated build matrix. Record the exact executable and evidence provenance.
+
+The mouse-tail poem is a diagnostic example of explicit line breaks, inline span
+margins and changing font sizes (`div.poem` in chapter 3). The current terminal
+paragraph subset does not reproduce its full shape or variable typography; a
+complete graphical rendering is deferred beyond the current release. Preserve
+its textual content and existing line-break behavior. User-provided expected
+images must be distinguished from actual Reader output. See the supported
+[paragraph CSS subset](formats.md) before claiming formatting fidelity.

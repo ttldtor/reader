@@ -22,7 +22,7 @@ Reader recognizes strong file signatures and ZIP package markers before using an
 | `.docx` | Native ZIP/WordprocessingML body/runs/styles, alignment and embedded raster images. | Heading contents, bookmarks, referenced footnotes/endnotes and return links. | Bounded basic inheritance; readable list/table fallback. No Word page/font fidelity, OLE/macros/external resources/vector rendering. Package XML encoding rules apply. |
 | `.fb2` | Namespace-aware XML; paragraphs, titles, emphasis, alignment attributes and base64 embedded images. | Section/title hierarchy; `id` anchors and internal `a` links. The first unnamed or `main` body precedes named `notes` bodies. | Missing embedded images fail with a descriptive error. Other named bodies are not treated as the main reading stream. |
 | `.fb2.zip` / `.zip` | One FB2 member, read in memory through standalone miniz. | Same document semantics as FB2. | Exactly one `.fb2` member is required. Encrypted archives, unsafe/ambiguous member names and failed CRC checks are rejected. |
-| `.epub` | Package/container metadata and linear spine order; XHTML parsed as XML with pugixml; actual HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | Only the bounded code/whitespace CSS subset below is interpreted; scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
+| `.epub` | Package/container metadata and linear spine order; XHTML parsed as XML with pugixml; actual HTML parsed with Lexbor; referenced local encoded images. | EPUB nav document, otherwise NCX, otherwise headings. Canonical member-path/fragment anchors; local HTML note documents can be loaded after the main spine. | Only the bounded paragraph/code/whitespace CSS subset below is interpreted; scripts, remote resources and encrypted resources are unsupported. Encryption metadata also causes obfuscated resources to be rejected conservatively. |
 | `.mobi` / `.azw` / `.azw3` | Unencrypted MOBI6 and KF8; UTF-8/Windows-1252 text; uncompressed, PalmDOC and HUFF/CDIC records; encoded images. | MOBI6 filepos/ID links and NCX; KF8 SKEL/FRAG sections, Kindle position links, NCX and guide. Canonical section/fragment anchors; headings provide a fallback. | Combined MOBI6/KF8 selects KF8. DRM, KFX, custom font rendering and general CSS are unsupported. |
 | `.pdf` | Native fixed-page raster rendering of text, fonts, vector artwork and embedded images through PDFium. | Usable authored PDF outline entries target pages; a page list is the fallback. | Unencrypted local files only. No text reflow/search/selection, syntax highlighting, active page links, password UI, JavaScript, XFA or DRM removal. Pixel rendering is lazy; metadata/geometry indexing is eager. |
 | `.djvu` / `.djv` | Native C++ fixed-page raster decoding of single-page DJVU/PM44/BM44 files and bundled DJVM documents. Page geometry, INFO rotation/gamma, grayscale/color/compound composition and shared in-bundle INCL dictionaries are handled. Raster decoding is lazy; bounded compressed input and metadata indexing are eager. | Authored NAVM outline targeting local pages; otherwise a page list. | No indirect external-component files or SecureDjVu. Smmr (G4), BGjp and FGjp codecs are unsupported. No DjVu text extraction, reflow, search, OCR or active page links. `--djvu-subsample` accepts `auto` or 1–16, default `auto`; auto fits the decoded-pixel limit and explicit 1 requests full resolution. |
@@ -106,6 +106,22 @@ Supported publisher conventions also include registered language prefixes such
 as `d_code`, `d_keyword`, `d_string` and `d_comment`. Language and token prefixes
 apply within existing code regions; a similarly named class in ordinary prose
 does not create a code block. General publisher CSS remains unsupported.
+
+Publisher paragraph CSS retains `text-indent`, `margin-top`, `margin-bottom`
+and the vertical parts of `margin`, using the same bounded selector/cascade path
+as code presentation below. First-line indentation inherits; margins do not.
+Adjacent markup paragraph margins collapse to their maximum, and illustrations
+interrupt this collapse. Explicit zero values reset authored values. Negative
+first-line indents are supported; negative margins, `auto`, percentage vertical
+margins, `calc()`, `hanging` and `each-line` are outside this subset.
+
+This is terminal reflow rather than browser measurement. Horizontal percentages
+become viewport fractions; `em`/`rem`, `ch`, `px` and `pt` use a nominal 90-cell
+reference line (45 em, two cells per em, 16 px or 12 pt per em). Vertical lengths
+use one nominal row per em. Authored font-size changes are not evaluated. Native
+layout rounds/caps spacing and clamps indentation to keep narrow views readable.
+The conversion preserves paragraph distinctions while adapting to reading width;
+it does not reproduce physical browser pixels or the full CSS box model. Inline span margins and font-size-dependent shaped poetry are not reproduced; existing text and explicit line-break extraction remain unchanged.
 
 Publisher code extraction also recognizes a deliberately small CSS subset. EPUB
 loads referenced manifest `text/css` members and embedded styles, while HTML/MOBI
