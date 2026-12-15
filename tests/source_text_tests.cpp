@@ -461,7 +461,7 @@ void rejectionsAndLimits(Fixtures &fixtures) {
     },
     ErrorCode::UNSUPPORTED_FORMAT, "Strong PDF signature lost precedence to source filename");
 
-  const auto nulPath = writeBytes(fixtures, "nul.py", {'p', 'r', 'i', 'n', 't', '(', '1', ')', '\0', '\n'});
+  const auto nulPath = writeBytes(fixtures, "binary-nul.py", {'p', 'r', 'i', 'n', 't', '(', '1', ')', '\0', '\n'});
   LoadOptions utf8Options;
   utf8Options.textEncoding = TextEncoding::UTF8;
   try {
