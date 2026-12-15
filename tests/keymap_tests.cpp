@@ -136,6 +136,23 @@ void standardProfile() {
   check(map.label("quit", GLOBAL) == "F10 / Ctrl+Q / Ctrl+C", "Quit label omits effective alternatives");
 }
 
+void delimitedView(Fixtures &fixtures) {
+  const InputEvent toggle = portals::KeyEvent{InputKey::F4, 0, {.shift = true}};
+
+  for (const auto profile : {KeymapProfile::STANDARD, KeymapProfile::VIM, KeymapProfile::EMACS}) {
+    ReaderKeymap map(profile);
+
+    command(map, toggle, "delimited-view", GLOBAL);
+    command(map, named(InputKey::F4), "contents", GLOBAL);
+    check(map.label("delimited-view") == "Shift+F4", "View switching must expose its exact default gesture");
+  }
+
+  auto custom = fixtures.load(xml("<bind command=\"delimited-view\" context=\"global\" keys=\"Alt+T\"/>"));
+
+  command(custom, character(U't', false, false, true), "delimited-view", GLOBAL);
+  unhandled(custom, toggle, GLOBAL);
+}
+
 void vimProfile() {
   ReaderKeymap map(KeymapProfile::VIM);
 
@@ -397,6 +414,7 @@ int main() {
     Fixtures fixtures;
 
     standardProfile();
+    delimitedView(fixtures);
     vimProfile();
     emacsProfile();
     pendingLifecycle(fixtures);

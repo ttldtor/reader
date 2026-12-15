@@ -183,51 +183,49 @@ ui::Description<Column> CsvTableController::describe() {
 
   // Controls stay outside the finite model: file navigation never invents model rows.
   return ui::vbox(body,
-                  ui::hbox(ui::button("Prev window",
-                                      [weak] {
-                                        if (auto self = weak.lock())
-                                          self->previous();
-                                      }),
-                           ui::button("Next window",
-                                      [weak] {
-                                        if (auto self = weak.lock())
-                                          self->next();
-                                      }),
+                  ui::hbox(recoveryRow_,
                            ui::button(retryButton_, "Retry",
                                       [weak] {
                                         if (auto self = weak.lock(); self && self->state_)
                                           self->request(self->state_->target);
                                       }),
-                           ui::button("Cancel",
+                           ui::spacing(1),
+                           ui::button(cancelButton_, "Cancel",
                                       [weak] {
                                         if (auto self = weak.lock())
                                           self->cancel();
                                       })),
-                  ui::hbox(ui::button("Columns <",
+                  ui::hbox(columnsRow_, ui::label("Columns"), ui::spacing(1),
+                           ui::button(previousColumns_, "<",
                                       [weak] {
                                         if (auto self = weak.lock())
                                           self->shiftColumn(false);
                                       }),
-                           ui::label(columnsText_, "Columns"),
-                           ui::button("Columns >",
+                           ui::spacing(1), ui::label(columnsText_, ""), ui::spacing(1),
+                           ui::button(nextColumns_, ">",
                                       [weak] {
                                         if (auto self = weak.lock())
                                           self->shiftColumn(true);
-                                      })),
+                                      }))
+                    .visible(false),
                   ui::virtualTable(table_, model_, initial, std::move(configuration)).flexX(1).flexY(1),
-                  ui::hbox(ui::button("Cell <",
-                                      [weak] {
-                                        if (auto self = weak.lock())
-                                          self->shiftCellPart(false);
-                                      }),
-                           ui::label(cellHeading_, "Select a record and column"),
-                           ui::button("Cell >",
-                                      [weak] {
-                                        if (auto self = weak.lock())
-                                          self->shiftCellPart(true);
-                                      })),
-                  ui::label(cellText_, "").height(1).flexX(1),
-                  ui::label("Up/Down record | Left/Right column | PgUp/PgDn window | [ / ] cell part").height(1))
+                  ui::vbox(ui::hbox(ui::label(cellHeading_, "Select a cell").flexX(1), ui::spacing(1),
+                                    ui::button(previousPart_, "<",
+                                               [weak] {
+                                                 if (auto self = weak.lock())
+                                                   self->shiftCellPart(false);
+                                               })
+                                      .visible(false),
+                                    ui::spacing(1),
+                                    ui::button(nextPart_, ">",
+                                               [weak] {
+                                                 if (auto self = weak.lock())
+                                                   self->shiftCellPart(true);
+                                               })
+                                      .visible(false)),
+                           ui::label(cellText_, "").height(1).flexX(1))
+                    .framed(FrameOptions{.sides = {.top = true, .right = false, .bottom = false, .left = false}})
+                    .flexX(1))
     .flexX(1)
     .flexY(1);
 }
@@ -584,6 +582,8 @@ void CsvTableController::refreshColumns(Application &app, int width, const Theme
   width_ = width;
 
   const auto policy = app.widthPolicy();
+  const auto displayedCount =
+    columnFirst_ < columnsInWindow ? std::min(columnCount_, columnsInWindow - columnFirst_) : std::size_t{1};
   std::vector<TableColumn<CsvTableRow>> columns;
 
   columns.reserve(columnCount_ + 1);
@@ -591,10 +591,10 @@ void CsvTableController::refreshColumns(Application &app, int width, const Theme
                        return displayText(std::to_string(row.record->ordinal + 1), policy);
                      }});
 
-  for (std::size_t index = 0; index < columnCount_; ++index) {
+  for (std::size_t index = 0; index < displayedCount; ++index) {
     const auto column = columnFirst_ + index;
-    const auto columnWidth = std::max(1, (width - RECORD_COLUMN_WIDTH) / static_cast<int>(columnCount_));
-    const auto previewBytes = std::min(PREVIEW_BYTES, static_cast<std::size_t>(std::max(4, columnWidth / 2)));
+    const auto columnWidth = std::max(1, (width - RECORD_COLUMN_WIDTH) / static_cast<int>(displayedCount));
+    const auto previewBytes = std::min(PREVIEW_BYTES, static_cast<std::size_t>(std::max(4, columnWidth - 1)));
 
     columns.push_back(
       {{column + 2, 1},
@@ -619,8 +619,17 @@ void CsvTableController::refreshColumns(Application &app, int width, const Theme
   checked(setVirtualTableOptions(app.tree(), table_.node(), options));
   columnsChanged_ = false;
 
+  const bool pages = columnsInWindow > columnCount_;
+  const auto focused = checked(app.router().focused());
+
+  if (!pages && (focused == previousColumns_.node() || focused == nextColumns_.node()))
+    focusTableOrRetry(app);
+
+  checked(app.tree().setVisible(columnsRow_.node(), pages));
   setLabel(app, columnsText_,
-           std::to_string(columnFirst_ + 1) + "–" + std::to_string(columnFirst_ + columnCount_) + " | ← / → select");
+           std::to_string(columnFirst_ + 1) + "–" +
+             std::to_string(std::min(columnFirst_ + columnCount_, columnsInWindow)) + " / " +
+             std::to_string(columnsInWindow));
 }
 
 void CsvTableController::refreshDetails() {
@@ -631,9 +640,26 @@ void CsvTableController::refreshDetails() {
                          ? state_->window->rows()[state_->row].ordinal + 1
                          : 0;
 
-  setLabel(*app_, cellHeading_,
-           "R" + std::to_string(ordinal) + " C" + std::to_string(state_ ? state_->column + 1 : 0) + " | bytes " +
-             std::to_string(offset) + "–" + std::to_string(offset + count) + "/" + std::to_string(cell.size()));
+  const bool parts = count < cell.size();
+  const auto focused = checked(app_->router().focused());
+
+  if (!parts && (focused == previousPart_.node() || focused == nextPart_.node()))
+    focusTableOrRetry(*app_);
+
+  checked(app_->tree().setVisible(previousPart_.node(), parts));
+  checked(app_->tree().setVisible(nextPart_.node(), parts));
+
+  auto heading = ordinal ? "Cell R" + std::to_string(ordinal) + " C" + std::to_string(state_->column + 1)
+                         : std::string("Select a cell");
+
+  if (parts) {
+    const auto progress =
+      static_cast<unsigned>(100.0 * static_cast<double>(offset + count) / static_cast<double>(cell.size()));
+
+    heading += " | " + std::to_string(progress) + "%";
+  }
+
+  setLabel(*app_, cellHeading_, std::move(heading));
 
   setLabel(*app_, cellText_, csvCellPreview(cell.substr(offset, count), count));
 }
@@ -696,7 +722,7 @@ void CsvTableController::service(Application &app, int width, const ThemePalette
     selectionDirty_ = false;
   }
 
-  if (restoreTableFocus_ && snapshot_ && !sourceSwitch_ && !revealPending_) {
+  if (restoreTableFocus_ && tableReady()) {
     const auto focused = checked(app.router().focused());
 
     if (focused == retryButton_.node())
@@ -704,9 +730,43 @@ void CsvTableController::service(Application &app, int width, const ThemePalette
 
     restoreTableFocus_ = false;
   }
+
+  refreshControls(app);
+}
+
+void CsvTableController::focusTableOrRetry(Application &app) {
+  if (tableReady()) {
+    checked(app.router().setFocus(table_.node()));
+  } else {
+    checked(app.tree().setVisible(recoveryRow_.node(), true));
+    checked(app.router().setFocus(retryButton_.node()));
+    restoreTableFocus_ = true;
+  }
+}
+
+bool CsvTableController::tableReady() const {
+  // Empty EOF has no CsvWindow. Source-switch acknowledgement still gates its
+  // already prepared empty model, just as it gates a nonempty snapshot.
+  const bool emptyEnd = state_ && state_->total == std::optional<std::uint64_t>{0} && !pending_ && !retry_;
+
+  return !sourceSwitch_ && !revealPending_ && (snapshot_ || emptyEnd);
+}
+
+void CsvTableController::refreshControls(Application &app) {
+  const bool loading = pending_ || retry_ || pendingModel_ || publish_;
+  const bool recovery = !tableReady() || loading || !state_->error.empty();
+  const auto focused = checked(app.router().focused());
+
+  // Retire controls only after moving their exact focus to an eligible reading target.
+  if (!recovery && (focused == retryButton_.node() || focused == cancelButton_.node()))
+    focusTableOrRetry(app);
+
+  checked(app.tree().setVisible(recoveryRow_.node(), recovery));
 }
 
 void CsvTableController::hideTable(Application &app) {
+  checked(app.tree().setVisible(recoveryRow_.node(), true));
+
   const auto focused = checked(app.router().focused());
 
   if (focused == table_.node()) {
@@ -858,7 +918,7 @@ std::string CsvTableController::status() const {
                    : std::string{}) +
          "records " + std::to_string(count ? first + 1 : 0) + "–" + std::to_string(first + count) + " / " +
          (state_->total ? std::to_string(*state_->total) : "unknown total") + " | " +
-         std::string(textEncodingName(state_->encoding)) + " | formulas are text";
+         std::string(textEncodingName(state_->encoding));
 }
 
 bool CsvTableController::command(Application &app, std::string_view command) {
@@ -882,6 +942,7 @@ bool CsvTableController::command(Application &app, std::string_view command) {
 
 std::expected<void, ManagedError> CsvTableController::focus() {
   if (sourceSwitch_ || revealPending_) {
+    checked(app_->tree().setVisible(recoveryRow_.node(), true));
     restoreTableFocus_ = true;
 
     return retryButton_.focus();

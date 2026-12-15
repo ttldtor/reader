@@ -7,6 +7,10 @@
 CSV/TSV files open as [bounded record tables](delimited-tables.md), with window
 navigation, column pages and complete-cell details. Their data is never loaded
 as a whole text document. The initial total remains unknown until proven EOF.
+**Shift+F4** switches between the ordinary bounded literal viewer and the table.
+**Menu → View as text / View as table** provides the same action by mouse.
+Both views preserve the requested encoding. Column and full-cell pagers appear
+only when needed; PgUp/PgDn navigate record windows.
 
 Reader is a native C++23 terminal e-book reader for Windows Terminal, running on Windows or Linux in WSL2. It opens local TXT/TEXT, Markdown, HTML/XHTML, CHM, DOC, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB and unencrypted MOBI/AZW/AZW3 books, unencrypted PDF and DjVu pages, CBZ/CBR/CB7 comics and image folders, lays out UTF-8 text, and displays raster illustrations through SIXEL. Portals supplies the application lifecycle, input, focus, menus, frames, mixed-document layout, image viewport and native SIXEL output.
 
@@ -112,6 +116,7 @@ Resizing the open file chooser preserves its directory, page, selection, filter,
 | `Home`, `End` | Go to the beginning or end of the document. |
 | `F2` | Toggle the command catalog. |
 | `F4` | Open or focus contents; alongside reading from 120 columns and 18 rows. |
+| `Shift+F4` | Switch CSV/TSV between table and literal text. |
 | `F5` | Change paragraph alignment. |
 | `F6`, `Shift+F6` | Select the next or previous internal link. |
 | `Enter` | Follow the selected link or activate the focused control. |
@@ -143,7 +148,7 @@ For example, save this as `keymap.xml` in the state directory or pass its path w
 </keymap>
 ```
 
-Command IDs: `commands` (`read` is an alias), `open`, `recent`, `contents`, `alignment`, `images`, `theme`, `next-link`, `previous-link`, `follow`, `back`, `up`, `down`, `previous-page`, `next-page`, `scroll-page`, `beginning`, `ending`, `page-fit`, `zoom-in`, `zoom-out`, `quit`, `find`, `find-next`, `find-previous`, `reload-keymap`, `library`, `library-add`, `library-filter`, `library-rescan`, `library-cancel`, `library-sort`, `library-next`, `library-previous`, `opds`, `opds-local`, `opds-connect`, `opds-search`, `opds-home`, `opds-back`, `opds-next`, `opds-previous`, `opds-cancel`, `opds-new`, `opds-edit`, `opds-save`, `opds-remove`, `opds-open`, `book-details`, `book-card-back`, `book-card-open`, `library-folders`, `opds-close-editor`. Contexts are `global`, `reading` and `list`. `scroll-page` scrolls a viewport; page commands select the previous/next comic page.
+Command IDs: `commands` (`read` is an alias), `open`, `recent`, `contents`, `alignment`, `images`, `theme`, `delimited-view`, `next-link`, `previous-link`, `follow`, `back`, `up`, `down`, `previous-page`, `next-page`, `scroll-page`, `beginning`, `ending`, `page-fit`, `zoom-in`, `zoom-out`, `quit`, `find`, `find-next`, `find-previous`, `reload-keymap`, `library`, `library-add`, `library-filter`, `library-rescan`, `library-cancel`, `library-sort`, `library-next`, `library-previous`, `opds`, `opds-local`, `opds-connect`, `opds-search`, `opds-home`, `opds-back`, `opds-next`, `opds-previous`, `opds-cancel`, `opds-new`, `opds-edit`, `opds-save`, `opds-remove`, `opds-open`, `book-details`, `book-card-back`, `book-card-open`, `library-folders`, `opds-close-editor`. Contexts are `global`, `reading` and `list`. `scroll-page` scrolls a viewport; page commands select the previous/next comic page.
 
 A binding replaces all alternatives for that command and context. `|` separates alternatives and commas separate strokes, such as `g,g` or `Ctrl+X,Ctrl+F`. Use `Space` for a space; literal ASCII letters and punctuation are single strokes. `Tab`, `Shift+Tab` and `Escape` are reserved; `Ctrl+H`, `Ctrl+I`, `Ctrl+M` and `Ctrl+[` are rejected because terminals alias them; `Ctrl+J` remains available. Global bindings cannot use plain printable keys or editor navigation keys, so custom maps preserve editor input. `F10` is a fixed emergency quit and cannot be overridden.
 

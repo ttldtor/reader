@@ -5,19 +5,39 @@ commas and TSV uses tabs. Quoted cells may contain delimiters, doubled quotes an
 authored CR/LF line breaks. Formulas remain literal text and are never executed.
 Semicolon dialect guessing is not provided.
 
-The table displays a finite window of complete source records. **Prev window**
-and **Next window** move through the file; the reading keymap's previous/next
-page commands perform the same operations. A displayed record number is the
+Use **Shift+F4** or **Menu → View as text** for the
+ordinary literal text viewer. It preserves authored separators, quotes and
+physical line breaks, including files with malformed table quoting. It uses the
+same bounded source viewer as large text files, even for small CSV/TSV inputs;
+the complete file is never materialized. Text search and normal text navigation
+are available there. **View as table** returns to the parsed record window.
+The requested encoding survives view changes and encoding selection preserves
+the active view. Switching reopens the source: the table starts at its first
+window and text uses its separately saved byte position, when state is enabled.
+A new explicit file open defaults to the table. The view selection itself is
+session-local and does not change how other text files open.
+
+The table displays a finite window of complete source records. **PgUp/PgDn**
+move through the file; **Menu → Previous page / Next page** provides the same
+navigation by mouse. A displayed record number is the
 original one-based record ordinal, including quoted multiline records. It is not
 an index into the window or a physical source line number.
 
-Use Up/Down to select a record and Left/Right to select a column. **Columns <**
-and **Columns >** move by a bounded column page, including columns after 64.
-The detail strip identifies the selected record and column. **Cell <**, **Cell >**,
-`[` and `]` expose consecutive parts of the complete original cell. The byte range
-is relative to that cell's unescaped UTF-8 content. Table previews never replace
+Use Up/Down to select a record and Left/Right to select a column. The **Columns**
+pager appears only when the current window needs several column pages; its
+**< / >** buttons include access to columns after 64. The last page has only real
+source columns. The detail strip identifies the selected record and column.
+Its **< / >** buttons appear for long values; these and `[` / `]` expose consecutive
+parts of the complete original cell. Progress indicates how much of the value
+has been reached. Table previews never replace
 the stored value. Embedded CR/LF/TAB appear as `\r`, `\n` and `\t`; terminal
-controls are sanitized for display.
+controls are sanitized for display. **Retry / Cancel** appear during loading or
+recovery; an idle table has no permanent duplicate navigation toolbar.
+
+**Shift+F4** switches table/text in all three keymap profiles. It is the
+`delimited-view` command in the configurable `global` context. For example,
+`<bind command="delimited-view" context="global" keys="Alt+T"/>` replaces the
+default gesture. Ordinary books keep F4 for Contents; their view toggle is hidden.
 
 The total remains **unknown total** until sequential decoding and parser finish
 prove EOF. An initial window does not validate the rest of the file. A later

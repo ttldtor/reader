@@ -79,6 +79,12 @@ constexpr std::size_t MAX_HISTORY = 128;
 constexpr SizePolicy SETTINGS_VIEWPORT_POLICY{.width = {.preferred = 38, .maximum = 38},
                                               .height = {.preferred = 10, .maximum = 10}};
 
+/** @brief Presentation of a delimited file; both views retain bounded source access. */
+enum class DelimitedView {
+  TABLE, ///< Finite parsed record window with column and cell navigation.
+  TEXT   ///< Literal source text, including authored quotes and delimiters.
+};
+
 std::string_view librarySortName(LibrarySort sort) {
   switch (sort) {
   case LibrarySort::TITLE:
@@ -325,7 +331,15 @@ public:
     }
   }
 
-  void open(const std::filesystem::path &path, std::optional<TextEncoding> encoding = {}) {
+  /** @brief Prepare a new book and publish its owners after successful admission.
+   * @param path Native source path, or empty for the library welcome document.
+   * @param encoding Requested codec override; absent uses the session load policy.
+   * @param view Delimited-file presentation override. Absent preserves the view for
+   * same-source encoding changes and selects TABLE for a new explicit open.
+   * @throws ReaderError On load or admission failure, retaining the current book.
+   */
+  void open(const std::filesystem::path &path, std::optional<TextEncoding> encoding = {},
+            std::optional<DelimitedView> view = {}) {
     auto nextLoad = options_.load;
 
     if (encoding)
@@ -335,6 +349,8 @@ public:
     std::shared_ptr<CsvTableState> nextCsv;
     std::optional<BookFormat> nextBoundedFormat;
     std::optional<TextFileSource> nextTextFile;
+    const auto nextView =
+      view.value_or(encoding && document && document->source == path ? delimitedView : DelimitedView::TABLE);
     auto next = std::make_unique<Document>();
 
     if (path.empty()) {
@@ -351,11 +367,20 @@ public:
       auto tableLoad = nextLoad;
 
       tableLoad.textMode = TextMode::LITERAL;
-      nextCsv = std::make_shared<CsvTableState>();
-      nextCsv->epoch = bookGeneration + 1;
-      nextCsv->encoding = nextLoad.textEncoding;
-      nextCsv->reader = CsvFileReader::create(TextFileSource::file(path, budget_, tableLoad), nextCsv->epoch,
-                                              {.delimiter = *delimiter});
+
+      auto source = TextFileSource::file(path, budget_, tableLoad);
+
+      if (nextView == DelimitedView::TEXT) {
+        nextTextFile = std::move(source);
+        next->textLayout = TextLayoutInfo{TextMode::LITERAL, false};
+      } else {
+        nextCsv = std::make_shared<CsvTableState>();
+        nextCsv->epoch = bookGeneration + 1;
+        nextCsv->encoding = nextLoad.textEncoding;
+        nextCsv->reader = CsvFileReader::create(std::move(source), nextCsv->epoch, {.delimiter = *delimiter});
+      }
+
+      nextLoad = tableLoad;
       next->source = path;
       next->title = pathText(path.filename());
       next->format = *delimiter == DelimitedTextDelimiter::COMMA ? BookFormat::CSV : BookFormat::TSV;
@@ -472,6 +497,7 @@ public:
     textEncodingSuggestion.reset();
     comic = std::move(nextComic);
     csv = std::move(nextCsv);
+    delimitedView = nextView;
     comicPage = nextPage;
     sdk = std::move(nextSdk);
     textFile = std::move(nextTextFile);
@@ -558,6 +584,11 @@ public:
     if (textFile)
       return ui::document(textFile->source());
     return ui::document(std::make_shared<const std::string>(), budget_);
+  }
+
+  /** @return Whether the current document can switch between table and literal source views. */
+  bool isDelimited() const noexcept {
+    return document && (document->format == BookFormat::CSV || document->format == BookFormat::TSV);
   }
 
   bool recentAvailable() const {
@@ -1032,6 +1063,7 @@ public:
 
   std::shared_ptr<const PageSource> comic;
   std::shared_ptr<CsvTableState> csv;
+  DelimitedView delimitedView{DelimitedView::TABLE}; ///< Current delimited-file presentation; new opens use TABLE.
   std::optional<PortalsDocument> sdk;
   std::optional<TextFileSource> textFile;
   std::shared_ptr<ImageViewportSource> pageSource;
@@ -1875,6 +1907,8 @@ public:
   ui::Ref<Column> localLibraryControls, opdsControls, opdsManagerControls, opdsBrowseControls;
   ui::Ref<LineEdit> opdsUrl, opdsName, opdsSearch;
   std::optional<std::filesystem::path> pendingOpen;
+  std::optional<DelimitedView> pendingDelimitedView;      ///< Queued view change, outside routed widget borrows.
+  std::function<void(DelimitedView)> changeDelimitedView; ///< Reopen the current delimited source after dispatch.
   ui::FileDialog bookChooser, folderChooser;
   ui::Ref<Dialog> textEncodingChooser;
   ui::Ref<Dialog> settingsDialog;            ///< Observes the scene-owned Settings modal.
@@ -2221,12 +2255,18 @@ public:
 
       pendingOpen.reset();
       pendingEncodedOpen.reset();
+      pendingDelimitedView.reset();
       openBook(path);
     } else if (pendingEncodedOpen) {
       auto request = std::move(*pendingEncodedOpen);
 
       pendingEncodedOpen.reset();
       openEncodedBook(request.path, request.encoding);
+    } else if (pendingDelimitedView) {
+      const auto view = *pendingDelimitedView;
+
+      pendingDelimitedView.reset();
+      changeDelimitedView(view);
     }
 
     if (!returnToBook) {
@@ -4473,9 +4513,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     }
   };
 
-  auto attemptOpen = [&](const std::filesystem::path &submitted, std::optional<TextEncoding> encoding) {
+  auto attemptOpen = [&](const std::filesystem::path &submitted, std::optional<TextEncoding> encoding,
+                         std::optional<DelimitedView> view = {}) {
     try {
-      model->open(submitted, encoding);
+      model->open(submitted, encoding, view);
       search->resetBook();
       boundedSearch->resetBook();
       focusPane();
@@ -4505,6 +4546,15 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   chrome->openBook = openNativePath;
   chrome->openEncodedBook = [&](const std::filesystem::path &submitted, TextEncoding encoding) {
     attemptOpen(submitted, encoding);
+  };
+  chrome->changeDelimitedView = [&](DelimitedView view) {
+    if (!model->isDelimited())
+      return;
+
+    const auto path = model->document->source;
+    const auto encoding = model->csv ? model->csv->encoding : model->textFile->requestedEncoding();
+
+    attemptOpen(path, encoding, view);
   };
 
   const auto commandCaption = [](std::string_view caption) {
@@ -4585,6 +4635,15 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                       model->csv ? model->csv->encoding : model->document->textDecoding->encoding;
                                   }
                                 }});
+
+  auto delimitedView =
+    actions.action("delimited-view",
+                   ui::Action{{.caption = commandCaption("View as text")}, [model, weak = std::weak_ptr(chrome)] {
+                                if (const auto owner = weak.lock(); owner && model->isDelimited()) {
+                                  owner->closeSettings();
+                                  owner->pendingDelimitedView = model->csv ? DelimitedView::TEXT : DelimitedView::TABLE;
+                                }
+                              }});
 
   auto images =
     actions.action("images", ui::Action{{.caption = commandCaption("Images on/off"), .shortcut = "F7"}, [&] {
@@ -5104,6 +5163,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                                            {"images", images},
                                                                            {"theme", theme},
                                                                            {"text-encoding", textEncoding},
+                                                                           {"delimited-view", delimitedView},
                                                                            {"next-link", nextLink},
                                                                            {"previous-link", previousLink},
                                                                            {"follow", follow},
@@ -5174,10 +5234,11 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     }
   };
 
-  chrome->menuActions = {read,         settings,     open,  library, recent,  contents,     find,
-                         findNext,     findPrevious, align, images,  theme,   textEncoding, nextLink,
-                         previousLink, follow,       back,  up,      down,    previousPage, nextPage,
-                         beginning,    ending,       fit,   zoomIn,  zoomOut, reloadKeys,   quit};
+  chrome->menuActions = {read,         settings,      open,         library,      recent,    contents,
+                         find,         findNext,      findPrevious, align,        images,    theme,
+                         textEncoding, delimitedView, nextLink,     previousLink, follow,    back,
+                         up,           down,          previousPage, nextPage,     beginning, ending,
+                         fit,          zoomIn,        zoomOut,      reloadKeys,   quit};
 
   updateKeyLabels();
 
@@ -5206,6 +5267,17 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     const bool comic = static_cast<bool>(model->comic);
     update(textEncoding, model->csv || model->document->textDecoding.has_value() || model->textFile.has_value(),
            !model->document->source.empty());
+    update(delimitedView, model->isDelimited());
+
+    auto viewMetadata = ReadingModel::require(delimitedView.snapshot(), "Could not inspect the table view command.");
+    auto viewCaption = commandCaption(model->csv ? "View as text" : "View as table");
+
+    if (viewMetadata->caption != viewCaption) {
+      auto updated = *viewMetadata;
+
+      updated.caption = std::move(viewCaption);
+      ReadingModel::require(delimitedView.set(std::move(updated)).result(), "Could not update the table view command.");
+    }
 
     for (const auto &action : {libraryAdd, libraryRescan, libraryCancel, librarySort, libraryNext, libraryPrevious})
       update(action, model->libraryVisible && !model->cardVisible && !model->opdsVisible);

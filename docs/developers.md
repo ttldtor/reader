@@ -4,8 +4,12 @@
 
 `python tests/csv_smoke.py --help` describes the focused native table smoke
 runner. With `--exe` and a new `--evidence-dir`, it captures light/dark windows,
+Shift+F4 switching, context-only controls, full short-cell previews and focus
+after a narrow column pager disappears on resize,
 Prev/Next, pointer selection, narrow layout, cross-format file opening, later column pages, complete-cell
-parts, UTF-16 BOM input, explicit Windows-1251 choice and a valid 160 MiB source under a 128 MiB admission root.
+  parts, UTF-16 BOM input, explicit Windows-1251 choice and a valid 160 MiB source under a 128 MiB admission root.
+  Table/text roundtrips cover literal quotes and physical lines, malformed TSV,
+  narrow layout, encoding preservation and bounded text paging of that large source.
 `--conpty-dll` optionally selects an existing Windows runtime. It closes only
 its own children, removes the generated large fixture, retains transport
 evidence and reports exit codes. Captures do not measure RSS or physical pixels.

@@ -67,6 +67,7 @@ bool validCommand(std::string_view command) noexcept {
                                        "images",
                                        "theme",
                                        "text-encoding",
+                                       "delimited-view",
                                        "next-link",
                                        "previous-link",
                                        "follow",
@@ -454,6 +455,7 @@ ReaderKeymap::ReaderKeymap(KeymapProfile profile) : profile_(profile) {
   set("images", GLOBAL, "F7");
   set("theme", GLOBAL, "F12");
   set("text-encoding", GLOBAL, "Alt+E");
+  set("delimited-view", GLOBAL, "Shift+F4");
   set("page-fit", GLOBAL, "F8");
   set("zoom-in", GLOBAL, "Ctrl+Up");
   set("zoom-out", GLOBAL, "Ctrl+Down");
