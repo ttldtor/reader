@@ -4713,12 +4713,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     books.homeDirectory = readerHomeDirectory();
     if (books.initialDirectory.empty())
       books.initialDirectory = ".";
-    books.suffixes = {".epub", ".fb2",  ".fb2.zip", ".zip",      ".rar",  ".7z",  ".mobi",  ".azw",  ".azw3",
-                      ".txt",  ".text", ".md",      ".markdown", ".html", ".htm", ".xhtml", ".docx", ".odt",
-                      ".rtf",  ".doc",  ".chm",     ".pdf",      ".djvu", ".djv", ".cbz",   ".cbr",  ".cb7"};
-    for (const auto suffix : sourceFileSuffixes()) {
-      books.suffixes.emplace_back(suffix);
-    }
+    // An empty filter shows all files, including extensionless source names.
     FileDialogOptions folders;
     folders.mode = FileDialogMode::SELECT_DIRECTORY;
     folders.initialDirectory = books.initialDirectory;
@@ -4893,7 +4888,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     return native.application;
   });
   if (auto result = scene.prepareChecked(); !result) {
-    throw ReaderError(ErrorCode::IO_ERROR, "Could not prepare Portals scene.");
+    throw ReaderError(ErrorCode::IO_ERROR, managedFailureText(result.error()));
   }
 
   auto managed = scene.managed();

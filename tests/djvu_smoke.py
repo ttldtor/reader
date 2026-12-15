@@ -128,7 +128,7 @@ def interactive(exe, samples, evidence, state, dll, checks):
         checks.append('F7 hides and restores the DjVu raster without changing its page')
 
         session.send(F9)
-        session.wait(lambda text: 'Recent books / F2' in text and 'format-original.djvu' in text,
+        session.wait(lambda text: 'Recent books / Esc back' in text and 'format-original.djvu' in text,
                      'Recent list uses DjVu filename')
         session.send(ESCAPE)
         session.wait(lambda text: page_ready(text, 2), 'Recent dismissal restores DjVu page')

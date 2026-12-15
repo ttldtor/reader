@@ -126,7 +126,7 @@ def interactive(exe, samples, evidence, state, dll, checks):
         checks.append('F7 hides and restores the PDF raster without changing its page')
 
         session.send(F9)
-        session.wait(lambda text: 'Recent books / F2' in text and 'Reader original PDF' in text,
+        session.wait(lambda text: 'Recent books / Esc back' in text and 'Reader original PDF' in text,
                      'Recent list uses authored PDF metadata title')
         session.send(ESCAPE)
         session.wait(lambda text: page_ready(text, 2), 'Recent dismissal restores PDF page')
