@@ -214,6 +214,10 @@ std::string_view formatName(BookFormat format) noexcept {
     return "DOCX";
   case BookFormat::SOURCE:
     return "Source";
+  case BookFormat::CSV:
+    return "CSV";
+  case BookFormat::TSV:
+    return "TSV";
   }
 
   return "Unknown";

@@ -2,6 +2,21 @@
 
 ## Native build
 
+`python tests/csv_smoke.py --help` describes the focused native table smoke
+runner. With `--exe` and a new `--evidence-dir`, it captures light/dark windows,
+Prev/Next, pointer selection, narrow layout, cross-format file opening, later column pages, complete-cell
+parts, UTF-16 BOM input, explicit Windows-1251 choice and a valid 160 MiB source under a 128 MiB admission root.
+`--conpty-dll` optionally selects an existing Windows runtime. It closes only
+its own children, removes the generated large fixture, retains transport
+evidence and reports exit codes. Captures do not measure RSS or physical pixels.
+
+The bounded delimited-table targets are `reader_csv_file_tests` and
+`reader_csv_window_model_tests`; `reader_portals_host_tests` also covers real
+finite-table preparation, model replacement, column pages, full cells and input.
+See [CSV and TSV tables](delimited-tables.md) for the source/model ownership
+contract. These targets require a coherent installed Portals SDK with sealed
+document read sessions and `DocumentDecoderOptions::rejectNul`.
+
 Use a Visual Studio Developer PowerShell configured for the installed C++ toolset. Required tools are a compiler with C++23 support, Ninja, and CMake supporting preset schema 6. No machine-specific Visual Studio installation path is part of the project commands.
 
 ```powershell
@@ -300,3 +315,34 @@ Windows CI passes the resulting `conpty.dll` through each smoke tool's
 input and is not included in Reader release packages. Linux CI explicitly uses
 GCC 14, matching the published SDK's toolchain; runtime compatibility still needs
 the native release checks.
+
+## Bounded raw-text backend
+
+`reader/text_file.hpp` provides a cold `TextFileSource` owner over the SDK's
+`FileDocumentProvider` and `ByteDocumentSource`. It reuses the caller's aggregate
+`SourceBudget`; source inspection, reads, decoding and search belong on the
+existing background executor. The descriptor contains no whole-file text copy.
+The defining decoder contract includes `DocumentDecoderOptions::rejectNul`;
+configure against the matching SDK rather than an older package missing that member.
+
+`isLargeTextFile` admits only `.txt`/`.text` files above a configurable eager
+threshold (64 MiB by default), using a small bounded signature probe. Recognized
+containers remain on their existing size-limited loaders. Creating this descriptor
+does not wire Reader's user-facing open route; that integration and two-page UI
+qualification are separate work. EPUB, Office and other container streaming is
+not implied.
+
+The initial projection preserves physical lines (AUTO/literal). Explicit reflow
+and codecs outside UTF-8/16/32 or Windows-1251/1252 fail with a typed diagnostic.
+AUTO retains a provisional BOM/UTF-8 projection policy, even when a byte seek reaches
+EOF. Only a proven uninterrupted scan from origin through EOF at one sealed source
+revision could establish complete validity; this backend does not perform that scan.
+Malformed input and decoded NUL are rejected in the viewed window. Original byte
+offsets stay 64-bit and must use distinct bookmark fields, not the existing
+paragraph-relative canonical UTF-8 bookmark. Exact total line counts are optional.
+
+The focused `reader.text_file` CTest covers a deterministic 5 GiB logical valid-text
+provider, a generated valid TXT above 64 MiB, bounded window reads, cold/UI affinity,
+shared-root pressure, cancellation, retained-page ownership, source changes and the
+strict decoded-NUL policy. It creates and removes only its private temporary
+fixtures. SourceBudget observations measure admitted SDK storage, not process RSS.

@@ -360,11 +360,14 @@ struct SceneFixture {
     app = ReadingModel::require(Application::create(options), "fixture application");
     managed = ReadingModel::require(ManagedScene::create(*app), "fixture managed scene");
     chrome = std::make_shared<ReaderChrome>(book.model);
+    chrome->pane.csv = std::make_shared<CsvTableController>(book.root, executor);
+    chrome->pane.csv->attach(*app);
     chrome->menuActions.push_back(actions.action("fixture", ui::Action{{.caption = "Fixture command"}, [] {
                                                                        }}));
     search = std::make_shared<BookSearch>(book.model, chrome);
     search->attach(*managed, *app);
     const auto pane = chrome->pane;
+    pane.csv->statusLabel = pane.status;
     auto body = ui::vbox(
       ui::vbox(
         chrome->cardContainer,
@@ -397,8 +400,9 @@ struct SceneFixture {
           ui::overlay(
             ui::mixedDocument(pane.text, book.model->sdk->source(), book.model->sdk->revision(), READING_VIEW)
               .flex(1)
-              .visible(!book.model->comic),
-            ui::imageViewport(pane.image, book.model->pageSource).flex(1).visible(static_cast<bool>(book.model->comic)))
+              .visible(!book.model->csv && !book.model->comic),
+            ui::imageViewport(pane.image, book.model->pageSource).flex(1).visible(static_cast<bool>(book.model->comic)),
+            pane.csv->describe().visible(static_cast<bool>(book.model->csv)))
             .flex(1),
           ui::label(pane.status, "fixture")
             .framed(FrameOptions{.sides = {.top = true, .right = false, .bottom = false, .left = false}})
@@ -464,7 +468,12 @@ struct SceneFixture {
         "visible={}, valid={}, local={}x{}, surface={}x{}, clip={}x{}", image.visible, image.geometry.valid,
         image.geometry.local.size().width, image.geometry.local.size().height, image.geometry.surface.size().width,
         image.geometry.surface.size().height, image.geometry.clip.size().width, image.geometry.clip.size().height);
-      ReadingModel::require(scene->prepareViews(*app, *snapshot), "fixture views");
+      const auto prepared = scene->prepareViews(*app, *snapshot);
+
+      if (!prepared)
+        throw ReaderError(ErrorCode::IO_ERROR, "fixture views (TreeError " +
+                                                 std::to_string(static_cast<int>(prepared.error())) + ") " +
+                                                 (book.model->csv ? chrome->pane.csv->status() : ""));
       if (ReadingModel::require(app->tree().consumeFrameRequest(), "fixture next frame") != Invalidation::LAYOUT)
         break;
     }
@@ -1766,9 +1775,224 @@ void explicitTextEncoding(const std::filesystem::path &fixture) {
         "A legacy startup file must preserve its native candidate and show a usable empty document");
 }
 
+namespace {
+void csvWindowsAndColumns() {
+  const auto chooser = bookFileDialogOptions({}, {});
+  check(validFileDialogOptions(chooser) && chooser.suffixes.empty(),
+        "Table viewing must retain the programme's valid all-files chooser policy");
+
+  StateDirectory directory;
+  const auto file = directory.path / "windows.csv";
+  {
+    std::ofstream output(file, std::ios::binary);
+    for (unsigned index = 0; index < 70; ++index)
+      output << "ROW" << index << ",\"quoted\ncell\",=literal\r\n";
+  }
+
+  ModelFixture book(file);
+  check(book.model->csv && book.model->document->blocks.empty(), "CSV must bypass whole-document materialization");
+  SceneFixture scene(book);
+  ReadingModel::require(scene.chrome->pane.focus(), "CSV initial reading focus");
+  std::cout << "CSV bootstrap prepare\n";
+  scene.pump();
+  std::cout << "CSV bootstrap worker\n";
+  scene.executor.runOne();
+  ReadingModel::require(scene.app->scheduler().dispatch(), "CSV delivery before bootstrap receipt");
+  const auto bootstrapGeneration = book.model->csv->generation;
+  check(scene.chrome->pane.csv->command(*scene.app, "beginning"), "CSV early Home");
+  check(book.model->csv->generation == bootstrapGeneration,
+        "Early Home superseded an in-flight bootstrap model transaction");
+  scene.settle();
+  auto state = book.model->csv;
+  check(scene.app->router().focused() == scene.chrome->pane.csv->view(),
+        "Bootstrap transferred the reading focus to an unrelated control");
+  check(state->window && state->window->rows().size() == 64 && state->window->info().firstRecord == 0,
+        "CSV initial finite window was not admitted");
+  check(scene.chrome->pane.csv->status().find("unknown total") != std::string::npos,
+        "First CSV window invented a total row count");
+  ReadingModel::require(scene.chrome->pane.focus(), "CSV focus");
+
+  const auto paint = [&] {
+    ThemePaintCapture capture;
+    ReadingModel::require(scene.app->tree().frame([&] {
+      ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.csv->view(), capture), "CSV paint");
+    }),
+                          "CSV paint frame");
+    return capture;
+  };
+
+  check(paint().contains("ROW0"), "CSV table did not paint the first admitted source record");
+  // Fill DATA after delivery, before the model publisher is serviced: acceptance must be retriable and cancellable.
+  check(scene.chrome->pane.csv->command(*scene.app, "next-page"), "CSV pressure target");
+  scene.pump();
+  scene.executor.runOne();
+  ReadingModel::require(scene.app->scheduler().dispatch(), "CSV delivery before queue pressure");
+  auto pressureScope = ReadingModel::require(scene.app->scheduler().makeScope(), "CSV pressure scope");
+  auto pressure = ReadingModel::require(scene.app->scheduler().connect<int>(
+                                          pressureScope,
+                                          [](std::shared_ptr<const int>) {
+                                          },
+                                          SchedulerLane::DATA, SchedulerOverflow::REJECT),
+                                        "CSV pressure channel");
+  const auto value = std::make_shared<const int>(1);
+  bool filled = false;
+
+  for (unsigned index = 0; index < 4096; ++index) {
+    auto sent = pressure.publisher.publish(value);
+    if (!sent) {
+      check(sent.error() == SchedulerError::WOULD_BLOCK, "Unexpected CSV pressure publication error");
+      filled = true;
+      break;
+    }
+  }
+
+  check(filled, "CSV pressure fixture did not fill the bounded scheduler queue");
+  ReadingModel::require(scene.scene->afterDispatch(*scene.app), "CSV publication backpressure");
+  scene.chrome->pane.csv->cancel();
+  scene.settle();
+  check(state->window->info().firstRecord == 0, "Cancel applied a previously unaccepted model replacement");
+  ReadingModel::require(pressureScope.close(), "CSV pressure close");
+
+  ReadingModel::require(scene.scene->input(*scene.app, KeyEvent{.key = InputKey::PAGE_DOWN}), "CSV next shortcut");
+  scene.pump();
+  scene.executor.runOne();
+  scene.afterDispatch();
+  check(state->window->info().firstRecord == 0, "Delivery acceptance was mistaken for applied model replacement");
+  scene.settle();
+  check(state->window->info().firstRecord == 64 && state->window->rows().size() == 6 && state->total == 70,
+        "CSV NEXT lost the partial final window or exact EOF count");
+  check(paint().contains("ROW64") && !paint().contains("ROW0"), "Table frame and accepted global window disagree");
+  check(scene.chrome->pane.csv->command(*scene.app, "ending"), "CSV proven End command");
+  scene.settle();
+  check(state->window->info().firstRecord == 69 && state->window->rows()[0].cells[0] == "ROW69",
+        "Known EOF must allow access to the actual last record without claiming an unknown total");
+  check(scene.chrome->pane.csv->command(*scene.app, "previous-page"), "CSV Prev from proven End");
+  scene.settle();
+  check(state->window->info().firstRecord == 64, "Prev from proven End lost its actual earlier window");
+  check(scene.chrome->pane.csv->command(*scene.app, "previous-page"), "CSV Prev command");
+  scene.settle();
+  check(state->window->info().firstRecord == 0, "CSV Prev did not restore its actual earlier record range");
+
+  CellPoint point;
+  ReadingModel::require(scene.app->tree().frame([&] {
+    auto layout = ReadingModel::require(
+      LayoutSnapshot::capture(scene.app->tree(), scene.app->root(), LayoutSnapshotProfile::GEOMETRY), "CSV snapshot");
+    const auto geometry = ReadingModel::require(layout.geometry(scene.chrome->pane.csv->view()), "CSV geometry");
+    point = geometry.geometry.surface.origin();
+  }),
+                        "CSV geometry frame");
+  MouseInputEvent click;
+  click.action = MouseAction::PRESS;
+  click.button = MouseButton::LEFT;
+  click.column = point.x + 2;
+  click.row = point.y + 2;
+  const auto clicked = ReadingModel::require(scene.scene->input(*scene.app, click), "CSV mouse select");
+
+  if (!clicked)
+    ReadingModel::require(scene.app->router().dispatch(click), "CSV mouse routing");
+  scene.settle();
+  check(state->row == 1, "CSV mouse selection did not update the full-cell details record");
+  MouseInputEvent wheel;
+  wheel.action = MouseAction::SCROLL;
+  wheel.button = MouseButton::WHEEL_DOWN;
+  wheel.wheelDelta = 1;
+  wheel.column = click.column;
+  wheel.row = click.row;
+  ReadingModel::require(scene.scene->input(*scene.app, wheel), "CSV wheel");
+  scene.settle();
+  check(state->row == 2, "CSV wheel was sent to the hidden text viewer");
+
+  const auto wide = directory.path / "columns.tsv";
+  const std::string complete = "FULL-" + std::string(5000, 'x') + "-TAIL";
+  {
+    std::ofstream output(wide, std::ios::binary);
+    for (unsigned column = 0; column < 70; ++column) {
+      if (column)
+        output << '\t';
+      output << (column == 69 ? complete : "C" + std::to_string(column + 1));
+    }
+  }
+
+  auto old = state->window;
+  book.model->open(wide);
+  scene.pump();
+  check(!paint().contains("ROW0"), "Opening another source painted a stale previous namespace");
+  scene.settle();
+  state = book.model->csv;
+  check(state->window && state->window->rows()[0].cells.size() == 70, "TSV columns after 64 were discarded");
+
+  for (unsigned column = 0; column < 69; ++column)
+    check(scene.chrome->pane.csv->input(*scene.app, KeyEvent{.key = InputKey::RIGHT}), "CSV next column");
+
+  scene.settle();
+  check(state->column == 69 && paint().contains("FULL-"), "Later column page is not reachable in the real table");
+  check(state->window->rows()[0].cells[69] == complete, "Bounded table preview destroyed the complete stored cell");
+
+  for (unsigned part = 0; part < 1500; ++part)
+    check(scene.chrome->pane.csv->input(*scene.app, KeyEvent{.key = InputKey::CHARACTER, .scalar = U']'}),
+          "CSV next cell part");
+
+  check(state->cellOffset > 4900 && state->cellOffset < complete.size(),
+        "Full-cell detail parts cannot reach the original tail");
+  check(old->rows()[0].cells[0] == "ROW0", "Source replacement invalidated an independently held immutable window");
+
+  for (const auto theme : {ThemeMode::LIGHT, ThemeMode::DARK}) {
+    book.model->palette = resolveReaderTheme(theme);
+    ReadingModel::require(scene.managed->theme(readerStyleSheet(book.model->palette)), "CSV theme");
+    scene.size = {48, 20};
+    scene.settle();
+    check(state->window->rows()[0].cells[69] == complete, "Narrow/theme reprepare lost complete cell data");
+  }
+
+  const auto previews = directory.path / "preview-budget.csv";
+  const std::string controls(64, '\n');
+  {
+    std::ofstream output(previews, std::ios::binary);
+    for (unsigned row = 0; row < 70; ++row) {
+      for (unsigned column = 0; column < 8; ++column) {
+        if (column)
+          output << ',';
+        output << '"' << controls << '"';
+      }
+      output << "\r\n";
+    }
+  }
+
+  book.model->open(previews);
+  scene.size = {512, 90};
+  scene.settle();
+  state = book.model->csv;
+  auto full = state->window;
+  check(full && full->rows().size() == 64 && paint().contains("\\n\\n"),
+        "Maximum visible escaped previews did not prepare a complete finite frame");
+  RowRange visible;
+  ReadingModel::require(scene.app->tree().read(scene.chrome->pane.csv->view(),
+                                               [&](const auto &table) {
+                                                 visible = table.visibleRange();
+                                               }),
+                        "CSV full preview range");
+  check(visible.count == 64 && paint().contains("Column 8"),
+        "Escaped preview boundary did not expose64rows and8columns");
+  for (const auto theme : {ThemeMode::DARK, ThemeMode::LIGHT}) {
+    book.model->palette = resolveReaderTheme(theme);
+    ReadingModel::require(scene.managed->theme(readerStyleSheet(book.model->palette)), "CSV preview frame theme");
+    scene.settle();
+    check(paint().contains("\\n\\n") && full->rows()[0].cells[0] == controls,
+          "Transactional escaped preview reprepare lost original data");
+  }
+
+  check(scene.chrome->pane.csv->command(*scene.app, "next-page"), "CSV preview overlap window");
+  scene.settle();
+  check(state->window->info().firstRecord == 64 && full->rows()[0].cells[0] == controls,
+        "Escaped preview frames did not retain old/new window pins independently");
+}
+} // namespace
+
 int main(int argc, char **argv) {
   try {
     check(argc == 2, "Expected the original demo FB2 fixture path");
+    std::cout << "CSV windows and columns\n";
+    csvWindowsAndColumns();
     themePreferences(argv[1]);
     pendingThemeFrame();
     requestedTextColumns();

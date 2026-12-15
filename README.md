@@ -17,6 +17,7 @@ Built with **[Portals](https://github.com/ttldtor/portals)**, the native C++ lib
 | Type | Supported files |
 | --- | --- |
 | Plain text | `.txt`, `.text` |
+| Tables | [Bounded CSV/TSV viewing](docs/delimited-tables.md), with column pages and complete-cell details |
 | Markup | Markdown (`.md`, `.markdown`), HTML/XHTML (`.html`, `.htm`, `.xhtml`) |
 | E-books and documents | `.fb2`, `.fb2.zip` / `.zip` (FB2), `.epub`, `.chm`, `.doc`, `.docx`, `.odt`, `.rtf` |
 | Kindle books | Unencrypted `.mobi`, `.azw` and `.azw3` |
