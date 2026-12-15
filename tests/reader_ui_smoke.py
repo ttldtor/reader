@@ -1708,11 +1708,13 @@ def chooser(args, evidence, plain):
     folder.mkdir()
     for index in range(2500):
         (folder / f'folder-{index:05d}').mkdir()
-    # Exceed the legacy visit limit even when unsupported file types are hidden.
+    # Exceed the legacy visit limit with a large unfiltered directory.
     for index in range(17000):
         (folder / f'noise-{index:05d}.bin').write_bytes(b'')
     target = folder / 'Пушкин — полное имя.fb2'
     target.write_bytes(book_bytes().replace(b'OPDS ORIGINAL READING BODY', b'CHOOSER TARGET BOOK'))
+    source = folder / 'Makefile'
+    source.write_text('all:\n\t@echo CHOOSER_SOURCE_MARKER\n', encoding='utf-8')
     before = hashlib.sha256(target.read_bytes()).hexdigest()
     checks = []
 
@@ -1751,7 +1753,7 @@ def chooser(args, evidence, plain):
             for caption in ['Path', 'Find']:
                 require(caption in session.text(), 'Chooser field clipped at ' + str(columns) + ': ' + caption)
             for caption in ['Back', 'Up', 'Drives' if os.name == 'nt' else 'Root', 'Home', 'Clear',
-                            'First', 'Previous', 'Next', 'File types: Supported', 'Open', 'Cancel']:
+                            'First', 'Previous', 'Next', 'Open', 'Cancel']:
                 require(re.search(r'\[ *' + re.escape(caption) + r' *\]', session.text()) is not None,
                         'Chooser button contour or caption clipped at ' + str(columns) + ': ' + caption)
             clickDialogControl(session, 'Next', line_contains='First')
@@ -1811,13 +1813,7 @@ def chooser(args, evidence, plain):
             clickDialogControl(session, 'First', line_contains='Next')
             session.wait(lambda t: 'folder-00000' in t and 'Page 1' in t, 'chooser-first-page')
             field(session, 'Find', 'noise-16999.bin')
-            session.wait(lambda t: '0 items' in t, 'chooser-supported-types-hide-noise')
-            clickDialogControl(session, 'File types: Supported')
-            session.wait(lambda t: 'noise-16999.bin' in t and 'File types: All' in t,
-                         'chooser-all-types-finds-native-tail')
-            clickDialogControl(session, 'File types: All')
-            session.wait(lambda t: '0 items' in t and 'File types: Supported' in t,
-                         'chooser-supported-types-restored')
+            session.wait(lambda t: 'noise-16999.bin' in t, 'chooser-all-files-finds-native-tail')
             field(session, 'Find', 'пУШКИН')
             session.wait(lambda t: target.name in t and 'folder-00000' not in t,
                          'chooser-unicode-filter-scans-whole-folder')
@@ -1838,6 +1834,21 @@ def chooser(args, evidence, plain):
             session.send(b'\r')
             session.wait(lambda t: 'CHOOSER TARGET BOOK' in t and 'Open file' not in t,
                          'chooser-opens-filtered-native-path')
+            openFileDialog(session, 'chooser-open-source')
+            replaceDialogPath(session, folder.resolve())
+            session.send(b'\r')
+            session.wait(lambda t: 'Open file' in t and 'folder-00000' in t, 'chooser-source-folder')
+            field(session, 'Find', 'Makefile')
+            session.wait(lambda t: any('Makefile' in row and 'Find' not in row and 'Path' not in row
+                                       for row in t.splitlines()), 'chooser-finds-extensionless-source')
+            rows = session.text().splitlines()
+            row = next(i for i, text in enumerate(rows) if 'Makefile' in text and 'Find' not in text and 'Path' not in text)
+            column = rows[row].index('Makefile') + len('Makefile') // 2
+            session.send(f'\x1b[<0;{column + 1};{row + 1}M\x1b[<0;{column + 1};{row + 1}m'.encode())
+            session.idle()
+            session.send(b'\r')
+            session.wait(lambda t: 'CHOOSER_SOURCE_MARKER' in t and 'Open file' not in t,
+                         'chooser-opens-extensionless-source')
             require(hashlib.sha256(target.read_bytes()).hexdigest() == before, 'Chooser modified a book fixture')
             checks += session.checks
     return checks
