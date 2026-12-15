@@ -2,6 +2,21 @@
 
 ## Native build
 
+`python tests/csv_smoke.py --help` describes the focused native table smoke
+runner. With `--exe` and a new `--evidence-dir`, it captures light/dark windows,
+Prev/Next, pointer selection, narrow layout, cross-format file opening, later column pages, complete-cell
+parts, UTF-16 BOM input, explicit Windows-1251 choice and a valid 160 MiB source under a 128 MiB admission root.
+`--conpty-dll` optionally selects an existing Windows runtime. It closes only
+its own children, removes the generated large fixture, retains transport
+evidence and reports exit codes. Captures do not measure RSS or physical pixels.
+
+The bounded delimited-table targets are `reader_csv_file_tests` and
+`reader_csv_window_model_tests`; `reader_portals_host_tests` also covers real
+finite-table preparation, model replacement, column pages, full cells and input.
+See [CSV and TSV tables](delimited-tables.md) for the source/model ownership
+contract. These targets require a coherent installed Portals SDK with sealed
+document read sessions and `DocumentDecoderOptions::rejectNul`.
+
 Use a Visual Studio Developer PowerShell configured for the installed C++ toolset. Required tools are a compiler with C++23 support, Ninja, and CMake supporting preset schema 6. No machine-specific Visual Studio installation path is part of the project commands.
 
 ```powershell

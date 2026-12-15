@@ -38,7 +38,9 @@ enum class BookFormat {
   DJVU,     ///< Native DjVu fixed-page images.
   DOC,      ///< Native Word 97-2003 binary document.
   CHM,      ///< Native compiled HTML help book.
-  SOURCE    ///< Standalone source text loaded literally with a retained filename language hint.
+  SOURCE,   ///< Standalone source text loaded literally with a retained filename language hint.
+  CSV,      ///< Bounded comma-delimited table, displayed through a finite record window.
+  TSV       ///< Bounded tab-delimited table, displayed through a finite record window.
 };
 
 /** @brief Paragraph construction for plain text files. */

@@ -17,6 +17,7 @@
 | Тип | Форматы и файлы |
 | --- | --- |
 | Обычный текст | `.txt`, `.text` |
+| Таблицы | [CSV/TSV с ограниченным окном](docs/delimited-tables.md), страницами колонок и полными ячейками |
 | Разметка | Markdown (`.md`, `.markdown`), HTML/XHTML (`.html`, `.htm`, `.xhtml`) |
 | Книги и документы | `.fb2`, `.fb2.zip` / `.zip` (FB2), `.epub`, `.chm`, `.doc`, `.docx`, `.odt`, `.rtf` |
 | Книги Kindle | Незашифрованные `.mobi`, `.azw` и `.azw3` |

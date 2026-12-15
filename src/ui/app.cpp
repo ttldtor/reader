@@ -4,6 +4,7 @@
 #include "../state_file.hpp"
 #include "book_card_service.hpp"
 #include "catalogue_frame.hpp"
+#include "csv_table.hpp"
 #include "fixed_page_scroll.hpp"
 #include "library_service.hpp"
 #include "opds_service.hpp"
@@ -328,6 +329,7 @@ public:
       nextLoad.textEncoding = *encoding;
 
     std::shared_ptr<const PageSource> nextComic;
+    std::shared_ptr<CsvTableState> nextCsv;
     auto next = std::make_unique<Document>();
 
     if (path.empty()) {
@@ -337,6 +339,21 @@ public:
 
       welcome.spans.push_back({.text = "F1 Library: add a folder, search by title or author, then open a book."});
       next->blocks.emplace_back(std::move(welcome));
+    } else if (const auto delimiter = delimitedFileDelimiter(path)) {
+      if (bookGeneration == std::numeric_limits<std::uint64_t>::max())
+        throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Table source identity exhausted");
+
+      auto tableLoad = nextLoad;
+
+      tableLoad.textMode = TextMode::LITERAL;
+      nextCsv = std::make_shared<CsvTableState>();
+      nextCsv->epoch = bookGeneration + 1;
+      nextCsv->encoding = nextLoad.textEncoding;
+      nextCsv->reader = CsvFileReader::create(TextFileSource::file(path, budget_, tableLoad), nextCsv->epoch,
+                                              {.delimiter = *delimiter});
+      next->source = path;
+      next->title = pathText(path.filename());
+      next->format = *delimiter == DelimitedTextDelimiter::COMMA ? BookFormat::CSV : BookFormat::TSV;
     } else if (isPagedPath(path)) {
       ComicLimits comicLimits;
       comicLimits.maxPageBytes = options_.pageMiB * 1024 * 1024;
@@ -423,6 +440,7 @@ public:
     textEncodingCandidate.reset();
     textEncodingSuggestion.reset();
     comic = std::move(nextComic);
+    csv = std::move(nextCsv);
     comicPage = nextPage;
     sdk = std::move(nextSdk);
     pageSource = std::move(nextPageSource);
@@ -926,7 +944,7 @@ public:
   }
 
   void save() {
-    if (!document || document->source.empty() || !options_.state || !unsaved)
+    if (!document || csv || document->source.empty() || !options_.state || !unsaved)
       return;
     try {
       positionStoreFor(*document, activeLoad_).save(document->source, bookmark());
@@ -937,6 +955,7 @@ public:
   }
 
   std::shared_ptr<const PageSource> comic;
+  std::shared_ptr<CsvTableState> csv;
   std::optional<PortalsDocument> sdk;
   std::shared_ptr<ImageViewportSource> pageSource;
   std::shared_ptr<const Document> document;
@@ -1232,10 +1251,16 @@ public:
   }
 
   Node<Widget> node() const {
+    if (model_->csv && csv)
+      return csv->body.node();
+
     return model_->comic && model_->preference.images ? Node<Widget>{image.node()} : Node<Widget>{text.node()};
   }
 
   std::expected<void, ManagedError> focus() const {
+    if (model_->csv && csv)
+      return csv->focus();
+
     return model_->comic && model_->preference.images ? image.focus() : text.focus();
   }
 
@@ -1243,6 +1268,7 @@ public:
   ui::Ref<ImageViewport> image;
   ui::Ref<Column> body;
   ui::Ref<Label> status;
+  std::shared_ptr<CsvTableController> csv;
 
 private:
   std::shared_ptr<ReadingModel> model_;
@@ -2603,7 +2629,8 @@ public:
       return managed_.input(app, event);
     }
     const auto focused = app.router().focused();
-    const bool bookFocus = focused && *focused == pane_.node();
+    const bool bookFocus = focused && (*focused == pane_.node() ||
+                                       (model_->csv && app.tree().contains(pane_.node(), *focused).value_or(false)));
     const bool cardFocus =
       model_->cardVisible && focused && (*focused == chrome_->cardText.node() || *focused == chrome_->cardCover.node());
     if (const auto *key = std::get_if<KeyEvent>(&event); key && key->action != KeyAction::RELEASE &&
@@ -2648,6 +2675,20 @@ public:
       focused && (*focused == chrome_->contentsPane.node() || *focused == chrome_->recentPane.node() ||
                   *focused == chrome_->libraryPane.node() ||
                   app.tree().contains(chrome_->commandScroll.node(), *focused).value_or(false));
+    if (bookFocus && model_->csv) {
+      const auto *key = std::get_if<KeyEvent>(&event);
+      const auto *text = std::get_if<TextInputEvent>(&event);
+
+      if (text && (text->scalar == U'[' || text->scalar == U']') && pane_.csv->input(app, event))
+        return true;
+
+      if (key &&
+          (key->key == InputKey::LEFT || key->key == InputKey::RIGHT ||
+           (key->key == InputKey::CHARACTER && (key->scalar == U'[' || key->scalar == U']'))) &&
+          pane_.csv->input(app, event))
+        return true;
+    }
+
     const auto context = bookFocus || cardFocus ? KeymapContext::READING
                          : listFocus            ? KeymapContext::LIST
                                                 : KeymapContext::GLOBAL;
@@ -2668,6 +2709,9 @@ public:
 
     if (matched.consumed) {
       if (!matched.command.empty()) {
+        if (bookFocus && model_->csv && pane_.csv->command(app, matched.command))
+          return true;
+
         if (cardFocus) {
           if (matched.command == "scroll-page") {
             if (auto result = app.router().dispatch(KeyEvent{.key = InputKey::PAGE_DOWN}); !result)
@@ -2716,6 +2760,9 @@ public:
     if (const auto *mouse = std::get_if<MouseInputEvent>(&event);
         mouse && readingBounds_.contains({mouse->column, mouse->row}) && mouse->action == MouseAction::SCROLL &&
         (mouse->button == MouseButton::WHEEL_UP || mouse->button == MouseButton::WHEEL_DOWN)) {
+      if (model_->csv)
+        return pane_.csv->input(app, event);
+
       wheel_ += mouse->wheelDelta * model_->wheelLines() * (mouse->button == MouseButton::WHEEL_UP ? -1 : 1);
       const auto rows = static_cast<long long>(std::clamp(wheel_, -4096.0, 4096.0));
       wheel_ -= static_cast<double>(rows);
@@ -3066,6 +3113,16 @@ private:
   }
 
   void service(Application &app) {
+    if (pane_.csv) {
+      const auto changed = pane_.csv->setSource(model_->csv);
+
+      pane_.csv->service(app, std::max(1, readingBounds_.size().width), model_->palette);
+
+      if (changed)
+        require(app.tree().setVisible(pane_.csv->body.node(), static_cast<bool>(model_->csv)),
+                "Could not arrange the table viewport.");
+    }
+
     if (model_->cardDirty) {
       try {
         model_->rebuildCard();
@@ -3100,7 +3157,7 @@ private:
               "Could not allocate the reading body.");
       require(setMixedDocumentModel(managed_, pane_.text.node(), model_->sdk->source(), model_->sdk->revision()),
               "Could not bind the book viewport.");
-      require(app.tree().setVisible(pane_.text.node(), !model_->comic || !model_->preference.images),
+      require(app.tree().setVisible(pane_.text.node(), !model_->csv && (!model_->comic || !model_->preference.images)),
               "Could not arrange the text viewport.");
       require(app.tree().setVisible(pane_.image.node(), static_cast<bool>(model_->comic) && model_->preference.images),
               "Could not arrange the page viewport.");
@@ -3138,7 +3195,7 @@ private:
         model_->pendingReveal = currentRevision(*anchor);
       require(app.tree().setVisible(pane_.image.node(), static_cast<bool>(model_->comic) && model_->preference.images),
               "Could not update page visibility.");
-      require(app.tree().setVisible(pane_.text.node(), !model_->comic || !model_->preference.images),
+      require(app.tree().setVisible(pane_.text.node(), !model_->csv && (!model_->comic || !model_->preference.images)),
               "Could not update text visibility.");
     }
     model_->dirty = false;
@@ -3223,6 +3280,9 @@ private:
   }
 
   std::string status(Application &app) const {
+    if (model_->csv)
+      return pane_.csv->status();
+
     if (model_->comic) {
       const auto state = require(imageViewportStatus(app.tree(), pane_.image.node()), "Could not inspect page status.");
       const bool currentRequest =
@@ -3287,6 +3347,9 @@ private:
   }
 
   void synchronize(Application &app) {
+    if (model_->csv)
+      return;
+
     if (generation_ != model_->bookGeneration)
       return;
     if (!model_->comic) {
@@ -3704,6 +3767,20 @@ private:
   Subscription subscription_;
 };
 
+/** @brief Build an all-files chooser, including tables and extensionless source names.
+ * @param initialDirectory Book directory, or empty for the current directory.
+ * @param homeDirectory Explicit native Home destination.
+ * @return Owning options with no suffix filter; format admission remains with the loader.
+ */
+FileDialogOptions bookFileDialogOptions(std::filesystem::path initialDirectory, std::filesystem::path homeDirectory) {
+  FileDialogOptions books;
+
+  books.initialDirectory = initialDirectory.empty() ? std::filesystem::path(".") : std::move(initialDirectory);
+  books.homeDirectory = std::move(homeDirectory);
+  // An empty filter preserves the programme's all-files chooser policy.
+  return books;
+}
+
 bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<ReadingModel> &model, BackgroundPool &pool,
                       const std::shared_ptr<RasterContext> &resources, const std::shared_ptr<SourceBudget> &budget,
                       KeymapSelection &keymap) {
@@ -3742,9 +3819,11 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
   auto &terminal = native.terminal;
   auto chrome = std::make_shared<ReaderChrome>(model);
+  chrome->pane.csv = std::make_shared<CsvTableController>(budget, pool);
   auto search = std::make_shared<BookSearch>(model, chrome);
 
   ReaderPane pane = chrome->pane;
+  pane.csv->statusLabel = pane.status;
   ui::Ref<LineEdit> path;
   Application *application{};
   ManagedScene *themeScene{};
@@ -3760,8 +3839,11 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
   auto focusPane = [&] {
     chrome->closeSettings();
-    ReadingModel::require(application->tree().setVisible(pane.text.node(), !model->comic || !model->preference.images),
-                          "Could not activate the text viewport.");
+    ReadingModel::require(application->tree().setVisible(pane.csv->body.node(), static_cast<bool>(model->csv)),
+                          "Could not activate the table viewport.");
+    ReadingModel::require(
+      application->tree().setVisible(pane.text.node(), !model->csv && (!model->comic || !model->preference.images)),
+      "Could not activate the text viewport.");
     ReadingModel::require(
       application->tree().setVisible(pane.image.node(), static_cast<bool>(model->comic) && model->preference.images),
       "Could not activate the page viewport.");
@@ -3868,9 +3950,11 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   auto textEncoding = actions.action(
     "text-encoding", ui::Action{{.caption = commandCaption("Text encoding"), .shortcut = "Alt+E"}, [&] {
                                   chrome->closeSettings();
-                                  if (model->document->textDecoding && !model->document->source.empty()) {
+                                  if ((model->csv || model->document->textDecoding) &&
+                                      !model->document->source.empty()) {
                                     model->textEncodingCandidate = model->document->source;
-                                    model->textEncodingSuggestion = model->document->textDecoding->encoding;
+                                    model->textEncodingSuggestion =
+                                      model->csv ? model->csv->encoding : model->document->textDecoding->encoding;
                                   }
                                 }});
 
@@ -4406,6 +4490,11 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   };
 
   const auto invokeCommand = [&](std::string_view id) {
+    if (model->csv && pane.csv->command(*application, id)) {
+      refresh();
+      return;
+    }
+
     if (id == "scroll-page") {
       model->scrollPage();
       refresh();
@@ -4452,7 +4541,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     };
 
     const bool comic = static_cast<bool>(model->comic);
-    update(textEncoding, model->document->textDecoding.has_value(), !model->document->source.empty());
+    update(textEncoding, model->csv || model->document->textDecoding.has_value(), !model->document->source.empty());
 
     for (const auto &action : {libraryAdd, libraryRescan, libraryCancel, librarySort, libraryNext, libraryPrevious})
       update(action, model->libraryVisible && !model->cardVisible && !model->opdsVisible);
@@ -4582,6 +4671,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   auto scene = ui::scene([&](ManagedScene &managedScene, Application &app) {
     application = &app;
     search->attach(managedScene, app);
+    pane.csv->attach(app);
 
     // clang-format off
     auto body = ui::vbox(
@@ -4698,9 +4788,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
         ui::vbox(pane.body,
           ui::overlay(
             ui::mixedDocument(pane.text, model->sdk->source(), model->sdk->revision(), readingViewConfig(model->pageLayout))
-              .maxWidth(documentViewportColumns(model->preference.columns, model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1)).flexX(1).flexY(1).visible(!model->comic || !model->preference.images),
+              .maxWidth(documentViewportColumns(model->preference.columns, model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1)).flexX(1).flexY(1).visible(!model->csv && (!model->comic || !model->preference.images)),
             ui::imageViewport(pane.image, model->pageSource).flexX(1).flexY(1)
-              .visible(static_cast<bool>(model->comic) && model->preference.images))
+              .visible(static_cast<bool>(model->comic) && model->preference.images),
+            pane.csv->describe().visible(static_cast<bool>(model->csv)))
               .horizontalAlign(LayoutAlign::CENTER).flexX(1).flexY(1),
           ui::label(pane.status, "Loading...").classes("reader-status")
             .framed(FrameOptions{.sides = {.top = true, .right = false, .bottom = false, .left = false}})
@@ -4708,17 +4799,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
           .flexX(1).flexY(1).framed(chrome->readingFrame, "rounded"))
         .flexX(1).flexY(1)).flexX(1).flexY(1);
     // clang-format on
-    FileDialogOptions books;
-    books.initialDirectory = model->document->source.parent_path();
-    books.homeDirectory = readerHomeDirectory();
-    if (books.initialDirectory.empty())
-      books.initialDirectory = ".";
-    books.suffixes = {".epub", ".fb2",  ".fb2.zip", ".zip",      ".rar",  ".7z",  ".mobi",  ".azw",  ".azw3",
-                      ".txt",  ".text", ".md",      ".markdown", ".html", ".htm", ".xhtml", ".docx", ".odt",
-                      ".rtf",  ".doc",  ".chm",     ".pdf",      ".djvu", ".djv", ".cbz",   ".cbr",  ".cb7"};
-    for (const auto suffix : sourceFileSuffixes()) {
-      books.suffixes.emplace_back(suffix);
-    }
+    auto books = bookFileDialogOptions(model->document->source.parent_path(), readerHomeDirectory());
     FileDialogOptions folders;
     folders.mode = FileDialogMode::SELECT_DIRECTORY;
     folders.initialDirectory = books.initialDirectory;
