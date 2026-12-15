@@ -5,6 +5,18 @@ commas and TSV uses tabs. Quoted cells may contain delimiters, doubled quotes an
 authored CR/LF line breaks. Formulas remain literal text and are never executed.
 Semicolon dialect guessing is not provided.
 
+Use **Menu → View as text** (also in **Settings → Reading options**) for the
+ordinary literal text viewer. It preserves authored separators, quotes and
+physical line breaks, including files with malformed table quoting. It uses the
+same bounded source viewer as large text files, even for small CSV/TSV inputs;
+the complete file is never materialized. Text search and normal text navigation
+are available there. **View as table** returns to the parsed record window.
+The requested encoding survives view changes and encoding selection preserves
+the active view. Switching reopens the source: the table starts at its first
+window and text uses its separately saved byte position, when state is enabled.
+A new explicit file open defaults to the table. The view selection itself is
+session-local and does not change how other text files open.
+
 The table displays a finite window of complete source records. **Prev window**
 and **Next window** move through the file; the reading keymap's previous/next
 page commands perform the same operations. A displayed record number is the

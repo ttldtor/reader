@@ -4,6 +4,8 @@ CSV/TSV use a dedicated bounded interactive table path. See
 [CSV and TSV tables](delimited-tables.md) for encodings, record/column navigation,
 full-cell details and memory limits. This path does not construct an eager text
 `Document`; whole-document `--inspect` extraction is not provided for tables.
+**View as text** provides ordinary bounded literal viewing without interpreting
+table quotes or delimiters; **View as table** restores the parsed presentation.
 
 Reader recognizes strong file signatures and ZIP package markers before using an extension hint for ambiguous text formats. It performs no network fetches, archive extraction to disk or external ebook conversion. Container success does not imply browser-level rendering fidelity.
 
