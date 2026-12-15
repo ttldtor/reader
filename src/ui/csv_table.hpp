@@ -82,6 +82,9 @@ private:
   void shiftCellPart(bool forward);
   void refreshColumns(portals::Application &app, int width, const ThemePalette &palette);
   void refreshDetails();
+  void refreshControls(portals::Application &app);
+  void focusTableOrRetry(portals::Application &app);
+  bool tableReady() const;
   void hideTable(portals::Application &app);
   std::string_view selectedCell() const;
 
@@ -99,6 +102,9 @@ private:
   portals::Application *app_{};
   portals::ui::Ref<portals::VirtualTable<CsvTableRow>> table_;
   portals::ui::Ref<portals::Button> retryButton_;
+  portals::ui::Ref<portals::Button> cancelButton_, previousPart_, nextPart_;
+  portals::ui::Ref<portals::Button> previousColumns_, nextColumns_;
+  portals::ui::Ref<portals::Row> recoveryRow_, columnsRow_;
   portals::ui::Ref<portals::Label> cellHeading_, cellText_, columnsText_;
   std::uint64_t modelRevision_{1};
   std::size_t columnFirst_{}, columnCount_{1}, cellPartBytes_{32};

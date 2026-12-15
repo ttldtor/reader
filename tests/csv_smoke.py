@@ -39,23 +39,36 @@ def scenarios(args, evidence):
             menuAction(session, 'Settings', 'literal-settings-menu')
             session.wait(lambda t: 'Theme: ' in t and '[ Close ]' in t, 'literal-settings-open')
             session.send(b'\x1b[6~')
-            session.wait(lambda t: '[ View as text' in t, 'literal-settings-scroll')
-            clickCaption(session, '[ View as text')
+            session.wait(lambda t: 'Reading options' in t, 'literal-settings-scroll')
+            require('[ View as text' not in session.text(), 'Settings duplicates the Menu view command')
+            session.send(b'\x1b')
+            session.wait(lambda t: 'Theme: ' not in t, 'literal-settings-close')
+            session.send(b'\x1b')
+            session.wait(lambda t: 'Menu / Tab focus' not in t, 'literal-menu-close')
+            session.send(b'\x1b[1;2S')
             session.wait(lambda t: 'ROW0,"quoted' in t and 'cell",=literal' in t and 'Prev window' not in t,
                          'literal-csv-quotes-and-lines')
             session.resize(48, 20)
             session.wait(lambda t: 'ROW0,"quoted' in t and 'Prev window' not in t, 'literal-csv-narrow')
-            menuAction(session, 'View as table', 'table-view-menu')
+            session.send(b'\x1b[1;2S')
             session.wait(lambda t: 'ROW0' in t and 'unknown total' in t and 'Loading' not in t,
                          'table-view-roundtrip')
             session.resize(112, 30)
             session.wait(lambda t: 'ROW0' in t and 'Column 3' in t, 'table-view-wide-again')
+            require('Retry' not in session.text() and 'Prev window' not in session.text() and
+                    'Up/Down record' not in session.text() and 'Columns' not in session.text(),
+                    'An idle, fully visible table retained duplicate or unnecessary controls')
             clickCaption(session, 'ROW1')
             session.wait(lambda t: 'R2 C1' in t, 'mouse-details')
             session.resize(48, 20)
             session.wait(lambda t: 'R2 C1' in t and 'Reader:' not in t, 'narrow-preserves-record')
             openBook(session, plain, 'open-normal-text')
             session.wait(lambda t: 'PLAIN-VIEW' in t and 'Prev window' not in t, 'normal-text-view')
+            session.send(b'\x1b[1;2S')
+            session.idle()
+            session.capture('ordinary-text-ignores-view-toggle')
+            require('PLAIN-VIEW' in session.text() and 'Reader:' not in session.text(),
+                    'Table/text toggle must not disturb another format')
             session.send(b'\x1bOQ')
             session.wait(lambda t: 'Menu / Tab focus' in t, 'ordinary-text-menu')
             require('View as text' not in session.text() and 'View as table' not in session.text(),
@@ -126,6 +139,48 @@ def scenarios(args, evidence):
                      'malformed-tsv-readable-as-text')
         checks += session.checks
 
+    sample = evidence / 'example.csv'
+    sample.write_text('Name,Comment,Formula\nAlice,"Quoted, complete cell",=literal\nБорис,"Two\nlines",42\n',
+                      encoding='utf-8')
+    for theme in ['light', 'dark']:
+        with Session(args, evidence, 'controls-' + theme, sample, columns=112, rows=30, theme=theme) as session:
+            session.wait(lambda t: 'Quoted, complete cell' in t and 'Cell R1 C1' in t and 'Loading' not in t,
+                         'tidy-full-width-table')
+            require(all(caption not in session.text() for caption in
+                        ['Retry', 'Cancel', 'Prev window', 'Next window', 'Up/Down record', 'Columns']),
+                    'Idle small table retained redundant controls')
+            clickCaption(session, 'Alice')
+            session.wait(lambda t: 'Cell R2 C1' in t, 'tidy-selected-record')
+            session.resize(48, 20)
+            session.wait(lambda t: 'Columns' in t and 'Cell R2 C1' in t, 'narrow-column-pager')
+            clickCaption(session, '[ > ]')
+            session.wait(lambda t: 'Column 3' in t and 'Cell R2 C3' in t, 'mouse-last-column-page')
+            require('Column 4' not in session.text(), 'Column page invented a fourth source column')
+            session.resize(112, 30)
+            session.wait(lambda t: 'Columns' not in t and 'Column 1' in t, 'wide-hides-column-pager')
+            session.send(b'\x1b[B')
+            session.wait(lambda t: 'Cell R3 C3' in t, 'hidden-pager-restores-reading-focus')
+            session.send(b'\x1b[1;2S')
+            session.wait(lambda t: 'Name,Comment,Formula' in t and 'Cell R' not in t, 'shift-f4-literal')
+            session.send(b'\x1b[1;2S')
+            session.wait(lambda t: 'Cell R1 C1' in t and 'Quoted, complete cell' in t, 'shift-f4-table')
+            checks += session.checks
+
+    fragments = evidence / 'fragments.csv'
+    fragments.write_text('FRAG-' + 'x' * 30 + '-END\nshort\n', encoding='utf-8')
+    with Session(args, evidence, 'fragment-focus', fragments, columns=48, rows=20, theme='dark') as session:
+        session.wait(lambda t: 'Cell R1 C1' in t and '[ > ]' in t, 'long-cell-fragment-controls')
+        clickCaption(session, '[ > ]')
+        session.wait(lambda t: '-END' in t and '100%' in t, 'mouse-cell-final-fragment')
+        session.resize(112, 30)
+        session.wait(lambda t: 'Cell R1 C1' in t and '[ < ]' in t, 'wider-cell-retains-fragment-position')
+        clickCaption(session, '[ < ]')
+        session.wait(lambda t: 'FRAG-' in t and '-END' in t and '[ < ]' not in t and '[ > ]' not in t,
+                     'whole-cell-retires-focused-fragment-controls')
+        session.send(b'\x1b[B')
+        session.wait(lambda t: 'Cell R2 C1' in t, 'hidden-fragment-controls-restore-reading-focus')
+        checks += session.checks
+
     large = evidence / 'large.csv'
     chunk = (b'large,' + b'L' * 73 + b'\n') * 8192
     try:
@@ -142,7 +197,7 @@ def scenarios(args, evidence):
                          'Prev window' not in t,
                          '160mib-literal-next-page')
             menuAction(session, 'View as table', '160mib-table-menu')
-            session.wait(lambda t: 'unknown total' in t and 'Prev window' in t and 'Loading' not in t,
+            session.wait(lambda t: 'unknown total' in t and 'Cell R' in t and 'Loading' not in t,
                          '160mib-table-roundtrip')
             checks += session.checks
     finally:

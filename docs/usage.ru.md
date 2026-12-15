@@ -5,14 +5,15 @@
 [English](usage.md)
 
 CSV/TSV открываются как [таблицы с ограниченным окном записей](delimited-tables.md)
-(подробности на английском). **Prev window / Next window** меняют окно,
-**Columns < / >** открывают следующие колонки, **Cell < / >** — части полной
-ячейки. Весь файл в память не загружается; общий размер в записях остаётся
+(подробности на английском). PgUp/PgDn меняют окно; кнопки **< / >** в строке
+**Columns** открывают другие колонки, а в области ячейки — части длинного значения.
+Весь файл в память не загружается; общий размер в записях остаётся
 неизвестным до доказанного EOF. Кодировку можно выбрать через **Text encoding**.
-**Menu → View as text** включает обычный текстовый просмотр с исходными
-кавычками, разделителями и переносами; **View as table** возвращает таблицу.
-Кодировка сохраняется при переключении. Эти команды есть и в
-**Settings → Reading options**. Оба режима читают файл ограниченными порциями.
+**Shift+F4** переключает таблицу и обычный текстовый просмотр с исходными
+кавычками, разделителями и переносами. Для мыши это действие доступно в
+**Menu → View as text / View as table**. Кодировка сохраняется при переключении;
+оба режима читают файл ограниченными порциями. PgUp/PgDn меняют окно записей,
+а навигация по колонкам и частям длинной ячейки появляется только при необходимости.
 
 Reader — нативная терминальная читалка на C++23 для Windows Terminal с запуском в Windows или Linux внутри WSL2. Она открывает локальные книги TXT/TEXT, Markdown, HTML/XHTML, CHM, DOC, DOCX, ODT, RTF, FB2, FB2.ZIP, EPUB и незашифрованные MOBI/AZW/AZW3, незашифрованные PDF и DjVu постранично, комиксы CBZ/CBR/CB7 и папки с картинками, раскладывает текст UTF-8 и выводит растровые иллюстрации через SIXEL. Portals предоставляет жизненный цикл приложения, ввод, фокус, меню, рамки и отрисовку текста.
 
@@ -120,6 +121,7 @@ ctest --preset linux-release
 | `Home`, `End` | Переход в начало или конец документа. |
 | `F2` | Показать или скрыть каталог команд. |
 | `F4` | Открыть оглавление или вернуть ему фокус; от 120 колонок и 18 строк — рядом с книгой. |
+| `Shift+F4` | Переключить CSV/TSV между таблицей и обычным текстом. |
 | `F5` | Изменить выравнивание абзацев. |
 | `F6`, `Shift+F6` | Выбрать следующую или предыдущую внутреннюю ссылку. |
 | `Enter` | Перейти по выбранной ссылке или активировать элемент с фокусом. |
@@ -151,7 +153,7 @@ ctest --preset linux-release
 </keymap>
 ```
 
-Идентификаторы команд: `commands` (также `read`), `open`, `recent`, `contents`, `alignment`, `images`, `theme`, `next-link`, `previous-link`, `follow`, `back`, `up`, `down`, `previous-page`, `next-page`, `scroll-page`, `beginning`, `ending`, `page-fit`, `zoom-in`, `zoom-out`, `quit`, `find`, `find-next`, `find-previous`, `reload-keymap`, `library`, `library-add`, `library-filter`, `library-rescan`, `library-cancel`, `library-sort`, `library-next`, `library-previous`, `opds`, `opds-local`, `opds-connect`, `opds-search`, `opds-home`, `opds-back`, `opds-next`, `opds-previous`, `opds-cancel`, `opds-new`, `opds-edit`, `opds-save`, `opds-remove`, `opds-open`, `book-details`, `book-card-back`, `book-card-open`, `library-folders`, `opds-close-editor`. Контексты: `global`, `reading`, `list`. `scroll-page` прокручивает область чтения; команды страниц выбирают предыдущую/следующую страницу комикса.
+Идентификаторы команд: `commands` (также `read`), `open`, `recent`, `contents`, `alignment`, `images`, `theme`, `delimited-view`, `next-link`, `previous-link`, `follow`, `back`, `up`, `down`, `previous-page`, `next-page`, `scroll-page`, `beginning`, `ending`, `page-fit`, `zoom-in`, `zoom-out`, `quit`, `find`, `find-next`, `find-previous`, `reload-keymap`, `library`, `library-add`, `library-filter`, `library-rescan`, `library-cancel`, `library-sort`, `library-next`, `library-previous`, `opds`, `opds-local`, `opds-connect`, `opds-search`, `opds-home`, `opds-back`, `opds-next`, `opds-previous`, `opds-cancel`, `opds-new`, `opds-edit`, `opds-save`, `opds-remove`, `opds-open`, `book-details`, `book-card-back`, `book-card-open`, `library-folders`, `opds-close-editor`. Контексты: `global`, `reading`, `list`. `scroll-page` прокручивает область чтения; команды страниц выбирают предыдущую/следующую страницу комикса.
 
 Привязка заменяет все альтернативы команды в данном контексте. `|` разделяет альтернативы, запятая — нажатия, например `g,g` или `Ctrl+X,Ctrl+F`. Для пробела используйте `Space`; печатные ASCII-буквы и знаки задаются одним символом. `Tab`, `Shift+Tab` и `Escape` зарезервированы; `Ctrl+H`, `Ctrl+I`, `Ctrl+M` и `Ctrl+[` отклоняются из-за совпадения кодов терминала; `Ctrl+J` остаётся доступной. Глобальным командам нельзя назначить обычные печатные клавиши или клавиши навигации редактора, чтобы пользовательская раскладка не мешала вводу. `F10` всегда завершает работу и не переназначается.
 

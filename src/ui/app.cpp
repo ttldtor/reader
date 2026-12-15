@@ -5163,6 +5163,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                                            {"images", images},
                                                                            {"theme", theme},
                                                                            {"text-encoding", textEncoding},
+                                                                           {"delimited-view", delimitedView},
                                                                            {"next-link", nextLink},
                                                                            {"previous-link", previousLink},
                                                                            {"follow", follow},
@@ -5643,7 +5644,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                            refresh();
                          }),
               ui::label("Reading options"), ui::button(align), ui::button(images), ui::button(textEncoding),
-              ui::button(delimitedView), ui::button(fit), ui::button(zoomIn), ui::button(zoomOut)),
+              ui::button(fit), ui::button(zoomIn), ui::button(zoomOut)),
             {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
             .setup([&app](ManagedScene &, Node<ScrollArea> node) -> std::expected<void, ManagedError> {
               // A modal's intrinsic measurement needs a finite viewport basis;

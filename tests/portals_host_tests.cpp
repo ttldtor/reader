@@ -2004,6 +2004,103 @@ void explicitTextEncoding(const std::filesystem::path &fixture) {
 }
 
 namespace {
+void csvControlLayout() {
+  StateDirectory fixture;
+  const auto file = fixture.path / "controls.csv";
+
+  std::ofstream(file, std::ios::binary) << "Name,Comment,Formula\nAlice,\"Quoted, complete cell\",=literal\n";
+
+  ModelFixture book(file);
+  SceneFixture scene(book);
+
+  scene.size = {112, 30};
+  scene.settle();
+
+  ThemePaintCapture paint;
+  const auto capture = [&] {
+    paint.runs.clear();
+
+    const auto subtree = [&](const auto &self, Node<Widget> node) -> void {
+      const auto info = ReadingModel::require(scene.app->tree().inspect(node), "CSV paint subtree");
+
+      ReadingModel::require(scene.app->tree().paint(node, paint), "CSV controls paint");
+
+      for (const auto child : info.children)
+        self(self, child);
+    };
+
+    ReadingModel::require(scene.app->tree().frame([&] {
+      // WidgetTree::paint invokes one hook; the test owns this bounded traversal.
+      subtree(subtree, scene.chrome->pane.csv->body.node());
+    }),
+                          "CSV controls frame");
+  };
+
+  capture();
+  check(!paint.contains("Retry") && !paint.contains("Cancel") && !paint.contains("Prev window") &&
+          !paint.contains("Up/Down record") && !paint.contains("Columns"),
+        "An idle table must hide recovery controls, redundant navigation and unnecessary column paging");
+  check(scene.chrome->pane.csv->input(*scene.app, KeyEvent{.key = InputKey::DOWN}), "Select example record");
+  check(scene.chrome->pane.csv->input(*scene.app, KeyEvent{.key = InputKey::RIGHT}), "Select example comment");
+  scene.settle();
+  ThemePaintCapture tablePaint;
+
+  ReadingModel::require(scene.app->tree().frame([&] {
+    ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.csv->view(), tablePaint),
+                          "CSV full preview paint");
+  }),
+                        "CSV full preview frame");
+  check(tablePaint.contains("Quoted, complete cell"), "A short cell was truncated despite sufficient column space");
+  capture();
+  if (!paint.contains("Cell R2 C2") || paint.contains("bytes ")) {
+    std::cerr << "CSV detail state: row=" << book.model->csv->row << " column=" << book.model->csv->column << '\n';
+
+    for (const auto &run : paint.runs)
+      std::cerr << '[' << run.first << ']';
+
+    std::cerr << '\n';
+  }
+  check(paint.contains("Cell R2 C2") && !paint.contains("bytes "),
+        "Cell details must identify the selection without a permanent implementation byte range");
+
+  scene.size = {48, 20};
+  scene.settle();
+  capture();
+  check(paint.contains("Columns"), "Narrow tables must retain access to later columns");
+
+  const auto wide = fixture.path / "columns.tsv";
+  {
+    std::ofstream output(wide);
+
+    for (unsigned index = 1; index <= 73; ++index)
+      output << (index == 1 ? "" : "\t") << "C" << index;
+  }
+
+  book.model->open(wide);
+  scene.size = {112, 30};
+  scene.settle();
+
+  for (unsigned index = 1; index < 73; ++index)
+    check(scene.chrome->pane.csv->input(*scene.app, KeyEvent{.key = InputKey::RIGHT}), "Later source column");
+
+  scene.settle();
+  capture();
+  check(paint.contains("Column 73") && !paint.contains("Column 74") && paint.contains("71–73 / 73"),
+        "The last column page must show only real columns, retaining the full source column identity");
+
+  const auto empty = fixture.path / "empty.csv";
+
+  std::ofstream(empty).close();
+  book.model->open(empty);
+  scene.settle();
+  capture();
+  check(book.model->csv->total == std::optional<std::uint64_t>{0} && !paint.contains("Retry") &&
+          !paint.contains("Cancel"),
+        "Completed empty tables must retire loading/recovery controls");
+  check(scene.app->router().focused() == scene.chrome->pane.csv->view(),
+        "Completed empty-table recovery must leave an eligible reading focus");
+}
+
 void csvLiteralView() {
   StateDirectory fixture;
   const auto file = fixture.path / "literal.csv";
@@ -2346,6 +2443,7 @@ void csvWindowsAndColumns() {
 int main(int argc, char **argv) {
   try {
     check(argc == 2, "Expected the original demo FB2 fixture path");
+    csvControlLayout();
     csvLiteralView();
     std::cout << "CSV windows and columns\n";
     csvWindowsAndColumns();

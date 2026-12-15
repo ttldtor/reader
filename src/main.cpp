@@ -67,6 +67,7 @@ void printHelp() {
        "  --inspect          Print document and navigation counts without opening the UI.\n"
        "  --encoding NAME    TXT/Markdown/HTML: auto (detect), strict (BOM or UTF-8), or explicit codec.\n"
        "                     CSV/TSV tables: auto uses BOM or strict UTF-8; bounded Unicode/1251/1252 only.\n"
+       "                     Shift+F4 switches table/literal text; the command is also in Menu.\n"
        "                     Tables open interactively with finite record/column windows; --inspect is unsupported.\n"
        "  --list-encodings   List supported codecs without opening files.\n"
        "  --text-mode MODE   TXT layout: auto, reflow or literal (default: auto).\n"
