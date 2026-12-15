@@ -21,13 +21,13 @@ is not an equivalent pass. Physical terminal presentation requires a separate
 visual check. Windows binaries use the static MSVC runtime (`/MT`); Linux packages
 are built on Ubuntu 24.04 and require a compatible x64 runtime environment.
 
-For the initial 0.2.0 release, after all requested changes have merged and the
+For the 0.3.0 release, after all requested changes have merged and the
 release notes are reviewed, create a matching immutable tag on that commit. Then:
 
 ```powershell
-git tag -a v0.2.0 -m "Reader v0.2.0"
-git push origin v0.2.0
-gh workflow run release.yml --ref main -f tag=v0.2.0
+git tag -a v0.3.0 -m "Reader v0.3.0"
+git push origin v0.3.0
+gh workflow run release.yml --ref main -f tag=v0.3.0
 gh run list --workflow release.yml --limit 5
 ```
 
