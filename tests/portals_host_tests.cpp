@@ -402,6 +402,8 @@ struct SceneFixture {
         ui::vbox(
           pane.body,
           ui::overlay(ui::mixedDocument(pane.text, book.model->sdk->source(), book.model->sdk->revision(), READING_VIEW)
+                        .maxWidth(documentViewportColumns(book.model->preference.columns,
+                                                          book.model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1))
                         .flex(1)
                         .visible(!book.model->textFile && !book.model->csv && !book.model->comic),
                       ui::viewer(pane.bounded, book.model->boundedDocumentSource(),
@@ -409,12 +411,17 @@ struct SceneFixture {
                                                         book.model->textFile
                                                           ? std::optional(book.model->textFile->requestedEncoding())
                                                           : std::optional<TextEncoding>{}))
+                        .maxWidth(documentViewportColumns(book.model->preference.columns,
+                                                          book.model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1))
                         .flex(1)
                         .visible(static_cast<bool>(book.model->textFile)),
                       ui::imageViewport(pane.image, book.model->pageSource)
                         .flex(1)
                         .visible(!book.model->textFile && static_cast<bool>(book.model->comic)),
-                      pane.csv->describe().visible(static_cast<bool>(book.model->csv)))
+                      pane.csv->describe().visible(static_cast<bool>(book.model->csv)),
+                      ui::custom<ReadingDivider>(pane.divider).width(1).flexY(1).visible(false))
+            .horizontalAlign(LayoutAlign::CENTER)
+            .verticalAlign(LayoutAlign::CENTER)
             .flex(1),
           ui::label(pane.status, "fixture")
             .framed(FrameOptions{.sides = {.top = true, .right = false, .bottom = false, .left = false}})
@@ -878,6 +885,8 @@ void sourceChooserOptions() {
         "Source chooser must show all files, including extensionless names");
 }
 
+void checkReadingDivider(SceneFixture &scene, bool visible);
+
 void boundedTextNavigation() {
   StateDirectory fixture;
   const auto file = fixture.path / "huge.txt";
@@ -936,6 +945,7 @@ void boundedTextNavigation() {
   check(!initial.error && !initial.preparing && initial.byteExtent == FILE_BYTES && initial.effectiveColumnCount == 2 &&
           initial.visibleRowCapacity == 2 * initial.rowsPerColumn,
         "Huge TXT must produce one accepted native two-column frame");
+  checkReadingDivider(scene, true);
   check(boundedPage(*book.model, scene.chrome->pane.bounded, 1), "Bounded page was not admitted");
   scene.settle();
 
@@ -971,10 +981,12 @@ void boundedTextNavigation() {
 
   check(narrowStatus.effectiveColumnCount == 1 && narrowStatus.byteOffset == tail.byteOffset,
         "Narrow bounded fallback lost its requested original-byte anchor");
+  checkReadingDivider(scene, false);
   scene.size = {144, 24};
   scene.settle();
   check(status().effectiveColumnCount == 2 && status().byteOffset == tail.byteOffset,
         "Widening must restore the requested bounded columns and anchor");
+  checkReadingDivider(scene, true);
   check(boundedEdge(*book.model, scene.chrome->pane.bounded, false), "Bounded Home was rejected");
   scene.settle();
   check(status().byteOffset == 0, "Bounded Home did not supersede the tail intent");
@@ -1087,6 +1099,72 @@ void boundedTextNavigation() {
         "Opening eager source after huge source did not return to the ordinary viewport");
 }
 
+void checkReadingDivider(SceneFixture &scene, bool visible) {
+  CellPoint leftTextPoint, rightTextPoint;
+
+  ReadingModel::require(scene.app->tree().frame([&] {
+    const auto snapshot = ReadingModel::require(
+      LayoutSnapshot::capture(scene.app->tree(), scene.app->root(), LayoutSnapshotProfile::GEOMETRY),
+      "Reading divider snapshot");
+    const auto decoration =
+      ReadingModel::require(snapshot.geometry(scene.chrome->pane.divider.node()), "Reading divider geometry");
+
+    check(decoration.visible == visible, "Divider visibility disagrees with the accepted page layout");
+
+    if (!visible)
+      return;
+
+    check(decoration.geometry.surface.size().width == 1, "A page divider must not cover an entire input viewport");
+    TextCapture paint;
+
+    ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.divider.node(), paint), "Reading divider paint");
+    check(paint.commands.size() == static_cast<std::size_t>(decoration.geometry.surface.size().height),
+          "Divider must span exactly the reading body");
+
+    for (const auto &command : paint.commands)
+      check(command.bytes == "│" && command.origin.x == 0, "Divider emitted content outside its single gutter cell");
+
+    const auto text = ReadingModel::require(snapshot.geometry(scene.chrome->pane.node()), "Reading pointer geometry");
+    auto viewport = text.geometry.surface;
+    const bool bounded = scene.chrome->pane.node() == Node<Widget>(scene.chrome->pane.bounded.node());
+
+    if (bounded) {
+      check(text.scrollArea.has_value(), "Bounded divider requires the actual inner viewport snapshot");
+      const auto &placement = text.scrollArea->placement;
+      const auto origin = viewport.origin();
+
+      viewport = ReadingModel::require(
+        CellRect::from({origin.x + placement.viewportOrigin.x, origin.y + placement.viewportOrigin.y},
+                       placement.viewport),
+        "Bounded divider inner rectangle");
+    }
+
+    const auto origin = viewport.origin();
+    const auto focus = bounded ? 0 : DOCUMENT_FOCUS_GUTTER;
+    const auto columnWidth = (viewport.size().width - focus - READING_VIEW.columnGapCells) / 2;
+    const auto gapStart = origin.x + focus + columnWidth;
+    const auto gapEnd = gapStart + READING_VIEW.columnGapCells;
+    const auto line = decoration.geometry.surface;
+
+    check(line.origin().x >= gapStart && line.origin().x < gapEnd,
+          "Divider must lie in the actual native inter-column gutter, not over page text");
+    check(line.origin().y == origin.y && line.size().height == viewport.size().height,
+          "Divider must match the inner reading body and leave native frames/bars untouched");
+
+    leftTextPoint = {gapStart - 1, origin.y + 2};
+    rightTextPoint = {gapEnd, origin.y + 2};
+  }),
+                        "Reading divider frame");
+
+  if (visible) {
+    for (const auto point : {leftTextPoint, rightTextPoint}) {
+      const auto target = ReadingModel::require(scene.app->router().hitTest(point), "Reading text hit test");
+
+      check(target == scene.chrome->pane.node(), "Divider intercepted text immediately adjacent to the native gutter");
+    }
+  }
+}
+
 void twoColumnTextNavigation() {
   StateDirectory state;
   const auto file = state.path / "two-column.txt";
@@ -1109,8 +1187,11 @@ void twoColumnTextNavigation() {
         "Two-page text must be one committed native frame containing two complete columns");
   check(book.model->pageStepRows() == status.visibleRowCapacity,
         "Reader page commands must advance exactly one full native spread");
+  checkReadingDivider(scene, true);
   const auto fullSpreadRows = status.visibleRowCapacity;
   book.model->pageBy(1);
+  scene.pump();
+  checkReadingDivider(scene, true);
   scene.settle();
   status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
                                  "Read next two-column frame");
@@ -1131,6 +1212,7 @@ void twoColumnTextNavigation() {
             acceptedPaint(scene) == acceptedPaint(referenceScene),
           "PageDown must exactly match explicit 2H movement, anchor and positioned paint without overlap or gaps");
   }
+  checkReadingDivider(scene, true);
   const auto anchor = status.anchor;
   book.model->selectPageLayout(PageLayout::ONE_PAGE);
   scene.settle();
@@ -1138,6 +1220,7 @@ void twoColumnTextNavigation() {
                                  "Read one-column replacement");
   check(status.anchor == anchor && status.effectiveColumnCount == 1,
         "Switching text layout must retain its first logical reading anchor");
+  checkReadingDivider(scene, false);
   book.model->selectPageLayout(PageLayout::TWO_PAGES);
   scene.size = {48, 24};
   scene.settle();
@@ -1145,11 +1228,31 @@ void twoColumnTextNavigation() {
                                  "Read narrow native fallback");
   check(status.effectiveColumnCount == 1 && book.model->pageLayout == PageLayout::TWO_PAGES,
         "Narrow text must use native single-column fallback while retaining the requested layout");
+  checkReadingDivider(scene, false);
   scene.size = {110, 24};
   scene.settle();
   status = ReadingModel::require(mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()),
                                  "Read widened native columns");
   check(status.effectiveColumnCount == 2, "Widening text must restore two columns automatically");
+  checkReadingDivider(scene, true);
+
+  scene.size = {240, 24};
+  scene.settle();
+  checkReadingDivider(scene, true);
+
+  const auto table = state.path / "divider-switch.csv";
+  {
+    std::ofstream output(table);
+
+    output << "name,value\nalpha,1\nbeta,2\n";
+  }
+  book.model->open(table);
+  scene.settle();
+  checkReadingDivider(scene, false);
+  book.model->open(file);
+  book.model->pendingReveal.reset();
+  scene.settle();
+  checkReadingDivider(scene, true);
 }
 
 void pendingTextPageGeometry() {
@@ -1201,6 +1304,7 @@ void pendingTextPageGeometry() {
   scene.pump();
   check(status().preparing && status().effectiveColumnCount == 2,
         "The narrow reflow must still retain its earlier two-column frame before worker completion");
+  checkReadingDivider(scene, false);
   book.model->pageBy(1);
   check(book.model->textPageIntentChanged,
         "New semantic page input must request a wakeup independently of menu refresh");
@@ -1222,6 +1326,7 @@ void pendingTextPageGeometry() {
   scene.size = {110, 32};
   scene.pump();
   check(status().preparing, "Height-changing reflow must be pending before worker completion");
+  checkReadingDivider(scene, false);
   book.model->pageBy(1);
   scene.pump();
   check(book.model->pendingTextPages == 1, "A height-changing reflow must retain semantic page intent");
@@ -1244,6 +1349,7 @@ void pendingTextPageGeometry() {
       book.model->move(1);
     scene.pump();
     check(status().error == SourceError::NO_MEMORY, "Controlled native preparation must fail visibly");
+    checkReadingDivider(scene, false);
     const auto submissions = scene.executor.submissions;
     scene.pump();
     scene.pump();
