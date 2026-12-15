@@ -19,7 +19,7 @@ import sys
 
 sys.dont_write_bytecode = True
 from native_smoke import require, synthetic_graphics_profile
-from reader_ui_smoke import Session, clickCaption, openBook
+from reader_ui_smoke import Session, clickCaption, menuAction, openBook
 
 
 def scenarios(args, evidence):
@@ -31,7 +31,7 @@ def scenarios(args, evidence):
     for theme in ['light', 'dark']:
         with Session(args, evidence, 'windows-' + theme, records, columns=112, rows=30, theme=theme) as session:
             session.wait(lambda t: 'ROW0' in t and 'unknown total' in t and 'Loading' not in t, 'first-window')
-            session.send(b'\x1b[6~')
+            menuAction(session, 'Next page', 'csv-menu-next-page')
             session.wait(lambda t: 'ROW64' in t and '/ 70' in t and 'Loading' not in t, 'final-window')
             session.send(b'\x1b[5~')
             session.wait(lambda t: 'ROW0' in t and 'Loading' not in t, 'previous-window')
@@ -64,14 +64,20 @@ def scenarios(args, evidence):
         checks += session.checks
 
     legacy = evidence / 'legacy.csv'
-    legacy.write_bytes('я,ю\r\n'.encode('cp1251'))
+    legacy.write_bytes('я,ю\r\nстрока,два\r\n'.encode('cp1251'))
     with Session(args, evidence, 'encoding-choice', legacy, theme='dark') as session:
         session.wait(lambda t: 'Cannot strictly decode CSV source bytes' in t, 'strict-auto-reports-legacy')
         session.send(b'\x1be')
         session.wait(lambda t: 'Text encoding' in t and 'Windows-1251 (Cyrillic)' in t, 'encoding-chooser')
         clickCaption(session, 'Windows-1251 (Cyrillic)')
-        session.wait(lambda t: 'я' in t and 'ю' in t and 'Loading' not in t and 'Text encoding' not in t,
+        session.wait(lambda t: 'я' in t and 'строка' in t and 'Loading' not in t and 'Text encoding' not in t,
                      'explicit-windows-1251-table')
+        clickCaption(session, 'строка')
+        session.wait(lambda t: 'R2 C1' in t, 'encoding-selected-second-row')
+        session.send(b'\x1be')
+        session.wait(lambda t: 'Text encoding' in t and 'Windows-1251 (Cyrillic)' in t, 'encoding-chooser-again')
+        clickCaption(session, 'Windows-1251 (Cyrillic)')
+        session.wait(lambda t: 'Text encoding' not in t and 'R2 C1' in t, 'same-encoding-keeps-row')
         checks += session.checks
 
     large = evidence / 'large.csv'

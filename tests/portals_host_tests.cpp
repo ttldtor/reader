@@ -1071,8 +1071,14 @@ void boundedTextNavigation() {
     scene.afterDispatch();
     check(book.model->notice == bounded_ui::BUSY_NOTICE,
           "Releasing bounded source under pressure must defer without throwing");
+    bool busyStatus = false;
+    ReadingModel::require(scene.app->tree().read(scene.chrome->pane.status.node(), [&](const Label &label) {
+      busyStatus = label.text().bytes() == bounded_ui::BUSY_NOTICE;
+    }), "Bounded busy status read");
+    check(busyStatus, "Backpressure must update the status while source release is deferred");
   }
   scene.settle();
+  check(book.model->notice != bounded_ui::BUSY_NOTICE, "Successful source release must clear stale busy status");
   check(!book.model->textFile && book.model->document->format == BookFormat::SOURCE &&
           !book.model->document->blocks.empty() &&
           scene.chrome->pane.node() == Node<Widget>(scene.chrome->pane.text.node()),

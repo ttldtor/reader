@@ -3646,6 +3646,11 @@ private:
     };
     bindCard(*model_->cardTextSdk, chrome_->cardText, model_->cardTextRebind);
     bindCard(*model_->cardCoverSdk, chrome_->cardCover, model_->cardCoverRebind);
+    const auto showBoundedBusy = [&] {
+      auto text = require(GraphemeText::from(model_->notice, app.widthPolicy()), "Could not prepare reading status.");
+      require(setControlText(app.tree(), pane_.status.node(), std::move(text)), "Could not update reading status.");
+      status_ = model_->notice;
+    };
     const bool newBook = generation_ != model_->bookGeneration;
     if (newBook) {
       // Fluent frame sizing belongs to the outer Border. The inner Column must
@@ -3657,6 +3662,7 @@ private:
       if (model_->textFile) {
         if (!admitBoundedAdmission(*model_, pane_.bounded.setModel(ui::document(model_->textFile->source())),
                                    "Could not bind the bounded text viewport.")) {
+          showBoundedBusy();
           return;
         }
 
@@ -3671,6 +3677,7 @@ private:
         if (!encoded) {
           if (bounded_ui::wouldBlock(encoded.error())) {
             model_->notice.assign(bounded_ui::BUSY_NOTICE);
+            showBoundedBusy();
             return;
           }
           throw ReaderError(ErrorCode::IO_ERROR, "Could not configure the bounded text encoding.");
@@ -3679,9 +3686,12 @@ private:
       } else if (boundedViewActive_) {
         if (!admitBoundedAdmission(*model_, pane_.bounded.setModel(model_->boundedDocumentSource()),
                                    "Could not release the bounded text viewport.")) {
+          showBoundedBusy();
           return;
         }
         boundedViewActive_ = false;
+        if (model_->notice == bounded_ui::BUSY_NOTICE)
+          model_->notice.clear();
       }
       require(app.tree().setVisible(pane_.bounded.node(), static_cast<bool>(model_->textFile)),
               "Could not arrange the bounded text viewport.");
@@ -4627,7 +4637,9 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                 }});
 
   auto move = [&](long long rows) {
-    if (model->textFile)
+    if (model->csv)
+      (void)pane.csv->command(*application, rows < 0 ? "up" : "down");
+    else if (model->textFile)
       (void)boundedMove(*model, pane.bounded, rows);
     else
       model->move(rows);
@@ -4645,7 +4657,9 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                       }});
 
   auto movePage = [&](int direction) {
-    if (model->textFile)
+    if (model->csv)
+      (void)pane.csv->command(*application, direction < 0 ? "previous-page" : "next-page");
+    else if (model->textFile)
       (void)boundedPage(*model, pane.bounded, direction);
     else
       model->pageBy(direction);
@@ -4665,7 +4679,9 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
 
   auto beginning =
     actions.action("beginning", ui::Action{{.caption = commandCaption("Beginning"), .shortcut = "Home"}, [&] {
-                                             if (model->textFile)
+                                             if (model->csv)
+                                               (void)pane.csv->command(*application, "beginning");
+                                             else if (model->textFile)
                                                (void)boundedEdge(*model, pane.bounded, false);
                                              else
                                                model->edge(false);
@@ -4674,7 +4690,9 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                            }});
 
   auto ending = actions.action("ending", ui::Action{{.caption = commandCaption("End"), .shortcut = "End"}, [&] {
-                                                      if (model->textFile)
+                                                      if (model->csv)
+                                                        (void)pane.csv->command(*application, "ending");
+                                                      else if (model->textFile)
                                                         (void)boundedEdge(*model, pane.bounded, true);
                                                       else
                                                         model->edge(true);
@@ -5259,7 +5277,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     // Own the exact candidate before dismissal invokes its cancellation observer.
     ReaderChrome::EncodedOpen request{*model->textEncodingCandidate, encoding};
     const bool unchanged =
-      model->textFile ? (request.path == model->document->source && model->textFile->requestedEncoding() == encoding)
+      model->csv ? (request.path == model->document->source && model->csv->encoding == encoding)
+      : model->textFile ? (request.path == model->document->source && model->textFile->requestedEncoding() == encoding)
                       : (model->document->textDecoding && request.path == model->document->source &&
                          model->document->textDecoding->encoding == encoding);
     auto dismissed = owner->textEncodingChooser.dismiss().result();
