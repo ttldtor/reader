@@ -33,11 +33,11 @@ Open the **local library** to add book folders and search their catalogue. Reade
 
 - Reflowed text, table of contents, footnotes and internal links.
 - Literal text search and saved reading positions.
-- Light, dark and automatic themes; Standard, Vim and Emacs keymaps.
+- Two light and two dark palettes, plus automatic appearance; Standard, Vim and Emacs keymaps.
 - SIXEL illustrations rendered in the terminal beside the book text.
 - A standalone C++23 [MOBI6/KF8 core](libs/mobi/README.md).
 
-**Planned:** two-page reading mode.
+Choose one-page or two-page reading in **Menu → Settings**. Narrow windows temporarily fall back to one page; the selected layout is restored when space permits.
 
 ## Build and open a sample
 
@@ -64,7 +64,7 @@ Replace `C:/SDK/Portals/lib/cmake/Portals` with the directory containing `Portal
 | `F1` | Open the local library. |
 | `F4` | Open the table of contents. |
 | `Ctrl+F` | Find text in the current book. |
-| `F12` | Cycle automatic, light and dark themes. |
+| `F12` | Cycle automatic appearance and the four palettes. |
 | `F10` | Quit Reader. |
 
 See the [detailed usage guide](docs/usage.md) for navigation, keymaps, libraries, OPDS, formats and their limits.
