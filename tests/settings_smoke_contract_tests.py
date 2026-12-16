@@ -60,6 +60,15 @@ class SettingsSmokeContractTests(unittest.TestCase):
             ui.clickAppearanceChoice(s, 'Light', 'dark')
         self.assertEqual(s.sent, [])
 
+    def test_preview_pumps_posix_output_before_reading_palette(self):
+        s = FakeSession(frame(DARK))
+        def pump(timeout):
+            self.assertEqual(timeout, 0)
+            s.child.raw = frame(LIGHT)
+        s.child.pump = pump
+        ui.waitPreviewPalette(s, 'light', 'preview')
+        self.assertEqual(s.captures, ['preview'])
+
     def test_preview_requires_selected_palette(self):
         s = FakeSession(frame(LIGHT))
         ui.waitPreviewPalette(s, 'light', 'preview')
