@@ -856,14 +856,20 @@ def waitSettled(session, predicate, label):
 
 
 def appearanceBounds(rows):
-    titles = [y for y, row in enumerate(rows) if 'Appearance' in row and 'Appearance...' not in row]
+    titles = [(y, match.start()) for y, row in enumerate(rows)
+              for match in re.finditer(r'Appearance(?!\.)', row)]
     if len(titles) != 1:
         raise AssertionError('Appearance dialog is missing or ambiguous')
-    start = titles[0]
-    ends = [y for y in range(start + 1, len(rows)) if '[ Cancel ]' in rows[y]]
-    if len(ends) != 1 or not any('[ Apply ]' in rows[y] for y in range(start + 1, ends[0])):
+    start, title_column = titles[0]
+    left = rows[start].rfind('│', 0, title_column)
+    right = rows[start].find('│', title_column + len('Appearance'))
+    if left < 0 or right <= left + 1:
+        raise AssertionError('Appearance dialog horizontal bounds are missing')
+    ends = [y for y in range(start + 1, len(rows)) if '[ Cancel ]' in rows[y][left + 1:right]]
+    if len(ends) != 1 or not any('[ Apply ]' in rows[y][left + 1:right] for y in range(start + 1, ends[0])):
         raise AssertionError('Appearance dialog actions are missing or ambiguous')
-    return start, ends[0]
+    return start, ends[0], left + 1, right
+
 
 def clickAppearanceChoice(session, caption, initial_mode):
     """Validate one modal snapshot and click its unique choice once."""
@@ -871,17 +877,17 @@ def clickAppearanceChoice(session, caption, initial_mode):
     screen = ColorScreen.make(session.sizes[0][1], session.sizes[0][2])
     screen.feed(bytes(session.child.raw))
     rows = [''.join(row) for row in screen.grid]
-    start, end = appearanceBounds(rows)
+    start, end, left, right = appearanceBounds(rows)
     anchor = 'Preview dialog colors.'
-    preview_rows = [y for y in range(start + 1, end) if anchor in rows[y]]
+    preview_rows = [y for y in range(start + 1, end) if anchor in rows[y][left:right]]
     if not preview_rows:
         raise AssertionError('Appearance preview is missing')
     y = preview_rows[0]
     initial = ('#4c4f69', '#eff1f5') if initial_mode == 'light' else ('#d8dee9', '#2e3440')
-    if screen.colors[y][rows[y].index(anchor)][:2] != initial:
+    if screen.colors[y][rows[y].index(anchor, left, right)][:2] != initial:
         raise AssertionError('Appearance initial palette changed before click')
-    matches = [(y, rows[y].index(caption)) for y in range(start + 1, end) if caption in rows[y]]
-    if len(matches) != 1 or rows[matches[0][0]].count(caption) != 1:
+    matches = [(y, rows[y].index(caption, left, right)) for y in range(start + 1, end) if caption in rows[y][left:right]]
+    if len(matches) != 1 or rows[matches[0][0]][left:right].count(caption) != 1:
         raise AssertionError('Appearance choice is missing or ambiguous: ' + caption)
     row, column = matches[0]
     column += len(caption) // 2
@@ -900,12 +906,12 @@ def waitPreviewPalette(session, mode, label):
         screen.feed(bytes(session.child.raw))
         rows = [''.join(row) for row in screen.grid]
         try:
-            start, end = appearanceBounds(rows)
+            start, end, left, right = appearanceBounds(rows)
         except AssertionError:
-            start, end = 0, 0
+            start, end, left, right = 0, 0, 0, 0
         for y in range(start + 1, end):
             anchor = 'Preview dialog colors.'
-            if anchor in rows[y] and screen.colors[y][rows[y].index(anchor)][:2] == expected:
+            if anchor in rows[y][left:right] and screen.colors[y][rows[y].index(anchor, left, right)][:2] == expected:
                 session.capture(label)
                 return
         time.sleep(0.05)

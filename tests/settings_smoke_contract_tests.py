@@ -9,8 +9,8 @@ DARK = b'\x1b[38;2;216;222;233;48;2;46;52;64m'
 LIGHT = b'\x1b[38;2;76;79;105;48;2;239;241;245m'
 
 def frame(color, choice='[ Light ]'):
-    return (color + b'Underlying [ Light ]\r\nAppearance\r\nPreview dialog colors.\r\n' +
-            choice.encode() + b'\r\n[ Apply ]\r\n[ Cancel ]')
+    rows = ('Appearance', 'Preview dialog colors.', choice, '[ Apply ]', '[ Cancel ]')
+    return color + '\r\n'.join('Light  │' + row.ljust(25) + '│  Light' for row in rows).encode('utf-8')
 
 class FakeChild:
     def __init__(self, raw=b''):
@@ -50,7 +50,11 @@ class SettingsSmokeContractTests(unittest.TestCase):
     def test_click_scoped_to_modal_and_rejects_ambiguous_or_wrong_initial_palette(self):
         s = FakeSession(frame(DARK))
         ui.clickAppearanceChoice(s, 'Light', 'dark')
-        self.assertEqual(s.sent, [b'\x1b[<0;5;4M\x1b[<0;5;4m'])
+        self.assertEqual(s.sent, [b'\x1b[<0;13;3M\x1b[<0;13;3m'])
+        s = FakeSession(frame(DARK, '[ Other ]'))
+        with self.assertRaises(AssertionError):
+            ui.clickAppearanceChoice(s, 'Light', 'dark')
+        self.assertEqual(s.sent, [])
         s = FakeSession(frame(DARK, '[ Light ] [ Light ]'))
         with self.assertRaises(AssertionError):
             ui.clickAppearanceChoice(s, 'Light', 'dark')
