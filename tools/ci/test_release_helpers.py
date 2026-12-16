@@ -34,6 +34,11 @@ class ReleaseHelperTests(unittest.TestCase):
         self.assertEqual(selector.select(["src/ui/app.cpp", "src/formats/fb2.cpp"]), "full")
         self.assertEqual(selector.select(["src/ui/app.cpp", "CMakeLists.txt"]), "full")
         self.assertEqual(selector.select([".github/workflows/ci.yml"]), "full")
+        self.assertEqual(selector.select(sorted(selector.HARNESS_FILES)), "none")
+        self.assertEqual(selector.select(sorted(selector.HARNESS_FILES | {"src/ui/app.cpp"})), "full")
+        self.assertEqual(selector.select(sorted(selector.HARNESS_FILES | {"CMakeLists.txt"})), "full")
+        self.assertEqual(selector.select(sorted(selector.HARNESS_FILES | {".github/workflows/ci.yml"})), "full")
+        self.assertEqual(selector.select(["tests/unknown.cpp"]), "full")
 
     def test_select_rejects_escape_and_skips_unrelated_files(self):
         self.assertEqual(fetch.select("root/install/lib/core.lib", "root/install"), Path("lib/core.lib"))
@@ -65,6 +70,36 @@ class ReleaseHelperTests(unittest.TestCase):
             target2.mkdir()
             with self.assertRaises(ValueError):
                 fetch.extract(bad, "windows", target2)
+
+    def test_settings_smoke_contract_fixtures(self):
+        script = HERE.parents[1] / 'tests/settings_smoke_contract_tests.py'
+        result = subprocess.run([sys.executable, str(script)], capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+
+    def test_debug_recovery_workflow_has_scoped_gates_and_valid_powershell(self):
+        import base64
+        import re
+        path = HERE.parents[1] / '.github/workflows/debug-recovery.yml'
+        text = path.read_text(encoding='utf-8-sig')
+        for required in ('0b858d733ad154ffd6f675938b6fe1b2eb9bcb0f',
+                         '26ed77c4c57f6288bd3d4591750759af678369f8',
+                         'git merge-base --is-ancestor $source $harness',
+                         'tests/settings_smoke_contract_tests.py',
+                         'ctest --test-dir', "@('settings', 'keymaps', 'ux')",
+                         "@('pdf', 'djvu', 'comic')", 'tests/two_page_smoke.py',
+                         'if: always()', 'reader-debug-recovery'):
+            self.assertIn(required, text)
+        self.assertNotIn('gh release', text)
+        blocks = re.findall(r'(?m)^        run: \|\n((?: {10}.*\n|\n)*)', text)
+        self.assertGreaterEqual(len(blocks), 4)
+        for block in blocks:
+            script = '\n'.join(line[10:] for line in block.splitlines())
+            encoded = base64.b64encode(script.encode('utf-8')).decode('ascii')
+            parser = ("$s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encoded + "')); "
+                      "$t=$null; $e=$null; [void][System.Management.Automation.Language.Parser]::ParseInput($s,[ref]$t,[ref]$e); "
+                      "if ($e.Count) { exit 1 }")
+            result = subprocess.run(['pwsh', '-NoProfile', '-Command', parser], capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
 
     def test_build_cache_rejects_wrong_configuration_source_and_provider(self):
         with tempfile.TemporaryDirectory() as temporary:

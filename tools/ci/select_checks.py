@@ -2,8 +2,8 @@
 
 Usage: python tools/ci/select_checks.py --base COMMIT --head COMMIT --output FILE
 Reads Git history and creates a new GitHub output file. keymap/preferences-only
-changes build Reader plus focused affected tests; other code or build changes
-use the full build and CTest suite. Documentation alone selects no native work.
+changes build Reader plus focused affected tests; settings harness-only changes
+run deterministic helper checks. Other code or build changes use full build and CTest. Documentation alone selects no native work.
 No network, build or source changes. Exit 0 on success/help, 1 on Git/I/O error,
 2 on invalid arguments. SHA references must exist locally.
 
@@ -25,6 +25,12 @@ KEYMAP_FILES = {
     "src/keymap.cpp", "src/preferences.cpp", "include/reader/keymap.hpp",
     "include/reader/preferences.hpp", "tests/keymap_tests.cpp", "tests/preferences_tests.cpp",
 }
+# Non-product CI and settings-harness inputs run helper checks only.
+HARNESS_FILES = {
+    'tests/reader_ui_smoke.py', 'tests/settings_smoke_contract_tests.py',
+    '.github/workflows/debug-recovery.yml', 'tools/ci/select_checks.py',
+    'tools/ci/test_release_helpers.py',
+}
 KEYMAP_TARGETS = ("reader", "reader_keymap_tests", "reader_preferences_tests", "reader_theme_tests", "reader_position_tests", "reader_portals_host_tests")
 KEYMAP_TESTS = r"^(reader\.keymap|reader\.preferences|reader\.theme|reader\.positions|reader\.portals_host)$"
 
@@ -33,6 +39,8 @@ def select(paths: list[str]) -> str:
     code = [p for p in paths if not p.endswith(".md") and not p.startswith(DOC_PREFIXES)]
     if not code:
         return "none"
+    if set(code) <= HARNESS_FILES:
+        return 'none'
     if all(p in KEYMAP_FILES for p in code):
         return "keymap"
     return "full"
