@@ -116,7 +116,14 @@ bool isLargeTextFile(const std::filesystem::path &path, std::uint64_t eagerBytes
   return hasTextSuffix(path) && largeTextFileFormat(path, eagerBytes).has_value();
 }
 
-std::optional<BookFormat> largeTextFileFormat(const std::filesystem::path &path, std::uint64_t eagerBytes) {
+namespace {
+enum class SourceDispatch {
+  LARGE_ONLY,
+  ALL_SOURCES
+};
+
+std::optional<BookFormat> classifiedTextFileFormat(const std::filesystem::path &path, std::uint64_t eagerBytes,
+                                                   SourceDispatch dispatch) {
   const auto source = !sourceLanguageForPath(path).empty();
 
   if (!source && !hasTextSuffix(path)) {
@@ -130,7 +137,7 @@ std::optional<BookFormat> largeTextFileFormat(const std::filesystem::path &path,
     throw ReaderError(ErrorCode::IO_ERROR, "Cannot inspect bounded text source size");
   }
 
-  if (bytes <= eagerBytes) {
+  if (bytes <= eagerBytes && (!source || dispatch == SourceDispatch::LARGE_ONLY)) {
     return std::nullopt;
   }
 
@@ -154,6 +161,16 @@ std::optional<BookFormat> largeTextFileFormat(const std::filesystem::path &path,
 
     throw;
   }
+}
+
+} // namespace
+
+std::optional<BookFormat> largeTextFileFormat(const std::filesystem::path &path, std::uint64_t eagerBytes) {
+  return classifiedTextFileFormat(path, eagerBytes, SourceDispatch::LARGE_ONLY);
+}
+
+std::optional<BookFormat> boundedTextFileFormat(const std::filesystem::path &path, std::uint64_t eagerBytes) {
+  return classifiedTextFileFormat(path, eagerBytes, SourceDispatch::ALL_SOURCES);
 }
 
 TextFileSourceError::TextFileSourceError(ErrorCode category, std::string message, portals::DocumentError cause)

@@ -1855,8 +1855,8 @@ def chooser(args, evidence, plain):
 
 
 def source(args, evidence):
-    """Qualify eager source colors, chooser/recent and source-specific positions."""
-    from native_smoke import require, reading_mark
+    """Qualify bounded source colors, chooser/recent and original-byte positions."""
+    from native_smoke import require
     import xml.etree.ElementTree as ET
 
     folder = evidence / 'source-files'
@@ -1867,6 +1867,10 @@ def source(args, evidence):
     data.write_text('{"name": "SOURCE JSON", "enabled": true, "count": 42}\n', encoding='utf-8')
     originals = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in (cpp, data)}
     checks = []
+
+    def source_byte(text):
+        match = re.search(r'Source\s*\|\s*byte\s+(\d+)\s*/', text)
+        return int(match.group(1)) if match else None
 
     for mode in ('dark', 'light'):
         state = evidence / ('source-state-' + mode)
@@ -1880,14 +1884,14 @@ def source(args, evidence):
             require(screen.colors[row][column][0] != screen.colors[row][column + 4][0],
                     'Standalone C++ keyword did not retain syntax coloring')
             session.send(b'\x1b[6~')
-            session.wait(lambda t: (reading_mark(t) or (0, 0)) > (1, 0), 'source-page-navigation')
-            saved = reading_mark(session.text())
+            session.wait(lambda t: (source_byte(t) or 0) > 0, 'source-page-navigation')
+            saved = source_byte(session.text())
             openBook(session, data.resolve(), 'source-chooser-json')
             session.wait(lambda t: 'SOURCE JSON' in t and 'Open file' not in t, 'source-json-opened')
             screen = session.capture('source-json-colors')
             row = next(y for y, cells in enumerate(screen.grid) if '"enabled": true' in ''.join(cells))
             line = ''.join(screen.grid[row])
-            require(screen.colors[row][line.index('true')][0] != screen.colors[row][line.index('SOURCE JSON')][0],
+            require(screen.colors[row][line.index('true')] != screen.colors[row][line.index('SOURCE JSON')],
                     'JSON shared lexer roles did not reach the native viewport')
             menuAction(session, 'Text encoding', 'source-encoding-menu')
             session.wait(lambda t: 'Text encoding' in t and 'UTF-8' in t, 'source-encoding-chooser')
@@ -1896,16 +1900,17 @@ def source(args, evidence):
                          'source-encoding-cancel-keeps-source')
             checks += session.checks
 
-        positions = list(state.glob('source-v1-*/*.xml'))
+        positions = list(state.glob('bounded-v1-*/*.xml'))
         require(len(positions) == 2, 'Source files must save in their own encoding-specific profile')
-        require(all(ET.parse(path).getroot().get('version') == '3' for path in positions),
-                'Eager source must keep canonical paragraph-byte schema')
+        require(all(ET.parse(path).getroot().get('version') == '4' and
+                    ET.parse(path).getroot().get('source_byte') is not None for path in positions),
+                'Bounded source must persist original-byte positions in schema version 4')
         recent = state / 'recent.xml'
         require(recent.exists() and cpp.resolve().as_posix() in recent.read_text(encoding='utf-8'),
                 'Source file did not survive recent-file persistence')
         with Session(args, evidence, 'source-restore-' + mode, cpp, state=state, theme=mode,
                      extra_args=['--encoding', 'utf-8']) as session:
-            session.wait(lambda t: reading_mark(t) == saved, 'source-position-restored')
+            session.wait(lambda t: source_byte(t) == saved, 'source-position-restored')
             checks += session.checks
 
     require(all(hashlib.sha256(path.read_bytes()).hexdigest() == digest for path, digest in originals.items()),

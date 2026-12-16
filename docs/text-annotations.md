@@ -7,8 +7,8 @@ requirements below remain applicable.
 Portals owns the common contract in `docs/text-annotations.md` and its Russian
 counterpart `docs/ru/text-annotations.md`. This document specifies Reader's
 consumer and adapter obligations. Portals supplies the common snapshot, result,
-bounded scanner and publication APIs. Reader retains its existing Lexilla engine
-and authored-book policy.
+bounded scanner, syntax engine and publication APIs. Reader retains its
+authored-book policy.
 
 ## Source coordinates and qualification
 
@@ -194,11 +194,10 @@ The published-span/run and annotation-byte limits remain separate from
 
 The Reader API (`include/reader/syntax.hpp`) remains a synchronous book pass.
 It can replace span storage, invalidate borrowed references and leave earlier
-regions annotated if a later region fails. The current Lexilla bridge
-(`src/syntax/lexer_document.hpp`)
-keeps line state only for that pass and has no persistent incremental checkpoint
-or preemption API. The region adapter adds cooperative cancellation points around
-that call; it does not turn book loading into a background editor service.
+regions annotated if a later region fails. The region adapter calls the shared Portals syntax engine and checks cancellation
+around its finite synchronous region call. This book pass does not provide
+persistent incremental checkpoints or turn book loading into a background editor
+service.
 
 Reader's presentation adapter (`src/render/portals_document.cpp`) already maps
 roles through `ThemePalette` (`include/reader/theme.hpp`), separately from lexical

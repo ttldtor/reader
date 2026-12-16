@@ -162,8 +162,13 @@ The native lexer has no terminal or editor window dependency.
 
 Language identifiers longer than 128 bytes are ignored before copying. Optional
 language metadata is stored only on code regions. Inference examines at most
-16 KiB per region by default; lexical processing is limited to 128 KiB per region. Larger regions retain supported author token
-annotations. An aggregate limit of 250,000 output token runs bounds highlighting fragmentation;
+16 KiB per region by default. The synchronous highlightCode API limits lexical
+processing to 128 KiB per region and retains supported author annotations when
+that bound is exceeded. The GUI instead prepares language intent and requests
+bounded previews with automatic full-group refinement through Portals; it does not
+raise this eager annotation limit. Markdown fences and retained FB2 code groups
+share the same engine as standalone source. This bounds additional syntax memory,
+not the owning parsed book or its container-loading limits. An aggregate limit of 250,000 output token runs bounds highlighting fragmentation;
 regions that cannot fit retain author presentation. Staged run structures, text
 and copied link bytes also have a 32 MiB aggregate charge; this excludes the
 original book, allocator overhead and total process RSS. These are configurable
@@ -575,12 +580,16 @@ provenance; an explicit syntax language overrides a filename hint. Strong docume
 signatures retain priority over misleading source suffixes. The chooser shows all
 files, including named files without a suffix such as `Makefile` and `Dockerfile`.
 
-Standalone TXT/text and recognized source files above the default eager 64 MiB limit
-use bounded original-byte windows. Their metadata does not contain a whole-file
-block list. Reader uses the SDK's shared `ByteDocumentSource`, native document viewer
+Recognized standalone source files of every size and TXT/text above the default
+eager 64 MiB limit use bounded original-byte windows. Their metadata does not contain
+a whole-file block list. Reader uses the SDK's shared `ByteDocumentSource`, native document viewer
 and literal search, retaining 64-bit original-byte bookmarks in a separate profile.
-Smaller source files keep the normal eager syntax highlighter. Large source uses a
-plain-text projection; it does not create a whole-file Lexilla token cache.
+The shared Portals engine provides local PREVIEW colors immediately and refines
+full-source context automatically on a worker. Sealed EXACT artifacts keep styles
+and indexes in quota-controlled scratch files with bounded RAM caches. There is
+no whole-source text copy or RAM-resident token vector. Navigation does not wait
+for full-source qualification or restart that job. Ambiguous source suffixes
+retain plain colors until an explicit language is selected.
 
 Bounded decoding supports UTF-8, UTF-16LE/BE, UTF-32LE/BE and Windows-1251/1252.
 Other explicit codecs and explicit TXT reflow report unsupported format; increasing
@@ -593,3 +602,9 @@ Progress and search use original byte offsets and the known byte extent. No exac
 total line count is invented. One/Two pages use the native bounded viewer's columns,
 including its narrow-width fallback. This route does not enable streaming EPUB,
 Office or other containers and preserves their existing loader/resource limits.
+
+Interactive console listings retain Reader's prompt/output roles and prevent printed
+quotes from changing the following command's lexical state. Recognized transcripts
+use the existing finite annotation policy on workers (128 KiB per group); oversized
+or inconclusive transcripts stay readable with a typed highlighting limitation.
+Ordinary source-code groups and standalone source use the scalable shared backend.

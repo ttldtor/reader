@@ -38,6 +38,10 @@ CodeAnnotationRole codeAnnotationRole(CodeToken token) noexcept {
 }
 
 CodeToken codeAnnotationToken(std::string_view key) noexcept {
+  if (key == "syntax.error") return CodeToken::ERROR;
+  if (key == "syntax.diff-added") return CodeToken::DIFF_ADDED;
+  if (key == "syntax.diff-removed") return CodeToken::DIFF_REMOVED;
+  if (key == "syntax.diff-header") return CodeToken::DIFF_HEADER;
   for (std::size_t index = 1; index < ROLES.size(); ++index) {
     if (ROLES[index].key == key) {
       return static_cast<CodeToken>(index);

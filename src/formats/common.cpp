@@ -171,16 +171,24 @@ bool hasClass(std::string_view classes, std::string_view wanted) {
   return false;
 }
 
-std::string codeLanguage(MarkupNode node, std::string_view name, bool inheritedLanguage) {
+std::string_view codeAttribute(MarkupNode node, const char *name) {
+  return htmlAttributeView(node, name);
+}
+
+std::string_view codeAttribute(pugi::xml_node node, const char *name) {
+  return node.attribute(name).value();
+}
+
+template <class Node> std::string codeLanguage(Node node, std::string_view name, bool inheritedLanguage) {
   for (const auto *attribute : {"data-code-language", "data-language", "data-lang"}) {
-    const auto value = htmlAttributeView(node, attribute);
+    const auto value = codeAttribute(node, attribute);
 
     if (!value.empty() && value.size() <= MAX_CODE_LANGUAGE_BYTES) {
       return std::string(value);
     }
   }
 
-  const auto classes = htmlAttributeView(node, "class");
+  const auto classes = codeAttribute(node, "class");
   // Pygments uses short classes such as go (output) and c (comment). They
   // must not override an enclosing PRE's explicit programming language.
   const bool allowBareLanguage =
@@ -259,6 +267,32 @@ bool onlyCodeChildren(MarkupNode node) {
   }
 
   return found;
+}
+
+pugi::xml_node standaloneXmlCode(pugi::xml_node paragraph) {
+  pugi::xml_node code;
+
+  for (auto child : paragraph.children()) {
+    if (child.type() == pugi::node_pcdata || child.type() == pugi::node_cdata) {
+      if (!std::ranges::all_of(std::string_view(child.value()), whitespace)) {
+        return {};
+      }
+
+      continue;
+    }
+
+    if (child.type() != pugi::node_element) {
+      continue;
+    }
+
+    if (localName(child.name()) != "code" || code) {
+      return {};
+    }
+
+    code = child;
+  }
+
+  return code;
 }
 
 bool multilineTeletype(MarkupNode node) {
@@ -640,7 +674,11 @@ std::string nodeText(pugi::xml_node node) {
   auto current = node.first_child();
 
   while (current) {
-    if (current.type() == pugi::node_pcdata || current.type() == pugi::node_cdata)
+    // Metadata and captions retain parse_default whitespace semantics. Literal
+    // CODE text is consumed separately by appendXml, including whitespace-only nodes.
+    const bool content =
+      current.type() == pugi::node_pcdata && !std::ranges::all_of(std::string_view(current.value()), whitespace);
+    if (content || current.type() == pugi::node_cdata)
       result += current.value();
     if (current.first_child()) {
       current = current.first_child();
@@ -658,8 +696,8 @@ std::string nodeText(pugi::xml_node node) {
   return result;
 }
 
-void parseXml(pugi::xml_document &xml, std::span<const std::uint8_t> bytes) {
-  const auto parsed = xml.load_buffer(bytes.data(), bytes.size());
+void parseXml(pugi::xml_document &xml, std::span<const std::uint8_t> bytes, unsigned options) {
+  const auto parsed = xml.load_buffer(bytes.data(), bytes.size(), options);
 
   if (!parsed) {
     if (parsed.status == pugi::status_out_of_memory)
@@ -1130,13 +1168,21 @@ void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &ima
 
   const auto name = localName(node.name());
   const auto heading = std::max(inheritedHeading, headingLevel(name));
+  const bool codeParagraph = heading == 0 && (name == "p" || name == "v");
+  const auto code = codeParagraph ? standaloneXmlCode(node) : pugi::xml_node{};
 
   if (name == "image")
     writer.flush();
 
   if (blockTag(name)) {
     writer.flush();
-    writer.paragraph(heading, alignment(node.attribute("align").value()));
+    writer.paragraph(heading, alignment(node.attribute("align").value()), static_cast<bool>(code));
+
+    if (code) {
+      const auto language = codeLanguage(code, "code", false);
+
+      writer.codeRegion(writer.nextCodeGroup(), language.empty(), language);
+    }
   }
 
   const std::string id = node.attribute("id").value();
@@ -1172,9 +1218,16 @@ void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &ima
   } else {
     const auto nextStyle = applyStyle(std::move(style), name);
 
-    for (auto child : node.children())
-      appendXml(child, writer, image, nextStyle, depth + 1, heading, sectionDepth + (name == "section" ? 1 : 0),
-                includeContents);
+    if (code) {
+      // Container formatting whitespace is not part of the authored code unit.
+      // Each CODE element keeps its own group; adjacent paragraphs never share lexer state implicitly.
+      appendXml(code, writer, image, nextStyle, depth + 1, heading, sectionDepth, includeContents);
+    } else {
+      for (auto child : node.children()) {
+        appendXml(child, writer, image, nextStyle, depth + 1, heading, sectionDepth + (name == "section" ? 1 : 0),
+                  includeContents);
+      }
+    }
   }
 
   if (blockTag(name))

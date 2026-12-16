@@ -36,7 +36,7 @@ std::string localName(std::string_view name);
 pugi::xml_node child(pugi::xml_node node, std::string_view name);
 pugi::xml_node descendant(pugi::xml_node node, std::string_view name);
 std::string nodeText(pugi::xml_node node);
-void parseXml(pugi::xml_document &xml, std::span<const std::uint8_t> bytes);
+void parseXml(pugi::xml_document &xml, std::span<const std::uint8_t> bytes, unsigned options = pugi::parse_default);
 std::string resolvePath(std::string_view base, std::string_view uri);
 std::string internalTarget(std::string_view base, std::string_view uri);
 std::string targetDocumentPath(std::string_view target);

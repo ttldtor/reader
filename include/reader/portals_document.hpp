@@ -10,6 +10,10 @@
 #include <portals/mixed_document.hpp>
 #include <stop_token>
 
+namespace portals {
+class BackgroundExecutor;
+}
+
 namespace reader {
 /** @brief A whole-grapheme canonical paragraph interval from Reader search. */
 struct PortalsTextSelection {
@@ -29,15 +33,24 @@ struct PortalsDocumentPresentation {
   bool images{true};                             ///< Whether image blocks publish raster owners or alternative text.
   std::optional<PortalsTextSelection> selection; ///< Search interval styled without mutating the book.
   ThemePalette palette{resolveReaderTheme(ThemeMode::DARK)}; ///< Owning colors for this source revision.
+  std::uint64_t syntaxEpoch{}; ///< Shared code availability; changing it reflows while preserving source anchors.
 
   /** @param other Presentation inputs for the same immutable document.
-   * @return True when alignment, image visibility, selected interval and palette match.
+   * @return True when alignment, image visibility, selected interval, palette and syntax availability match.
    */
   bool operator==(const PortalsDocumentPresentation &other) const = default;
 };
 
+/** @brief Optional code service health; no whole-book exactness is implied. */
+struct PortalsCodeStatus {
+  bool enabled{};                            ///< The admitted book contains a selected code profile.
+  bool refining{};                           ///< At least one demanded code group awaits complete qualification.
+  std::optional<portals::SourceError> error; ///< Optional syntax failure; readable content remains available.
+};
+
 namespace detail {
 struct PortalsDocumentState;
+struct PortalsCodeOwner;
 }
 
 /** @brief Cold SDK adapter; the parsed book and every escaping alias retain their byte credit.
@@ -68,6 +81,19 @@ public:
    * Thread-safe observation only; capacity, allocation and cancellation failures do not set it.
    */
   bool hasUnavailableImages() const noexcept;
+  /** @param executor Borrowed application executor; must outlive cache cancellation and worker retirement.
+   * @return Whether accepted code availability changed, or WRONG_THREAD.
+   * UI-only bounded cold admission/completion; performs no source reads or joins.
+   */
+  std::expected<bool, portals::SourceError> serviceCode(portals::BackgroundExecutor &executor) noexcept;
+  /** @return Allocation-free code availability generation; not a content or position revision. */
+  std::uint64_t codeEpoch() const noexcept;
+  /** @return Thread-safe optional syntax health; never claims global line counts or whole-book EXACT. */
+  PortalsCodeStatus codeStatus() const noexcept;
+  /** @return Success after requesting worker cancellation/retirement, or WRONG_THREAD.
+   * Call on UI when replacing/closing the book; does not wait for running work.
+   */
+  std::expected<void, portals::SourceError> cancelCode() noexcept;
   /** @param value New scalar presentation. @return Exact epoch, preserving state on failure.
    * UI-thread only. Existing worker reads may finish REVISION_CHANGED; no callback or source read occurs here.
    */
@@ -96,8 +122,10 @@ public:
 
 private:
   PortalsDocument(std::shared_ptr<detail::PortalsDocumentState> state,
-                  std::shared_ptr<portals::MixedDocumentSource> source);
+                  std::shared_ptr<portals::MixedDocumentSource> source,
+                  std::shared_ptr<detail::PortalsCodeOwner> codeOwner);
   std::shared_ptr<detail::PortalsDocumentState> state_;
   std::shared_ptr<portals::MixedDocumentSource> source_;
+  std::shared_ptr<detail::PortalsCodeOwner> codeOwner_;
 };
 } // namespace reader

@@ -1,19 +1,25 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include "code_group_syntax.hpp"
 #include <portals/text.hpp>
 #include <reader/image.hpp>
 #include <reader/portals_document.hpp>
+#include <reader/syntax_annotations.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <limits>
 #include <thread>
+#include <utility>
 
 namespace reader {
 namespace {
 using namespace portals;
 constexpr std::size_t OWNER_ALLOWANCE = 4096;
+constexpr std::size_t CODE_WINDOW_BYTES = 64 * 1024;
+constexpr std::size_t CODE_RUNS = 128;
 
 bool addBytes(std::size_t &total, std::size_t count, std::size_t width = 1) {
   if (count > (std::numeric_limits<std::size_t>::max() - total) / width) {
@@ -116,7 +122,7 @@ CellStyle paper(const ThemePalette &palette) {
 }
 
 CellStyle spanStyle(const Paragraph &paragraph, const Span &span, bool selected, const ThemePalette &palette,
-                    BookFormat format) {
+                    BookFormat format, CodeToken computed = CodeToken::NONE) {
   auto style = paper(palette);
 
   if ((paragraph.preformatted && format != BookFormat::TEXT) || !paragraph.syntaxLanguage.empty() || span.code ||
@@ -128,9 +134,11 @@ CellStyle spanStyle(const Paragraph &paragraph, const Span &span, bool selected,
     style.foreground = palette.inlineCode;
   }
 
-  const auto token = static_cast<std::size_t>(span.token);
+  const bool authoredActive = span.authoredToken != CodeToken::NONE && span.token != CodeToken::NONE;
+  const auto effective = computed == CodeToken::NONE ? span.token : authoredActive ? span.authoredToken : computed;
+  const auto token = static_cast<std::size_t>(effective);
 
-  if (span.token != CodeToken::NONE && token < palette.codeColors.size()) {
+  if (effective != CodeToken::NONE && token < palette.codeColors.size()) {
     style.foreground = palette.codeColors[token];
   }
 
@@ -206,6 +214,18 @@ struct PresentationOwner {
 } // namespace
 
 namespace detail {
+/** @brief UI-copy lifetime token independent of worker-retained source state.
+ * Its last release cancels before a worker can become the final state owner.
+ */
+struct PortalsCodeOwner {
+  SourceCredit credit; ///< Own metadata allowance, retained until the cancellation target is released.
+  std::shared_ptr<CodeGroupSyntaxCache> code; ///< Light cache metadata; heavy values remain in worker storage.
+
+  ~PortalsCodeOwner() {
+    code->cancel();
+  }
+};
+
 struct PortalsDocumentState {
   SourceCredit credit;
   std::shared_ptr<SourceBudget> root;
@@ -215,6 +235,10 @@ struct PortalsDocumentState {
   std::atomic<std::shared_ptr<const PresentationOwner>> current;
   Limits limits;
   std::atomic<bool> unavailableImages{};
+  std::shared_ptr<CodeGroupSyntaxCache> code;
+  std::optional<SourceError> codeAdmissionError;
+  bool codeEnabled{};
+  std::uint64_t servicedCodeEpoch{};
   ModelResource resource;
   std::thread::id owner{std::this_thread::get_id()};
 };
@@ -356,6 +380,63 @@ std::expected<RasterImage, SourceError> documentImage(State &state, const ImageB
   return std::move(*placeholder);
 }
 
+std::expected<std::size_t, SourceError>
+styleCodeFragment(const State &state, const Paragraph *paragraph, const Span *piece, std::size_t block,
+                  std::size_t offset, std::string_view bytes, std::size_t inPiece, std::size_t &count, bool selected,
+                  const ThemePalette &palette, std::span<MixedTextSpan> styles, std::stop_token stop) {
+  const bool deferredCode =
+    state.code && paragraph && piece && paragraph->codeProfile && paragraph->syntaxLanguage.empty();
+  if (deferredCode) {
+    count = std::min(count, CODE_WINDOW_BYTES);
+    // Avoid ending a local UTF-8 preview inside a scalar. A smaller source
+    // protocol fragment remains readable even when no complete scalar fits.
+    auto boundary = count;
+    while (boundary && inPiece + boundary < bytes.size() &&
+           (static_cast<unsigned char>(bytes[inPiece + boundary]) & 0xc0) == 0x80)
+      --boundary;
+    if (boundary)
+      count = boundary;
+  }
+  styles[0] = {
+    0, count, piece ? spanStyle(*paragraph, *piece, selected, palette, state.document->format) : paper(palette), {}};
+  // A published complete finite annotation is already more precise than a
+  // viewport-local preview; retain its existing spans without another job.
+  if (!deferredCode)
+    return 1;
+
+  std::array<CodeSyntaxRun, CODE_RUNS> roles{};
+  const auto projected = state.code->project(state.document, block, offset, bytes.substr(inPiece, count),
+                                             std::span(roles).first(styles.size()), stop);
+  if (!projected) {
+    if (projected.error() == SourceError::CANCELLED)
+      return std::unexpected(projected.error());
+    return 1;
+  }
+  const auto &progress = projected->projection;
+  if (!progress.produced || progress.produced > styles.size() || progress.nextSourceOffset <= offset ||
+      progress.nextSourceOffset > offset + count)
+    return 1;
+  auto cursor = static_cast<std::uint64_t>(offset);
+  for (const auto &role : std::span(roles).first(progress.produced)) {
+    if (role.sourceOffset != cursor || !role.sourceLength || role.sourceLength > progress.nextSourceOffset - cursor)
+      return 1;
+    cursor += role.sourceLength;
+  }
+  if (cursor != progress.nextSourceOffset)
+    return 1;
+
+  count = static_cast<std::size_t>(progress.nextSourceOffset - offset);
+  for (std::size_t index = 0; index < progress.produced; ++index) {
+    const auto &role = roles[index];
+    styles[index] = {
+      static_cast<std::size_t>(role.sourceOffset - offset),
+      static_cast<std::size_t>(role.sourceOffset - offset + role.sourceLength),
+      spanStyle(*paragraph, *piece, selected, palette, state.document->format, codeAnnotationToken(role.role)),
+      {}};
+  }
+  return progress.produced;
+}
+
 class BookProvider final : public MixedDocumentProvider {
 public:
   explicit BookProvider(std::shared_ptr<State> state) : state_(std::move(state)) {
@@ -470,30 +551,32 @@ public:
           count = std::min(count, selection->end - offset);
         }
       }
-      MixedTextSpan style{0,
-                          count,
-                          piece ? spanStyle(*paragraph, *piece, selected, presentation->value.palette, state_->document->format)
-                                : paper(presentation->value.palette),
-                          {}};
+      std::array<MixedTextSpan, CODE_RUNS> styles{};
+      const auto capacity = std::min(CODE_RUNS, command.maxSpans - spans);
+      auto styleCount = styleCodeFragment(*state_, paragraph, piece, block, offset, bytes, inPiece, count, selected,
+                                          presentation->value.palette, std::span(styles).first(capacity), stop);
+      if (!styleCount)
+        return std::unexpected(styleCount.error());
       if (piece && !piece->link.empty()) {
         if (const auto found = state_->document->anchors.find(piece->link); found != state_->document->anchors.end()) {
           auto link = blockAnchor(*state_, *presentation, found->second, 0);
-          if (link) {
-            style.link = *link;
-          }
+          if (link)
+            for (auto &style : std::span(styles).first(*styleCount))
+              style.link = *link;
         }
       }
-      auto append = out.text(row, offset, bytes.substr(inPiece, count), offset + count == length,
-                             std::span<const MixedTextSpan>(&style, 1), paper(presentation->value.palette),
-                             paragraph ? paragraphFormat(*paragraph, state_->document->format,
-                                                         presentation->value.alignment, presentation->value.palette)
-                                       : MixedParagraphFormat{});
+      auto append =
+        out.text(row, offset, bytes.substr(inPiece, count), offset + count == length,
+                 std::span<const MixedTextSpan>(styles).first(*styleCount), paper(presentation->value.palette),
+                 paragraph ? paragraphFormat(*paragraph, state_->document->format, presentation->value.alignment,
+                                             presentation->value.palette)
+                           : MixedParagraphFormat{});
       if (!append) {
         return std::unexpected(append.error());
       }
       offset += count;
       copied += count;
-      ++spans;
+      spans += *styleCount;
       ++fragments;
       if (offset == length) {
         ++block;
@@ -565,8 +648,9 @@ private:
 };
 } // namespace
 
-PortalsDocument::PortalsDocument(std::shared_ptr<State> state, std::shared_ptr<MixedDocumentSource> source)
-    : state_(std::move(state)), source_(std::move(source)) {
+PortalsDocument::PortalsDocument(std::shared_ptr<State> state, std::shared_ptr<MixedDocumentSource> source,
+                                 std::shared_ptr<detail::PortalsCodeOwner> codeOwner)
+    : state_(std::move(state)), source_(std::move(source)), codeOwner_(std::move(codeOwner)) {
 }
 
 std::expected<PortalsDocument, SourceError> PortalsDocument::create(std::unique_ptr<Document> document,
@@ -627,13 +711,46 @@ std::expected<PortalsDocument, SourceError> PortalsDocument::create(std::unique_
     state->images = std::make_unique<ImageStore>(state->document, limits, budget);
     state->current.store(std::move(presentation));
     state->limits = limits;
+    state->codeEnabled = std::ranges::any_of(state->document->blocks, [](const Block &block) {
+      const auto *paragraph = std::get_if<Paragraph>(&block);
+      return paragraph && paragraph->codeProfile;
+    });
+    const bool needsCodeRefinement = std::ranges::any_of(state->document->blocks, [](const Block &block) {
+      const auto *paragraph = std::get_if<Paragraph>(&block);
+      return paragraph && paragraph->codeProfile && paragraph->syntaxLanguage.empty();
+    });
+    if (needsCodeRefinement) {
+      auto code = detail::CodeGroupSyntaxCache::create(budget);
+      if (code)
+        state->code = std::move(*code);
+      else
+        state->codeAdmissionError = code.error();
+    }
+    std::shared_ptr<detail::PortalsCodeOwner> codeOwner;
+    if (state->code) {
+      auto credit = budget->reserve({OWNER_ALLOWANCE});
+      if (credit) {
+        try {
+          codeOwner = std::make_shared<detail::PortalsCodeOwner>();
+          codeOwner->credit = std::move(*credit);
+          codeOwner->code = state->code;
+        } catch (const std::bad_alloc &) {
+          state->codeAdmissionError = SourceError::NO_MEMORY;
+        }
+      } else
+        state->codeAdmissionError = credit.error();
+      if (!codeOwner) {
+        state->code->cancel();
+        state->code.reset();
+      }
+    }
     auto provider = std::make_shared<BookProvider>(state);
     auto source = MixedDocumentSource::create(std::move(provider), budget);
     if (!source) {
       return std::unexpected(source.error());
     }
     state->resource = (*source)->resource();
-    return PortalsDocument(std::move(state), std::move(*source));
+    return PortalsDocument(std::move(state), std::move(*source), std::move(codeOwner));
   } catch (const std::bad_alloc &) {
     return std::unexpected(SourceError::NO_MEMORY);
   }
@@ -657,6 +774,34 @@ PortalsDocumentPresentation PortalsDocument::presentation() const noexcept {
 
 bool PortalsDocument::hasUnavailableImages() const noexcept {
   return state_->unavailableImages.load();
+}
+
+std::expected<bool, SourceError> PortalsDocument::serviceCode(BackgroundExecutor &executor) noexcept {
+  if (std::this_thread::get_id() != state_->owner)
+    return std::unexpected(SourceError::WRONG_THREAD);
+  if (!state_->code)
+    return false;
+  state_->code->service(executor);
+  const auto epoch = state_->code->epoch();
+  return std::exchange(state_->servicedCodeEpoch, epoch) != epoch;
+}
+
+std::uint64_t PortalsDocument::codeEpoch() const noexcept {
+  return state_->code ? state_->code->epoch() : 0;
+}
+
+PortalsCodeStatus PortalsDocument::codeStatus() const noexcept {
+  const auto status = state_->code ? state_->code->status() : detail::CodeGroupSyntaxStatus{};
+  return {state_->codeEnabled, status.refining,
+          status.failure ? std::optional(status.failure->source.code) : state_->codeAdmissionError};
+}
+
+std::expected<void, SourceError> PortalsDocument::cancelCode() noexcept {
+  if (std::this_thread::get_id() != state_->owner)
+    return std::unexpected(SourceError::WRONG_THREAD);
+  if (state_->code)
+    state_->code->cancel();
+  return {};
 }
 
 std::expected<std::uint64_t, SourceError> PortalsDocument::setPresentation(PortalsDocumentPresentation value) {

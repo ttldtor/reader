@@ -307,7 +307,8 @@ struct ModelFixture {
   std::shared_ptr<ReadingModel> model;
 
   ModelFixture(const std::filesystem::path &fixture, const std::filesystem::path &state = {},
-               std::optional<int> columns = {}, std::optional<ThemeMode> theme = {}, bool stateEnabled = true) {
+               std::optional<int> columns = {}, std::optional<ThemeMode> theme = {}, bool stateEnabled = true,
+               SyntaxMode syntax = SyntaxMode::OFF) {
     root = ReadingModel::require(
       SourceBudget::create({.maxBytes = 128 * 1024 * 1024, .maxConsumers = READER_SOURCE_CONSUMERS}), "fixture budget");
     raster =
@@ -318,7 +319,7 @@ struct ModelFixture {
     options.state = stateEnabled && !state.empty();
     options.stateDirectory = state;
     options.theme = theme;
-    options.syntax.mode = SyntaxMode::OFF;
+    options.syntax.mode = syntax;
     model = std::make_shared<ReadingModel>(options, root, raster);
   }
 
@@ -407,10 +408,12 @@ struct SceneFixture {
                         .flex(1)
                         .visible(!book.model->textFile && !book.model->csv && !book.model->comic),
                       ui::viewer(pane.bounded, book.model->boundedDocumentSource(),
-                                 bounded_ui::viewConfig(book.model->pageLayout,
-                                                        book.model->textFile
-                                                          ? std::optional(book.model->textFile->requestedEncoding())
-                                                          : std::optional<TextEncoding>{}))
+                                 bounded_ui::viewConfig(
+                                   book.model->pageLayout,
+                                   book.model->textFile ? std::optional(book.model->textFile->requestedEncoding())
+                                                        : std::optional<TextEncoding>{},
+                                   book.model->boundedLanguage, book.model->document->format == BookFormat::SOURCE,
+                                   book.model->boundedCodeProfile))
                         .maxWidth(documentViewportColumns(book.model->preference.columns,
                                                           book.model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1))
                         .flex(1)
@@ -1071,7 +1074,7 @@ void boundedTextNavigation() {
           book.model->document->blocks.empty() && status().language == DocumentLanguage::PLAIN,
         "Huge source must retain its classified format without eager syntax materialization");
 
-  const auto eager = fixture.path / "small.cpp";
+  const auto eager = fixture.path / "small.txt";
 
   std::ofstream(eager) << "int main() { return 0; }\n";
   book.model->open(eager);
@@ -1093,10 +1096,18 @@ void boundedTextNavigation() {
   }
   scene.settle();
   check(book.model->notice != bounded_ui::BUSY_NOTICE, "Successful source release must clear stale busy status");
-  check(!book.model->textFile && book.model->document->format == BookFormat::SOURCE &&
+  check(!book.model->textFile && book.model->document->format == BookFormat::TEXT &&
           !book.model->document->blocks.empty() &&
           scene.chrome->pane.node() == Node<Widget>(scene.chrome->pane.text.node()),
-        "Opening eager source after huge source did not return to the ordinary viewport");
+        "Opening small TXT after huge source did not return to the ordinary viewport");
+  const auto smallSource = fixture.path / "small.cpp";
+  std::ofstream(smallSource) << "int main() { return 0; }\n";
+  book.model->open(smallSource);
+  scene.settle();
+  check(book.model->textFile && book.model->document->format == BookFormat::SOURCE &&
+          book.model->document->blocks.empty() && !book.model->boundedCodeProfile &&
+          scene.chrome->pane.node() == Node<Widget>(scene.chrome->pane.bounded.node()),
+        "Small SOURCE did not reuse the cold viewer while preserving explicit OFF");
 }
 
 void checkReadingDivider(SceneFixture &scene, bool visible) {
@@ -1163,6 +1174,204 @@ void checkReadingDivider(SceneFixture &scene, bool visible) {
       check(target == scene.chrome->pane.node(), "Divider intercepted text immediately adjacent to the native gutter");
     }
   }
+}
+
+void boundedSqlSyntax() {
+  StateDirectory fixture;
+  const auto file = fixture.path / "huge.sql";
+  constexpr std::size_t FILE_BYTES = 65 * 1024 * 1024;
+  constexpr std::string_view START =
+    "/*!40000 ALTER TABLE `demo` DISABLE KEYS */;\r\n\r\nSELECT 7, 'hello'; -- comment\n";
+  constexpr std::string_view END = "\nSELECT 19, 'tail';\n";
+  const std::string row = "INSERT INTO `demo` VALUES (1, 'data');\n";
+  std::string chunk;
+
+  while (chunk.size() < 64 * 1024) {
+    chunk += row;
+  }
+
+  {
+    std::ofstream output(file, std::ios::binary);
+
+    output << START;
+
+    auto remaining = FILE_BYTES - START.size() - END.size();
+
+    while (remaining) {
+      const auto count = std::min(remaining, chunk.size());
+
+      output.write(chunk.data(), static_cast<std::streamsize>(count));
+      remaining -= count;
+    }
+
+    output << END;
+    check(static_cast<bool>(output), "Could not write real SQL syntax fixture");
+  }
+
+  check(bounded_ui::sourceLanguage(file, BookFormat::SOURCE, {}) == DocumentLanguage::MYSQL_LEXICAL,
+        "MySQL executable-comment header must select its native profile");
+  check(bounded_ui::sourceLanguage(file, BookFormat::TEXT, {}) == DocumentLanguage::PLAIN,
+        "Text must not gain SQL syntax from a source-looking filename");
+  check(bounded_ui::sourceLanguage(file, BookFormat::SOURCE, {.mode = SyntaxMode::OFF}) == DocumentLanguage::PLAIN &&
+          bounded_ui::sourceLanguage(file, BookFormat::SOURCE, {.mode = SyntaxMode::AUTHOR}) == DocumentLanguage::PLAIN,
+        "OFF and AUTHOR must not request lexical inference");
+  check(bounded_ui::sourceLanguage(file, BookFormat::SOURCE, {.language = "plain"}) == DocumentLanguage::PLAIN &&
+          bounded_ui::sourceLanguage(file, BookFormat::SOURCE, {.language = "sql"}) ==
+            DocumentLanguage::POSTGRESQL_LEXICAL,
+        "An explicit source language must take precedence over dialect evidence");
+  check(bounded_ui::sourceLanguage("unknown.cpp", BookFormat::SOURCE, {}) == DocumentLanguage::PLAIN,
+        "An unsupported native language must keep the bounded plain fallback");
+
+  check(bounded_ui::sourceCodeProfile("example.d", BookFormat::SOURCE, {}) == findCodeLanguage("d") &&
+          bounded_ui::sourceCodeProfile("example.fs", BookFormat::SOURCE, {}) == findCodeLanguage("fsharp"),
+        "D and FSharp standalone sources must use shared profiles");
+  check(bounded_ui::sourceCodeProfile("example.d", BookFormat::TEXT, {}) == nullptr &&
+          bounded_ui::sourceCodeProfile("example.d", BookFormat::SOURCE, {.mode = SyntaxMode::OFF}) == nullptr &&
+          bounded_ui::sourceCodeProfile("example.d", BookFormat::SOURCE, {.mode = SyntaxMode::AUTHOR}) == nullptr &&
+          bounded_ui::sourceCodeProfile("example.d", BookFormat::SOURCE, {.language = "plain"}) == nullptr,
+        "Plain formats and explicit syntax policies must not start a shared source job");
+  check(bounded_ui::sourceCodeProfile("example.d", BookFormat::SOURCE, {.language = "F#"}) ==
+          findCodeLanguage("fsharp"),
+        "An explicit shared source profile must precede the filename hint");
+  check(bounded_ui::sourceCodeProfile("dump.sql", BookFormat::SOURCE, {}, DocumentLanguage::MYSQL_LEXICAL) ==
+            findCodeLanguage("mysql") &&
+          bounded_ui::sourceCodeProfile("dump.sql", BookFormat::SOURCE, {.language = "sql"},
+                                        DocumentLanguage::MYSQL_LEXICAL) == findCodeLanguage("sql"),
+        "Bounded dialect evidence must select MySQL without overriding an explicit SQL choice");
+  const auto sharedConfig = bounded_ui::viewConfig(PageLayout::TWO_PAGES, TextEncoding::UTF16_LE,
+                                                   DocumentLanguage::PLAIN, true, findCodeLanguage("d"));
+  check(sharedConfig.language == DocumentLanguage::PLAIN && sharedConfig.codeSyntax &&
+          sharedConfig.codeSyntax->language == findCodeLanguage("d") &&
+          sharedConfig.syntax == DocumentSyntaxPolicy::AUTO && sharedConfig.columnCount == 2 &&
+          sharedConfig.decoder.explicitEncoding == DocumentEncoding::UTF16LE && sharedConfig.decoder.rejectNul,
+        "Shared code must retain two pages, codec and NUL policy with automatic source refinement");
+
+  DocumentViewStatus limited;
+
+  limited.language = DocumentLanguage::MYSQL_LEXICAL;
+  limited.preparing = false;
+  limited.highlighting = DocumentSyntaxState::RESOURCE_LIMIT;
+  check(bounded_ui::syntaxText(limited) == "plain (resource limit)",
+        "A stopped syntax job with no roles must not claim pending work");
+  limited.highlighting = DocumentSyntaxState::UNAVAILABLE;
+  check(bounded_ui::syntaxText(limited) == "plain (unavailable)",
+        "A failed optional job must report its plain fallback");
+  limited.syntaxAccuracy = DocumentSyntaxAccuracy::PREVIEW;
+  limited.highlighting = DocumentSyntaxState::REPLAY_UNAVAILABLE;
+  check(bounded_ui::syntaxText(limited) == "preview (context unavailable)",
+        "Retained preview roles must preserve their accuracy independently of the recovery failure");
+
+  DocumentViewStatus sharedStatus;
+  sharedStatus.codeLanguage = "d";
+  sharedStatus.highlighting = DocumentSyntaxState::PREVIEW;
+  sharedStatus.syntaxAccuracy = DocumentSyntaxAccuracy::PREVIEW;
+  sharedStatus.sourceHighlighting = true;
+  check(bounded_ui::syntaxText(sharedStatus) == "preview (refining)",
+        "Generic source progress must not be mislabeled plain by the legacy native enum");
+
+  constexpr std::size_t SYNTAX_WINDOW_BYTES = 8 * 1024 * 1024;
+  ModelFixture book(file, {}, 72, {}, false, SyntaxMode::AUTO);
+
+  check(book.root->usage().bytes < SYNTAX_WINDOW_BYTES, "Cold SQL opening must not retain a whole-source copy");
+  check(book.model->textFile && book.model->document->blocks.empty() &&
+          book.model->boundedLanguage == DocumentLanguage::MYSQL_LEXICAL,
+        "Large SQL must retain metadata only and its selected native profile");
+
+  SceneFixture scene(book);
+  // The scene also owns a fixed CSV presentation reservation unrelated to SQL.
+  // Measure syntax preparation against this cold infrastructure baseline.
+  check(scene.executor.submissions == 0 && !scene.executor.job,
+        "Cold scene baseline must precede all SQL worker preparation");
+  const auto coldSceneBytes = book.root->usage().bytes;
+
+  scene.size = {120, 28};
+  scene.settle();
+
+  const auto status = [&] {
+    return ReadingModel::require(documentViewStatus(scene.app->tree(), scene.chrome->pane.bounded.node()),
+                                 "SQL syntax status");
+  };
+  const auto initial = status();
+
+  const bool qualifiedInitial =
+    (initial.syntaxAccuracy == DocumentSyntaxAccuracy::PREVIEW &&
+     initial.highlighting == DocumentSyntaxState::PREVIEW) ||
+    (initial.syntaxAccuracy == DocumentSyntaxAccuracy::EXACT && initial.highlighting == DocumentSyntaxState::READY);
+  check(!initial.error && !initial.preparing && initial.language == DocumentLanguage::PLAIN &&
+          initial.codeLanguage == "mysql" && initial.syntax == DocumentSyntaxPolicy::AUTO &&
+          !initial.codeLanguage.empty() && qualifiedInitial,
+        "Cold SQL AUTO must preserve a qualified native EXACT frame or completed local PREVIEW");
+  const auto paint = [&] {
+    TextCapture captured;
+
+    ReadingModel::require(scene.app->tree().frame([&] {
+      ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.bounded.node(), captured), "SQL source paint");
+    }),
+                          "SQL source paint frame");
+
+    return captured.commands;
+  };
+  const auto painted = paint();
+  const auto header = std::ranges::find_if(painted, [](const auto &run) {
+    return run.bytes.starts_with("/*!40000");
+  });
+  const auto select = std::ranges::find_if(painted, [](const auto &run) {
+    return run.bytes.starts_with("SELECT 7,");
+  });
+
+  check(header != painted.end() && select != painted.end() && select->origin.y == header->origin.y + 2,
+        "The literal SQL projection must preserve CRLF and its intervening blank physical line");
+  check(std::ranges::any_of(painted,
+                            [&](const auto &run) {
+                              return run.bytes == "      2  " && run.origin.y == header->origin.y + 1;
+                            }),
+        "The preserved blank source line must retain its proven physical line number");
+  check(std::ranges::any_of(painted,
+                            [&](const auto &run) {
+                              return run.bytes.starts_with("INSERT INTO") && run.origin.y == select->origin.y + 1;
+                            }),
+        "A source LF must start the following SQL statement on its own physical row");
+
+  check(boundedSeek(*book.model, scene.chrome->pane.bounded, FILE_BYTES - 96), "SQL far seek was rejected");
+  scene.settle();
+
+  const auto far = status();
+
+  check(!far.error && !far.preparing && far.byteOffset == FILE_BYTES - 96 &&
+          far.syntaxAccuracy == DocumentSyntaxAccuracy::PREVIEW && far.highlighting == DocumentSyntaxState::PREVIEW &&
+          far.syntax == DocumentSyntaxPolicy::AUTO,
+        "A cold distant SQL seek must remain a bounded, honestly marked preview");
+  const auto farBytes = book.root->usage().bytes;
+  const auto preparedBytes = farBytes > coldSceneBytes ? farBytes - coldSceneBytes : 0;
+  std::cout << "SQL retained reservations: cold-scene=" << coldSceneBytes << ", far=" << farBytes
+            << ", incremental=" << preparedBytes << ", limit=" << SYNTAX_WINDOW_BYTES << '\n';
+  check(preparedBytes < SYNTAX_WINDOW_BYTES,
+        "SQL syntax preparation must not materialize the whole source under the shared budget");
+  check(bounded_ui::statusText({BookFormat::SOURCE, TextEncoding::AUTO, {}, 1, far}).find("syntax preview") !=
+          std::string::npos,
+        "The visible SQL status must distinguish provisional lexical context");
+  check(boundedEdge(*book.model, scene.chrome->pane.bounded, false), "SQL Home was rejected");
+  scene.settle();
+  check(status().syntaxAccuracy != DocumentSyntaxAccuracy::NONE && status().byteOffset == 0 && !status().error,
+        "SQL Home must retain qualified colors at the original-byte origin");
+
+  const auto text = fixture.path / "same-content.txt";
+
+  std::filesystem::copy_file(file, text);
+  book.model->open(text);
+  scene.settle();
+  check(status().language == DocumentLanguage::PLAIN && status().highlighting == DocumentSyntaxState::DISABLED,
+        "Rebinding from source to TXT must clear the previous native SQL profile");
+  check(!std::ranges::any_of(paint(),
+                             [](const auto &run) {
+                               return run.bytes == "      1  ";
+                             }),
+        "Rebinding to ordinary text must remove the source line gutter");
+  book.model->open(file);
+  scene.settle();
+  check(status().language == DocumentLanguage::PLAIN && status().codeLanguage == "mysql" &&
+          status().syntaxAccuracy != DocumentSyntaxAccuracy::NONE && !status().codeLanguage.empty(),
+        "Rebinding from TXT to source must restore its native dialect and shared lexical profile");
 }
 
 void twoColumnTextNavigation() {
@@ -2564,6 +2773,7 @@ int main(int argc, char **argv) {
     twoColumnTextNavigation();
     sourceChooserOptions();
     boundedTextNavigation();
+    boundedSqlSyntax();
     managedRunnerFailures();
     nativeRasterUpdates();
     cardAdmissionFallback(argv[1]);

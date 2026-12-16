@@ -96,6 +96,33 @@ class ReleaseHelperTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 package.verify_archive(path, "release", {"licenses/a.txt": "0" * 64})
 
+    def test_new_sdk_syntax_notices_are_packaged_and_required(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sdk = root / "sdk"
+            licenses = sdk / "share/Portals/licenses"
+            licenses.mkdir(parents=True)
+            names = ("code-language-data-LICENSE.txt", "lexilla-runtime-LICENSE.txt",
+                     "lexilla-style-data-LICENSE.txt", "scintilla-runtime-LICENSE.txt")
+            for name in package.SDK_NOTICES:
+                (licenses / name).write_bytes(("SDK notice " + name).encode())
+            pdfium = root / "licenses/pdfium-8179"
+            pdfium.mkdir(parents=True)
+            (pdfium / "manifest.json").write_text("{}")
+            stage = root / "stage"
+            stage.mkdir()
+            with patch.object(package, "ROOT", root), patch.object(package, "PROJECT_NOTICES", ()), \
+                 patch.object(package, "EXTERNAL_NOTICES", {}):
+                required = package.collect_notices(stage, sdk, {})
+                for name in names:
+                    target = package.SDK_NOTICES[name]
+                    self.assertEqual((stage / target).read_bytes(), (licenses / name).read_bytes())
+                    self.assertIn(target, required)
+                (licenses / names[0]).unlink()
+                with self.assertRaises(FileNotFoundError):
+                    package.collect_notices(root / "missing", sdk, {})
+
     def test_sdk_receipt_rejects_changed_sdk_and_wrong_cache(self):
         import hashlib
         import json

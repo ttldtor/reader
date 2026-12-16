@@ -37,6 +37,17 @@ bool isLargeTextFile(const std::filesystem::path &path, std::uint64_t eagerBytes
 std::optional<BookFormat> largeTextFileFormat(const std::filesystem::path &path,
                                               std::uint64_t eagerBytes = Limits{}.maxFileBytes);
 
+/** @brief Select cold bounded presentation for every source file and large plain text.
+ * Uses the same 4 KiB signature probe and strong container/ZIP veto as
+ * largeTextFileFormat. Existing size-only dispatch helpers retain their behavior.
+ * @param path Existing TXT/text or recognized standalone source candidate.
+ * @param eagerBytes Largest plain TEXT input retained on the eager path.
+ * @return SOURCE at any size, including empty; TEXT only above eagerBytes; otherwise nullopt.
+ * @throws ReaderError On genuine filesystem/probe errors. Container limits are never bypassed.
+ */
+std::optional<BookFormat> boundedTextFileFormat(const std::filesystem::path &path,
+                                                std::uint64_t eagerBytes = Limits{}.maxFileBytes);
+
 /** @brief SDK admission failure retaining the exact native/budget cause. */
 class TextFileSourceError final : public ReaderError {
 public:

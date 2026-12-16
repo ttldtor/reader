@@ -5,14 +5,17 @@
 #include "reader/source_text.hpp"
 #include "reader/syntax.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -20,9 +23,9 @@ namespace fs = std::filesystem;
 using namespace reader;
 using Bytes = std::vector<std::uint8_t>;
 
-void check(bool condition, const char *message) {
+void check(bool condition, std::string_view message) {
   if (!condition) {
-    throw std::runtime_error(message);
+    throw std::runtime_error(std::string(message));
   }
 }
 
@@ -180,18 +183,48 @@ void mappingAndFilenames() {
   };
 
   const Case mapped[]{
-    {"src/sample.cpp", "cpp"},   {"include/sample.h", "cpp"},
-    {"dir/Sample.PY", "python"}, {"main.JSON", "json"},
-    {"CMakeLists.txt", "cmake"}, {"build/CMakeLists.txt", "cmake"},
-    {"rules.CMAKE", "cmake"},    {"Makefile", "makefile"},
-    {"GNUmakefile", "makefile"}, {"Dockerfile", "dockerfile"},
-    {"run.sh", "bash"},          {"query.sql", "sql"},
-    {"config.YML", "yaml"},      {"schema.xml", "xml"},
-    {"settings.ini", "ini"},     {"app.ts", "typescript"},
-    {"app.tsx", "typescript"},   {"lib.rs", "rust"},
-    {"main.go", "go"},           {"App.java", "java"},
-    {"Program.cs", "csharp"},    {"styles.css", "css"},
-    {"notes.toml", "toml"},      {".bashrc", "bash"},
+    {"src/sample.cpp", "cpp"},
+    {"include/sample.h", "cpp"},
+    {"dir/Sample.PY", "python"},
+    {"main.JSON", "json"},
+    {"CMakeLists.txt", "cmake"},
+    {"build/CMakeLists.txt", "cmake"},
+    {"rules.CMAKE", "cmake"},
+    {"Makefile", "makefile"},
+    {"GNUmakefile", "makefile"},
+    {"Dockerfile", "dockerfile"},
+    {"run.sh", "bash"},
+    {"query.sql", "sql"},
+    {"config.YML", "yaml"},
+    {"schema.xml", "xml"},
+    {"settings.ini", "ini"},
+    {"app.ts", "typescript"},
+    {"app.tsx", "typescript"},
+    {"lib.rs", "rust"},
+    {"main.go", "go"},
+    {"App.java", "java"},
+    {"Program.cs", "csharp"},
+    {"styles.css", "css"},
+    {"notes.toml", "toml"},
+    {".bashrc", "bash"},
+    {"module.D", "d"},
+    {"module.di", "d"},
+    {"Program.fs", "fsharp"},
+    {"Library.FSI", "fsharp"},
+    {"script.fsx", "fsharp"},
+    {"sum.R", "r"},
+    {"legacy.pl", "perl"},
+    {"choose.forth", "forth"},
+    {"legacy.reb", "rebol"},
+    {"sample.wxm", "maxima"},
+    {"script.osx", "oscript"},
+    {"window.gui", "gui4cli"},
+    {"Greeter.mm", "objective-c"},
+    {"source.mod", "modula"},
+    {"source.m3", "modula"},
+    {"source.mg", "modula"},
+    {"source.i3", "modula"},
+    {"source.ig", "modula"},
   };
   for (const auto &item : mapped) {
     check(sourceLanguageForPath(item.path) == item.language, "Source filename/extension mapping mismatch");
@@ -201,6 +234,202 @@ void mappingAndFilenames() {
        {"book.md", "book.markdown", "page.html", "page.htm", "page.xhtml", "book.txt", "book.text", "book.fb2",
         "book.epub", "book.mobi", "archive.zip", "unknown.unknown", "data.bin", "README"}) {
     check(sourceLanguageForPath(path).empty(), "Non-source or existing book path was classified as source");
+  }
+}
+
+void testedLanguageFilenames() {
+  struct Case {
+    std::string_view profile;
+    std::string_view filename;
+    std::string_view hint;
+  };
+
+  // One representative name per previously tested language, not an alias count.
+  // Forth/Rebol preserve the established .fs/F# and .r/R mappings.
+  // OScript .osx and Gui4Cli .gui use actual source suffixes instead of sample-only names.
+  constexpr Case cases[]{
+    {"d", "main.d", "d"},
+    {"fsharp", "Program.fsx", "fsharp"},
+    {"cpp", "main.cpp", "cpp"},
+    {"python", "hello.py", "python"},
+    {"rust", "main.rs", "rust"},
+    {"c", "add.c", "c"},
+    {"csharp", "Program.cs", "csharp"},
+    {"java", "Main.java", "java"},
+    {"javascript", "app.js", "javascript"},
+    {"typescript", "point.ts", "typescript"},
+    {"go", "main.go", "go"},
+    {"kotlin", "Main.kt", "kotlin"},
+    {"swift", "main.swift", "swift"},
+    {"scala", "Main.scala", "scala"},
+    {"solidity", "Counter.sol", "plain"},
+    {"objective-c", "Greeter.m", "plain"},
+    {"ruby", "add.rb", "ruby"},
+    {"php", "hello.php", "php"},
+    {"perl", "hello.pl", "perl"},
+    {"lua", "add.lua", "lua"},
+    {"haskell", "Main.hs", "haskell"},
+    {"ocaml", "add.ml", "ocaml"},
+    {"sml", "add.sml", "sml"},
+    {"clojure", "add.clj", "clojure"},
+    {"scheme", "add.scm", "scheme"},
+    {"lisp", "add.lisp", "lisp"},
+    {"erlang", "demo.erl", "erlang"},
+    {"elixir", "demo.ex", "elixir"},
+    {"julia", "add.jl", "julia"},
+    {"r", "sum.R", "r"},
+    {"matlab", "add.m", "plain"},
+    {"octave", "add.m", "plain"},
+    {"maxima", "sample.mac", "plain"},
+    {"sql", "report.sql", "sql"},
+    {"bash", "hello.sh", "bash"},
+    {"powershell", "hello.ps1", "powershell"},
+    {"batch", "hello.cmd", "batch"},
+    {"tcmd", "hello.btm", "tcmd"},
+    {"cmake", "CMakeLists.txt", "cmake"},
+    {"makefile", "Makefile", "makefile"},
+    {"dockerfile", "Dockerfile", "dockerfile"},
+    {"zig", "add.zig", "zig"},
+    {"nim", "add.nim", "nim"},
+    {"nix", "default.nix", "nix"},
+    {"fortran", "sum.f90", "fortran"},
+    {"pascal", "add.pas", "pascal"},
+    {"ada", "hello.adb", "ada"},
+    {"cobol", "hello.cob", "cobol"},
+    {"eiffel", "hello.e", "plain"},
+    {"modula", "add.mod", "modula"},
+    {"smalltalk", "sum.st", "plain"},
+    {"forth", "choose.forth", "forth"},
+    {"postscript", "hello.ps", "postscript"},
+    {"metapost", "path.mp", "metapost"},
+    {"asy", "circle.asy", "asy"},
+    {"pov", "scene.pov", "pov"},
+    {"csound", "tone.csd", "csound"},
+    {"vhdl", "demo.vhd", "vhdl"},
+    {"verilog", "demo.v", "verilog"},
+    {"specman", "packet.e", "plain"},
+    {"fcst", "fb_add.st", "plain"},
+    {"gdscript", "add.gd", "gdscript"},
+    {"dart", "add.dart", "dart"},
+    {"groovy", "add.groovy", "groovy"},
+    {"coffeescript", "add.coffee", "coffeescript"},
+    {"raku", "hello.raku", "raku"},
+    {"rebol", "add.reb", "rebol"},
+    {"tcl", "add.tcl", "tcl"},
+    {"vbscript", "hello.vbs", "vbscript"},
+    {"visualbasic", "Program.vb", "visualbasic"},
+    {"visualprolog", "demo.pro", "plain"},
+    {"pl/m", "add.plm", "pl/m"},
+    {"flagship", "sum.prg", "flagship"},
+    {"scriptol", "sum.sol", "plain"},
+    {"oscript", "add.osx", "oscript"},
+    {"magiksf", "add.magik", "magiksf"},
+    {"kix", "add.kix", "kix"},
+    {"kvirc", "add.kvs", "kvirc"},
+    {"inno", "setup.iss", "inno"},
+    {"nsis", "installer.nsi", "nsis"},
+    {"gui4cli", "demo.gui", "gui4cli"},
+    {"apdl", "beam.mac", "plain"},
+    {"ecl", "filter.ecl", "ecl"},
+    {"gap", "fact.g", "gap"},
+    {"blitzbasic", "demo.bb", "blitzbasic"},
+    {"freebasic", "sum.bas", "plain"},
+    {"powerbasic", "sum.pb", "plain"},
+    {"purebasic", "sum.pb", "plain"},
+    {"clarion", "add.clw", "clarion"},
+    {"dataflex", "demo.vw", "dataflex"},
+    {"baan", "add.bc", "baan"},
+    {"tads3", "hello.t", "plain"},
+    {"tal", "add.tal", "tal"},
+    {"tacl", "demo.tacl", "tacl"},
+    {"stata", "demo.do", "stata"},
+    {"sas", "numbers.sas", "sas"},
+    {"au3", "sum.au3", "au3"},
+    {"abl", "sum.p", "plain"},
+    {"cil", "add.il", "cil"},
+    {"asm", "add.s", "asm"},
+  };
+
+  std::set<std::string_view> profiles;
+
+  for (const auto &item : cases) {
+    check(profiles.insert(item.profile).second, "Filename coverage counted a language profile twice");
+    check(canonicalCodeLanguage(item.profile) == item.profile, "Tested filename language is absent from the registry");
+
+    const auto hint = sourceLanguageForPath(fs::path("virtual") / item.filename);
+
+    check(hint == item.hint, "Tested language filename or documented alternative has the wrong source hint");
+    check(!hint.empty() && canonicalCodeLanguage(hint) == hint, "Filename hint is not a canonical registered language");
+
+    auto uppercase = std::string(item.filename);
+
+    for (auto &character : uppercase)
+      if (character >= 'a' && character <= 'z')
+        character = static_cast<char>(character - ('a' - 'A'));
+
+    check(sourceLanguageForPath(fs::path("virtual") / uppercase) == hint,
+          "Source filename matching lost ASCII case folding");
+  }
+
+  check(profiles.size() == 100, "Filename coverage must contain exactly 100 distinct tested language profiles");
+
+  std::set<std::string_view> suffixes;
+
+  for (const auto suffix : sourceFileSuffixes()) {
+    check(suffix.size() > 1 && suffix.front() == '.', "File chooser suffix must contain a leading dot");
+    check(suffixes.insert(suffix).second, "File chooser source suffix is duplicated");
+
+    const auto hint = sourceLanguageForPath("example" + std::string(suffix));
+
+    check(!hint.empty() && canonicalCodeLanguage(hint) == hint,
+          "Chooser suffix diverged from its canonical source mapping");
+  }
+
+  for (const auto name : {"Makefile", "Dockerfile", "CMakeLists.txt"})
+    check(!suffixes.contains(name), "Explicit source filename leaked into the suffix-only chooser filter");
+
+  for (const auto suffix : {".txt", ".md", ".html", ".htm", ".xhtml", ".fb2", ".epub"})
+    check(!suffixes.contains(suffix), "Source chooser table captured an existing book suffix");
+}
+
+void ambiguousSourceHintsKeepExplicitOverride() {
+  const std::string source = "immutable value = 42;\n";
+  const Bytes bytes(source.begin(), source.end());
+  const auto *selected = portals::findCodeLanguage("d");
+
+  check(selected != nullptr, "Explicit override profile is unavailable");
+
+  for (const auto suffix : {".m", ".e", ".st", ".sol", ".mac", ".pb", ".bas", ".pro", ".t", ".p"}) {
+    const auto hint = sourceLanguageForPath("ambiguous" + std::string(suffix));
+
+    check(hint == "plain", "Ambiguous source suffix silently selected one competing language");
+
+    auto document = loadSourceText(bytes, {}, {}, hint);
+
+    check(document.format == BookFormat::SOURCE, "Ambiguous source hint did not retain SOURCE format");
+    prepareCodeHighlighting(document);
+
+    for (const auto &block : document.blocks) {
+      const auto &paragraph = std::get<Paragraph>(block);
+
+      check(paragraph.codeLanguage == "plain" && paragraph.codeLanguageHintSource == CodeLanguageSource::FILENAME,
+            "Ambiguous source lost its retained filename/plain provenance");
+      check(paragraph.codeProfile == nullptr, "Plain filename hint started an arbitrary lexer");
+    }
+
+    SyntaxOptions overrideOptions;
+
+    overrideOptions.language = "d";
+    prepareCodeHighlighting(document, overrideOptions);
+
+    for (const auto &block : document.blocks) {
+      const auto &paragraph = std::get<Paragraph>(block);
+
+      check(paragraph.codeProfile == selected && paragraph.codeProfileSource == CodeLanguageSource::OVERRIDE,
+            "Explicit code language did not replace an ambiguous filename/plain hint");
+      check(paragraph.codeLanguage == "plain" && paragraph.codeLanguageHintSource == CodeLanguageSource::FILENAME,
+            "Explicit override changed the retained filename/plain provenance");
+    }
   }
 }
 
@@ -308,6 +537,107 @@ void sampleLoadingAndTokens(Fixtures &fixtures) {
   check(shell.format == BookFormat::SOURCE && !fs::exists(fixtures.path / "sentinel.txt") &&
           !fs::exists(fixtures.path / "sentinel2.txt"),
         "Source layer evaluated or spawned shell commands");
+}
+
+void additionalLanguageSources(Fixtures &fixtures) {
+  struct Case {
+    const char *filename;
+    const char *language;
+    const char *source;
+    const char *keyword;
+  };
+
+  const Case examples[]{
+    {"sample.d", "d", "module sample;\nimmutable int answer = 42;\nstring title = \"D\";\n", "immutable"},
+    {"sample.fs", "fsharp", "module Sample\nlet answer = 42\nlet title = \"FSharp\"\n", "let"},
+  };
+
+  for (const auto &example : examples) {
+    const auto path = writeText(fixtures, example.filename, example.source);
+    auto document = loadBook(path);
+
+    check(document.format == BookFormat::SOURCE, "D/F# file did not route to standalone source");
+    highlightCode(document);
+    checkAllLanguages(document, example.language, CodeLanguageSource::FILENAME,
+                      "D/F# filename provenance did not reach the shared lexer");
+    check(hasToken(document, CodeToken::KEYWORD, example.keyword), std::string(example.filename) + ": keyword role missing for " + example.keyword);
+    check(hasToken(document, CodeToken::NUMBER, "42"),
+          std::string(example.filename) + ": numeric literal was not colored");
+    check(hasToken(document, CodeToken::STRING), std::string(example.filename) + ": string literal was not colored");
+  }
+}
+
+void embeddedLanguageBlocks(Fixtures &fixtures) {
+  const auto markdown =
+    writeText(fixtures, "code-blocks.md",
+              "Before prose.\n\n```f#\nlet answer = 42\nlet title = \"Markdown\"\n```\n\nAfter prose.\n");
+  auto markdownDocument = loadBook(markdown);
+
+  highlightCode(markdownDocument);
+  check(hasToken(markdownDocument, CodeToken::KEYWORD, "let") && hasToken(markdownDocument, CodeToken::NUMBER, "42") &&
+          hasToken(markdownDocument, CodeToken::STRING, "Markdown"),
+        "F# Markdown fence did not share the source language/role pipeline");
+
+  const std::string expected = "  let answer = 42\n\n  let title = \"Book\"\n";
+  const auto fb2 = writeText(fixtures, "code-blocks.fb2", R"xml(<?xml version="1.0"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+<description><title-info><book-title>FSharp samples</book-title></title-info></description>
+<body><section><p>Prose <code>inline code</code>
+
+  <emphasis>stays prose.</emphasis></p><p id="sample">
+<code data-language="f#">  <a l:href="#note">let</a> <a l:href="#note">answer</a><a l:href="#note"> = 42</a>
+
+  <a l:href="#note">let title = "Book"</a>
+</code>
+</p><p>After prose.</p><p id="note">A note.</p></section></body></FictionBook>)xml");
+  auto document = loadBook(fb2);
+  std::size_t codeIndex = document.blocks.size();
+
+  for (std::size_t index = 0; index < document.blocks.size(); ++index) {
+    if (const auto *paragraph = std::get_if<Paragraph>(&document.blocks[index]);
+        paragraph && paragraph->codeLanguage == "f#") {
+      codeIndex = index;
+      check(paragraph->preformatted && paragraph->codeGroup != 0 && !paragraph->codeCandidate,
+            "Authored XML code must retain literal layout and one explicit group");
+    }
+  }
+
+  check(codeIndex != document.blocks.size() && blockText(document, codeIndex) == expected,
+        "FB2 code lost indentation, a newline or the blank line before highlighting");
+  const auto linkProjection = [](const Paragraph &paragraph) {
+    std::vector<std::pair<std::string, bool>> links;
+    for (const auto &span : paragraph.spans) {
+      links.insert(links.end(), span.text.size(), {span.link, span.underline});
+    }
+    return links;
+  };
+  const auto originalLinks = linkProjection(std::get<Paragraph>(document.blocks[codeIndex]));
+  check(originalLinks.at(expected.find("answer")) == std::pair<std::string, bool>{"#note", true},
+        "FB2 loader did not preserve the authored answer link before highlighting");
+  const auto &prose = std::get<Paragraph>(document.blocks.front());
+
+  check(prose.codeGroup == 0 && !prose.preformatted && blockText(document, 0) == "Prose inline code stays prose.",
+        "Inline FB2 code changed its enclosing prose into a source block");
+  highlightCode(document);
+  check(blockText(document, codeIndex) == expected, "FB2 highlighting changed logical code bytes");
+  check(hasToken(document, CodeToken::KEYWORD, "let") && hasToken(document, CodeToken::NUMBER, "42") &&
+          hasToken(document, CodeToken::STRING, "Book"),
+        "FB2 code roles did not use the authored F# language");
+  const auto &highlighted = std::get<Paragraph>(document.blocks[codeIndex]);
+
+  check(highlighted.syntaxLanguage == "fsharp" && highlighted.languageSource == CodeLanguageSource::AUTHOR,
+        "FB2 source language provenance was not preserved");
+  check(linkProjection(highlighted) == originalLinks,
+        "Code highlighting changed an authored FB2 link or underline at an original byte offset");
+
+  const auto pretty = writeText(fixtures, "pretty-code-contents.fb2", R"xml(<?xml version="1.0"?>
+<FictionBook><description><title-info><book-title>Code samples</book-title></title-info></description>
+<body><section id="chapter"><title>
+  <p>Source examples</p>
+</title><p><code data-language="d">int value = 42;</code></p></section></body></FictionBook>)xml");
+  const auto prettyDocument = loadBook(pretty);
+  check(!prettyDocument.contents.empty() && prettyDocument.contents.front().title == "Source examples",
+        "Preserving CODE whitespace changed a formatted FB2 contents caption");
 }
 
 void encodingAndStandaloneLoader(Fixtures &fixtures) {
@@ -549,7 +879,11 @@ int main() {
   try {
     Fixtures fixtures;
     mappingAndFilenames();
+    testedLanguageFilenames();
+    ambiguousSourceHintsKeepExplicitOverride();
     sampleLoadingAndTokens(fixtures);
+    additionalLanguageSources(fixtures);
+    embeddedLanguageBlocks(fixtures);
     encodingAndStandaloneLoader(fixtures);
     provenanceOverrideAndIdempotence(fixtures);
     rejectionsAndLimits(fixtures);

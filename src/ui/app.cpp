@@ -69,6 +69,8 @@ constexpr int BOOK_CARD_MAX_COVER_COLUMNS = 36;
 constexpr int BOOK_CARD_COVER_COLUMN_DIVISOR = 3;
 // Reading/search and both card views may retain old sources while replacements are admitted.
 constexpr std::size_t READER_SOURCE_CONSUMERS = 16;
+// One long syntax pass leaves one worker available for interactive view preparation.
+constexpr std::size_t READER_BACKGROUND_WORKERS = 2;
 // MixedDocumentView reserves one widget column for its keyboard-focus gutter.
 constexpr int DOCUMENT_FOCUS_GUTTER = 1;
 constexpr int PAGE_OVERLAP = 2;
@@ -352,6 +354,8 @@ public:
     std::optional<TextFileSource> nextTextFile;
     const auto nextView =
       view.value_or(encoding && document && document->source == path ? delimitedView : DelimitedView::TABLE);
+    auto nextSourceLanguage = DocumentLanguage::PLAIN;
+    const portals::CodeLanguageProfile *nextSourceCode = nullptr;
     auto next = std::make_unique<Document>();
 
     if (path.empty()) {
@@ -393,13 +397,15 @@ public:
       next->title = nextComic->title();
       next->format = nextComic->format();
     } else {
-      nextBoundedFormat = largeTextFileFormat(path);
+      nextBoundedFormat = boundedTextFileFormat(path);
       if (nextBoundedFormat) {
         auto boundedLoad = nextLoad;
         if (*nextBoundedFormat == BookFormat::SOURCE)
           boundedLoad.textMode = TextMode::LITERAL;
         nextTextFile = TextFileSource::file(path, budget_, boundedLoad);
         nextLoad = boundedLoad;
+        nextSourceLanguage = bounded_ui::sourceLanguage(path, *nextBoundedFormat, options_.syntax);
+        nextSourceCode = bounded_ui::sourceCodeProfile(path, *nextBoundedFormat, options_.syntax, nextSourceLanguage);
         next->source = path;
         next->format = *nextBoundedFormat;
         const auto title = path.stem().u8string();
@@ -408,7 +414,7 @@ public:
                                                                boundedLoad.textMode == TextMode::AUTO};
       } else {
         *next = loadBook(path, {}, nextLoad);
-        highlightCode(*next, options_.syntax);
+        prepareCodeHighlighting(*next, options_.syntax);
       }
     }
 
@@ -500,8 +506,12 @@ public:
     csv = std::move(nextCsv);
     delimitedView = nextView;
     comicPage = nextPage;
+    if (sdk)
+      (void)sdk->cancelCode();
     sdk = std::move(nextSdk);
     textFile = std::move(nextTextFile);
+    boundedLanguage = nextSourceLanguage;
+    boundedCodeProfile = nextSourceCode;
     pageSource = std::move(nextPageSource);
     fixedSpreadActive = nextSpread;
     pageSourceBackground = palette.background;
@@ -1067,6 +1077,8 @@ public:
   DelimitedView delimitedView{DelimitedView::TABLE}; ///< Current delimited-file presentation; new opens use TABLE.
   std::optional<PortalsDocument> sdk;
   std::optional<TextFileSource> textFile;
+  DocumentLanguage boundedLanguage{DocumentLanguage::PLAIN}; ///< Native profile; textFile owns the source.
+  const portals::CodeLanguageProfile *boundedCodeProfile{};  ///< Static shared code profile for this source.
   std::shared_ptr<ImageViewportSource> pageSource;
   std::shared_ptr<const Document> document;
   std::uint64_t currentSourceByte{};
@@ -3653,7 +3665,54 @@ private:
     return true;
   }
 
+  bool updateBookPresentation(Application &app) {
+    PortalsDocumentPresentation desired{
+      model_->preference.alignment, model_->preference.images, {}, model_->palette, model_->sdk->codeEpoch()};
+    if (model_->searchMatch)
+      desired.selection = PortalsTextSelection{static_cast<std::size_t>(model_->searchMatch.rowId().value - 1),
+                                               model_->searchMatch.begin(), model_->searchMatch.end()};
+    const auto previous = model_->sdk->presentation();
+    const auto requested =
+      require(mixedDocumentViewStatus(app.tree(), pane_.text.node()), "Could not inspect book presentation.").revision;
+    if (previous == desired && requested == model_->sdk->revision())
+      return true;
+    const auto anchor = model_->pendingReveal ? model_->pendingReveal : model_->currentText;
+    if (previous != desired) {
+      if (!pendingTextRetention_ || previous.palette != desired.palette)
+        pendingTextRetention_ = previous.palette == desired.palette ? MixedDocumentFrameRetention::PRESERVE
+                                                                    : MixedDocumentFrameRetention::DISCARD;
+      if (auto changed = model_->sdk->setPresentation(desired); !changed) {
+        model_->notice = bounded_ui::BUSY_NOTICE;
+        return false;
+      }
+    }
+    const auto bound =
+      setMixedDocumentModel(managed_, pane_.text.node(), model_->sdk->source(), model_->sdk->revision(),
+                            pendingTextRetention_.value_or(MixedDocumentFrameRetention::PRESERVE));
+    if (!bound) {
+      model_->notice = bounded_ui::BUSY_NOTICE;
+      return false;
+    }
+    pendingTextRetention_.reset();
+    if (model_->notice == bounded_ui::BUSY_NOTICE)
+      model_->notice.clear();
+    if (anchor)
+      model_->pendingReveal = currentRevision(*anchor);
+    require(app.tree().setVisible(pane_.image.node(), static_cast<bool>(model_->comic) && model_->preference.images),
+            "Could not update page visibility.");
+    require(app.tree().setVisible(pane_.text.node(), !model_->csv && (!model_->comic || !model_->preference.images)),
+            "Could not update text visibility.");
+    return true;
+  }
+
   void service(Application &app) {
+    if (model_->sdk) {
+      if (auto *executor = app.background()) {
+        const auto changed = model_->sdk->serviceCode(*executor);
+        if (changed && *changed)
+          model_->dirty = true;
+      }
+    }
     if (pane_.csv) {
       const auto changed = pane_.csv->setSource(model_->csv);
 
@@ -3697,12 +3756,20 @@ private:
     };
     const bool newBook = generation_ != model_->bookGeneration;
     if (newBook) {
+      pendingTextRetention_.reset();
       // Fluent frame sizing belongs to the outer Border. The inner Column must
       // fill that allocation instead of measuring only its one-row status label.
       require(setSizePolicy(app.tree(), pane_.body.node(), DEFAULT_VIEWPORT_POLICY),
               "Could not allocate the reading body.");
       require(setMixedDocumentModel(managed_, pane_.text.node(), model_->sdk->source(), model_->sdk->revision()),
               "Could not bind the book viewport.");
+      // Drop the previous source's code policy before any fallible replacement step.
+      // A refused later admission can keep readable text, never another file's colors.
+      if (!admitBoundedAdmission(*model_, portals::setDocumentCodeSyntax(managed_, pane_.bounded.node(), {}),
+                                 "Could not retire the previous bounded source syntax.")) {
+        showBoundedBusy();
+        return;
+      }
       if (model_->textFile) {
         if (!admitBoundedAdmission(*model_, pane_.bounded.setModel(ui::document(model_->textFile->source())),
                                    "Could not bind the bounded text viewport.")) {
@@ -3726,6 +3793,35 @@ private:
           }
           throw ReaderError(ErrorCode::IO_ERROR, "Could not configure the bounded text encoding.");
         }
+        if (!admitBoundedAdmission(
+              *model_, portals::setDocumentLanguage(managed_, pane_.bounded.node(),
+                                             model_->boundedCodeProfile ? DocumentLanguage::PLAIN : model_->boundedLanguage),
+              "Could not configure bounded source syntax.")) {
+          return;
+        }
+
+        std::optional<portals::DocumentCodeSyntaxOptions> code;
+        if (model_->boundedCodeProfile) {
+          code.emplace();
+          code->language = model_->boundedCodeProfile;
+        }
+        if (!admitBoundedAdmission(*model_, portals::setDocumentCodeSyntax(managed_, pane_.bounded.node(), code),
+                                   "Could not configure shared source syntax.")) {
+          return;
+        }
+        const auto syntax = code ? portals::DocumentSyntaxPolicy::AUTO : portals::DocumentSyntaxPolicy::PREVIEW;
+        if (!admitBoundedAdmission(*model_, portals::setDocumentSyntax(managed_, pane_.bounded.node(), syntax),
+                                   "Could not configure source syntax recovery.")) {
+          return;
+        }
+
+        if (!admitBoundedAdmission(*model_,
+                                   portals::setDocumentLineNumbers(managed_, pane_.bounded.node(),
+                                                                   model_->document->format == BookFormat::SOURCE),
+                                   "Could not configure bounded source line numbers.")) {
+          return;
+        }
+
         boundedViewActive_ = true;
       } else if (boundedViewActive_) {
         if (!admitBoundedAdmission(*model_, pane_.bounded.setModel(model_->boundedDocumentSource()),
@@ -3774,31 +3870,9 @@ private:
       }
     }
 
-    if (!model_->textFile) {
-      PortalsDocumentPresentation presentation{
-        model_->preference.alignment, model_->preference.images, {}, model_->palette};
-      if (model_->searchMatch)
-        presentation.selection = PortalsTextSelection{static_cast<std::size_t>(model_->searchMatch.rowId().value - 1),
-                                                      model_->searchMatch.begin(), model_->searchMatch.end()};
-      const auto previousPresentation = model_->sdk->presentation();
-      if (previousPresentation != presentation) {
-        const auto anchor = model_->pendingReveal ? model_->pendingReveal : model_->currentText;
-        const auto retention = previousPresentation.palette == presentation.palette
-                                 ? MixedDocumentFrameRetention::PRESERVE
-                                 : MixedDocumentFrameRetention::DISCARD;
-        const auto revision =
-          require(model_->sdk->setPresentation(presentation), "Could not update book presentation.");
-        require(setMixedDocumentModel(managed_, pane_.text.node(), model_->sdk->source(), revision, retention),
-                "Could not update the book viewport.");
-        if (anchor)
-          model_->pendingReveal = currentRevision(*anchor);
-        require(
-          app.tree().setVisible(pane_.image.node(), static_cast<bool>(model_->comic) && model_->preference.images),
-          "Could not update page visibility.");
-        require(
-          app.tree().setVisible(pane_.text.node(), !model_->csv && (!model_->comic || !model_->preference.images)),
-          "Could not update text visibility.");
-      }
+    if (!model_->textFile && !updateBookPresentation(app)) {
+      showBoundedBusy();
+      return;
     }
     model_->dirty = false;
 
@@ -3960,6 +4034,9 @@ private:
 
       encoding += std::format(" | {} ({})", mode, info.automatic ? "auto" : "explicit");
     }
+    const auto code = model_->sdk->codeStatus();
+    if (code.enabled)
+      encoding += code.refining ? " | syntax refining" : code.error ? " | syntax limited" : " | syntax active";
     if (position.textByteOffset) {
       return std::format("block {}/{} | byte {} | {} | reading{}", block, model_->document->blocks.size(),
                          *position.textByteOffset, alignmentName(model_->preference.alignment), encoding);
@@ -4203,6 +4280,7 @@ private:
 
   CellRect readingBounds_;
   std::uint64_t generation_{};
+  std::optional<MixedDocumentFrameRetention> pendingTextRetention_;
   bool boundedViewActive_{};
   double wheel_{};
   std::string status_;
@@ -5651,7 +5729,9 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                        bounded_ui::viewConfig(model->pageLayout,
                                               model->textFile
                                                 ? std::optional(model->textFile->requestedEncoding())
-                                                : std::optional<TextEncoding>{}))
+                                                : std::optional<TextEncoding>{},
+                                              model->boundedLanguage, model->document->format == BookFormat::SOURCE,
+                                              model->boundedCodeProfile))
               .maxWidth(documentViewportColumns(model->preference.columns, model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1)).flexX(1).flexY(1).visible(static_cast<bool>(model->textFile)),
             ui::imageViewport(pane.image, model->pageSource).flexX(1).flexY(1)
               .visible(!model->textFile && static_cast<bool>(model->comic) && model->preference.images),
@@ -5965,8 +6045,8 @@ int runReader(const ReaderOptions &options) {
     throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Comic wheel lines must be between 1 and 20");
   }
 
-  auto pool =
-    ReadingModel::require(BackgroundPool::create({.workers = 1, .pending = 2}), "Could not start Reader workers.");
+  auto pool = ReadingModel::require(BackgroundPool::create({.workers = READER_BACKGROUND_WORKERS, .pending = 2}),
+                                    "Could not start Reader workers.");
   auto budget = ReadingModel::require(
     SourceBudget::create({.maxBytes = options.memoryMiB * 1024 * 1024, .maxConsumers = READER_SOURCE_CONSUMERS}),
     "Could not create Reader's shared memory budget.");
@@ -5990,6 +6070,10 @@ int runReader(const ReaderOptions &options) {
     model->pageChanged = true;
   }
 
+  // Scene renegotiation keeps the same book and executor; retire its source
+  // jobs only when the application actually leaves the session loop.
+  if (model->sdk)
+    (void)model->sdk->cancelCode();
   pool->requestStop();
   pool->join();
   return 0;

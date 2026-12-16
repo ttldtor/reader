@@ -2,24 +2,23 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "reader/syntax_annotations.hpp"
-#include <ILexer.h>
-#include <Lexilla.h>
 #include <iostream>
+#include <portals/code_syntax.hpp>
 #include <portals/text_annotations.hpp>
 #ifdef _MSC_VER
 #  include <crtdbg.h>
 #  include <cstdlib>
 #endif
 
-// Dependency fault injection: the optional upstream factory cannot instantiate a lexer.
-// These two exports replace only the factory catalogue; annotation/model code stays real.
-extern "C" ILexer5 *LEXILLA_CALL CreateLexer(const char *) {
-  return nullptr;
+// Dependency fault injection at the public shared-engine boundary.
+namespace portals {
+std::expected<CodeSyntaxProjection, CodeSyntaxFailure> previewCodeSyntax(std::span<const DecodedScalar>,
+                                                                         std::shared_ptr<SourceBudget>,
+                                                                         CodeSyntaxPreviewOptions,
+                                                                         std::span<CodeSyntaxRun>, std::stop_token) {
+  return std::unexpected(CodeSyntaxFailure{DocumentError{SourceError::UNSUPPORTED, {}, {}}});
 }
-
-extern "C" int LEXILLA_CALL GetLexerCount() {
-  return 0;
-}
+} // namespace portals
 
 int main() {
 #ifdef _MSC_VER

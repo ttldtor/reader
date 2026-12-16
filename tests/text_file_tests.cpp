@@ -294,6 +294,15 @@ void realFileAndSelection() {
   std::ofstream(sourcePath) << "int main() { return 0; }\n";
   check(largeTextFileFormat(sourcePath, 1) == BookFormat::SOURCE, "Large source must retain classified format");
   check(!largeTextFileFormat(sourcePath), "Small source must retain eager syntax loading");
+  check(boundedTextFileFormat(sourcePath) == BookFormat::SOURCE,
+        "Source presentation must use the cold path even below the eager threshold");
+  const auto emptySource = directory.path / "empty.d";
+  std::ofstream(emptySource).close();
+  check(boundedTextFileFormat(emptySource) == BookFormat::SOURCE,
+        "Empty source must retain its source classification on the cold path");
+  check(!boundedTextFileFormat(ordinaryPk), "Small ordinary TXT must retain the eager path");
+  check(boundedTextFileFormat(ordinaryPk, 1) == BookFormat::TEXT, "Large TXT must retain bounded literal presentation");
+
   check(!isLargeTextFile(sourcePath, 1), "Existing TXT-only helper must not widen to source suffixes");
 
   const auto namedSource = directory.path / "CMakeLists.txt";
@@ -311,9 +320,12 @@ void realFileAndSelection() {
   const auto disguisedSource = directory.path / "renamed.cpp";
   std::filesystem::copy_file(markup, disguisedSource);
   check(!largeTextFileFormat(disguisedSource, 1), "Strong FB2 signature must win over source suffix");
+  check(!boundedTextFileFormat(disguisedSource), "Small source suffix must not override a strong FB2 signature");
+
   std::filesystem::copy_file(ordinaryPk, disguisedSource, std::filesystem::copy_options::overwrite_existing);
   std::ofstream(disguisedSource, std::ios::binary | std::ios::trunc).write("PK\x03\x04", 4);
   check(!largeTextFileFormat(disguisedSource, 1), "Broken strong ZIP source must not enter bounded reading");
+  check(!boundedTextFileFormat(disguisedSource), "Small malformed ZIP source must remain on the container path");
 
   auto missing = TextFileSource::file(directory.path / "missing.txt", root);
   check(!worker([&] {

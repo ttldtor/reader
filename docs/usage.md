@@ -20,7 +20,7 @@ The reflowable text layout is monospaced. It preserves paragraph boundaries, hea
 
 ## Build
 
-Install a coherent Portals SDK 0.9.0 or newer with SIXEL, mixed-document paragraphs, local block navigation context and the image viewport before configuring Reader. `Portals_DIR` selects the directory containing `PortalsConfig.cmake`; the path below is an example. Configuration enforces this minimum SDK version and checks the required APIs. Source development is explicit: `-DREADER_PORTALS_PROVIDER=SOURCE -DREADER_PORTALS_SOURCE_DIR=/path/to/portals`. It does not replace installed-package qualification.
+Install a coherent Portals SDK 0.10.0 or newer with SIXEL, mixed-document paragraphs, local block navigation context and the image viewport before configuring Reader. `Portals_DIR` selects the directory containing `PortalsConfig.cmake`; the path below is an example. Configuration enforces this minimum SDK version and checks the required APIs. Source development is explicit: `-DREADER_PORTALS_PROVIDER=SOURCE -DREADER_PORTALS_SOURCE_DIR=/path/to/portals`. It does not replace installed-package qualification.
 
 
 Use a Visual Studio Developer PowerShell with the C++ toolset, a CMake version that reads preset schema 6, and Ninja. The compiler must support C++23. This dependency configuration supports Windows x64 and Linux x64; other architectures are not supplied by the pinned PDFium package. CMake downloads pinned dependency archives and verifies their SHA-256 hashes; the first configure needs network access.
@@ -581,10 +581,34 @@ is cooperative and some DNS/filesystem calls may delay it.
 
 ### Large TXT and source
 
-TXT/text and recognized source files above 64 MiB open through bounded byte windows.
-One/Two pages, navigation and literal Find reuse the native viewer. Large source
-uses plain text; smaller source retains syntax colors. Progress and bookmarks refer
-to original file bytes, with a separate position profile from eager text.
+Recognized source files of every size and TXT/text above 64 MiB open through
+bounded byte windows. One/Two pages, navigation and literal Find reuse the native
+viewer. Original newlines, blank lines and tabs are preserved; visual wrapping
+never changes the file. Progress and bookmarks refer to original encoded file
+bytes, with a separate position profile from eager book paragraphs.
+
+Source syntax uses the shared Portals engine and catalogue, including D and F#.
+The viewer shows immediate local PREVIEW colors and automatically qualifies
+full-source context on a background worker using bounded RAM and quota-controlled
+temporary disk storage. Navigation and resizing do not restart that source job.
+EXACT is published only after the complete lexical pass and a source revision
+seal. At a cold distant position PREVIEW can change as context becomes available;
+opening or seeking does not wait for a whole-file scan. The status distinguishes
+preview, refinement and exact roles. Closing/replacing the source cancels its job.
+A memory/disk/codec/backend limit leaves a typed syntax limitation rather than
+claiming exact colors. SQL uses PostgreSQL by default; a bounded leading
+ASCII/UTF-8 MySQL dump header selects MySQL.
+
+Use --list-code-languages for canonical names and --code-language ID to override
+a filename hint. Ambiguous extensions such as .m, .st, .pb and .bas open as literal
+source with plain colors until a language is selected. Existing .fs, .r and .pl
+hints select F#, R and Perl respectively. Author language labels in book code
+blocks take precedence over the override. --syntax off disables lexical colors;
+--syntax author retains authored token roles only.
+
+Source line gutters distinguish proven physical line numbers from unknown context
+(?); + means a proven number exceeds the seven-digit gutter. Wrapped rows repeat
+the same known physical line number.
 
 Choose UTF-8/16/32 or Windows-1251/1252 explicitly when needed. Large-file AUTO is
 provisional BOM/UTF-8 projection, including after End; it does not claim whole-file

@@ -128,7 +128,7 @@ Keep local test evidence and machine-specific helper scripts outside user-facing
 | `reader --help` | End-user CLI, input formats, preferences, limits, exit statuses and local state side effects. |
 | `reader --inspect BOOK` | Parse a local book and report document/navigation counts without opening a terminal session or writing reading state. |
 | `reader --list-code-languages` | List built-in language/format/family identifiers without book I/O or state. |
-| `python tools/generate_syntax_catalog.py --help` | Rebuild the embedded syntax catalogue from explicitly supplied pinned Lexilla and SciTE source directories. Deterministic output; no downloads/subprocesses. Exit0 success/help,1 input or I/O error,2 argument error. |
+| Portals `tools/generate_syntax_catalog.py --help` | The SDK producer owns the shared language, keyword, alias and numeric-style data. Reader consumes the installed metadata API; it no longer keeps a generated copy. Regeneration is performed in the matching Portals checkout. |
 | `python3 tests/posix_smoke.py --help` | Linux-only PTY checks. Run with `--exe build/linux-release/reader --evidence-dir NEW_DIRECTORY`; records private fixtures, VT captures and JSON, returns 0 for pass/help, 1 for a runtime/assertion failure and 2 for argument errors. The evidence directory must not exist. Only owned child process groups are closed; no GUI is opened. |
 | `python tests/comic_smoke.py --help` | Windows ConPTY / Linux PTY comic interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional Windows `--conpty-dll FILE` selects an existing modern runtime. Creates private state/VT/text/JSON evidence and only owned hidden child processes; no GUI. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Checks navigation, zoom, pan, previous-page bottom landing, queued scrolling during page preparation, configurable wheel distance, contents/history, tiny resize, EPUB switching, folder reading and bookmark restoration; does not judge physical pixels. |
 | `python tests/pdf_smoke.py --help` | Windows ConPTY / Linux PTY PDF interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional Windows `--conpty-dll FILE` selects an existing runtime. Help requires no executable and writes no evidence. Creates original private PDF/state/VT/JSON fixtures and only owned hidden child processes; no GUI or user state. Checks fixed-page navigation, outline/page contents, fit/zoom/pan, format replacement, resize, hidden images, positions and orderly exit. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Protocol captures do not judge physical terminal pixels. |
@@ -329,10 +329,10 @@ existing background executor. The descriptor contains no whole-file text copy.
 The defining decoder contract includes `DocumentDecoderOptions::rejectNul`;
 configure against the matching SDK rather than an older package missing that member.
 
-`largeTextFileFormat` classifies `.txt`/`.text` and recognized source filenames
-above a configurable eager threshold (64 MiB by default), using a bounded 4 KiB
-signature probe. It returns TEXT or SOURCE; the TXT-only `isLargeTextFile` helper
-retains its suffix behavior. Generic/broken strong ZIP headers are vetoed before
+`boundedTextFileFormat` classifies recognized source filenames at any size and
+`.txt`/`.text` above a configurable eager threshold (64 MiB by default), using a
+bounded 4 KiB signature probe. `largeTextFileFormat` retains its threshold for
+both kinds; the TXT-only `isLargeTextFile` helper retains its suffix behavior. Generic/broken strong ZIP headers are vetoed before
 role classification. Containers remain on their existing size-limited loaders.
 The UI owns only metadata plus the cold backend, and uses the native bounded
 DocumentView/findBar. EPUB, Office and other container streaming is not implied.

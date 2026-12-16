@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "registry.hpp"
+#include "reader/syntax_annotations.hpp"
 #include "transcript.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <limits>
+#include <portals/code_language.hpp>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -14,12 +16,6 @@
 
 namespace reader::syntax {
 namespace {
-struct Alias {
-  std::string_view name;
-  std::string_view canonical;
-};
-
-#include "catalogue.inc"
 
 char lower(char value) noexcept {
   return value >= 'A' && value <= 'Z' ? static_cast<char>(value + ('a' - 'A')) : value;
@@ -194,14 +190,14 @@ const LanguageRecord *headingLanguage(std::string_view heading) noexcept {
   }
 
   // Short extensions and single-letter names are too ambiguous in ordinary headings.
-  for (const auto &language : LANGUAGE_RECORDS) {
+  for (const auto &language : portals::codeLanguageProfiles()) {
     if (language.name.size() >= 3 && !language.name.ends_with("-like") && language.name != "plain" &&
         !ambiguousHeadingWord(language.name) && word(heading, language.name)) {
       return &language;
     }
   }
 
-  for (const auto &alias : LANGUAGE_ALIASES) {
+  for (const auto &alias : portals::codeLanguageAliases()) {
     if ((alias.name.size() >= 3 || alias.name == "c#" || alias.name == "f#") && !ambiguousHeadingWord(alias.name) &&
         word(heading, alias.name)) {
       return findLanguage(alias.canonical);
@@ -828,13 +824,14 @@ struct KeywordIndex {
   std::unordered_map<std::string, std::size_t> frequency;
 
   KeywordIndex() {
-    for (const auto &record : LANGUAGE_RECORDS) {
+    for (const auto &record : portals::codeLanguageProfiles()) {
       if (record.name.ends_with("-like") || record.name == "plain" || record.name == "markup") {
         continue;
       }
 
       KeywordLanguage item{&record, {}};
-      const std::string_view words = record.keywords[0];
+      const auto keywordSets = portals::codeLanguageKeywords(record.name);
+      const std::string_view words = keywordSets.empty() ? std::string_view{} : keywordSets.front();
       std::size_t start{};
 
       while (start < words.size()) {
@@ -945,23 +942,7 @@ const LanguageRecord *findLanguage(std::string_view name) noexcept {
     name.remove_prefix(5);
   }
 
-  for (const auto &record : LANGUAGE_RECORDS) {
-    if (equalName(name, record.name)) {
-      return &record;
-    }
-  }
-
-  for (const auto &alias : LANGUAGE_ALIASES) {
-    if (equalName(name, alias.name)) {
-      for (const auto &record : LANGUAGE_RECORDS) {
-        if (record.name == alias.canonical) {
-          return &record;
-        }
-      }
-    }
-  }
-
-  return nullptr;
+  return portals::findCodeLanguage(name);
 }
 
 bool isCodeCaption(std::string_view text) noexcept {
@@ -1004,14 +985,14 @@ const LanguageRecord *bookLanguage(std::string_view title) noexcept {
     }
   };
 
-  for (const auto &language : LANGUAGE_RECORDS) {
+  for (const auto &language : portals::codeLanguageProfiles()) {
     if (language.name.size() >= 3 && !language.name.ends_with("-like") && language.name != "plain" &&
         !ambiguousHeadingWord(language.name) && word(title, language.name)) {
       consider(&language);
     }
   }
 
-  for (const auto &alias : LANGUAGE_ALIASES) {
+  for (const auto &alias : portals::codeLanguageAliases()) {
     if ((alias.name.size() >= 3 || alias.name == "c#" || alias.name == "f#") && !ambiguousHeadingWord(alias.name) &&
         word(title, alias.name)) {
       consider(findLanguage(alias.canonical));
@@ -1104,44 +1085,13 @@ Selection detectLanguage(std::string_view text, std::string_view heading, bool c
 }
 
 CodeToken semanticToken(std::string_view tags, std::string_view name) noexcept {
-  const auto has = [&](std::string_view key) {
-    return word(tags, key) || contains(name, key);
-  };
-
-  if (has("comment"))
-    return CodeToken::COMMENT;
-  if (has("error"))
-    return CodeToken::ERROR;
-  if (has("preprocessor") || has("directive"))
-    return CodeToken::PREPROCESSOR;
-  if (has("string") || has("character") || has("regex"))
-    return CodeToken::STRING;
-  if (has("number") || has("numeric") || has("integer") || has("float"))
-    return CodeToken::NUMBER;
-  if (has("type") || has("class"))
-    return CodeToken::TYPE;
-  if (has("keyword") || has("reserved") || contains(name, "word"))
-    return CodeToken::KEYWORD;
-  if (has("function") || has("method"))
-    return CodeToken::FUNCTION;
-  if (has("tag"))
-    return CodeToken::TAG;
-  if (has("attribute"))
-    return CodeToken::ATTRIBUTE;
-  if (has("operator"))
-    return CodeToken::OPERATOR;
-  if (has("punctuation"))
-    return CodeToken::PUNCTUATION;
-  if (has("variable"))
-    return CodeToken::VARIABLE;
-
-  return CodeToken::TEXT;
+  return codeAnnotationToken(portals::codeStyleRole({}, 0, tags, name));
 }
 } // namespace reader::syntax
 
 namespace reader {
 std::span<const CodeLanguage> codeLanguages() noexcept {
-  return syntax::LANGUAGE_CATALOGUE;
+  return portals::codeLanguageProfiles();
 }
 
 std::string_view canonicalCodeLanguage(std::string_view name) noexcept {
