@@ -20,7 +20,7 @@ The reflowable text layout is monospaced. It preserves paragraph boundaries, hea
 
 ## Build
 
-Install a coherent Portals SDK 0.9.0 or newer with SIXEL, mixed-document paragraphs, local block navigation context and the image viewport before configuring Reader. `Portals_DIR` selects the directory containing `PortalsConfig.cmake`; the path below is an example. Configuration enforces this minimum SDK version and checks the required APIs. Source development is explicit: `-DREADER_PORTALS_PROVIDER=SOURCE -DREADER_PORTALS_SOURCE_DIR=/path/to/portals`. It does not replace installed-package qualification.
+Install a coherent Portals SDK 0.10.0 or newer with SIXEL, mixed-document paragraphs, local block navigation context and the image viewport before configuring Reader. `Portals_DIR` selects the directory containing `PortalsConfig.cmake`; the path below is an example. Configuration enforces this minimum SDK version and checks the required APIs. Source development is explicit: `-DREADER_PORTALS_PROVIDER=SOURCE -DREADER_PORTALS_SOURCE_DIR=/path/to/portals`. It does not replace installed-package qualification.
 
 
 Use a Visual Studio Developer PowerShell with the C++ toolset, a CMake version that reads preset schema 6, and Ninja. The compiler must support C++23. This dependency configuration supports Windows x64 and Linux x64; other architectures are not supplied by the pinned PDFium package. CMake downloads pinned dependency archives and verifies their SHA-256 hashes; the first configure needs network access.

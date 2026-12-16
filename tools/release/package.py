@@ -32,11 +32,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SDK_INFO = {
-    "windows": "c50ac44c2c4f1c33b880c9ee29990a7c109d49ba6442ad24d8fb3353498fadb6",
-    "linux": "d1976110f8ea1ccd510e080d6bb9b313841319bd8e5f4340681ecc12046a6dcd",
+    "windows": "de21f63e38bc91fd50a1d9aaf259b4043f8e118b9f8b9949b893a303f7bbc022",
+    "linux": "803f11b4e3e393783cd002e741b17341a24c49e3766d448107a8781c23d082b2",
 }
-SDK_VERSION = "0.9.0"
-SDK_COMMIT = "f1258272ad7cd4c8fade63304562ef3cd3812b64"
+SDK_VERSION = "0.10.0"
+SDK_COMMIT = "001aca49a1fd4211a0ce6abc4eec00b925e530b3"
 # Exact upstream notice bytes from the revisions pinned in cmake/Dependencies.cmake.
 EXTERNAL_NOTICES = {
     "pugixml": {"LICENSE.md": ("licenses/pugixml-LICENSE.md", "0d0b3772af2fa45628a548a3b34583707ebcc68bb6f83ec48ca273aab4a510f1")},
@@ -51,6 +51,10 @@ EXTERNAL_NOTICES = {
 }
 SDK_NOTICES = {
     "LICENSE.txt": "licenses/portals-LICENSE.txt",
+    "code-language-data-LICENSE.txt": "licenses/portals-code-language-data-LICENSE.txt",
+    "lexilla-runtime-LICENSE.txt": "licenses/portals-lexilla-runtime-LICENSE.txt",
+    "lexilla-style-data-LICENSE.txt": "licenses/portals-lexilla-style-data-LICENSE.txt",
+    "scintilla-runtime-LICENSE.txt": "licenses/portals-scintilla-runtime-LICENSE.txt",
     "utf8proc-LICENSE.md": "licenses/utf8proc-LICENSE.md",
     "textual-LICENSE.txt": "licenses/textual-LICENSE",
     "whatwg-encoding-LICENSE.txt": "licenses/whatwg-encoding-LICENSE",
