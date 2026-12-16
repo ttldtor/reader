@@ -18,7 +18,7 @@ jobs:
           $harness = '26ed77c4c57f6288bd3d4591750759af678369f8'
           git fetch origin main --tags
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git fetch origin bugfix/RDR-127-BUILD-settings-smoke-contract
+          git fetch origin bugfix/RDR-127-BUILD-settings-recovery
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((git rev-parse HEAD) -ne $source -or (git rev-parse 'refs/tags/v0.3.0^{commit}') -ne $source) { throw 'Unexpected release source or tag' }
           git merge-base --is-ancestor $source origin/main
