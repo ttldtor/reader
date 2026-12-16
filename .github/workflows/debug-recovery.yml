@@ -1,0 +1,93 @@
+name: Windows Debug recovery
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-debug:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0b858d733ad154ffd6f675938b6fe1b2eb9bcb0f
+          fetch-depth: 0
+      - name: Verify source and test overlay
+        shell: pwsh
+        run: |
+          $source = '0b858d733ad154ffd6f675938b6fe1b2eb9bcb0f'
+          $harness = '26ed77c4c57f6288bd3d4591750759af678369f8'
+          git fetch origin main --tags
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git fetch origin bugfix/RDR-127-BUILD-settings-recovery
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((git rev-parse HEAD) -ne $source -or (git rev-parse 'refs/tags/v0.3.0^{commit}') -ne $source) { throw 'Unexpected release source or tag' }
+          git merge-base --is-ancestor $source origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Release source is not on main' }
+          git merge-base --is-ancestor $source $harness
+          if ($LASTEXITCODE -ne 0) { throw 'Harness does not descend from release source' }
+          $changed = @(git diff --name-only $source $harness)
+          $expected = @('tests/reader_ui_smoke.py', 'tests/settings_smoke_contract_tests.py')
+          if (($changed -join "`n") -cne ($expected -join "`n")) { throw 'Unexpected test overlay paths' }
+          git restore --source=$harness --worktree -- $expected
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($file in $expected) {
+            $actual = git hash-object -- $file
+            $expectedBlob = git rev-parse "${harness}:$file"
+            if ($actual -cne $expectedBlob) { throw "Unexpected overlay bytes: $file" }
+          }
+          $evidence = "$env:RUNNER_TEMP/reader-debug-recovery"
+          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          @{ source_commit = $source; harness_commit = $harness; release_tag = 'v0.3.0'; overlay_blobs = @{ 'tests/reader_ui_smoke.py' = (git hash-object -- $expected[0]); 'tests/settings_smoke_contract_tests.py' = (git hash-object -- $expected[1]) } } |
+            ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 "$evidence/identity.json"
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Test harness contracts
+        shell: pwsh
+        run: python tests/settings_smoke_contract_tests.py
+      - name: Fetch pinned source SDK and Windows console
+        shell: pwsh
+        run: |
+          python tools/ci/fetch_portals.py source "$env:RUNNER_TEMP/portals"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/ci/fetch_conpty.py "$env:RUNNER_TEMP/conpty"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Configure Debug
+        shell: pwsh
+        run: |
+          $argsList = @('-S', '.', '-B', "$env:RUNNER_TEMP/reader-build", '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Debug', '-DREADER_BUILD_TESTS=ON', '-DREADER_PORTALS_PROVIDER=SOURCE', "-DREADER_PORTALS_SOURCE_DIR=$env:RUNNER_TEMP/portals", '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDebug', '-DCMAKE_CXX_FLAGS=/EHsc /bigobj')
+          cmake @argsList
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and full CTest
+        shell: pwsh
+        run: |
+          cmake --build "$env:RUNNER_TEMP/reader-build" --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash "$env:RUNNER_TEMP/reader-build/reader.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding utf8 "$env:RUNNER_TEMP/reader-debug-recovery/reader-sha256.txt" $hash
+          ctest --test-dir "$env:RUNNER_TEMP/reader-build" --output-on-failure --parallel 2 --output-junit "$env:RUNNER_TEMP/reader-debug-recovery/ctest.xml"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Full UI and paged-reader smoke
+        shell: pwsh
+        run: |
+          $exe = "$env:RUNNER_TEMP/reader-build/reader.exe"
+          $dll = "$env:RUNNER_TEMP/conpty/conpty.dll"
+          $evidence = "$env:RUNNER_TEMP/reader-debug-recovery"
+          foreach ($scenario in @('settings', 'keymaps', 'ux')) {
+            python tests/reader_ui_smoke.py --exe $exe --evidence-dir "$evidence/ui-$scenario" --scenario $scenario --conpty-dll $dll
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($scenario in @('pdf', 'djvu', 'comic')) {
+            python "tests/${scenario}_smoke.py" --exe $exe --evidence-dir "$evidence/$scenario-smoke" --conpty-dll $dll
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python tests/two_page_smoke.py --exe $exe --evidence-dir "$evidence/two-page-smoke" --conpty-dll $dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reader-windows-debug-recovery
+          path: |
+            ${{ runner.temp }}/reader-debug-recovery
+            ${{ runner.temp }}/reader-build/reader.exe
+          if-no-files-found: warn
