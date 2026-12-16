@@ -894,6 +894,8 @@ def waitPreviewPalette(session, mode, label):
     expected = ('#4c4f69', '#eff1f5') if mode == 'light' else ('#d8dee9', '#2e3440')
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
+        if hasattr(session.child, 'pump'):
+            session.child.pump(0)
         screen = ColorScreen.make(session.sizes[0][1], session.sizes[0][2])
         screen.feed(bytes(session.child.raw))
         rows = [''.join(row) for row in screen.grid]
