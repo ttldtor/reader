@@ -1,0 +1,74 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+"""Deterministic settings-smoke contract checks; run: python tests/settings_smoke_contract_tests.py."""
+import unittest
+from unittest.mock import patch
+import reader_ui_smoke as ui
+
+DARK = b'\x1b[38;2;216;222;233;48;2;46;52;64m'
+LIGHT = b'\x1b[38;2;76;79;105;48;2;239;241;245m'
+
+def frame(color, choice='[ Light ]'):
+    return (color + b'Underlying [ Light ]\r\nAppearance\r\nPreview dialog colors.\r\n' +
+            choice.encode() + b'\r\n[ Apply ]\r\n[ Cancel ]')
+
+class FakeChild:
+    def __init__(self, raw=b''):
+        self.raw = raw
+        self.current = ''
+        self.waits = 0
+    def wait(self, predicate, label, timeout=8):
+        self.waits += 1
+        self.current = 'Appearance [ Apply ] [ Cancel ]'
+        assert predicate(self.current)
+    def settle(self):
+        if self.waits == 1:
+            self.current = 'Settings'
+
+class FakeSession:
+    def __init__(self, raw=b''):
+        self.child = FakeChild(raw)
+        self.sizes = [(0, 48, 20)]
+        self.sent = []
+        self.captures = []
+    def text(self):
+        return self.child.current
+    def idle(self):
+        pass
+    def send(self, value):
+        self.sent.append(value)
+    def capture(self, label):
+        self.captures.append(label)
+
+class SettingsSmokeContractTests(unittest.TestCase):
+    def test_wait_rechecks_after_settle(self):
+        s = FakeSession()
+        predicate = lambda text: '[ Apply ]' in text and '[ Cancel ]' in text
+        self.assertTrue(predicate(ui.waitSettled(s, predicate, 'appearance')))
+        self.assertEqual(s.child.waits, 2)
+
+    def test_click_scoped_to_modal_and_rejects_ambiguous_or_wrong_initial_palette(self):
+        s = FakeSession(frame(DARK))
+        ui.clickAppearanceChoice(s, 'Light', 'dark')
+        self.assertEqual(s.sent, [b'\x1b[<0;5;4M\x1b[<0;5;4m'])
+        s = FakeSession(frame(DARK, '[ Light ] [ Light ]'))
+        with self.assertRaises(AssertionError):
+            ui.clickAppearanceChoice(s, 'Light', 'dark')
+        self.assertEqual(s.sent, [])
+        s = FakeSession(frame(LIGHT))
+        with self.assertRaises(AssertionError):
+            ui.clickAppearanceChoice(s, 'Light', 'dark')
+        self.assertEqual(s.sent, [])
+
+    def test_preview_requires_selected_palette(self):
+        s = FakeSession(frame(LIGHT))
+        ui.waitPreviewPalette(s, 'light', 'preview')
+        self.assertEqual(s.captures, ['preview'])
+        s = FakeSession(frame(DARK))
+        with patch.object(ui.time, 'monotonic', side_effect=[0, 0, 9]), patch.object(ui.time, 'sleep'):
+            with self.assertRaises(AssertionError):
+                ui.waitPreviewPalette(s, 'light', 'preview')
+        self.assertEqual(s.captures, [])
+
+if __name__ == '__main__':
+    unittest.main()

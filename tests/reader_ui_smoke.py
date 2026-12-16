@@ -838,6 +838,78 @@ def clickCaption(session, caption, line_contains=None):
     session.idle()
 
 
+
+def waitSettled(session, predicate, label):
+    """Require the requested modal to remain visible after output settles."""
+    deadline = time.monotonic() + 8
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AssertionError('Timed out waiting for settled ' + label + '; screen:\n' + session.text())
+        session.child.wait(predicate, label, timeout=remaining)
+        session.child.settle()
+        current = session.text()
+        if predicate(current) and time.monotonic() <= deadline:
+            session.capture(label)
+            return current
+
+
+
+def appearanceBounds(rows):
+    titles = [y for y, row in enumerate(rows) if 'Appearance' in row and 'Appearance...' not in row]
+    if len(titles) != 1:
+        raise AssertionError('Appearance dialog is missing or ambiguous')
+    start = titles[0]
+    ends = [y for y in range(start + 1, len(rows)) if '[ Cancel ]' in rows[y]]
+    if len(ends) != 1 or not any('[ Apply ]' in rows[y] for y in range(start + 1, ends[0])):
+        raise AssertionError('Appearance dialog actions are missing or ambiguous')
+    return start, ends[0]
+
+def clickAppearanceChoice(session, caption, initial_mode):
+    """Validate one modal snapshot and click its unique choice once."""
+    session.idle()
+    screen = ColorScreen.make(session.sizes[0][1], session.sizes[0][2])
+    screen.feed(bytes(session.child.raw))
+    rows = [''.join(row) for row in screen.grid]
+    start, end = appearanceBounds(rows)
+    anchor = 'Preview dialog colors.'
+    preview_rows = [y for y in range(start + 1, end) if anchor in rows[y]]
+    if not preview_rows:
+        raise AssertionError('Appearance preview is missing')
+    y = preview_rows[0]
+    initial = ('#4c4f69', '#eff1f5') if initial_mode == 'light' else ('#d8dee9', '#2e3440')
+    if screen.colors[y][rows[y].index(anchor)][:2] != initial:
+        raise AssertionError('Appearance initial palette changed before click')
+    matches = [(y, rows[y].index(caption)) for y in range(start + 1, end) if caption in rows[y]]
+    if len(matches) != 1 or rows[matches[0][0]].count(caption) != 1:
+        raise AssertionError('Appearance choice is missing or ambiguous: ' + caption)
+    row, column = matches[0]
+    column += len(caption) // 2
+    session.send(f'\x1b[<0;{column + 1};{row + 1}M\x1b[<0;{column + 1};{row + 1}m'.encode())
+    session.idle()
+
+
+def waitPreviewPalette(session, mode, label):
+    """Observe the selected preview colors in the still-open Appearance dialog."""
+    expected = ('#4c4f69', '#eff1f5') if mode == 'light' else ('#d8dee9', '#2e3440')
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        screen = ColorScreen.make(session.sizes[0][1], session.sizes[0][2])
+        screen.feed(bytes(session.child.raw))
+        rows = [''.join(row) for row in screen.grid]
+        try:
+            start, end = appearanceBounds(rows)
+        except AssertionError:
+            start, end = 0, 0
+        for y in range(start + 1, end):
+            anchor = 'Preview dialog colors.'
+            if anchor in rows[y] and screen.colors[y][rows[y].index(anchor)][:2] == expected:
+                session.capture(label)
+                return
+        time.sleep(0.05)
+    raise AssertionError('Timed out waiting for preview palette ' + mode + '; screen:\n' + session.text())
+
+
 def clickDialogControl(session, caption, line_contains=None):
     """Click an SDK chooser control inside the visible modal."""
     session.idle()
@@ -1545,9 +1617,9 @@ def settings(args, evidence, plain):
             session.send(b'\x1b[5~')
             session.wait(settings_visible, 'settings-scroll-return')
             clickCaption(session, '[ Appearance... ]')
-            session.wait(appearance_visible, 'settings-appearance')
-            clickCaption(session, 'Light' if changed == 'light' else 'Dark')
-            session.wait(lambda t: 'Preview dialog colors.' in t, 'settings-preview')
+            waitSettled(session, appearance_visible, 'settings-appearance')
+            clickAppearanceChoice(session, 'Light' if changed == 'light' else 'Dark', mode)
+            waitPreviewPalette(session, changed, 'settings-preview')
             check_dialog_colors(changed, 'settings-preview-colors')
             require((preferences.read_bytes() if preferences.exists() else None) == original_preferences,
                     'Preview persisted the uncommitted theme')
@@ -1567,9 +1639,9 @@ def settings(args, evidence, plain):
             menuAction(session, 'Settings', 'settings-mouse-menu')
             session.wait(settings_visible, 'settings-mouse-open')
             clickCaption(session, '[ Appearance... ]')
-            session.wait(appearance_visible, 'settings-appearance-apply')
-            clickCaption(session, 'Light' if changed == 'light' else 'Dark')
-            session.wait(lambda t: 'Preview dialog colors.' in t, 'settings-preview-apply')
+            waitSettled(session, appearance_visible, 'settings-appearance-apply')
+            clickAppearanceChoice(session, 'Light' if changed == 'light' else 'Dark', mode)
+            waitPreviewPalette(session, changed, 'settings-preview-apply')
             check_dialog_colors(changed, 'settings-preview-apply-colors')
             clickCaption(session, '[ Apply ]')
             session.wait(lambda t: settings_visible(t) and 'Theme: ' + changed in t and saved_theme() == changed,
