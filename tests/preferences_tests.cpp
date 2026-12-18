@@ -182,6 +182,65 @@ void pageLayouts(const fs::path &root) {
     check(entry.path().filename() == "layout-selection.xml", "Failed layout save leaked a temporary file");
   }
 }
+
+void documentViewPreferences(const fs::path &root) {
+  const auto state = root / "view-state";
+  const auto path = state / "view-options.xml";
+  DocumentViewPreferenceStore store(state);
+
+  check(!store.load() && !fs::exists(state), "Missing view preference must not create state");
+  for (const bool lines : {false, true}) {
+    for (const bool marker : {false, true}) {
+      const DocumentViewPreferences expected{lines, marker};
+      store.save(expected);
+      check(DocumentViewPreferenceStore(state).load() == expected, "View preferences did not round-trip");
+    }
+  }
+
+  write(path, "<?xml version=\"1.0\"?>\n <document-view version=\"1\" source-line-numbers=\"true\" "
+              "reading-focus-marker=\"false\"> \n </document-view>\n");
+  check(store.load() == DocumentViewPreferences{true, false}, "Valid view preference XML was rejected");
+  for (const auto xml :
+       {"", "<document-view",
+        "<document-view version=\"2\" source-line-numbers=\"true\" reading-focus-marker=\"false\"/>",
+        "<document-view version=\"1\" source-line-numbers=\"other\" reading-focus-marker=\"false\"/>",
+        "<document-view version=\"1\" source-line-numbers=\"true\" reading-focus-marker=\"other\"/>",
+        "<document-view version=\"1\" source-line-numbers=\"true\"/>",
+        "<document-view version=\"1\" source-line-numbers=\"true\" source-line-numbers=\"false\" "
+        "reading-focus-marker=\"false\"/>",
+        "<document-view version=\"1\" source-line-numbers=\"true\" reading-focus-marker=\"false\" extra=\"x\"/>",
+        "<document-view version=\"1\" source-line-numbers=\"true\" "
+        "reading-focus-marker=\"false\"><child/></document-view>",
+        "<document-view version=\"1\" source-line-numbers=\"true\" reading-focus-marker=\"false\"/><extra/>"}) {
+    write(path, xml);
+    rejects(
+      [&] {
+        static_cast<void>(store.load());
+      },
+      ErrorCode::INVALID_DOCUMENT);
+  }
+
+  write(path, std::string(4097, 'x'));
+  rejects(
+    [&] {
+      static_cast<void>(store.load());
+    },
+    ErrorCode::LIMIT_EXCEEDED);
+
+  const auto blocked = root / "blocked-view";
+  fs::create_directory(blocked);
+  fs::create_directory(blocked / "view-options.xml");
+  write(blocked / "view-options.xml" / "sentinel", "keep");
+  rejects(
+    [&] {
+      DocumentViewPreferenceStore(blocked).save({true, true});
+    },
+    ErrorCode::IO_ERROR);
+  check(read(blocked / "view-options.xml" / "sentinel") == "keep", "Failed view save destroyed old target");
+  for (const auto &entry : fs::directory_iterator(blocked)) {
+    check(entry.path().filename() == "view-options.xml", "Failed view save leaked a temporary file");
+  }
+}
 } // namespace
 
 int main() {
@@ -189,6 +248,7 @@ int main() {
     Fixtures fixture;
     preferences(fixture.root);
     pageLayouts(fixture.root);
+    documentViewPreferences(fixture.root);
     std::cout << "Theme preferences, bounds and atomic failure preservation passed\n";
     return 0;
   } catch (const std::exception &error) {

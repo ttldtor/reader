@@ -345,6 +345,7 @@ struct SceneFixture {
   std::shared_ptr<BookSearch> search;
   std::shared_ptr<BoundedSearch> boundedSearch;
   std::unique_ptr<ReaderScene> scene;
+  std::int32_t boundedWidth{};
   CellSize size{80, 24};
   std::string imageGeometry;
 
@@ -497,6 +498,11 @@ struct SceneFixture {
           LayoutSnapshot::capture(app->tree(), app->root(), LayoutSnapshotProfile::GEOMETRY), "fixture snapshot");
       }),
                             "fixture tree frame");
+      if (book.model->textFile) {
+        boundedWidth = ReadingModel::require(snapshot->geometry(chrome->pane.bounded.node()), "fixture source geometry")
+                         .geometry.surface.size()
+                         .width;
+      }
       const auto image = ReadingModel::require(snapshot->geometry(chrome->pane.image.node()), "fixture image geometry");
       imageGeometry = std::format(
         "visible={}, valid={}, local={}x{}, surface={}x{}, clip={}x{}", image.visible, image.geometry.valid,
@@ -1283,6 +1289,7 @@ void boundedSqlSyntax() {
 
   constexpr std::size_t SYNTAX_WINDOW_BYTES = 8 * 1024 * 1024;
   ModelFixture book(file, {}, 72, {}, false, SyntaxMode::AUTO);
+  book.model->viewOptions.sourceLineNumbers = true;
 
   check(book.root->usage().bytes < SYNTAX_WINDOW_BYTES, "Cold SQL opening must not retain a whole-source copy");
   check(book.model->textFile && book.model->document->blocks.empty() &&
@@ -2358,6 +2365,52 @@ void markdownSwitchConsumerPressure(const std::filesystem::path &fixture) {
   check(book.model->pageSource != realPage, "A real fixed-page source must never be reused for a text document");
 }
 
+void documentViewOptions(const std::filesystem::path &fixture) {
+  StateDirectory files;
+  StateDirectory state;
+  const auto path = files.path / "view-options.md";
+  std::ofstream(path) << "# Display options\n\nLONG_BEGIN " << std::string(135, 'x')
+                      << " LONG_END\n\n```cpp\nreturn 42;\n```\n";
+  ModelFixture book(fixture, state.path, {}, {}, true, SyntaxMode::AUTO);
+  auto &model = *book.model;
+  check(model.viewOptions == DocumentViewPreferences{}, "Display indicators must default off");
+  model.open(path);
+  model.selectPageLayout(PageLayout::TWO_PAGES);
+  model.open(path, model.viewEncoding(), DelimitedView::TEXT);
+  SceneFixture scene(book);
+  scene.size = {200, 36};
+  scene.settle();
+  auto status = [&] {
+    return ReadingModel::require(documentViewStatus(scene.app->tree(), scene.chrome->pane.bounded.node()),
+                                 "Source display status");
+  };
+  check(scene.boundedWidth >= 190, "Source view retained the reading-column width cap");
+  check(status().effectiveColumnCount == 1, "Source view must not inherit the two-page reading layout");
+  const auto anchor = status().byteOffset;
+  const auto source = model.textFile->source();
+  model.viewOptions.sourceLineNumbers = true;
+  model.viewOptions.readingFocusMarker = true;
+  model.saveViewOptions();
+  scene.settle();
+  check(status().byteOffset == anchor && model.textFile->source() == source,
+        "Display toggle replaced source or moved byte anchor");
+  check(DocumentViewPreferenceStore(state.path).load() == DocumentViewPreferences{true, true},
+        "Live options were not persisted");
+  model.viewOptions.sourceLineNumbers = false;
+  model.saveViewOptions();
+  scene.settle();
+  check(status().byteOffset == anchor && model.viewOptions.readingFocusMarker,
+        "Independent number toggle changed marker or anchor");
+  scene.size = {48, 28};
+  scene.settle();
+  check(scene.boundedWidth <= 48 && status().byteOffset == anchor, "Narrow source resize lost the source anchor");
+  ModelFixture reopened(fixture, state.path);
+  check(reopened.model->viewOptions == DocumentViewPreferences{false, true}, "Display choices did not survive restart");
+  ModelFixture noState(fixture);
+  check(noState.model->viewOptions == DocumentViewPreferences{}, "No-state session inherited saved display choices");
+  check(model.pageLayout == PageLayout::TWO_PAGES, "Source display changed saved reading layout");
+}
+
 void markdownRepresentations(const std::filesystem::path &fixture) {
   StateDirectory files;
   StateDirectory state;
@@ -2964,6 +3017,7 @@ int main(int argc, char **argv) {
     documentInfoEscape(argv[1]);
     markdownSwitchConsumerPressure(argv[1]);
     markdownRepresentations(argv[1]);
+    documentViewOptions(argv[1]);
     explicitTextEncoding(argv[1]);
     std::cout << "Cold navigation\n";
     navigation(argv[1]);

@@ -28,4 +28,35 @@ public:
 private:
   std::filesystem::path directory_;
 };
+
+/** @brief Global document display choices. */
+struct DocumentViewPreferences {
+  bool sourceLineNumbers{};  ///< Show physical line numbers in source views.
+  bool readingFocusMarker{}; ///< Show the reading focus marker.
+
+  /** @return True when both display choices match. */
+  bool operator==(const DocumentViewPreferences &) const = default;
+};
+
+/** @brief Global document display choices in a separate atomic file.
+ * Callers serialize writes; loading does not create state.
+ */
+class DocumentViewPreferenceStore {
+public:
+  /** @param directory State directory; empty selects the normal per-user directory. */
+  explicit DocumentViewPreferenceStore(std::filesystem::path directory = {});
+
+  /** @return Stored choices, or nullopt when the file is absent.
+   * @throws ReaderError If file I/O, XML shape or its bounded values are invalid.
+   */
+  [[nodiscard]] std::optional<DocumentViewPreferences> load() const;
+
+  /** @param preferences Choices to persist atomically.
+   * @throws ReaderError If atomic replacement fails; the previous file is preserved.
+   */
+  void save(DocumentViewPreferences preferences) const;
+
+private:
+  std::filesystem::path directory_;
+};
 } // namespace reader

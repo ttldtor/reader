@@ -161,4 +161,133 @@ void ThemePreferenceStore::save(ThemeMode mode) const {
                        "Cannot allocate temporary theme preferences file",
                        "Cannot write or replace theme preferences file"});
 }
+
+namespace {
+[[noreturn]] void invalidDocumentView() {
+  throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid document view preference");
+}
+
+bool documentViewWhitespace(std::string_view text) {
+  return text.find_first_not_of(" \t\r\n") == std::string_view::npos;
+}
+} // namespace
+
+DocumentViewPreferenceStore::DocumentViewPreferenceStore(std::filesystem::path directory)
+    : directory_(PositionStore(std::move(directory)).directory()) {
+}
+
+std::optional<DocumentViewPreferences> DocumentViewPreferenceStore::load() const {
+  const auto path = directory_ / "view-options.xml";
+  std::error_code error;
+  const auto size = std::filesystem::file_size(path, error);
+
+  if (error == std::errc::no_such_file_or_directory) {
+    return std::nullopt;
+  }
+
+  if (error) {
+    throw ReaderError(ErrorCode::IO_ERROR, "Cannot inspect document view preference");
+  }
+
+  if (size > MAX_PREFERENCE_BYTES) {
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Document view preference exceeds its byte limit");
+  }
+
+  std::ifstream input(path, std::ios::binary);
+
+  if (!input) {
+    throw ReaderError(ErrorCode::IO_ERROR, "Cannot open document view preference");
+  }
+
+  std::string data(static_cast<std::size_t>(size), '\0');
+
+  input.read(data.data(), static_cast<std::streamsize>(data.size()));
+
+  if (input.bad() || input.gcount() != static_cast<std::streamsize>(data.size()) ||
+      input.peek() != std::char_traits<char>::eof() || input.bad()) {
+    throw ReaderError(ErrorCode::IO_ERROR, "Cannot read document view preference");
+  }
+
+  pugi::xml_document xml;
+  const auto parsed =
+    xml.load_buffer(data.data(), data.size(), pugi::parse_default | pugi::parse_fragment | pugi::parse_ws_pcdata);
+
+  if (parsed.status == pugi::status_out_of_memory) {
+    throw std::bad_alloc{};
+  }
+
+  if (!parsed) {
+    invalidDocumentView();
+  }
+
+  pugi::xml_node root;
+
+  for (const auto node : xml.children()) {
+    if (node.type() == pugi::node_pcdata && documentViewWhitespace(node.value())) {
+      continue;
+    }
+
+    if (node.type() != pugi::node_element || root || std::string_view(node.name()) != "document-view") {
+      invalidDocumentView();
+    }
+
+    root = node;
+  }
+
+  if (!root || std::string_view(root.attribute("version").value()) != "1") {
+    invalidDocumentView();
+  }
+
+  for (const auto node : root.children()) {
+    if (node.type() != pugi::node_pcdata || !documentViewWhitespace(node.value())) {
+      invalidDocumentView();
+    }
+  }
+
+  unsigned versions{}, lineNumbers{}, focusMarkers{};
+
+  for (const auto attribute : root.attributes()) {
+    const std::string_view name = attribute.name();
+
+    if (name == "version") {
+      ++versions;
+    } else if (name == "source-line-numbers") {
+      ++lineNumbers;
+    } else if (name == "reading-focus-marker") {
+      ++focusMarkers;
+    } else {
+      invalidDocumentView();
+    }
+  }
+
+  const std::string_view lines = root.attribute("source-line-numbers").value();
+  const std::string_view marker = root.attribute("reading-focus-marker").value();
+  const auto validBool = [](std::string_view value) {
+    return value == "true" || value == "false";
+  };
+
+  if (versions != 1 || lineNumbers != 1 || focusMarkers != 1 || !validBool(lines) || !validBool(marker)) {
+    invalidDocumentView();
+  }
+
+  return DocumentViewPreferences{lines == "true", marker == "true"};
+}
+
+void DocumentViewPreferenceStore::save(DocumentViewPreferences preferences) const {
+  const auto data = std::string("<document-view version=\"1\" source-line-numbers=\"") +
+                    (preferences.sourceLineNumbers ? "true" : "false") + "\" reading-focus-marker=\"" +
+                    (preferences.readingFocusMarker ? "true" : "false") + "\"/>";
+  std::error_code error;
+
+  std::filesystem::create_directories(directory_, error);
+
+  if (error) {
+    throw ReaderError(ErrorCode::IO_ERROR, "Cannot create document view preference directory");
+  }
+
+  detail::atomicWrite(directory_ / "view-options.xml", data,
+                      {"Cannot create temporary document view preference",
+                       "Cannot allocate temporary document view preference",
+                       "Cannot write or replace document view preference"});
+}
 } // namespace reader

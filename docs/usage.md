@@ -638,3 +638,9 @@ Embedded language colors currently apply to top-level fenced blocks with up to
 three leading spaces. Fences nested in lists or quotations retain Markdown's code
 presentation; their inner-language coloring is not composed yet. This Source
 limitation does not change nested lists and quotations in Reading view.
+
+Source views use the available viewport width and one column, independently of
+reading width and one/two-page layout. **Menu → Settings** offers **Toggle source
+line numbers** and **Toggle reading focus marker**. Both indicators default to Off;
+the separate display preferences are saved when state is enabled. Disabling the
+focus marker keeps keyboard navigation and link selection active.

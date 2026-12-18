@@ -138,20 +138,21 @@ sourceCodeProfile(const std::filesystem::path &path, BookFormat format, const Sy
  * @param layout Reader page layout; two pages requests two native columns.
  * @param requested Active bounded source codec, or empty before any bounded source binds.
  * @param language Native profile already selected for the current source.
- * @param source Show proven physical-line numbers for standalone source files.
+ * @param lineNumbers Show proven physical-line numbers when explicitly requested.
  * @param code Static shared source-code profile; null preserves the native-only policy.
  * @return Strict NUL-rejecting bounded projection config; construction performs no source I/O.
  */
 inline portals::DocumentViewConfig viewConfig(PageLayout layout, std::optional<TextEncoding> requested = {},
                                               portals::DocumentLanguage language = portals::DocumentLanguage::PLAIN,
-                                              bool source = false, const portals::CodeLanguageProfile *code = nullptr) {
+                                              bool lineNumbers = false,
+                                              const portals::CodeLanguageProfile *code = nullptr) {
   portals::DocumentViewConfig config;
 
   config.columnCount = layout == PageLayout::TWO_PAGES ? 2 : 1;
   // The shared profile owns both local preview and full refinement. Running
   // legacy AUTO prefix recovery beside it would duplicate I/O and workspace.
   config.language = code ? portals::DocumentLanguage::PLAIN : language;
-  config.lineNumbers = source;
+  config.lineNumbers = lineNumbers;
   // Keep source colors local; recovery from a distant prefix is not a reading prerequisite.
   config.syntax = portals::DocumentSyntaxPolicy::PREVIEW;
   if (code) {
