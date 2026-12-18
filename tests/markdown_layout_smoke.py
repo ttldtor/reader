@@ -166,9 +166,34 @@ def style_at(screen, token):
     return foreground, background
 
 
+def separated_heading(text, title):
+    lines = text.splitlines()
+    matches = [(index, line) for index, line in enumerate(lines) if line.strip(' │>') == title]
+    require(len(matches) == 1, 'Expected one standalone heading: ' + title)
+    index, line = matches[0]
+    require(index > 0 and not lines[index - 1].strip(' │>'), 'Heading is glued to preceding content: ' + title)
+    require(index + 1 < len(lines) and not lines[index + 1].strip(' │>'),
+            'Heading is glued to following content: ' + title)
+    return line.index(title)
+
+
 def check_blocks(text, narrow):
+    lines = text.splitlines()
+    for token in ('LIST_QUOTE', 'OUTER', 'INNER', 'NINE'):
+        index = next(index for index, line in enumerate(lines) if token in line)
+        require(index > 0 and not lines[index - 1].strip(' │>'),
+                'Independent container/quote level is glued to preceding block: ' + token)
+    title = next(index for index, line in enumerate(lines) if 'Markdown containers' in line)
+    require(not lines[title + 1].strip(' │>'), 'Opening title is glued to its first container')
     quote_list = line_with(text, 'QUOTE_LIST')
     list_quote = line_with(text, 'LIST_QUOTE')
+    list_quote_index = next(index for index, line in enumerate(lines) if 'LIST_QUOTE' in line)
+    require(lines[list_quote_index - 1].index('│', 1) == quote_list.index('│', 1),
+            'A new quote guide starts before its first item instead of finishing the preceding block')
+    inner_index = next(index for index, line in enumerate(lines) if 'INNER' in line)
+    inner_column = lines[inner_index].index('INNER')
+    require(lines[inner_index - 1][:inner_column].count('│') == 2,
+            'Nested quote guide starts above its content instead of preserving only the outer guide')
     require(quote_list.index('│', 1) < quote_list.index('-'), 'Outer quote was placed after the list marker')
     require(list_quote.index('-') < list_quote.index('│', list_quote.index('-')), 'Inner quote was placed before marker')
     nine = line_with(text, 'NINE')
@@ -186,6 +211,11 @@ def check_blocks(text, narrow):
 
 
 def check_table(text, narrow):
+    heading_column = separated_heading(text, 'Notes')
+    body_column = line_with(text, 'The price belongs').index('The price belongs')
+    require(heading_column == body_column, 'Subheading is centered instead of aligned with body text')
+    require(line_with(text, 'Editions and prices').index('Editions and prices') > body_column,
+            'Opening title lost its distinct centered placement')
     prices = [line_with(text, token) for token in ('9.50', '125.00', '2.00')]
     require(len({line.index(token) + len(token) for line, token in zip(prices, ('9.50', '125.00', '2.00'))}) == 1,
             'Right-aligned prices do not share a column edge')

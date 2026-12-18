@@ -163,12 +163,14 @@ public:
       budget.charge(sizeof(unsigned));
       quoteIndents.push_back(items.empty() ? 0 : items.back().indent);
       ++quotes;
+      containerGapPending = containerGapPending || items.empty();
 
       break;
     case MD_BLOCK_UL:
     case MD_BLOCK_OL:
       finishPendingItem();
       flush();
+      containerGapPending = containerGapPending || items.empty();
       lists.push_back({type == MD_BLOCK_OL, type == MD_BLOCK_OL ? static_cast<MD_BLOCK_OL_DETAIL *>(detail)->start : 1,
                        type == MD_BLOCK_OL ? static_cast<MD_BLOCK_OL_DETAIL *>(detail)->is_tight != 0
                                            : static_cast<MD_BLOCK_UL_DETAIL *>(detail)->is_tight != 0});
@@ -246,6 +248,7 @@ public:
     case MD_BLOCK_UL:
     case MD_BLOCK_OL:
       flush();
+      containerGapPending = containerGapPending || lists.size() == 1;
       lists.pop_back();
 
       break;
@@ -253,6 +256,7 @@ public:
       flush();
       --quotes;
       quoteIndents.pop_back();
+      containerGapPending = containerGapPending || items.empty();
 
       break;
     case MD_BLOCK_P:
@@ -397,6 +401,7 @@ private:
   bool active{};
   bool pendingSpace{};
   bool hardBreakContinuation{};
+  bool containerGapPending{};
   unsigned nesting{};
   unsigned quotes{};
   std::vector<unsigned> quoteIndents;
@@ -501,7 +506,46 @@ private:
       item.emitted = true;
     }
 
+    applyBlockPresentation(hardBreakContinuation);
+    containerGapPending = false;
     hardBreakContinuation = false;
+  }
+
+  void applyBlockPresentation(bool hardBreak) {
+    constexpr double BLOCK_GAP_ROWS = 1;
+    auto *previous = document.blocks.empty() ? nullptr : std::get_if<Paragraph>(&document.blocks.back());
+
+    if (current.heading) {
+      current.alignment =
+        current.heading == 1 && !current.quoteDepth && !current.listIndent ? Alignment::CENTER : Alignment::LEFT;
+      current.geometry.spaceBefore = document.blocks.empty() ? 0 : BLOCK_GAP_ROWS;
+      current.geometry.spaceAfter = BLOCK_GAP_ROWS;
+    } else {
+      const bool quoteParagraph = !hardBreak && current.quoteDepth && previous && previous->quoteDepth &&
+                                  current.listMarker.empty() && !current.tableGroup && !previous->tableGroup;
+
+      if (!document.blocks.empty() && (containerGapPending || quoteParagraph)) {
+        current.geometry.spaceBefore = BLOCK_GAP_ROWS;
+      }
+    }
+
+    const auto sharedQuotes = previous ? std::min(current.quoteDepth, previous->quoteDepth) : 0;
+    const bool startsQuote = previous && current.quoteDepth &&
+                             (current.quoteDepth > previous->quoteDepth ||
+                              !std::equal(current.quoteIndents.begin(), current.quoteIndents.begin() + sharedQuotes,
+                                          previous->quoteIndents.begin()));
+
+    // A newly entered quote starts on its text row. The preceding block owns
+    // the separator, keeping only already-open outer guides above a nested quote.
+    if (startsQuote && current.geometry.spaceBefore > 0) {
+      previous->geometry.spaceAfter = std::max(previous->geometry.spaceAfter, current.geometry.spaceBefore);
+      current.geometry.spaceBefore = 0;
+    }
+
+    // Adjacent blocks share one separator rather than stacking their requests.
+    if (previous && previous->geometry.spaceAfter >= current.geometry.spaceBefore) {
+      current.geometry.spaceBefore = 0;
+    }
   }
 
   void appendRun(std::string_view value, std::string_view explicitLink = {}) {

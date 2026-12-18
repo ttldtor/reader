@@ -10,8 +10,14 @@ to move the column window. Resizing changes the number of visible columns;
 searching for text in a hidden column brings that column into the window.
 This window is temporary and does not change the source document.
 
-Quotes retain a gutter on continuation rows. List markers appear on the first
-paragraph of an item; wrapped lines and later paragraphs keep the content inset.
+The opening top-level title is centered; subheadings and headings inside containers
+align with their body text. Headings have a separating row before and after them;
+adjacent headings share the separator rather than stacking blank rows.
+
+Quotes retain a gutter on continuation rows. Independent containers and quote
+paragraphs have a separating row. A newly nested quote starts its guide on its
+first content row, while the preceding gap keeps only already-open outer guides.
+List markers appear on the first paragraph of an item; wrapped lines and later paragraphs keep the content inset.
 Loose lists retain spacing; nested lists follow their own compact/loose policy.
 
 Fenced code preserves authored spaces, tabs and blank lines. A soft continuation

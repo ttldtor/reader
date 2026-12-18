@@ -329,6 +329,41 @@ void containerOrderAndListSpacing() {
   });
 }
 
+void headingAndContainerRhythm() {
+  const auto headings = parse("# Title\n\nText.\n\n## Section\n\nBody.\n\n### Detail\n");
+
+  check(paragraph(headings, 0).alignment == Alignment::CENTER && paragraph(headings, 0).geometry.spaceBefore == 0 &&
+          paragraph(headings, 0).geometry.spaceAfter == 1,
+        "Opening title is centered and separated from its body");
+  check(paragraph(headings, 2).alignment == Alignment::LEFT && paragraph(headings, 2).geometry.spaceBefore == 1 &&
+          paragraph(headings, 2).geometry.spaceAfter == 1 && paragraph(headings, 4).alignment == Alignment::LEFT,
+        "Subheadings have left alignment and surrounding separation");
+
+  const auto adjacent = parse("# Title\n\n## Section\n\n> ### Quoted heading\n");
+
+  check(paragraph(adjacent, 1).geometry.spaceBefore == 0 && paragraph(adjacent, 2).geometry.spaceBefore == 0 &&
+          paragraph(adjacent, 2).alignment == Alignment::LEFT,
+        "Adjacent heading gaps do not stack and container headings remain left aligned");
+
+  const auto quotes = parse("intro\n\n> outer\n>\n> > inner\n>\n> parent\n\n- item\n- next\n\nprose\n");
+
+  check(paragraph(quotes, 0).geometry.spaceAfter == 1 && paragraph(quotes, 1).geometry.spaceBefore == 0 &&
+          paragraph(quotes, 1).geometry.spaceAfter == 1 && paragraph(quotes, 2).geometry.spaceBefore == 0 &&
+          paragraph(quotes, 3).geometry.spaceBefore == 1 && paragraph(quotes, 4).geometry.spaceBefore == 1 &&
+          paragraph(quotes, 5).geometry.spaceBefore == 0 && paragraph(quotes, 6).geometry.spaceBefore == 1,
+        "Quote transitions separate without starting a new guide on its preceding blank row");
+
+  const auto breaks = parse("> first  \n> next\n>\n> another\n");
+
+  check(paragraph(breaks, 1).geometry.spaceBefore == 0 && paragraph(breaks, 2).geometry.spaceBefore == 1,
+        "Quoted hard breaks remain contiguous while separate quote paragraphs get a gap");
+
+  const auto quotedItems = parse("- > first\n- > second\n");
+
+  check(paragraph(quotedItems, 1).geometry.spaceBefore == 0,
+        "Quote containers do not force loose spacing between tight list items");
+}
+
 void bounds() {
   Limits limits;
 
@@ -417,6 +452,7 @@ int main() {
     tablesAndBreaks();
     containersAndTableCells();
     containerOrderAndListSpacing();
+    headingAndContainerRhythm();
     bounds();
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
