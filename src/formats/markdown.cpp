@@ -125,6 +125,17 @@ template <class Sink> void decodePiece(MD_TEXTTYPE type, std::string_view text, 
 struct List {
   bool ordered{};
   std::uint64_t next{1};
+  bool tight{};
+  bool firstItem{true};
+};
+
+struct ListItem {
+  unsigned indent{};
+  std::string marker;
+  unsigned markerOffset{};
+  bool loose{};
+  bool spaceBefore{};
+  bool emitted{};
 };
 
 struct Image {
@@ -144,10 +155,13 @@ public:
 
   void enterBlock(MD_BLOCKTYPE type, void *detail) {
     enterNesting();
+    hardBreakContinuation = false;
 
     switch (type) {
     case MD_BLOCK_QUOTE:
       flush();
+      budget.charge(sizeof(unsigned));
+      quoteIndents.push_back(items.empty() ? 0 : items.back().indent);
       ++quotes;
 
       break;
@@ -155,8 +169,9 @@ public:
     case MD_BLOCK_OL:
       finishPendingItem();
       flush();
-      lists.push_back(
-        {type == MD_BLOCK_OL, type == MD_BLOCK_OL ? static_cast<MD_BLOCK_OL_DETAIL *>(detail)->start : 1});
+      lists.push_back({type == MD_BLOCK_OL, type == MD_BLOCK_OL ? static_cast<MD_BLOCK_OL_DETAIL *>(detail)->start : 1,
+                       type == MD_BLOCK_OL ? static_cast<MD_BLOCK_OL_DETAIL *>(detail)->is_tight != 0
+                                           : static_cast<MD_BLOCK_UL_DETAIL *>(detail)->is_tight != 0});
 
       break;
     case MD_BLOCK_LI:
@@ -182,21 +197,20 @@ public:
       flush();
 
       break;
-    case MD_BLOCK_P:
     case MD_BLOCK_TABLE:
+      flush();
+      tableGroup = ++tableGroups;
+      tableStart = document.blocks.size();
+
+      break;
+    case MD_BLOCK_P:
     case MD_BLOCK_TR:
       flush();
-      cells = 0;
 
       break;
     case MD_BLOCK_TH:
     case MD_BLOCK_TD:
-      if (cells++ != 0) {
-        text(" | ", true);
-      }
-
-      tableHeader = type == MD_BLOCK_TH;
-      ensureParagraph();
+      beginCell(type == MD_BLOCK_TH, *static_cast<MD_BLOCK_TD_DETAIL *>(detail));
 
       break;
     case MD_BLOCK_FOOTNOTE_DEF:
@@ -226,6 +240,7 @@ public:
     case MD_BLOCK_LI:
       finishPendingItem();
       flush();
+      items.pop_back();
 
       break;
     case MD_BLOCK_UL:
@@ -237,6 +252,7 @@ public:
     case MD_BLOCK_QUOTE:
       flush();
       --quotes;
+      quoteIndents.pop_back();
 
       break;
     case MD_BLOCK_P:
@@ -247,7 +263,15 @@ public:
       break;
     case MD_BLOCK_TH:
     case MD_BLOCK_TD:
+      current.tableCells.back().end = tableBytes;
+      pendingSpace = false;
       tableHeader = false;
+
+      break;
+    case MD_BLOCK_TABLE:
+      flush();
+      finishTable();
+      tableGroup = 0;
 
       break;
     case MD_BLOCK_FOOTNOTE_DEF:
@@ -291,7 +315,7 @@ public:
       break;
     }
     case MD_SPAN_IMG: {
-      if (images.empty()) {
+      if (images.empty() && tableGroup == 0) {
         finishPendingItem();
         flush();
       }
@@ -355,6 +379,7 @@ public:
 
         ensureParagraph();
         flush(true);
+        hardBreakContinuation = true;
       }
     } else {
       decodePiece(type, value, [&](std::string_view decoded) {
@@ -368,24 +393,30 @@ private:
   Budget budget;
   Paragraph current;
   std::size_t paragraphBytes{};
+  std::size_t tableBytes{};
   bool active{};
   bool pendingSpace{};
+  bool hardBreakContinuation{};
   unsigned nesting{};
   unsigned quotes{};
+  std::vector<unsigned> quoteIndents;
   unsigned heading{};
   unsigned bold{};
   unsigned italic{};
   unsigned inlineCode{};
   bool tableHeader{};
   bool blockCode{};
-  std::size_t cells{};
+  std::size_t tableGroup{};
+  std::size_t tableGroups{};
+  std::size_t tableStart{};
+  std::size_t tableCellCount{};
   std::size_t codeGroups{};
   std::size_t group{};
   std::string language;
   std::vector<List> lists;
   std::vector<std::string> links;
   std::vector<Image> images;
-  std::string itemPrefix;
+  std::vector<ListItem> items;
   std::string headingTitle;
   std::size_t headingStart{};
   std::unordered_map<std::string, std::size_t> slugCounts;
@@ -454,16 +485,23 @@ private:
     budget.charge(language.size());
     current.codeLanguage = language;
 
-    for (unsigned index = 0; index < quotes; ++index) {
-      appendRun("> ");
+    current.quoteDepth = quotes;
+    budget.charge(quoteIndents.size() * sizeof(unsigned));
+    current.quoteIndents = quoteIndents;
+    current.tableGroup = tableGroup;
+
+    if (!items.empty()) {
+      auto &item = items.back();
+
+      current.listIndent = item.indent;
+      current.listMarkerOffset = item.markerOffset;
+      current.listMarker = std::move(item.marker);
+      current.geometry.spaceBefore = !hardBreakContinuation && (item.emitted ? item.loose : item.spaceBefore) ? 1 : 0;
+      item.marker.clear();
+      item.emitted = true;
     }
 
-    if (!itemPrefix.empty()) {
-      auto prefix = std::move(itemPrefix);
-
-      itemPrefix.clear();
-      appendRun(prefix);
-    }
+    hardBreakContinuation = false;
   }
 
   void appendRun(std::string_view value, std::string_view explicitLink = {}) {
@@ -497,6 +535,21 @@ private:
 
     budget.append(current.spans.back().text, value);
     paragraphBytes += value.size();
+
+    if (tableGroup != 0) {
+      tableBytes += value.size();
+
+      // sanitizeText replaces each two-byte C1 control with one space. Other
+      // sanitization substitutions preserve byte length. Keep cell ranges in
+      // the same canonical coordinate system used by layout and search.
+      for (std::size_t index = 0; index + 1 < value.size(); ++index) {
+        if (static_cast<unsigned char>(value[index]) == 0xc2 && static_cast<unsigned char>(value[index + 1]) >= 0x80 &&
+            static_cast<unsigned char>(value[index + 1]) <= 0x9f) {
+          --tableBytes;
+          ++index;
+        }
+      }
+    }
 
     if (heading != 0) {
       budget.append(headingTitle, value);
@@ -556,13 +609,14 @@ private:
   }
 
   void flush(bool force = false) {
-    if (active && (force || !current.spans.empty())) {
+    if (active && (force || !current.spans.empty() || !current.listMarker.empty() || !current.tableCells.empty())) {
       checkBlock();
       document.blocks.emplace_back(std::move(current));
     }
 
     current = {};
     paragraphBytes = 0;
+    tableBytes = 0;
     pendingSpace = false;
     active = false;
   }
@@ -584,23 +638,85 @@ private:
     ensureParagraph();
   }
 
-  void beginItem(const MD_BLOCK_LI_DETAIL &detail) {
-    itemPrefix.assign(lists.empty() ? 0 : (lists.size() - 1) * 2, ' ');
+  void finishTable() {
+    constexpr std::size_t MAX_PREFERRED_CELLS = 32;
+    std::vector<unsigned> widths;
 
-    if (!lists.empty() && lists.back().ordered) {
-      itemPrefix += std::to_string(lists.back().next++);
-      itemPrefix += ". ";
-    } else {
-      itemPrefix += "- ";
+    for (auto block = tableStart; block < document.blocks.size(); ++block) {
+      const auto &paragraph = std::get<Paragraph>(document.blocks[block]);
+
+      if (widths.size() < paragraph.tableCells.size()) {
+        budget.charge((paragraph.tableCells.size() - widths.size()) * sizeof(unsigned));
+        widths.resize(paragraph.tableCells.size(), 1);
+      }
+
+      for (std::size_t column = 0; column < paragraph.tableCells.size(); ++column) {
+        const auto &cell = paragraph.tableCells[column];
+        const auto hint = static_cast<unsigned>(std::min(MAX_PREFERRED_CELLS, cell.end - cell.begin));
+
+        widths[column] = std::max(widths[column], hint);
+      }
     }
 
-    if (detail.is_task) {
-      itemPrefix += detail.task_mark == ' ' ? "[ ] " : "[x] ";
+    for (auto block = tableStart; block < document.blocks.size(); ++block) {
+      auto &paragraph = std::get<Paragraph>(document.blocks[block]);
+
+      for (std::size_t column = 0; column < paragraph.tableCells.size(); ++column) {
+        paragraph.tableCells[column].preferredCells = widths[column];
+      }
     }
   }
 
+  void beginCell(bool header, const MD_BLOCK_TD_DETAIL &detail) {
+    if (tableCellCount >= limits.maxBlocks) {
+      limitExceeded("Markdown table cells exceed the configured block limit");
+    }
+
+    budget.charge(sizeof(TableCell));
+    ++tableCellCount;
+    ensureParagraph();
+    tableHeader = header;
+    current.tableHeader = header;
+    pendingSpace = false;
+
+    if (!current.tableCells.empty()) {
+      appendRun(" | ");
+    }
+
+    const auto alignment = detail.align == MD_ALIGN_RIGHT    ? Alignment::RIGHT
+                           : detail.align == MD_ALIGN_CENTER ? Alignment::CENTER
+                                                             : Alignment::LEFT;
+
+    current.tableCells.push_back({tableBytes, tableBytes, alignment});
+  }
+
+  void beginItem(const MD_BLOCK_LI_DETAIL &detail) {
+    std::string marker;
+
+    if (!lists.empty() && lists.back().ordered) {
+      marker = std::to_string(lists.back().next++) + ". ";
+    } else {
+      marker = "- ";
+    }
+
+    if (detail.is_task) {
+      marker += detail.task_mark == ' ' ? "[ ] " : "[x] ";
+    }
+
+    auto &list = lists.back();
+    const auto parentIndent = items.empty() ? 0 : items.back().indent;
+    const auto indent = parentIndent + static_cast<unsigned>(marker.size());
+    const auto markerOffset = parentIndent + quotes * 2;
+    const bool followsLooseParent = list.firstItem && !items.empty() && items.back().loose && items.back().emitted;
+    const bool spaceBefore = (!list.tight && !list.firstItem) || followsLooseParent;
+
+    budget.charge(marker.size());
+    items.push_back({indent, std::move(marker), markerOffset, !list.tight, spaceBefore});
+    list.firstItem = false;
+  }
+
   void finishPendingItem() {
-    if (!itemPrefix.empty()) {
+    if (!items.empty() && !items.back().marker.empty()) {
       ensureParagraph();
     }
   }
@@ -618,6 +734,12 @@ private:
       }
 
       budget.append(parent, image.alternative);
+
+      return;
+    }
+
+    if (tableGroup != 0) {
+      text(image.alternative, false);
 
       return;
     }

@@ -1508,7 +1508,15 @@ void pendingTextPageGeometry() {
     check(frame.anchor && !frame.preparing && !frame.error, "Reference explicit page rows must commit");
     return std::pair{*frame.anchor, acceptedPaint(referenceScene)};
   };
-  check(status().effectiveColumnCount == 2 && status().firstRow == 0, "Pending page fixture must start in two columns");
+  const auto initialStatus = status();
+
+  const auto initialMessage = std::format(
+    "Pending page fixture must start in two columns: columns={}, firstRow={}, preparing={}, error={}",
+    static_cast<unsigned>(initialStatus.effectiveColumnCount),
+    initialStatus.firstRow ? std::to_string(*initialStatus.firstRow) : "unknown", initialStatus.preparing,
+    initialStatus.error ? std::to_string(static_cast<int>(*initialStatus.error)) : "none");
+
+  check(initialStatus.effectiveColumnCount == 2 && initialStatus.firstRow == 0, initialMessage.c_str());
   scene.size = {48, 24};
   scene.pump();
   check(status().preparing && status().effectiveColumnCount == 2,

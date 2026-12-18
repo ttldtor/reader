@@ -111,6 +111,20 @@ int main() {
     if(NOT READER_PORTALS_SDK_API)
       message(FATAL_ERROR "The selected Portals SDK lacks mixed-document paragraph/image policy, link-selection, managed delegate-run or image-viewport APIs. Install a coherent SDK with SIXEL enabled and configure a fresh build directory.")
     endif()
+    unset(READER_PORTALS_STRUCTURED_BLOCK_API CACHE)
+    check_cxx_source_compiles("#include <portals/mixed_document.hpp>
+#include <portals/mixed_document_view.hpp>
+int main() {
+  portals::MixedParagraphStructure structure;
+  structure.table.emplace();
+  structure.quoteDepth = 1;
+  portals::MixedDocumentViewStatus status;
+  auto append = &portals::MixedSliceBuilder::structuredText;
+  return structure.table->cellCount + (status.table ? 1 : 0) + (append ? 0 : 1);
+}" READER_PORTALS_STRUCTURED_BLOCK_API)
+    if(NOT READER_PORTALS_STRUCTURED_BLOCK_API)
+      message(FATAL_ERROR "The selected Portals SDK lacks structured mixed-document tables and source-preserving block decorations. Install a matching SDK or select an explicit development source checkout.")
+    endif()
     unset(READER_PORTALS_SYNCHRONIZED_OUTPUT_API CACHE)
     check_cxx_source_compiles("#include <portals/scene_writer.hpp>
 #include <portals/terminal.hpp>

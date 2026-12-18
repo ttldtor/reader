@@ -158,6 +158,209 @@ void canonicalFragmentsAndLinks() {
   check(!wrongThread && wrongThread.error() == SourceError::WRONG_THREAD);
 }
 
+void structuredBlockMetadata() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  Paragraph paragraph;
+
+  paragraph.quoteDepth = 1;
+  paragraph.quoteIndents = {2};
+  paragraph.listIndent = 2;
+  paragraph.listMarker = "- ";
+  paragraph.listMarkerOffset = 0;
+  paragraph.spans = {{"authored text"}};
+  book->blocks.emplace_back(std::move(paragraph));
+
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+
+  check(adapter.has_value());
+
+  auto source = adapter->source();
+  auto command = source->begin(1, {}, {}, {.maxTextBytes = 1, .maxFragments = 1, .maxSpans = 1});
+  std::string authored;
+
+  check(command.has_value());
+
+  for (int page = 0; page < 32; ++page) {
+    auto slice = worker([source, command = *command] {
+      return source->load(command);
+    });
+
+    check(slice.has_value());
+
+    for (const auto &fragment : slice->fragments()) {
+      const auto &text = std::get<MixedTextFragment>(fragment);
+
+      authored += text.bytes;
+      check(text.structure != nullptr);
+      check(text.structure->quoteDepth == 1 && text.structure->quoteIndents[0] == 2);
+      check(text.structure->contentIndent == 2 && text.structure->markerBytes == 2);
+      check(text.structure->firstLineMarkerOffset == 0);
+      check(std::string_view(text.structure->firstLineMarker.data(), text.structure->markerBytes) == "- ");
+    }
+
+    if (slice->continuation().edge == SourceEdge::FINAL_END) {
+      break;
+    }
+
+    command->start = {SourceAnchorKind::CURSOR, slice->continuation().next, {}};
+  }
+
+  check(authored == "authored text");
+  check(adapter->verifiedAnchor(0, 0).has_value());
+}
+
+void structuredTableRanges() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  Paragraph paragraph;
+
+  paragraph.spans = {{"first | second | third"}};
+  paragraph.tableGroup = 1;
+  paragraph.tableHeader = true;
+  paragraph.tableCells = {{0, 5, Alignment::LEFT, 10}, {8, 14, Alignment::RIGHT, 10}, {17, 22, Alignment::CENTER, 10}};
+  book->blocks.emplace_back(std::move(paragraph));
+
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+
+  check(adapter.has_value());
+
+  PortalsDocumentPresentation presentation;
+
+  presentation.tableViewportColumns = 10;
+  presentation.tableFirstColumn = 1;
+  check(adapter->setPresentation(presentation).has_value());
+
+  auto source = adapter->source();
+  auto command = source->begin(adapter->revision());
+  auto descriptor = worker([source, command = *command] {
+    return source->load(command);
+  });
+
+  check(descriptor.has_value() && descriptor->fragments().size() == 1);
+
+  const auto &text = std::get<MixedTextFragment>(descriptor->fragments().front());
+
+  check(text.bytes.empty() && text.blockEnd && text.offset == 0 && text.structure && text.structure->table.has_value());
+
+  const auto table = *text.structure->table;
+
+  check(table.sourceBytes == 22 && table.totalColumns == 3 && table.firstColumn == 1 && table.cellCount == 2);
+  check(table.header && table.cells[0].begin == 8 && table.cells[0].end == 14);
+  check(table.cells[0].alignment == MixedParagraphAlignment::RIGHT);
+
+  command = source->begin(adapter->revision(), {SourceAnchorKind::CURSOR, table.cells[0].start, {}}, {},
+                          {.maxTextBytes = 1, .maxFragments = 1, .maxSpans = 1});
+  std::string copied;
+  auto offset = table.cells[0].begin;
+
+  while (offset < table.cells[0].end) {
+    auto slice = worker([source, command = *command] {
+      return source->load(command);
+    });
+
+    check(slice.has_value() && slice->fragments().size() == 1);
+
+    const auto &part = std::get<MixedTextFragment>(slice->fragments().front());
+
+    check(part.block == text.block && part.offset == offset && !part.blockEnd &&
+          (!part.structure || !part.structure->table));
+    copied += part.bytes;
+    offset += part.bytes.size();
+    command->start = {SourceAnchorKind::CURSOR, slice->continuation().next, {}};
+  }
+
+  check(copied == "second");
+  check(adapter->verifiedAnchor(0, 8).has_value());
+
+  command = source->begin(adapter->revision(), {SourceAnchorKind::CURSOR, table.cells[1].start, {}});
+
+  auto lastCell = worker([source, command = *command] {
+    return source->load(command);
+  });
+
+  check(lastCell.has_value() && lastCell->continuation().edge == SourceEdge::FINAL_END);
+  command->start = {SourceAnchorKind::CURSOR, lastCell->continuation().next, {}};
+
+  auto end = worker([source, command = *command] {
+    return source->load(command);
+  });
+
+  check(end.has_value() && end->fragments().empty() && end->continuation().edge == SourceEdge::FINAL_END);
+
+  presentation.tableViewportColumns = 0;
+  check(!adapter->setPresentation(presentation));
+}
+
+void tableSemanticAnchorBoundaries() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  Paragraph leading;
+
+  leading.spans = {{"a | \xCC\x81x"}};
+  leading.tableGroup = 1;
+  leading.tableCells = {{0, 1, Alignment::LEFT, 4}, {4, 7, Alignment::LEFT, 4}};
+  book->blocks.emplace_back(std::move(leading));
+
+  Paragraph trailing;
+
+  trailing.spans = {{"a\xD8\x80 | b"}};
+  trailing.tableGroup = 2;
+  trailing.tableCells = {{0, 3, Alignment::LEFT, 4}, {6, 7, Alignment::LEFT, 4}};
+  book->blocks.emplace_back(std::move(trailing));
+
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+
+  check(adapter.has_value());
+  check(adapter->verifiedAnchor(0, 4).has_value());
+  check(!adapter->verifiedAnchor(0, 5));
+  check(adapter->verifiedAnchor(0, 6).has_value());
+  check(adapter->verifiedAnchor(1, 3).has_value());
+
+  const auto rounded = adapter->legacyAnchor(0, .75);
+
+  check(rounded.has_value() && std::get<MixedTextPosition>(rounded->position).byteOffset == 4);
+}
+
+void tableAdmissionScalarBoundaries() {
+  const auto admit = [](std::vector<Span> spans, std::vector<TableCell> cells, bool valid) {
+    Resources resources;
+    auto book = std::make_unique<Document>();
+    Paragraph paragraph;
+
+    paragraph.spans = std::move(spans);
+    paragraph.tableGroup = 1;
+    paragraph.tableCells = std::move(cells);
+    book->blocks.emplace_back(std::move(paragraph));
+
+    auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+
+    check(adapter.has_value() == valid);
+
+    if (!valid) {
+      check(adapter.error() == SourceError::INVALID_REPLY);
+    }
+  };
+
+  // U+00E9 occupies bytes [0,2); neither endpoint may address its second byte.
+  admit({{"\xC3\xA9"}}, {{1, 2, Alignment::LEFT, 4}}, false);
+  admit({{"\xC3\xA9"}}, {{0, 1, Alignment::LEFT, 4}}, false);
+  admit({{"\xC3\xA9"}}, {{1, 1, Alignment::LEFT, 4}}, false);
+  admit({{"\xC3\xA9"}}, {{0, 2, Alignment::LEFT, 4}}, true);
+
+  // Ordered endpoints traverse empty spans and scalar boundaries between styles.
+  admit({{"A"}, {""}, {"\xC3\xA9"}, {"B"}}, {{2, 3, Alignment::LEFT, 4}}, false);
+  admit({{"A"}, {""}, {"\xC3\xA9"}, {"B"}}, {{0, 2, Alignment::LEFT, 4}}, false);
+  admit({{"A"}, {""}, {"\xC3\xA9"}, {"B"}, {""}},
+        {{0, 1, Alignment::LEFT, 4}, {1, 3, Alignment::LEFT, 4}, {3, 4, Alignment::LEFT, 4}}, true);
+  admit({{"A"}, {""}, {"\xC3\xA9"}, {"B"}},
+        {{0, 1, Alignment::LEFT, 4}, {1, 1, Alignment::LEFT, 4}, {3, 4, Alignment::LEFT, 4}}, true);
+
+  // Admission validates offsets after C1 controls shrink to canonical spaces.
+  admit({{"\xC2\x85"}, {"\xC3\xA9"}}, {{1, 2, Alignment::LEFT, 4}}, false);
+  admit({{"\xC2\x85"}, {"\xC3\xA9"}}, {{1, 3, Alignment::LEFT, 4}}, true);
+}
+
 void codeBackgroundDistinguishesBlocksFromInline() {
   Resources resources;
   auto book = std::make_unique<Document>();
@@ -966,6 +1169,10 @@ void coldPlaceholderAndCancellation() {
 int main() {
   try {
     canonicalFragmentsAndLinks();
+    structuredBlockMetadata();
+    structuredTableRanges();
+    tableSemanticAnchorBoundaries();
+    tableAdmissionScalarBoundaries();
     codeBackgroundDistinguishesBlocksFromInline();
     literalTextBackgroundRequiresCodeEvidence();
     paletteRevision();

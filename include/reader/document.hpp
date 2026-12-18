@@ -174,6 +174,17 @@ struct ParagraphGeometry {
   bool operator==(const ParagraphGeometry &other) const = default;
 };
 
+/** @brief One table cell referencing canonical paragraph UTF-8 bytes.
+ * Ranges exclude the canonical separators between cells. Presentation may wrap
+ * or align cells independently without changing searchable paragraph text.
+ */
+struct TableCell {
+  std::size_t begin{};                  ///< First cell byte in paragraphLayoutText() output.
+  std::size_t end{};                    ///< First excluded byte; empty cells have equal offsets.
+  Alignment alignment{Alignment::LEFT}; ///< Authored column alignment.
+  unsigned preferredCells{1};           ///< Bounded shared column-width hint; actual layout measures graphemes.
+};
+
 /** @brief A paragraph or heading before terminal reflow. */
 struct Paragraph {
   std::vector<Span> spans;            ///< Owning rich-text runs.
@@ -191,7 +202,15 @@ struct Paragraph {
   const portals::CodeLanguageProfile
     *codeProfile{}; ///< Static shared profile selected for asynchronous code refinement.
   CodeLanguageSource codeProfileSource{
-    CodeLanguageSource::NONE}; ///< Selection provenance independent of published tokens.
+    CodeLanguageSource::NONE};        ///< Selection provenance independent of published tokens.
+  unsigned quoteDepth{};              ///< Nested quotation levels, rendered outside searchable text.
+  unsigned listIndent{};              ///< Total continuation indent in terminal cells, including ancestor items.
+  std::string listMarker;             ///< First-paragraph item marker; display-only, empty on continuation paragraphs.
+  std::size_t tableGroup{};           ///< Nonzero identity shared by contiguous rows of one table.
+  bool tableHeader{};                 ///< Header row; cell spans also retain authored emphasis.
+  std::vector<TableCell> tableCells;  ///< Ordered cell ranges into owning canonical spans.
+  std::vector<unsigned> quoteIndents; ///< List-only inset at each quotation entrance, outermost first.
+  unsigned listMarkerOffset{};        ///< Absolute gutter cell for the first item marker, including ancestor quotes.
 };
 
 /** @brief A block illustration referencing a resource in Document::resources. */

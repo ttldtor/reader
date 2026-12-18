@@ -33,7 +33,9 @@ struct PortalsDocumentPresentation {
   bool images{true};                             ///< Whether image blocks publish raster owners or alternative text.
   std::optional<PortalsTextSelection> selection; ///< Search interval styled without mutating the book.
   ThemePalette palette{resolveReaderTheme(ThemeMode::DARK)}; ///< Owning colors for this source revision.
-  std::uint64_t syntaxEpoch{}; ///< Shared code availability; changing it reflows while preserving source anchors.
+  std::uint64_t syntaxEpoch{};    ///< Shared code availability; changing it reflows while preserving source anchors.
+  std::size_t tableFirstColumn{}; ///< First requested table column; clamped independently for each row.
+  int tableViewportColumns{80};   ///< Effective width of one reading column; positive, including block gutters.
 
   /** @param other Presentation inputs for the same immutable document.
    * @return True when alignment, image visibility, selected interval, palette and syntax availability match.
@@ -51,7 +53,7 @@ struct PortalsCodeStatus {
 namespace detail {
 struct PortalsDocumentState;
 struct PortalsCodeOwner;
-}
+} // namespace detail
 
 /** @brief Cold SDK adapter; the parsed book and every escaping alias retain their byte credit.
  * Explicit creation canonicalizes transferred spans without constructing screen rows. Parser

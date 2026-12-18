@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <thread>
 #include <utility>
@@ -20,6 +21,7 @@ using namespace portals;
 constexpr std::size_t OWNER_ALLOWANCE = 4096;
 constexpr std::size_t CODE_WINDOW_BYTES = 64 * 1024;
 constexpr std::size_t CODE_RUNS = 128;
+constexpr std::uint64_t RAW_TABLE_CURSOR = std::uint64_t{1} << 63;
 
 bool addBytes(std::size_t &total, std::size_t count, std::size_t width = 1) {
   if (count > (std::numeric_limits<std::size_t>::max() - total) / width) {
@@ -43,7 +45,9 @@ std::optional<std::size_t> retainedBytes(const Document &document) {
   for (const auto &block : document.blocks) {
     if (const auto *paragraph = std::get_if<Paragraph>(&block)) {
       if (!addBytes(bytes, paragraph->spans.capacity(), sizeof(Span)) || !text(paragraph->codeLanguage) ||
-          !text(paragraph->syntaxLanguage)) {
+          !text(paragraph->syntaxLanguage) || !text(paragraph->listMarker) ||
+          !addBytes(bytes, paragraph->tableCells.capacity(), sizeof(TableCell)) ||
+          !addBytes(bytes, paragraph->quoteIndents.capacity(), sizeof(unsigned))) {
         return {};
       }
       for (const auto &span : paragraph->spans) {
@@ -157,6 +161,25 @@ CellStyle spanStyle(const Paragraph &paragraph, const Span &span, bool selected,
   }
 
   return style;
+}
+
+MixedParagraphStructure paragraphStructure(const Paragraph &paragraph, BookFormat format) {
+  MixedParagraphStructure result;
+
+  result.quoteDepth = paragraph.quoteDepth;
+  std::copy(paragraph.quoteIndents.begin(), paragraph.quoteIndents.end(), result.quoteIndents.begin());
+  result.firstLineMarkerOffset = paragraph.listMarkerOffset;
+  result.contentIndent = paragraph.listIndent;
+  result.markerBytes = static_cast<std::uint8_t>(paragraph.listMarker.size());
+  std::copy(paragraph.listMarker.begin(), paragraph.listMarker.end(), result.firstLineMarker.begin());
+  result.markSoftWrap = paragraph.preformatted && format == BookFormat::MARKDOWN;
+
+  return result;
+}
+
+bool hasParagraphStructure(const Paragraph &paragraph, BookFormat format) {
+  return paragraph.quoteDepth || paragraph.listIndent || !paragraph.listMarker.empty() ||
+         (paragraph.preformatted && format == BookFormat::MARKDOWN);
 }
 
 MixedParagraphFormat paragraphFormat(const Paragraph &paragraph, BookFormat format, Alignment fallback,
@@ -279,23 +302,72 @@ std::expected<std::uint64_t, SourceError> boundary(const State &state, const Par
   if (offset == 0 || offset == size) {
     return offset;
   }
+  std::size_t segmentBegin{};
+  auto segmentEnd = size;
+
+  if (paragraph && !paragraph->tableCells.empty()) {
+    const auto cell = std::lower_bound(paragraph->tableCells.begin(), paragraph->tableCells.end(), offset,
+                                       [](const TableCell &value, std::uint64_t position) {
+                                         return value.end < position;
+                                       });
+
+    if (cell != paragraph->tableCells.end()) {
+      if (offset >= cell->begin) {
+        segmentBegin = cell->begin;
+        segmentEnd = cell->end;
+      } else {
+        segmentBegin = cell == paragraph->tableCells.begin() ? 0 : std::prev(cell)->end;
+        segmentEnd = cell->begin;
+      }
+    } else {
+      segmentBegin = paragraph->tableCells.back().end;
+    }
+
+    // Cell boundaries reset Unicode context even when a leading combining mark
+    // would otherwise attach to a canonical separator outside the cell.
+    if (offset == segmentBegin || offset == segmentEnd) {
+      return offset;
+    }
+  }
+
+  const auto segmentBytes = segmentEnd - segmentBegin;
   std::size_t bytes = OWNER_ALLOWANCE;
+
   // Geometric vector growth can temporarily retain both old and new grapheme arrays.
-  if (!addBytes(bytes, size, 4 * sizeof(Grapheme) + 3)) {
+  if (!addBytes(bytes, segmentBytes, 4 * sizeof(Grapheme) + 3)) {
     return std::unexpected(SourceError::PAGE_TOO_LARGE);
   }
+
   auto credit = state.root->reserve({bytes});
+
   if (!credit) {
     return std::unexpected(credit.error());
   }
+
   std::string text;
-  text.reserve(size);
+
+  text.reserve(segmentBytes);
+
   if (paragraph) {
+    std::size_t spanBegin{};
+
     for (const auto &span : paragraph->spans) {
       if (stop.stop_requested()) {
         return std::unexpected(SourceError::CANCELLED);
       }
-      text += span.text;
+
+      const auto begin = std::max(spanBegin, segmentBegin);
+      const auto end = std::min(spanBegin + span.text.size(), segmentEnd);
+
+      if (begin < end) {
+        text.append(span.text, begin - spanBegin, end - begin);
+      }
+
+      spanBegin += span.text.size();
+
+      if (spanBegin >= segmentEnd) {
+        break;
+      }
     }
   } else {
     text.assign(alternative);
@@ -307,15 +379,15 @@ std::expected<std::uint64_t, SourceError> boundary(const State &state, const Par
   if (!measured) {
     return std::unexpected(SourceError::INVALID_CURSOR);
   }
-  std::uint64_t preceding{};
+  std::uint64_t preceding = segmentBegin;
   for (const auto &cluster : measured->graphemes()) {
-    if (cluster.byte_begin == offset) {
+    if (segmentBegin + cluster.byte_begin == offset) {
       return offset;
     }
-    if (cluster.byte_begin > offset) {
+    if (segmentBegin + cluster.byte_begin > offset) {
       break;
     }
-    preceding = cluster.byte_begin;
+    preceding = segmentBegin + cluster.byte_begin;
   }
   return round ? std::expected<std::uint64_t, SourceError>{preceding} : std::unexpected(SourceError::INVALID_CURSOR);
 }
@@ -462,11 +534,13 @@ public:
       return std::unexpected(SourceError::REVISION_CHANGED);
     }
     std::size_t block{}, offset{};
+    bool rawTable{};
     if (command.start.kind == SourceAnchorKind::CURSOR) {
       if (command.start.cursor.source != state_->resource.identity) {
         return std::unexpected(SourceError::INVALID_CURSOR);
       }
-      block = static_cast<std::size_t>(command.start.cursor.token[0]);
+      rawTable = (command.start.cursor.token[0] & RAW_TABLE_CURSOR) != 0;
+      block = static_cast<std::size_t>(command.start.cursor.token[0] & ~RAW_TABLE_CURSOR);
       offset = static_cast<std::size_t>(command.start.cursor.token[1]);
     } else if (command.start.kind != SourceAnchorKind::ENTRY) {
       return std::unexpected(SourceError::UNSUPPORTED);
@@ -474,6 +548,12 @@ public:
     if (block > state_->document->blocks.size() || (block == state_->document->blocks.size() && offset)) {
       return std::unexpected(SourceError::INVALID_CURSOR);
     }
+    if (rawTable && (block == state_->document->blocks.size() ||
+                     !std::holds_alternative<Paragraph>(state_->document->blocks[block]) ||
+                     std::get<Paragraph>(state_->document->blocks[block]).tableCells.empty())) {
+      return std::unexpected(SourceError::INVALID_CURSOR);
+    }
+
     std::size_t fragments{}, copied{}, spans{};
     while (block < state_->document->blocks.size() && fragments < command.maxFragments) {
       if (stop.stop_requested()) {
@@ -481,6 +561,56 @@ public:
       }
       const auto &value = state_->document->blocks[block];
       const RowId row{block + 1, 1};
+      if (const auto *paragraph = std::get_if<Paragraph>(&value);
+          paragraph && !paragraph->tableCells.empty() && !rawTable) {
+        if (offset != 0) {
+          return std::unexpected(SourceError::INVALID_CURSOR);
+        }
+
+        auto format = paragraphFormat(*paragraph, state_->document->format, presentation->value.alignment,
+                                      presentation->value.palette);
+        auto structure = paragraphStructure(*paragraph, state_->document->format);
+        auto &table = structure.table.emplace();
+
+        table.sourceBytes = paragraphBytes(*paragraph);
+        table.totalColumns = paragraph->tableCells.size();
+        table.firstColumn = std::min(presentation->value.tableFirstColumn, paragraph->tableCells.size() - 1);
+        constexpr int MIN_TABLE_CELL_COLUMNS = 4;
+        constexpr int TABLE_COLUMN_GAP = 2;
+        const auto available = std::max(2, presentation->value.tableViewportColumns -
+                                             static_cast<int>(paragraph->quoteDepth * 2 + paragraph->listIndent));
+        const auto capacity = static_cast<std::size_t>(std::max<std::int64_t>(
+          1, (static_cast<std::int64_t>(available) + TABLE_COLUMN_GAP) / (MIN_TABLE_CELL_COLUMNS + TABLE_COLUMN_GAP)));
+
+        table.cellCount = static_cast<std::uint8_t>(
+          std::min({MixedTableRow::MAX_VISIBLE_CELLS, capacity, paragraph->tableCells.size() - table.firstColumn}));
+        table.header = paragraph->tableHeader;
+        table.nextRowCursor = {state_->resource.identity, {block + 1, 0}};
+        table.edgeAfter = block + 1 == state_->document->blocks.size() ? SourceEdge::FINAL_END : SourceEdge::MORE;
+
+        for (std::size_t index = 0; index < table.cellCount; ++index) {
+          const auto &cell = paragraph->tableCells[table.firstColumn + index];
+          auto &target = table.cells[index];
+
+          target.begin = cell.begin;
+          target.end = cell.end;
+          target.start = {state_->resource.identity, {RAW_TABLE_CURSOR | block, cell.begin}};
+          target.preferredCells = cell.preferredCells;
+          target.alignment = cell.alignment == Alignment::CENTER  ? MixedParagraphAlignment::CENTER
+                             : cell.alignment == Alignment::RIGHT ? MixedParagraphAlignment::RIGHT
+                                                                  : MixedParagraphAlignment::LEFT;
+        }
+
+        if (auto appended =
+              out.structuredText(row, 0, {}, true, {}, paper(presentation->value.palette), format, &structure);
+            !appended) {
+          return std::unexpected(appended.error());
+        }
+
+        ++block;
+        ++fragments;
+        continue;
+      }
       if (const auto *image = std::get_if<ImageBlock>(&value); image && presentation->value.images) {
         // Let projection consume preceding text before admitting the next full image owner.
         if (fragments)
@@ -504,15 +634,20 @@ public:
       const auto *paragraph = std::get_if<Paragraph>(&value);
       const auto *image = std::get_if<ImageBlock>(&value);
       const std::string_view alternative = image ? std::string_view(image->alternative) : std::string_view{};
+      auto structure = paragraph ? paragraphStructure(*paragraph, state_->document->format) : MixedParagraphStructure{};
+      const auto *metadata =
+        paragraph && !rawTable && hasParagraphStructure(*paragraph, state_->document->format) ? &structure : nullptr;
       const auto length = paragraph ? paragraphBytes(*paragraph) : alternative.size();
-      if (offset > length) {
+      if (offset > length || (rawTable && offset == length)) {
         return std::unexpected(SourceError::INVALID_CURSOR);
       }
       if (offset == length) {
-        auto append = out.text(row, offset, {}, true, {}, paper(presentation->value.palette),
-                               paragraph ? paragraphFormat(*paragraph, state_->document->format,
-                                                           presentation->value.alignment, presentation->value.palette)
-                                         : MixedParagraphFormat{});
+        auto append =
+          out.structuredText(row, offset, {}, true, {}, paper(presentation->value.palette),
+                             paragraph ? paragraphFormat(*paragraph, state_->document->format,
+                                                         presentation->value.alignment, presentation->value.palette)
+                                       : MixedParagraphFormat{},
+                             metadata);
         if (!append) {
           return std::unexpected(append.error());
         }
@@ -565,12 +700,13 @@ public:
               style.link = *link;
         }
       }
-      auto append =
-        out.text(row, offset, bytes.substr(inPiece, count), offset + count == length,
-                 std::span<const MixedTextSpan>(styles).first(*styleCount), paper(presentation->value.palette),
-                 paragraph ? paragraphFormat(*paragraph, state_->document->format, presentation->value.alignment,
-                                             presentation->value.palette)
-                           : MixedParagraphFormat{});
+      auto append = out.structuredText(
+        row, offset, bytes.substr(inPiece, count), offset + count == length,
+        std::span<const MixedTextSpan>(styles).first(*styleCount), paper(presentation->value.palette),
+        paragraph ? paragraphFormat(*paragraph, state_->document->format, presentation->value.alignment,
+                                    presentation->value.palette)
+                  : MixedParagraphFormat{},
+        metadata);
       if (!append) {
         return std::unexpected(append.error());
       }
@@ -578,6 +714,15 @@ public:
       copied += count;
       spans += *styleCount;
       ++fragments;
+      if (rawTable) {
+        if (offset == length) {
+          ++block;
+          offset = 0;
+          rawTable = false;
+        }
+
+        break;
+      }
       if (offset == length) {
         ++block;
         offset = 0;
@@ -586,7 +731,7 @@ public:
     if (state_->current.load()->revision != presentation->revision) {
       return std::unexpected(SourceError::REVISION_CHANGED);
     }
-    return MixedReadResult{{state_->resource.identity, {block, offset}},
+    return MixedReadResult{{state_->resource.identity, {rawTable ? RAW_TABLE_CURSOR | block : block, offset}},
                            block == state_->document->blocks.size() ? SourceEdge::FINAL_END : SourceEdge::MORE};
   }
 
@@ -676,10 +821,55 @@ std::expected<PortalsDocument, SourceError> PortalsDocument::create(std::unique_
         if (paragraphBytes(*paragraph) > limits.maxTextParagraphBytes) {
           return std::unexpected(SourceError::PAGE_TOO_LARGE);
         }
+        if (paragraph->quoteDepth > MixedParagraphStructure::MAX_QUOTE_DEPTH ||
+            paragraph->quoteIndents.size() != paragraph->quoteDepth ||
+            !std::ranges::is_sorted(paragraph->quoteIndents) ||
+            (!paragraph->quoteIndents.empty() && paragraph->quoteIndents.back() > paragraph->listIndent) ||
+            paragraph->listIndent >
+              static_cast<unsigned>(std::numeric_limits<int>::max()) - paragraph->quoteDepth * 2 ||
+            paragraph->listMarker.size() > paragraph->listIndent ||
+            (!paragraph->listMarker.empty() &&
+             static_cast<std::uint64_t>(paragraph->listMarkerOffset) + paragraph->listMarker.size() >
+               static_cast<std::uint64_t>(paragraph->listIndent) + paragraph->quoteDepth * 2) ||
+            paragraph->listMarker.size() > 32 || !std::ranges::all_of(paragraph->listMarker, [](unsigned char ch) {
+              return ch >= 0x20 && ch < 0x7f;
+            })) {
+          return std::unexpected(SourceError::INVALID_REPLY);
+        }
         for (auto &span : paragraph->spans) {
           if (!canonicalize(span.text, paragraph->preformatted)) {
             return std::unexpected(SourceError::INVALID_REPLY);
           }
+        }
+        const auto length = paragraphBytes(*paragraph);
+        std::size_t end{};
+        std::size_t boundarySpan{};
+        std::size_t boundarySpanBegin{};
+        // Cell endpoints are ordered. Walk canonical owning spans only once;
+        // table semantics may split graphemes, but never a UTF-8 scalar.
+        const auto scalarBoundary = [&](std::size_t offset) {
+          while (boundarySpan < paragraph->spans.size()) {
+            const auto &text = paragraph->spans[boundarySpan].text;
+
+            if (offset - boundarySpanBegin < text.size()) {
+              return (static_cast<unsigned char>(text[offset - boundarySpanBegin]) & 0xC0) != 0x80;
+            }
+
+            boundarySpanBegin += text.size();
+            ++boundarySpan;
+          }
+
+          return offset == length;
+        };
+
+        for (const auto &cell : paragraph->tableCells) {
+          if (cell.begin < end || cell.end < cell.begin || cell.end > length || cell.alignment < Alignment::LEFT ||
+              cell.alignment > Alignment::JUSTIFY || !cell.preferredCells || !scalarBoundary(cell.begin) ||
+              !scalarBoundary(cell.end)) {
+            return std::unexpected(SourceError::INVALID_REPLY);
+          }
+
+          end = cell.end;
         }
       } else {
         auto &alternative = std::get<ImageBlock>(block).alternative;
@@ -805,7 +995,7 @@ std::expected<void, SourceError> PortalsDocument::cancelCode() noexcept {
 }
 
 std::expected<std::uint64_t, SourceError> PortalsDocument::setPresentation(PortalsDocumentPresentation value) {
-  if (value.alignment < Alignment::LEFT || value.alignment > Alignment::JUSTIFY ||
+  if (value.alignment < Alignment::LEFT || value.alignment > Alignment::JUSTIFY || value.tableViewportColumns <= 0 ||
       (value.selection &&
        (value.selection->block >= state_->document->blocks.size() || value.selection->begin >= value.selection->end))) {
     return std::unexpected(SourceError::INVALID_ARGUMENT);

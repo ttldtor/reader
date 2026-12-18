@@ -119,6 +119,32 @@ MixedDocumentViewConfig readingViewConfig(PageLayout layout) {
   return config;
 }
 
+std::optional<std::size_t> tableColumnAt(const Document &document, std::size_t block, std::uint64_t offset) {
+  if (block >= document.blocks.size()) {
+    return {};
+  }
+
+  const auto *paragraph = std::get_if<Paragraph>(&document.blocks[block]);
+
+  if (!paragraph || paragraph->tableCells.empty()) {
+    return {};
+  }
+
+  const auto &cells = paragraph->tableCells;
+  const auto cell =
+    std::lower_bound(cells.begin(), cells.end(), offset, [](const TableCell &value, std::uint64_t position) {
+      return value.end < position;
+    });
+
+  if (cell == cells.end()) {
+    return cells.size() - 1;
+  }
+
+  const auto index = static_cast<std::size_t>(cell - cells.begin());
+
+  return offset < cell->begin && index ? index - 1 : index;
+}
+
 std::string pathText(const std::filesystem::path &path) {
   const auto bytes = path.u8string();
 
@@ -509,6 +535,7 @@ public:
     if (sdk)
       (void)sdk->cancelCode();
     sdk = std::move(nextSdk);
+    tableFirstColumn = 0;
     textFile = std::move(nextTextFile);
     boundedLanguage = nextSourceLanguage;
     boundedCodeProfile = nextSourceCode;
@@ -553,7 +580,7 @@ public:
     boundedSearchOriginContents = false;
     unavailableImagesWarned = false;
     notice = std::move(warning);
-    hasText = hasInternalLinks = false;
+    hasText = hasInternalLinks = hasTables = false;
     hasIllustrations = static_cast<bool>(comic);
 
     if (textFile) {
@@ -561,6 +588,8 @@ public:
     } else {
       for (const auto &block : document->blocks) {
         if (const auto *paragraph = std::get_if<Paragraph>(&block)) {
+          hasTables = hasTables || !paragraph->tableCells.empty();
+
           for (const auto &span : paragraph->spans) {
             hasText = hasText || span.text.find_first_not_of(" \t\r\n") != std::string::npos;
             hasInternalLinks = hasInternalLinks || (!span.link.empty() && document->anchors.contains(span.link));
@@ -1107,6 +1136,7 @@ public:
   std::optional<RgbColor> terminalForeground, terminalBackground;
   bool pendingThemeSave{};
   std::optional<MixedAnchor> currentText, pendingReveal;
+  std::size_t tableFirstColumn{};
   std::int64_t pendingRows{};
   int pendingTextPages{};
   bool textPageIntentChanged{};
@@ -1114,7 +1144,7 @@ public:
   bool followLink{};
   std::uint64_t bookGeneration{}, presentation{};
   bool contents{}, contentsSidebar{}, dirty{true}, unsaved{}, recentVisible{};
-  bool hasText{}, hasIllustrations{}, hasInternalLinks{};
+  bool hasText{}, hasIllustrations{}, hasInternalLinks{}, hasTables{};
   std::vector<RecentBook> recentBooks;
   std::vector<ReadingPosition> history;
   std::string selectedLink, notice, pathDraft, lastSearchQuery, failureDetail;
@@ -3174,6 +3204,35 @@ public:
       focused && (*focused == chrome_->contentsPane.node() || *focused == chrome_->recentPane.node() ||
                   *focused == chrome_->libraryPane.node() ||
                   app.tree().contains(chrome_->commandScroll.node(), *focused).value_or(false));
+    if (bookFocus && model_->hasTables && !model_->csv && !model_->textFile && !model_->comic) {
+      if (const auto *key = std::get_if<KeyEvent>(&event);
+          key && key->action != KeyAction::RELEASE && key->modifiers.alt && !key->modifiers.control &&
+          (key->key == InputKey::LEFT || key->key == InputKey::RIGHT)) {
+        const auto status =
+          require(mixedDocumentViewStatus(app.tree(), pane_.text.node()), "Could not inspect visible table columns.");
+
+        if (const auto &table = status.table) {
+          const auto previous = model_->tableFirstColumn;
+
+          model_->tableFirstColumn = static_cast<std::size_t>(table->firstColumn);
+
+          if (key->key == InputKey::LEFT && model_->tableFirstColumn) {
+            --model_->tableFirstColumn;
+          } else if (key->key == InputKey::RIGHT && model_->tableFirstColumn + 1 < table->totalColumns) {
+            ++model_->tableFirstColumn;
+          }
+
+          if (previous != model_->tableFirstColumn) {
+            model_->pendingReveal = require(model_->sdk->anchor(static_cast<std::size_t>(table->block.value - 1), 0),
+                                            "Could not retain the current table row.");
+            model_->dirty = true;
+          }
+
+          return true;
+        }
+      }
+    }
+
     if (bookFocus && model_->csv) {
       const auto *key = std::get_if<KeyEvent>(&event);
       const auto *text = std::get_if<TextInputEvent>(&event);
@@ -3326,7 +3385,15 @@ public:
       model_->comicReady = false;
     }
 
+    const bool tableWidthChanged = bounds.size().width != readingBounds_.size().width;
+
     readingBounds_ = bounds;
+
+    if (tableWidthChanged && model_->hasTables && !model_->textFile && !model_->comic) {
+      model_->dirty = true;
+      service(app);
+    }
+
     model_->pageRows = static_cast<std::size_t>(std::max(1, readingBounds_.size().height));
 
     if (updateFixedPresentation()) {
@@ -3672,6 +3739,32 @@ private:
       desired.selection = PortalsTextSelection{static_cast<std::size_t>(model_->searchMatch.rowId().value - 1),
                                                model_->searchMatch.begin(), model_->searchMatch.end()};
     const auto previous = model_->sdk->presentation();
+    const auto width = std::max(2, readingBounds_.size().width - DOCUMENT_FOCUS_GUTTER);
+    const bool spread = model_->pageLayout == PageLayout::TWO_PAGES &&
+                        width >= 2 * READING_VIEW.minColumnCells + READING_VIEW.columnGapCells;
+
+    if (model_->hasTables) {
+      desired.tableViewportColumns =
+        std::min(model_->preference.columns, spread ? (width - READING_VIEW.columnGapCells) / 2 : width);
+    }
+
+    if (desired.selection && desired.selection != previous.selection) {
+      if (const auto column = tableColumnAt(*model_->document, desired.selection->block, desired.selection->begin)) {
+        model_->tableFirstColumn = *column;
+      }
+    } else if (model_->pendingReveal) {
+      if (const auto *position = std::get_if<MixedTextPosition>(&model_->pendingReveal->position);
+          position && position->block.value && position->byteOffset) {
+        if (const auto column = tableColumnAt(*model_->document, static_cast<std::size_t>(position->block.value - 1),
+                                              position->byteOffset)) {
+          // Explicit history/bookmark reveals must expose their source column;
+          // ordinary row-begin reflow and horizontal paging keep the chosen window.
+          model_->tableFirstColumn = *column;
+        }
+      }
+    }
+
+    desired.tableFirstColumn = model_->tableFirstColumn;
     const auto requested =
       require(mixedDocumentViewStatus(app.tree(), pane_.text.node()), "Could not inspect book presentation.").revision;
     if (previous == desired && requested == model_->sdk->revision())

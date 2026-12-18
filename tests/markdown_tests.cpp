@@ -79,9 +79,12 @@ void structure() {
   check(strong && soft && code, "Owning authored inline styles");
   check(!paragraph(document, 1).preformatted && paragraph(document, 1).codeGroup == 0,
         "Inline code does not turn prose into a preformatted region");
-  check(text(document, 2) == "> quoted", "Readable block quote");
-  check(text(document, 3) == "3. third" && text(document, 4) == "4. fourth", "Ordered list starting index");
-  check(text(document, 5) == "- [x] done" && text(document, 6) == "- [ ] open", "Readable task states");
+  check(text(document, 2) == "quoted" && paragraph(document, 2).quoteDepth == 1, "Structured block quote");
+  check(text(document, 3) == "third" && paragraph(document, 3).listMarker == "3. " &&
+          paragraph(document, 4).listMarker == "4. ",
+        "Ordered list starting index");
+  check(paragraph(document, 5).listMarker == "- [x] " && paragraph(document, 6).listMarker == "- [ ] ",
+        "Task states remain display metadata");
 }
 
 void codeBlocks() {
@@ -205,8 +208,17 @@ void tablesAndBreaks() {
   const auto table = parse("| Name | Value |\n| :--- | ---: |\n| alpha | **one** |\n");
 
   check(table.blocks.size() == 2 && text(table, 0) == "Name | Value" && text(table, 1) == "alpha | one",
-        "Tables use readable row fallback");
+        "Tables retain canonical row text for search and copying");
   check(paragraph(table, 0).spans.front().bold, "Table header emphasis");
+  const auto &header = paragraph(table, 0);
+  const auto &row = paragraph(table, 1);
+
+  check(header.tableHeader && !row.tableHeader && header.tableGroup != 0 && row.tableGroup == header.tableGroup,
+        "Rows retain table identity and header role");
+  check(header.tableCells.size() == 2 && header.tableCells[0].begin == 0 && header.tableCells[0].end == 4 &&
+          header.tableCells[1].begin == 7 && header.tableCells[1].end == 12 &&
+          header.tableCells[0].alignment == Alignment::LEFT && header.tableCells[1].alignment == Alignment::RIGHT,
+        "Authored cell boundaries exclude canonical separators and retain alignment");
 
   const auto breaks = parse("a\nb  \nc\\\nd\n");
 
@@ -214,6 +226,107 @@ void tablesAndBreaks() {
           !paragraph(breaks, 0).preformatted && !paragraph(breaks, 1).preformatted,
         "Soft breaks reflow and hard breaks separate ordinary paragraphs");
   check(text(parse("[unterminated *plain\n"), 0) == "[unterminated *plain", "Malformed Markdown remains readable");
+}
+
+void containersAndTableCells() {
+  const auto document =
+    parse("> outer\n>\n> > nested\n\n"
+          "9. first\n\n   continuation\n\n   - child\n\n     child continuation\n\n   parent again\n10. next\n");
+
+  check(paragraph(document, 0).quoteDepth == 1 && paragraph(document, 1).quoteDepth == 2,
+        "Nested quote depth belongs to every paragraph");
+  check(paragraph(document, 2).listMarker == "9. " && paragraph(document, 2).listIndent == 3 &&
+          paragraph(document, 3).listMarker.empty() && paragraph(document, 3).listIndent == 3,
+        "Loose item continuation retains hanging indent without repeating marker");
+  check(paragraph(document, 4).listMarker == "- " && paragraph(document, 4).listIndent == 5 &&
+          paragraph(document, 5).listMarker.empty() && paragraph(document, 5).listIndent == 5 &&
+          paragraph(document, 6).listIndent == 3 && paragraph(document, 6).listMarker.empty(),
+        "Leaving nested list restores parent item continuation");
+  check(paragraph(document, 7).listMarker == "10. " && paragraph(document, 7).listIndent == 4,
+        "Marker widths grow across 9 to 10");
+
+  const auto tables = parse("# target\n\n| A | B | C |\n| :-- | :-: | --: |\n"
+                            "| | [**linked**](#target) | ![cover](cover.png) |\n\n"
+                            "| X | Y |\n| -- | -- |\n| x | y |\n");
+  const auto &empty = paragraph(tables, 2);
+
+  check(empty.tableCells.size() == 3 && empty.tableCells[0].begin == empty.tableCells[0].end &&
+          empty.tableCells[1].alignment == Alignment::CENTER && empty.tableCells[2].alignment == Alignment::RIGHT,
+        "Empty cells and authored center/right alignments remain structured");
+  check(text(empty) == " | linked | cover" && empty.spans[1].bold && !empty.spans[1].link.empty(),
+        "Cell ranges preserve styled links and image alternatives without splitting rows");
+  check(paragraph(tables, 3).tableGroup != empty.tableGroup, "Separate tables receive separate identities");
+
+  const auto controls = parse("| A | B |\n| -- | -- |\n| a&#x85;b | c |\n");
+  const auto &control = paragraph(controls, 1);
+
+  check(control.tableCells[0].end == 3 && control.tableCells[1].begin == 6 && control.tableCells[1].end == 7,
+        "Cell ranges use sanitized canonical bytes even for decoded C1 controls");
+
+  Limits limits;
+
+  limits.maxBlocks = 3;
+  rejects([&] {
+    parse("| A | B |\n| -- | -- |\n| | |\n", limits);
+  });
+  limits.maxBlocks = 4;
+  check(parse("| A | B |\n| -- | -- |\n| | |\n", limits).blocks.size() == 2,
+        "Empty table cells count toward the cumulative structural limit");
+  limits.maxExpandedBytes = sizeof(TableCell) * 2 - 1;
+  rejects([&] {
+    parse("| A | B |\n| -- | -- |\n", limits);
+  });
+}
+
+void containerOrderAndListSpacing() {
+  const auto quoteList = parse("> - same\n");
+  const auto listQuote = parse("- > same\n");
+  const auto &outerQuote = paragraph(quoteList, 0);
+  const auto &outerList = paragraph(listQuote, 0);
+
+  check(outerQuote.quoteDepth == 1 && outerQuote.quoteIndents == std::vector<unsigned>{0} &&
+          outerQuote.listMarkerOffset == 2 && outerQuote.listIndent == 2,
+        "Quote around list keeps the bar before the marker");
+  check(outerList.quoteDepth == 1 && outerList.quoteIndents == std::vector<unsigned>{2} &&
+          outerList.listMarkerOffset == 0 && outerList.listIndent == 2,
+        "List around quote keeps the marker before the bar");
+
+  const auto mixed = parse("> - first\n>\n>   > inner\n>\n>   parent\n>\n> - second\n");
+
+  check(paragraph(mixed, 1).quoteIndents == std::vector<unsigned>({0, 2}) && paragraph(mixed, 1).listMarker.empty() &&
+          paragraph(mixed, 2).quoteIndents == std::vector<unsigned>{0} && paragraph(mixed, 2).listIndent == 2 &&
+          paragraph(mixed, 2).listMarker.empty() && paragraph(mixed, 3).listMarkerOffset == 2,
+        "Container exits restore parent quote offsets and item continuation");
+
+  const auto tight = parse("- first\n- second\n");
+  const auto loose = parse("- first\n\n- second\n\n  continuation\n");
+
+  check(paragraph(tight, 0).geometry.spaceBefore == 0 && paragraph(tight, 1).geometry.spaceBefore == 0 &&
+          paragraph(loose, 0).geometry.spaceBefore == 0 && paragraph(loose, 1).geometry.spaceBefore == 1 &&
+          paragraph(loose, 2).geometry.spaceBefore == 1,
+        "Loose siblings and continuation paragraphs separate; tight siblings remain contiguous");
+
+  const auto nestedTight = parse("- parent\n\n  - child one\n  - child two\n\n  parent again\n");
+  const auto nestedLoose = parse("- parent\n  - child one\n\n  - child two\n- next parent\n");
+
+  check(paragraph(nestedTight, 1).geometry.spaceBefore == 1 && paragraph(nestedTight, 2).geometry.spaceBefore == 0 &&
+          paragraph(nestedTight, 3).geometry.spaceBefore == 1,
+        "Nested tight list does not inherit loose sibling spacing");
+  check(paragraph(nestedLoose, 1).geometry.spaceBefore == 0 && paragraph(nestedLoose, 2).geometry.spaceBefore == 1 &&
+          paragraph(nestedLoose, 3).geometry.spaceBefore == 0,
+        "Nested loose list does not make tight parent siblings loose");
+
+  const auto hardBreak = parse("- first  \n  next line\n\n- second\n");
+
+  check(paragraph(hardBreak, 1).geometry.spaceBefore == 0 && paragraph(hardBreak, 2).geometry.spaceBefore == 1,
+        "Hard line breaks inside loose items do not introduce paragraph spacing");
+
+  Limits limits;
+
+  limits.maxExpandedBytes = 2 * sizeof(unsigned);
+  rejects([&] {
+    parse("> > x", limits);
+  });
 }
 
 void bounds() {
@@ -302,6 +415,8 @@ int main() {
     imagesAndOwnership();
     footnotes();
     tablesAndBreaks();
+    containersAndTableCells();
+    containerOrderAndListSpacing();
     bounds();
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
