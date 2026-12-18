@@ -349,7 +349,8 @@ struct SceneFixture {
   std::string imageGeometry;
 
   explicit SceneFixture(ModelFixture &fixture, ReaderKeymap *keys = nullptr,
-                        std::function<void(std::string_view)> command = {}, bool withChoosers = false)
+                        std::function<void(std::string_view)> command = {}, bool withChoosers = false,
+                        bool withInfo = false)
       : book(fixture) {
     ApplicationOptions options;
     options.backgroundExecutor = &executor;
@@ -433,18 +434,29 @@ struct SceneFixture {
           .framed(chrome->readingFrame, "rounded"))
         .flex(1));
     if (withChoosers) {
-      FileDialogOptions options;
-      options.initialDirectory = fixture.model->document->source.parent_path();
-      auto folderOptions = options;
+      FileDialogOptions chooserOptions;
+      chooserOptions.initialDirectory = fixture.model->document->source.parent_path();
+      auto folderOptions = chooserOptions;
       folderOptions.mode = FileDialogMode::SELECT_DIRECTORY;
       ReadingModel::require(ui::mount(*managed, ui::overlayHost(std::move(body),
-                                                                ui::fileDialog(chrome->bookChooser, options,
+                                                                ui::fileDialog(chrome->bookChooser, chooserOptions,
                                                                                [](FileDialogResult) {
                                                                                }),
                                                                 ui::fileDialog(chrome->folderChooser, folderOptions,
                                                                                [](FileDialogResult) {
                                                                                }))),
                             "fixture chooser layers");
+    } else if (withInfo) {
+      ReadingModel::require(
+        ui::mount(*managed,
+                  ui::overlayHost(std::move(body),
+                                  ui::dialog(chrome->documentInfo, "Document info",
+                                             ui::vbox(ui::lineEdit(chrome->documentInfoPath, "long readonly path",
+                                                                   ui::LineEditConfig{.options = {.readOnly = true}}),
+                                                      ui::button("Close",
+                                                                 [] {
+                                                                 }))))),
+        "fixture document information layer");
     } else {
       ReadingModel::require(ui::mount(*managed, std::move(body)), "fixture widgets");
     }
@@ -1510,11 +1522,11 @@ void pendingTextPageGeometry() {
   };
   const auto initialStatus = status();
 
-  const auto initialMessage = std::format(
-    "Pending page fixture must start in two columns: columns={}, firstRow={}, preparing={}, error={}",
-    static_cast<unsigned>(initialStatus.effectiveColumnCount),
-    initialStatus.firstRow ? std::to_string(*initialStatus.firstRow) : "unknown", initialStatus.preparing,
-    initialStatus.error ? std::to_string(static_cast<int>(*initialStatus.error)) : "none");
+  const auto initialMessage =
+    std::format("Pending page fixture must start in two columns: columns={}, firstRow={}, preparing={}, error={}",
+                static_cast<unsigned>(initialStatus.effectiveColumnCount),
+                initialStatus.firstRow ? std::to_string(*initialStatus.firstRow) : "unknown", initialStatus.preparing,
+                initialStatus.error ? std::to_string(static_cast<int>(*initialStatus.error)) : "none");
 
   check(initialStatus.effectiveColumnCount == 2 && initialStatus.firstRow == 0, initialMessage.c_str());
   scene.size = {48, 24};
@@ -2032,8 +2044,7 @@ void keymapReloadAndRecovery(const std::filesystem::path &fixture) {
   std::filesystem::create_directory(selectedFile);
   std::ofstream(selectedFile / "sentinel") << "keep";
   selection.select(KeymapProfile::VIM, *book.model);
-  check(selection.keys.profile() == KeymapProfile::VIM &&
-          book.model->notice.find("not saved") != std::string::npos &&
+  check(selection.keys.profile() == KeymapProfile::VIM && book.model->notice.find("not saved") != std::string::npos &&
           std::filesystem::exists(selectedFile / "sentinel"),
         "Failed persistence did not retain the active selection and old destination");
   std::filesystem::remove(selectedFile / "sentinel");
@@ -2288,6 +2299,169 @@ void chooserBatchIntents(const std::filesystem::path &path) {
           ReadingModel::require(scene.app->router().focused(), "fixture changed surface focus") ==
             Node<Widget>(scene.chrome->menu.node()),
         "A previous chooser close focused a hidden reading pane after a later command");
+}
+
+void documentInfoEscape(const std::filesystem::path &fixture) {
+  ModelFixture book(fixture);
+  SceneFixture scene(book, nullptr, {}, false, true);
+  scene.settle();
+  ReadingModel::require(scene.chrome->documentInfo.open().result(), "Open document information");
+  scene.settle();
+  ReadingModel::require(scene.chrome->documentInfoPath.focus(), "Focus readonly document path");
+  (void)ReadingModel::require(
+    scene.scene->input(*scene.app, KeyEvent{.key = InputKey::ESCAPE, .action = KeyAction::RELEASE}),
+    "Escape release in readonly path");
+  check(scene.chrome->documentInfo.opened().value_or(false), "Escape release must not dismiss document information");
+  (void)ReadingModel::require(
+    scene.scene->input(*scene.app, KeyEvent{.key = InputKey::ESCAPE, .modifiers = {.control = true}}),
+    "Modified Escape in readonly path");
+  check(scene.chrome->documentInfo.opened().value_or(false), "Modified Escape must not dismiss document information");
+  check(ReadingModel::require(scene.scene->input(*scene.app, KeyEvent{.key = InputKey::ESCAPE}),
+                              "Escape in readonly document path"),
+        "Document info must consume plain Escape");
+  check(!scene.chrome->documentInfo.opened().value_or(true),
+        "Escape must dismiss document information from its readonly path");
+}
+
+void markdownSwitchConsumerPressure(const std::filesystem::path &fixture) {
+  StateDirectory files;
+  const auto path = files.path / "consumer-pressure.md";
+  std::ofstream(path, std::ios::binary) << "# Header\n\n```cpp\nint value = 42;\n```\n\n```python\ndef sample(): "
+                                           "return 73\n```\n\n```sql\nSELECT 91;\n```\n";
+  ModelFixture book(fixture, {}, {}, {}, false, SyntaxMode::AUTO);
+  book.model->open(path);
+  const auto inertPage = book.model->pageSource;
+  const auto maximum = book.root->options().maxConsumers;
+  const auto before = book.root->usage().consumers;
+  check(before <= maximum - 2, "Fixture needs two consumer slots for atomic Markdown replacement");
+  auto pressure =
+    ReadingModel::require(book.root->reserve({.consumers = maximum - 2 - before}), "Scene-like consumer pressure");
+  {
+    auto raw = TextFileSource::file(path, book.root);
+    auto staged = ReadingModel::require(PortalsDocument::create(std::make_unique<Document>(), book.root, book.raster),
+                                        "Staged empty source document");
+    check(book.root->usage().consumers == maximum, "Replacement owners must exhaust the original consumer quota");
+    const auto duplicate = createPortalsPage({}, 0, book.root, book.raster);
+    check(!duplicate && duplicate.error() == SourceError::WOULD_BLOCK,
+          "Duplicate inert image source reproduces typed consumer admission failure");
+  }
+  book.model->open(path, book.model->viewEncoding(), DelimitedView::TEXT);
+  check(book.model->textFile && book.model->pageSource == inertPage,
+        "Source switch must reuse the existing inert image source under scene pressure");
+  book.model->open(path, book.model->viewEncoding(), DelimitedView::TABLE);
+  check(!book.model->textFile && book.model->pageSource == inertPage,
+        "Reading switch must retain the inert source without raising the consumer limit");
+  book.paged(BookFormat::PDF);
+  const auto realPage = book.model->pageSource;
+  pressure = {};
+  book.model->open(path);
+  check(book.model->pageSource != realPage, "A real fixed-page source must never be reused for a text document");
+}
+
+void markdownRepresentations(const std::filesystem::path &fixture) {
+  StateDirectory files;
+  StateDirectory state;
+  const auto path = files.path / "view.md";
+  const std::string raw = "# Header\r\n\r\nA &amp; B\r\n\r\nSecond paragraph\r\n";
+  std::ofstream(path, std::ios::binary) << raw;
+  ModelFixture book(fixture, state.path, {}, {}, true, SyntaxMode::AUTO);
+  book.model->open(path);
+  check(book.model->document->format == BookFormat::MARKDOWN && !book.model->textFile, "Markdown default reading view");
+  check(std::get<Paragraph>(book.model->document->blocks[1]).sourceByteOffset == raw.find("A &"),
+        "CRLF physical source offset");
+  book.model->currentText = *book.model->sdk->verifiedAnchor(1, 2);
+  const auto original = book.model->bookmark();
+  book.model->open(path, book.model->viewEncoding(), DelimitedView::TEXT);
+  check(book.model->textFile && book.model->document->format == BookFormat::MARKDOWN, "Markdown bounded source view");
+  check(book.model->boundedCodeProfile == portals::findCodeLanguage("markdown"), "Markdown shared syntax profile");
+#ifdef _WIN32
+  check(copyDocumentPath(std::string_view("bad\0path", 8)) == PathCopyResult::FAILED,
+        "NUL path must not reach clipboard");
+  check(copyDocumentPath("\xff") == PathCopyResult::FAILED, "Invalid UTF-8 must not reach clipboard");
+#endif
+  check(book.model->pendingSourceSeek == raw.find("A &"), "Reading to authored physical source mark");
+  book.model->open(path, book.model->viewEncoding(), DelimitedView::TABLE);
+  check(!book.model->textFile && book.model->bookmark().anchor.block == original.anchor.block &&
+          book.model->bookmark().textByteOffset == original.textByteOffset,
+        "Immediate roundtrip preserves a queued source anchor and exact canonical mark");
+
+  check(book.model->viewEncoding() == TextEncoding::AUTO,
+        "Presentation toggle must preserve the default AUTO bookmark profile");
+  book.model->open(path, book.model->viewEncoding(), DelimitedView::TEXT);
+  book.model->pendingSourceSeek.reset();
+  book.model->currentSourceByte = raw.find("Second");
+  book.model->open(path, book.model->viewEncoding(), DelimitedView::TABLE);
+  check(book.model->bookmark().anchor.block == 2 && book.model->bookmark().textByteOffset == 0,
+        "Moved source mark selects its authored reading paragraph");
+  book.model->unsaved = true;
+  book.model->save();
+  book.model->open(path);
+  check(book.model->bookmark().anchor.block == 2 && book.model->viewEncoding() == TextEncoding::AUTO,
+        "Default reopen must restore the latest position after a mode toggle");
+
+  ModelFixture plain(fixture, {}, {}, {}, false, SyntaxMode::OFF);
+  plain.model->open(path);
+  plain.model->open(path, TextEncoding::UTF8, DelimitedView::TEXT);
+  check(!plain.model->boundedCodeProfile && plain.model->boundedLanguage == DocumentLanguage::PLAIN,
+        "Syntax OFF must preserve plain Markdown source");
+  Document nearby;
+  nearby.blocks.emplace_back(ImageBlock{});
+  Paragraph authored;
+  authored.sourceByteOffset = 42;
+  nearby.blocks.emplace_back(authored);
+  nearby.blocks.emplace_back(ImageBlock{});
+  nearby.blocks.emplace_back(Paragraph{});
+  check(markdownSourceOffset(nearby, 0) == 42, "Opening image uses following authored paragraph");
+  check(markdownSourceOffset(nearby, 2) == 42 && markdownSourceOffset(nearby, 3) == 42,
+        "Image and synthetic paragraphs use preceding authored text");
+
+  // Original byte marks include BOMs, CRLF contraction and surrogate pairs.
+  for (const auto codec :
+       {TextEncoding::UTF16_LE, TextEncoding::UTF16_BE, TextEncoding::UTF32_LE, TextEncoding::UTF32_BE}) {
+    const bool wide = codec == TextEncoding::UTF32_LE || codec == TextEncoding::UTF32_BE;
+    const bool little = codec == TextEncoding::UTF16_LE || codec == TextEncoding::UTF32_LE;
+    std::string encoded;
+    const auto unit = [&](std::uint32_t value, unsigned width) {
+      for (unsigned byte = 0; byte < width; ++byte)
+        encoded += static_cast<char>((value >> (8 * (little ? byte : width - byte - 1))) & 0xff);
+    };
+    const auto scalar = [&](char32_t cp) {
+      if (!wide && cp > 0xffff) {
+        unit(0xd800 + ((cp - 0x10000) >> 10), 2);
+        unit(0xdc00 + ((cp - 0x10000) & 0x3ff), 2);
+      } else {
+        unit(cp, wide ? 4 : 2);
+      }
+    };
+    scalar(0xfeff);
+    for (const auto cp : std::u32string_view(U"# \U0001f600\r\n\r\n"))
+      scalar(cp);
+    const auto target = encoded.size();
+    for (const auto cp : std::u32string_view(U"Target &amp; text\r\n"))
+      scalar(cp);
+    const auto encodedPath = files.path / (std::to_string(static_cast<unsigned>(codec)) + ".md");
+    std::ofstream(encodedPath, std::ios::binary) << encoded;
+    book.model->open(encodedPath, codec);
+    check(std::get<Paragraph>(book.model->document->blocks[1]).sourceByteOffset == target,
+          "Unicode BOM/CRLF/surrogate source offset");
+    book.model->currentText = *book.model->sdk->verifiedAnchor(1, 0);
+    book.model->open(encodedPath, codec, DelimitedView::TEXT);
+    check(book.model->pendingSourceSeek == target, "Unicode source mode uses original byte coordinates");
+  }
+  const auto unsupportedPath = files.path / "unsupported.md";
+  std::ofstream(unsupportedPath, std::ios::binary) << "# Title\n\n\x82\xa0\n";
+  book.model->open(unsupportedPath, TextEncoding::SHIFT_JIS);
+  for (const auto &block : book.model->document->blocks)
+    if (const auto *paragraph = std::get_if<Paragraph>(&block))
+      check(!paragraph->sourceByteOffset, "Unsupported multibyte codec must not expose false original coordinates");
+  const auto retained = book.model->document;
+  try {
+    book.model->open(unsupportedPath, TextEncoding::SHIFT_JIS, DelimitedView::TEXT);
+    check(false, "Unsupported source codec accepted");
+  } catch (const ReaderError &error) {
+    check(error.code == ErrorCode::UNSUPPORTED_FORMAT && book.model->document == retained && !book.model->textFile,
+          "Failed source switch must preserve the reading document");
+  }
 }
 
 void explicitTextEncoding(const std::filesystem::path &fixture) {
@@ -2787,6 +2961,9 @@ int main(int argc, char **argv) {
     cardAdmissionFallback(argv[1]);
     catalogueSaveCompletionIdentity(argv[1]);
     chooserBatchIntents(argv[1]);
+    documentInfoEscape(argv[1]);
+    markdownSwitchConsumerPressure(argv[1]);
+    markdownRepresentations(argv[1]);
     explicitTextEncoding(argv[1]);
     std::cout << "Cold navigation\n";
     navigation(argv[1]);

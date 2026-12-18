@@ -137,6 +137,57 @@ Document loadBook(const std::filesystem::path &path, const Limits &limits, const
       document = formats::loadMarkdown(text, limits);
       document.textDecoding = decoded.info;
 
+      const auto codec = decoded.info.encoding;
+      const bool mappedCodec = codec == TextEncoding::UTF8 || codec == TextEncoding::UTF16_LE ||
+                               codec == TextEncoding::UTF16_BE || codec == TextEncoding::UTF32_LE ||
+                               codec == TextEncoding::UTF32_BE || codec == TextEncoding::WINDOWS_1251 ||
+                               codec == TextEncoding::WINDOWS_1252;
+      if (mappedCodec) {
+        // Parser coordinates refer to normalized UTF-8. Translate retained starts
+        // back to original bytes once, while both validated buffers are available.
+        std::vector<std::uint64_t *> starts;
+        for (auto &block : document.blocks)
+          if (auto *paragraph = std::get_if<Paragraph>(&block); paragraph && paragraph->sourceByteOffset)
+            starts.push_back(&*paragraph->sourceByteOffset);
+        std::ranges::sort(starts, {}, [](const auto *offset) {
+          return *offset;
+        });
+        std::size_t raw{};
+        const bool utf16 = codec == TextEncoding::UTF16_LE || codec == TextEncoding::UTF16_BE;
+        const bool utf32 = codec == TextEncoding::UTF32_LE || codec == TextEncoding::UTF32_BE;
+        const auto width = utf32 ? 4u : utf16 ? 2u : 1u;
+        if (bytes.size() >= 4 && ((bytes[0] == 0xff && bytes[1] == 0xfe && bytes[2] == 0 && bytes[3] == 0) ||
+                                  (bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 0xfe && bytes[3] == 0xff)))
+          raw = 4;
+        else if (bytes.size() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf)
+          raw = 3;
+        else if (bytes.size() >= 2 &&
+                 ((bytes[0] == 0xff && bytes[1] == 0xfe) || (bytes[0] == 0xfe && bytes[1] == 0xff)))
+          raw = 2;
+        std::size_t target{};
+        for (std::size_t at = 0; at < text.size();) {
+          while (target < starts.size() && *starts[target] <= at)
+            *starts[target++] = raw;
+          const auto lead = static_cast<unsigned char>(text[at]);
+          const auto count = lead < 0x80 ? 1u : lead < 0xe0 ? 2u : lead < 0xf0 ? 3u : 4u;
+          const auto newlineByte = codec == TextEncoding::UTF16_BE ? 1u : codec == TextEncoding::UTF32_BE ? 3u : 0u;
+          const bool cr = text[at] == '\n' && raw + newlineByte < bytes.size() && bytes[raw + newlineByte] == '\r';
+          raw += codec == TextEncoding::UTF8 ? count : utf16 && count == 4 ? 4u : width;
+          if (cr && raw + newlineByte < bytes.size() && bytes[raw + newlineByte] == '\n')
+            raw += width;
+          at += count;
+        }
+        while (target < starts.size())
+          *starts[target++] = bytes.size();
+
+      } else {
+        // Bounded source viewing cannot decode these codecs yet. Do not retain
+        // normalized UTF-8 coordinates under the original-byte metadata contract.
+        for (auto &block : document.blocks)
+          if (auto *paragraph = std::get_if<Paragraph>(&block))
+            paragraph->sourceByteOffset.reset();
+      }
+
       formats::LocalSource local(path, limits);
 
       local.reserveContent(text.size());

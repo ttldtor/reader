@@ -6,6 +6,7 @@
 #include "bounded_text_view.hpp"
 #include "catalogue_frame.hpp"
 #include "csv_table.hpp"
+#include "document_clipboard.hpp"
 #include "fixed_page_scroll.hpp"
 #include "library_service.hpp"
 #include "opds_service.hpp"
@@ -87,6 +88,26 @@ enum class DelimitedView {
   TABLE, ///< Finite parsed record window with column and cell navigation.
   TEXT   ///< Literal source text, including authored quotes and delimiters.
 };
+
+/** @brief Find an authored Markdown position near a rendered block.
+ * @param document Parsed Markdown containing original byte marks when supported.
+ * @param block Current logical block, including images and synthetic paragraphs.
+ * @return Preceding authored mark, otherwise the first following mark, or zero.
+ */
+std::uint64_t markdownSourceOffset(const Document &document, std::size_t block) noexcept {
+  const auto end = std::min(block + (block < document.blocks.size()), document.blocks.size());
+  for (auto index = end; index > 0; --index)
+    if (const auto *paragraph = std::get_if<Paragraph>(&document.blocks[index - 1]);
+        paragraph && paragraph->sourceByteOffset)
+      return *paragraph->sourceByteOffset;
+
+  for (auto index = end; index < document.blocks.size(); ++index)
+    if (const auto *paragraph = std::get_if<Paragraph>(&document.blocks[index]);
+        paragraph && paragraph->sourceByteOffset)
+      return *paragraph->sourceByteOffset;
+
+  return 0;
+}
 
 std::string_view librarySortName(LibrarySort sort) {
   switch (sort) {
@@ -415,6 +436,15 @@ public:
       next->source = path;
       next->title = pathText(path.filename());
       next->format = *delimiter == DelimitedTextDelimiter::COMMA ? BookFormat::CSV : BookFormat::TSV;
+    } else if (nextView == DelimitedView::TEXT && document && document->format == BookFormat::MARKDOWN &&
+               document->source == path) {
+      nextLoad.textMode = TextMode::LITERAL;
+      nextTextFile = TextFileSource::file(path, budget_, nextLoad);
+      nextSourceCode = options_.syntax.mode == SyntaxMode::AUTO ? portals::findCodeLanguage("markdown") : nullptr;
+      next->source = path;
+      next->title = document->title;
+      next->format = BookFormat::MARKDOWN;
+      next->textLayout = TextLayoutInfo{TextMode::LITERAL, false};
     } else if (isPagedPath(path)) {
       ComicLimits comicLimits;
       comicLimits.maxPageBytes = options_.pageMiB * 1024 * 1024;
@@ -471,7 +501,37 @@ public:
       restored.reset();
     }
 
+    const bool markdownSwitch =
+      view && document && document->source == path && document->format == BookFormat::MARKDOWN;
     auto nextPreference = restored.value_or(ReadingPosition{});
+    std::optional<ReadingPosition> nextMarkdownReturn;
+    std::uint64_t nextMarkdownReturnByte{};
+    if (markdownSwitch) {
+      nextPreference = bookmark();
+      if (nextTextFile) {
+        const auto offset = markdownSourceOffset(*document, bookmark().anchor.block);
+        nextMarkdownReturn = nextPreference;
+        nextMarkdownReturnByte = offset;
+        nextPreference.sourceByteOffset = offset;
+      } else {
+        const auto sourceMark = pendingSourceSeek.value_or(currentSourceByte);
+        std::size_t selected{};
+        std::uint64_t best{};
+        for (std::size_t block = 0; block < next->blocks.size(); ++block) {
+          const auto *paragraph = std::get_if<Paragraph>(&next->blocks[block]);
+          if (paragraph && paragraph->sourceByteOffset && *paragraph->sourceByteOffset <= sourceMark &&
+              *paragraph->sourceByteOffset >= best) {
+            selected = block;
+            best = *paragraph->sourceByteOffset;
+          }
+        }
+        nextPreference.anchor = {selected, 0};
+        nextPreference.textByteOffset = 0;
+        nextPreference.sourceByteOffset.reset();
+        if (markdownReturn && sourceMark == markdownReturnByte)
+          nextPreference = *markdownReturn;
+      }
+    }
     if (options_.columns)
       nextPreference.columns = *options_.columns;
     if (options_.alignment)
@@ -499,10 +559,21 @@ public:
     require(nextSdk.setPresentation({nextPreference.alignment, nextPreference.images, {}, palette}),
             "Could not set book presentation.");
     const bool nextSpread = fixedSpreadActive && pageLayout == PageLayout::TWO_PAGES && nextPreference.images;
-    auto nextPageSource = require(createPortalsPage(nextComic, nextSpread ? nextPage - nextPage % 2 : nextPage, budget_,
-                                                    raster_, pageLimits(), tileLimits(), decodedBudget_,
-                                                    {.twoPages = nextSpread, .background = palette.background}),
-                                  "Could not admit the page source.");
+    // Non-paged presentations already share an inert image source. Reusing it
+    // avoids admitting a duplicate consumer while the old scene is still pinned.
+    auto nextPageResult =
+      !nextComic && !comic && pageSource
+        ? std::expected<std::shared_ptr<ImageViewportSource>, SourceError>(pageSource)
+        : createPortalsPage(nextComic, nextSpread ? nextPage - nextPage % 2 : nextPage, budget_, raster_, pageLimits(),
+                            tileLimits(), decodedBudget_, {.twoPages = nextSpread, .background = palette.background});
+    if (!nextPageResult) {
+      const auto usage = budget_->usage();
+      throw ReaderError(ErrorCode::IO_ERROR,
+                        std::format("Could not admit the page source (source error {}, bytes {}/{}, consumers {}/{}).",
+                                    static_cast<int>(nextPageResult.error()), usage.bytes, budget_->options().maxBytes,
+                                    usage.consumers, budget_->options().maxConsumers));
+    }
+    auto nextPageSource = std::move(*nextPageResult);
     std::optional<MixedAnchor> nextAnchor;
 
     if (!nextTextFile && !nextComic && !nextSdk.document()->blocks.empty()) {
@@ -531,6 +602,8 @@ public:
     comic = std::move(nextComic);
     csv = std::move(nextCsv);
     delimitedView = nextView;
+    markdownReturn = nextMarkdownReturn;
+    markdownReturnByte = nextMarkdownReturnByte;
     comicPage = nextPage;
     if (sdk)
       (void)sdk->cancelCode();
@@ -627,6 +700,13 @@ public:
   }
 
   /** @return Whether the current document can switch between table and literal source views. */
+  /** @brief Retain the requested codec policy across presentation changes.
+   * @return Active table/source codec, or the effective reading load policy.
+   */
+  TextEncoding viewEncoding() const noexcept {
+    return csv ? csv->encoding : textFile ? textFile->requestedEncoding() : activeLoad_.textEncoding;
+  }
+
   bool isDelimited() const noexcept {
     return document && (document->format == BookFormat::CSV || document->format == BookFormat::TSV);
   }
@@ -1104,6 +1184,8 @@ public:
   std::shared_ptr<const PageSource> comic;
   std::shared_ptr<CsvTableState> csv;
   DelimitedView delimitedView{DelimitedView::TABLE}; ///< Current delimited-file presentation; new opens use TABLE.
+  std::optional<ReadingPosition> markdownReturn;     ///< Exact unchanged Reading/Source round-trip mark.
+  std::uint64_t markdownReturnByte{};
   std::optional<PortalsDocument> sdk;
   std::optional<TextFileSource> textFile;
   DocumentLanguage boundedLanguage{DocumentLanguage::PLAIN}; ///< Native profile; textFile owns the source.
@@ -1955,6 +2037,9 @@ public:
   std::function<void(DelimitedView)> changeDelimitedView; ///< Reopen the current delimited source after dispatch.
   ui::FileDialog bookChooser, folderChooser;
   ui::Ref<Dialog> textEncodingChooser;
+  ui::Ref<Dialog> documentInfo;
+  ui::Ref<Label> documentInfoTitle, documentInfoFile;
+  ui::Ref<LineEdit> documentInfoPath;
   ui::Ref<Dialog> settingsDialog;            ///< Observes the scene-owned Settings modal.
   ui::Ref<Dialog> appearanceDialog;          ///< Observes the scene-owned native selector dialog.
   ui::Ref<ThemeSelector> appearanceSelector; ///< Weak facade for the scene-owned native selector view.
@@ -1996,8 +2081,9 @@ public:
 
   bool chooserOpened() const {
     return bookChooser.opened() || folderChooser.opened() || textEncodingChooser.opened().value_or(false) ||
-           settingsDialog.opened().value_or(false) || appearanceDialog.opened().value_or(false) ||
-           appearanceRequested || model_->resumeBookChooser || model_->resumeFolderChooser;
+           settingsDialog.opened().value_or(false) || documentInfo.opened().value_or(false) ||
+           appearanceDialog.opened().value_or(false) || appearanceRequested || model_->resumeBookChooser ||
+           model_->resumeFolderChooser;
   }
 
   /** @brief Dismiss Settings if open, preserving its deferred focus return.
@@ -2419,7 +2505,10 @@ public:
         return {};
 
       std::optional<std::size_t> selected;
-      if (auto result = app.tree().read(encodingMenu.node(), [&](const Menu &value) { selected = value.selectedIndex(); });
+      if (auto result = app.tree().read(encodingMenu.node(),
+                                        [&](const Menu &value) {
+                                          selected = value.selectedIndex();
+                                        });
           !result)
         return result;
 
@@ -3091,6 +3180,15 @@ public:
         return true;
       }
 
+      if (chrome_->documentInfo.opened().value_or(false)) {
+        if (const auto *key = std::get_if<KeyEvent>(&event); key && key->action != KeyAction::RELEASE &&
+                                                             key->key == InputKey::ESCAPE && !key->modifiers.alt &&
+                                                             !key->modifiers.control && !key->modifiers.super) {
+          ReadingModel::require(chrome_->documentInfo.dismiss().result(), "Could not close document information.");
+          return true;
+        }
+      }
+
       if (chrome_->appearanceRequested || model_->resumeBookChooser || model_->resumeFolderChooser)
         return true;
 
@@ -3461,9 +3559,32 @@ public:
     model_->saveThemePreference();
     model_->save();
     if (chrome_->bookHeading.node() != Node<Label>{}) {
-      const auto heading = model_->libraryVisible            ? (model_->opdsVisible ? "OPDS" : "Library")
-                           : model_->document->title.empty() ? "Reader"
-                                                             : model_->document->title;
+      std::string heading =
+        model_->libraryVisible ? (model_->opdsVisible ? "OPDS" : "Library") : model_->document->title;
+      if (!model_->libraryVisible && !model_->document->source.empty()) {
+        const auto filename = pathText(model_->document->source.filename());
+        heading = heading.empty() || heading == filename ? filename : filename + " — " + heading;
+        if (model_->document->format == BookFormat::MARKDOWN)
+          heading += model_->textFile ? " [Source]" : " [Reading]";
+      }
+      if (!model_->libraryVisible && !model_->document->source.empty() && keySize_.width > 0) {
+        const auto available = std::max(8, keySize_.width - 16);
+        const auto measured =
+          require(GraphemeText::from(sanitizeText(heading), app.widthPolicy()), "Could not measure document heading.");
+        if (measured.measure() > available) {
+          auto filename = sanitizeText(pathText(model_->document->source.filename()));
+          const auto suffix = sanitizeText(pathText(model_->document->source.extension()));
+          auto base = require(GraphemeText::from(filename, app.widthPolicy()), "Could not measure document filename.");
+          const std::string mode =
+            model_->document->format == BookFormat::MARKDOWN ? model_->textFile ? " [Source]" : " [Reading]" : "";
+          const auto filenameCells = std::max(4, available - static_cast<int>(mode.size()));
+          if (base.measure() > filenameCells) {
+            const auto prefix = base.clipPrefix(std::max(1, filenameCells - static_cast<int>(suffix.size()) - 3));
+            filename = std::string(base.bytes().substr(0, prefix.byte_end)) + "..." + suffix;
+          }
+          heading = filename + mode;
+        }
+      }
       require(chrome_->bookHeading.text().set(sanitizeText(heading)).result(), "Could not update book heading.");
     }
     if (chrome_->settingsTheme.node() != Node<Label>{}) {
@@ -3886,10 +4007,11 @@ private:
           }
           throw ReaderError(ErrorCode::IO_ERROR, "Could not configure the bounded text encoding.");
         }
-        if (!admitBoundedAdmission(
-              *model_, portals::setDocumentLanguage(managed_, pane_.bounded.node(),
-                                             model_->boundedCodeProfile ? DocumentLanguage::PLAIN : model_->boundedLanguage),
-              "Could not configure bounded source syntax.")) {
+        if (!admitBoundedAdmission(*model_,
+                                   portals::setDocumentLanguage(managed_, pane_.bounded.node(),
+                                                                model_->boundedCodeProfile ? DocumentLanguage::PLAIN
+                                                                                           : model_->boundedLanguage),
+                                   "Could not configure bounded source syntax.")) {
           return;
         }
 
@@ -3910,7 +4032,8 @@ private:
 
         if (!admitBoundedAdmission(*model_,
                                    portals::setDocumentLineNumbers(managed_, pane_.bounded.node(),
-                                                                   model_->document->format == BookFormat::SOURCE),
+                                                                   model_->document->format == BookFormat::SOURCE ||
+                                                                     model_->document->format == BookFormat::MARKDOWN),
                                    "Could not configure bounded source line numbers.")) {
           return;
         }
@@ -4829,11 +4952,11 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     attemptOpen(submitted, encoding);
   };
   chrome->changeDelimitedView = [&](DelimitedView view) {
-    if (!model->isDelimited())
+    if (!model->isDelimited() && model->document->format != BookFormat::MARKDOWN)
       return;
 
     const auto path = model->document->source;
-    const auto encoding = model->csv ? model->csv->encoding : model->textFile->requestedEncoding();
+    const auto encoding = model->viewEncoding();
 
     attemptOpen(path, encoding, view);
   };
@@ -4900,31 +5023,50 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                       }});
 
   auto textEncoding = actions.action(
-    "text-encoding", ui::Action{{.caption = commandCaption("Text encoding"), .shortcut = "Alt+E"}, [&] {
-                                  chrome->closeSettings();
-                                  if (model->textFile && !model->document->source.empty()) {
-                                    model->textEncodingCandidate = model->document->source;
-                                    const auto requested = model->textFile->requestedEncoding();
-                                    if (requested != TextEncoding::AUTO && requested != TextEncoding::STRICT_AUTO)
-                                      model->textEncodingSuggestion = requested;
-                                    else
-                                      model->textEncodingSuggestion.reset();
-                                  } else if ((model->csv || model->document->textDecoding) &&
-                                             !model->document->source.empty()) {
-                                    model->textEncodingCandidate = model->document->source;
-                                    model->textEncodingSuggestion =
-                                      model->csv ? model->csv->encoding : model->document->textDecoding->encoding;
-                                  }
-                                }});
+    "text-encoding",
+    ui::Action{{.caption = commandCaption("Text encoding"), .shortcut = "Alt+E"}, [&] {
+                 chrome->closeSettings();
+                 if (model->textFile && !model->document->source.empty()) {
+                   model->textEncodingCandidate = model->document->source;
+                   const auto requested = model->textFile->requestedEncoding();
+                   if (requested != TextEncoding::AUTO && requested != TextEncoding::STRICT_AUTO)
+                     model->textEncodingSuggestion = requested;
+                   else
+                     model->textEncodingSuggestion.reset();
+                 } else if ((model->csv || model->document->textDecoding) && !model->document->source.empty()) {
+                   model->textEncodingCandidate = model->document->source;
+                   model->textEncodingSuggestion =
+                     model->csv ? model->csv->encoding : model->document->textDecoding->encoding;
+                 }
+               }});
 
-  auto delimitedView =
-    actions.action("delimited-view",
-                   ui::Action{{.caption = commandCaption("View as text")}, [model, weak = std::weak_ptr(chrome)] {
-                                if (const auto owner = weak.lock(); owner && model->isDelimited()) {
-                                  owner->closeSettings();
-                                  owner->pendingDelimitedView = model->csv ? DelimitedView::TEXT : DelimitedView::TABLE;
-                                }
-                              }});
+  auto delimitedView = actions.action(
+    "delimited-view",
+    ui::Action{{.caption = commandCaption("View as text")}, [model, weak = std::weak_ptr(chrome)] {
+                 if (const auto owner = weak.lock();
+                     owner && (model->isDelimited() || model->document->format == BookFormat::MARKDOWN)) {
+                   owner->closeSettings();
+                   owner->pendingDelimitedView = model->textFile ? DelimitedView::TABLE : DelimitedView::TEXT;
+                 }
+               }});
+
+  auto documentInfo = actions.action(
+    "document-info",
+    ui::Action{
+      {.caption = commandCaption("Document info")}, [&] {
+        chrome->closeSettings();
+        ReadingModel::require(
+          chrome->documentInfoTitle.text().set("Title: " + sanitizeText(model->document->title)).result(),
+          "Could not set document title.");
+        ReadingModel::require(chrome->documentInfoFile.text()
+                                .set("File: " + sanitizeText(pathText(model->document->source.filename())))
+                                .result(),
+                              "Could not set document filename.");
+        ReadingModel::require(
+          chrome->documentInfoPath.text().set(pathText(std::filesystem::absolute(model->document->source))).result(),
+          "Could not set document path.");
+        ReadingModel::require(chrome->documentInfo.open().result(), "Could not open document information.");
+      }});
 
   auto images =
     actions.action("images", ui::Action{{.caption = commandCaption("Images on/off"), .shortcut = "F7"}, [&] {
@@ -5515,11 +5657,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     }
   };
 
-  chrome->menuActions = {read,         settings,      open,         library,      recent,    contents,
-                         find,         findNext,      findPrevious, align,        images,    theme,
-                         textEncoding, delimitedView, nextLink,     previousLink, follow,    back,
-                         up,           down,          previousPage, nextPage,     beginning, ending,
-                         fit,          zoomIn,        zoomOut,      reloadKeys,   quit};
+  chrome->menuActions = {read,         settings, open,   library, recent,       contents,      find,         findNext,
+                         findPrevious, align,    images, theme,   textEncoding, delimitedView, documentInfo, nextLink,
+                         previousLink, follow,   back,   up,      down,         previousPage,  nextPage,     beginning,
+                         ending,       fit,      zoomIn, zoomOut, reloadKeys,   quit};
 
   updateKeyLabels();
 
@@ -5548,10 +5689,14 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     const bool comic = static_cast<bool>(model->comic);
     update(textEncoding, model->csv || model->document->textDecoding.has_value() || model->textFile.has_value(),
            !model->document->source.empty());
-    update(delimitedView, model->isDelimited());
+    update(documentInfo, !model->libraryVisible && !model->document->source.empty());
+    update(delimitedView, model->isDelimited() || model->document->format == BookFormat::MARKDOWN);
 
     auto viewMetadata = ReadingModel::require(delimitedView.snapshot(), "Could not inspect the table view command.");
-    auto viewCaption = commandCaption(model->csv ? "View as text" : "View as table");
+    auto viewCaption =
+      commandCaption(model->document->format == BookFormat::MARKDOWN ? model->textFile ? "Read Markdown" : "View source"
+                     : model->csv                                    ? "View as text"
+                                                                     : "View as table");
 
     if (viewMetadata->caption != viewCaption) {
       auto updated = *viewMetadata;
@@ -5823,7 +5968,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                               model->textFile
                                                 ? std::optional(model->textFile->requestedEncoding())
                                                 : std::optional<TextEncoding>{},
-                                              model->boundedLanguage, model->document->format == BookFormat::SOURCE,
+                                              model->boundedLanguage, (model->document->format == BookFormat::SOURCE || model->document->format == BookFormat::MARKDOWN),
                                               model->boundedCodeProfile))
               .maxWidth(documentViewportColumns(model->preference.columns, model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1)).flexX(1).flexY(1).visible(static_cast<bool>(model->textFile)),
             ui::imageViewport(pane.image, model->pageSource).flexX(1).flexY(1)
@@ -5895,6 +6040,29 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
             owner->chooserFolderFocus = false;
           }
         }),
+      ui::dialog(chrome->documentInfo, "Document info",
+                 ui::vbox(ui::label(chrome->documentInfoTitle, "").flexX(1),
+                          ui::label(chrome->documentInfoFile, "").flexX(1), ui::label("Path (Left/Right to scroll)"),
+                          ui::lineEdit(chrome->documentInfoPath, "",
+                                       ui::LineEditConfig{
+                                         .options = {.limits = {131072, 131072, 131072, 262144}, .readOnly = true}})
+                            .flexX(1),
+                          ui::button("Copy path",
+                                     [model] {
+                                       const auto copied =
+                                         copyDocumentPath(pathText(std::filesystem::absolute(model->document->source)));
+                                       model->notice =
+                                         copied == PathCopyResult::COPIED ? "Path copied."
+                                         : copied == PathCopyResult::UNAVAILABLE
+                                           ? "Clipboard unavailable; select the path and use terminal Copy."
+                                           : "Could not copy the path.";
+                                     }),
+                          ui::button("Close",
+                                     [weak = std::weak_ptr(chrome)] {
+                                       if (const auto owner = weak.lock())
+                                         ReadingModel::require(owner->documentInfo.dismiss().result(),
+                                                               "Could not close document information.");
+                                     }))),
       ui::dialog(
         chrome->settingsDialog, "Settings",
         ui::vbox(

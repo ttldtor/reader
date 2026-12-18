@@ -210,7 +210,8 @@ struct Paragraph {
   bool tableHeader{};                 ///< Header row; cell spans also retain authored emphasis.
   std::vector<TableCell> tableCells;  ///< Ordered cell ranges into owning canonical spans.
   std::vector<unsigned> quoteIndents; ///< List-only inset at each quotation entrance, outermost first.
-  unsigned listMarkerOffset{};        ///< Absolute gutter cell for the first item marker, including ancestor quotes.
+  std::optional<std::uint64_t> sourceByteOffset; ///< Original Markdown byte position of the first authored text.
+  unsigned listMarkerOffset{}; ///< Absolute gutter cell for the first item marker, including ancestor quotes.
 };
 
 /** @brief A block illustration referencing a resource in Document::resources. */

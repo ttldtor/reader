@@ -43,3 +43,29 @@ typed cause. No limits are raised by enabling structured tables.
 checks for narrow/wide windows, light/dark themes, two-page reading, overflowing
 columns and deterministic large inputs. Captured VT/color frames do not establish
 physical terminal pixel fidelity.
+
+
+## Reading and source views
+
+Use **View source** in the menu or **Shift+F4** to inspect Markdown markup.
+Use **Read Markdown** or the same shortcut to return to reading. Source view
+reads the original file in bounded windows and uses shared syntax profiles for
+Markdown and supported fenced code languages. Unsupported fence languages
+remain plain text.
+
+Switching from reading reveals the first authored source text in the current
+paragraph. Moving in source view and switching back selects the nearest preceding
+authored paragraph; markup has no one-to-one displayed character equivalent.
+An unchanged round trip preserves the original exact reading mark.
+
+Every document heading includes its filename and extension. **Document info**
+shows the title, filename, and full absolute path. Focus the path field and use
+Left/Right to inspect long paths. **Copy path** uses the native clipboard on
+Windows; other platforms report an unavailable clipboard explicitly.
+
+HEX viewing is planned separately.
+
+Embedded language colors currently apply to top-level fenced blocks with up to
+three leading spaces. Fences nested in lists or quotations retain Markdown's code
+presentation; their inner-language coloring is not composed yet. This Source
+limitation does not change nested lists and quotations in Reading view.

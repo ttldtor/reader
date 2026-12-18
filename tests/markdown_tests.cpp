@@ -443,6 +443,13 @@ void bounds() {
 
 int main() {
   try {
+    const std::string source = "# Heading\n\n> A &amp; B\n\n- item\n";
+    const auto mapped = parse(source);
+    check(std::get<Paragraph>(mapped.blocks[0]).sourceByteOffset == source.find("Heading"), "Heading source offset");
+    check(std::get<Paragraph>(mapped.blocks[1]).sourceByteOffset == source.find("A &"),
+          "Quote source offset before entity decode");
+    check(std::get<Paragraph>(mapped.blocks[2]).sourceByteOffset == source.find("item"),
+          "List source offset excludes marker");
     structure();
     codeBlocks();
     entitiesAndLiteralHtml();

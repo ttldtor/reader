@@ -458,7 +458,7 @@ if(READER_BUILD_TESTS)
   set_tests_properties(reader.metadata reader.library PROPERTIES TIMEOUT 60)
 endif()
 
-add_library(reader_app STATIC src/ui/app.cpp src/ui/portals_terminal.cpp src/ui/csv_table.cpp)
+add_library(reader_app STATIC src/ui/app.cpp src/ui/portals_terminal.cpp src/ui/csv_table.cpp src/ui/document_clipboard.cpp)
 reader_options(reader_app)
 target_link_libraries(reader_app PUBLIC reader_library reader_keymap reader_paged_books reader_search reader_formats reader_images reader_positions reader_portals reader_csv reader_syntax portals::core portals::sixel)
 add_executable(reader src/main.cpp)
@@ -466,7 +466,7 @@ reader_options(reader)
 target_link_libraries(reader PRIVATE reader_app)
 reader_pdfium_runtime(reader)
 if(READER_BUILD_TESTS)
-  add_executable(reader_portals_host_tests tests/portals_host_tests.cpp src/ui/portals_terminal.cpp src/ui/csv_table.cpp)
+  add_executable(reader_portals_host_tests tests/portals_host_tests.cpp src/ui/portals_terminal.cpp src/ui/csv_table.cpp src/ui/document_clipboard.cpp)
   reader_options(reader_portals_host_tests)
   target_link_libraries(reader_portals_host_tests PRIVATE reader_library reader_keymap reader_paged_books reader_search reader_formats
     reader_images reader_positions reader_portals reader_csv reader_syntax portals::core portals::sixel)
@@ -512,6 +512,9 @@ if(READER_BUILD_TESTS)
     add_test(NAME reader.markdown_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/markdown_layout_smoke.py" --help)
     set_tests_properties(reader.markdown_smoke_help PROPERTIES TIMEOUT 10)
+    add_test(NAME reader.markdown_source_smoke_help COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/markdown_source_smoke.py" --help)
+    set_tests_properties(reader.markdown_source_smoke_help PROPERTIES TIMEOUT 10)
     add_test(NAME reader.csv_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/csv_smoke.py" --help)
     set_tests_properties(reader.csv_smoke_help PROPERTIES TIMEOUT 10)

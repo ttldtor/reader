@@ -145,7 +145,8 @@ struct Image {
 
 class Markdown {
 public:
-  explicit Markdown(const Limits &limits) : limits(limits), budget{0, limits.maxExpandedBytes} {
+  explicit Markdown(const Limits &limits, std::string_view input)
+      : input(input), limits(limits), budget{0, limits.maxExpandedBytes} {
   }
 
   std::exception_ptr failure;
@@ -369,6 +370,16 @@ public:
   }
 
   void textCallback(MD_TEXTTYPE type, std::string_view value) {
+    // MD4C may also supply synthetic newlines; only retain offsets into its input.
+    const auto address = reinterpret_cast<std::uintptr_t>(value.data());
+    const auto base = reinterpret_cast<std::uintptr_t>(input.data());
+
+    if (!value.empty() && address >= base && address - base < input.size()) {
+      ensureParagraph();
+      if (!current.sourceByteOffset)
+        current.sourceByteOffset = address - base;
+    }
+
     if (type == MD_TEXT_SOFTBR) {
       text(" ", false);
     } else if (type == MD_TEXT_BR) {
@@ -393,6 +404,7 @@ public:
   }
 
 private:
+  std::string_view input;
   const Limits &limits;
   Budget budget;
   Paragraph current;
@@ -950,7 +962,7 @@ Document loadMarkdown(std::string_view validatedUtf8, const Limits &limits) {
     limitExceeded("Markdown input exceeds the parser/content limit");
   }
 
-  Markdown markdown(limits);
+  Markdown markdown(limits, validatedUtf8);
   MD_PARSER parser{};
 
   markdown.document.format = BookFormat::MARKDOWN;
