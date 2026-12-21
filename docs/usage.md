@@ -644,3 +644,19 @@ reading width and one/two-page layout. **Menu → Settings** offers **Toggle sou
 line numbers** and **Toggle reading focus marker**. Both indicators default to Off;
 the separate display preferences are saved when state is enabled. Disabling the
 focus marker keeps keyboard navigation and link selection active.
+
+
+### Independent reading and source widths
+
+Settings groups **Reading** and **Source** independently. **Reading column** uses
+its configured column width per page; **Full reading width** uses the available
+pane. **One page / Two pages** remains an independent reading choice in both modes.
+The reading focus marker stays in the Reading group.
+
+**Source column** wraps to the configured column width (plus the optional line
+number gutter), **Full source width** wraps to the available pane, and
+**Source without wrapping** keeps long physical lines unwrapped. Use Left/Right
+in the focused source viewport to pan horizontally without moving the byte
+anchor. Source remains one column regardless of the reading page choice. Syntax
+colors and position are preserved; choices persist when state is enabled.
+These settings affect reflowable text; fixed-page fit/zoom controls are unchanged.

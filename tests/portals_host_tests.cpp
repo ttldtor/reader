@@ -345,7 +345,7 @@ struct SceneFixture {
   std::shared_ptr<BookSearch> search;
   std::shared_ptr<BoundedSearch> boundedSearch;
   std::unique_ptr<ReaderScene> scene;
-  std::int32_t boundedWidth{};
+  std::int32_t boundedWidth{}, readingWidth{};
   CellSize size{80, 24};
   std::string imageGeometry;
 
@@ -405,8 +405,7 @@ struct SceneFixture {
         ui::vbox(
           pane.body,
           ui::overlay(ui::mixedDocument(pane.text, book.model->sdk->source(), book.model->sdk->revision(), READING_VIEW)
-                        .maxWidth(documentViewportColumns(book.model->preference.columns,
-                                                          book.model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1))
+                        .maxWidth(book.model->readingMaximumWidth())
                         .flex(1)
                         .visible(!book.model->textFile && !book.model->csv && !book.model->comic),
                       ui::viewer(pane.bounded, book.model->boundedDocumentSource(),
@@ -415,9 +414,8 @@ struct SceneFixture {
                                    book.model->textFile ? std::optional(book.model->textFile->requestedEncoding())
                                                         : std::optional<TextEncoding>{},
                                    book.model->boundedLanguage, book.model->document->format == BookFormat::SOURCE,
-                                   book.model->boundedCodeProfile))
-                        .maxWidth(documentViewportColumns(book.model->preference.columns,
-                                                          book.model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1))
+                                   book.model->boundedCodeProfile, book.model->sourceWrapEnabled()))
+                        .maxWidth(book.model->boundedMaximumWidth())
                         .flex(1)
                         .visible(static_cast<bool>(book.model->textFile)),
                       ui::imageViewport(pane.image, book.model->pageSource)
@@ -503,6 +501,10 @@ struct SceneFixture {
                          .geometry.surface.size()
                          .width;
       }
+      if (!book.model->textFile)
+        readingWidth = ReadingModel::require(snapshot->geometry(chrome->pane.text.node()), "fixture reading geometry")
+                         .geometry.surface.size()
+                         .width;
       const auto image = ReadingModel::require(snapshot->geometry(chrome->pane.image.node()), "fixture image geometry");
       imageGeometry = std::format(
         "visible={}, valid={}, local={}x{}, surface={}x{}, clip={}x{}", image.visible, image.geometry.valid,
@@ -879,6 +881,33 @@ struct TextPaint {
 class TextCapture final : public PaintContext {
 public:
   std::vector<TextPaint> commands;
+
+  bool contains(std::string_view needle) const {
+    for (const auto &run : commands) {
+      const auto text = ReadingModel::require(GraphemeText::from(run.bytes, {}), "Captured text graphemes");
+      const auto graphemes = text.graphemes();
+      const auto first = std::min(run.first, graphemes.size());
+      const auto end = first + std::min(run.count, graphemes.size() - first);
+      auto x = run.origin.x;
+      std::string visible;
+
+      for (auto index = first; index < end; ++index) {
+        const auto &grapheme = graphemes[index];
+        if (run.clip.contains(CellPoint{x, run.origin.y}) &&
+            run.clip.contains(CellPoint{x + grapheme.cells - 1, run.origin.y})) {
+          visible.append(run.bytes, grapheme.byte_begin, grapheme.byte_end - grapheme.byte_begin);
+        }
+        x += grapheme.cells;
+      }
+
+      if (visible.contains(needle)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
 
   std::expected<void, TreeError> submit(std::span<const RenderCommand> values) override {
     for (const auto &value : values) {
@@ -2411,6 +2440,117 @@ void documentViewOptions(const std::filesystem::path &fixture) {
   check(model.pageLayout == PageLayout::TWO_PAGES, "Source display changed saved reading layout");
 }
 
+void independentDocumentWidths(const std::filesystem::path &fixture) {
+  StateDirectory files;
+  StateDirectory state;
+  const auto markdown = files.path / "width.md";
+  const auto code = files.path / "width.cpp";
+  std::ofstream(markdown) << "# Width\n\n"
+                          << std::string(500, 'x')
+                          << "\n\n| Name | Details |\n| --- | --- |\n| Book | Long details for a table cell |\n";
+  std::ofstream(code) << "ABCDEFGHIJKL " << std::string(500, 'x') << " TAIL\nreturn 42;\n";
+  ModelFixture book(fixture, state.path, 40, {}, true, SyntaxMode::AUTO);
+  auto &model = *book.model;
+  model.open(markdown);
+  SceneFixture scene(book);
+  scene.size = {200, 36};
+  scene.settle();
+  const auto readingOwner = model.sdk->source();
+  for (const auto layout : {PageLayout::ONE_PAGE, PageLayout::TWO_PAGES}) {
+    model.selectPageLayout(layout);
+    model.selectReadingWidth(ReadingWidthMode::COLUMN);
+    scene.settle();
+    const auto anchor = model.currentText;
+    check(scene.readingWidth == documentViewportColumns(40, layout == PageLayout::TWO_PAGES ? 2 : 1),
+          "Column reading must retain per-page configured width");
+    const auto columnTableWidth = model.sdk->presentation().tableViewportColumns;
+    model.selectReadingWidth(ReadingWidthMode::FULL_WIDTH);
+    scene.settle();
+    const auto status = ReadingModel::require(
+      mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()), "Full reading width status");
+    check(scene.readingWidth >= 190 && status.effectiveColumnCount == (layout == PageLayout::TWO_PAGES ? 2 : 1),
+          "Full reading width must retain the selected one/two-page layout");
+    check(model.currentText && anchor && model.currentText->position == anchor->position &&
+            model.sdk->source() == readingOwner,
+          "Reading width must preserve logical anchor and source owner across table revisions");
+    check(model.sdk->presentation().tableViewportColumns > columnTableWidth,
+          "Full reading width must expand table geometry per page");
+  }
+  model.open(code);
+  scene.settle();
+  auto status = [&] {
+    return ReadingModel::require(documentViewStatus(scene.app->tree(), scene.chrome->pane.bounded.node()),
+                                 "Source width status");
+  };
+  const auto sourceOwner = model.textFile->source();
+  const auto sourceAnchor = status().byteOffset;
+  for (const auto mode : {SourceWidthMode::COLUMN, SourceWidthMode::FULL_WIDTH, SourceWidthMode::NO_WRAP}) {
+    model.selectSourceWidth(mode);
+    scene.settle();
+    check((mode == SourceWidthMode::COLUMN ? scene.boundedWidth == 40 : scene.boundedWidth >= 190) &&
+            status().effectiveColumnCount == 1,
+          "Source width must be independent of saved two-page reading");
+    check(status().byteOffset == sourceAnchor && model.textFile->source() == sourceOwner &&
+            status().codeLanguage == "cpp",
+          "Source width must preserve byte anchor, owner and syntax profile");
+  }
+  ReadingModel::require(scene.chrome->pane.bounded.focus(), "Focus no-wrap source");
+  const auto paint = [&] {
+    TextCapture captured;
+    ReadingModel::require(scene.app->tree().frame([&] {
+      ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.bounded.node(), captured),
+                            "No-wrap source paint");
+    }),
+                          "No-wrap paint frame");
+    return captured;
+  };
+  check(paint().contains("ABCDEFGHIJKL"), "No-wrap source must start at horizontal column zero");
+  (void)ReadingModel::require(scene.scene->input(*scene.app, KeyEvent{.key = InputKey::RIGHT}), "No-wrap Right route");
+  scene.settle();
+  check(!paint().contains("ABCDEFGHIJKL") && status().byteOffset == sourceAnchor,
+        "Plain Right must pan source horizontally without moving byte anchor");
+  (void)ReadingModel::require(scene.scene->input(*scene.app, KeyEvent{.key = InputKey::LEFT}), "No-wrap Left route");
+  scene.settle();
+  check(paint().contains("ABCDEFGHIJKL"), "Plain Left must restore horizontal source origin");
+  // Requested policy is not proof of an admitted viewport policy.
+  model.selectSourceWidth(SourceWidthMode::FULL_WIDTH);
+  check(
+    ReadingModel::require(scene.scene->input(*scene.app, KeyEvent{.key = InputKey::RIGHT}), "Pending wrap-back Right"),
+    "Pending source policy must consume horizontal keys");
+  check(model.notice == bounded_ui::BUSY_NOTICE && paint().contains("ABCDEFGHIJKL"),
+        "Pending wrap-back must not pan the still-unwrapped viewport");
+  scene.settle();
+  model.selectSourceWidth(SourceWidthMode::NO_WRAP);
+  check(
+    ReadingModel::require(scene.scene->input(*scene.app, KeyEvent{.key = InputKey::RIGHT}), "Pending no-wrap Right"),
+    "Unadmitted no-wrap must consume horizontal keys");
+  check(model.notice == bounded_ui::BUSY_NOTICE, "Unadmitted wrap policy must report busy");
+  scene.settle();
+  const auto replacement = files.path / "replacement.cpp";
+  std::ofstream(replacement) << "REPLACEMENT " << std::string(300, 'y') << "\n";
+  model.open(replacement);
+  check(ReadingModel::require(scene.scene->input(*scene.app, KeyEvent{.key = InputKey::RIGHT}),
+                              "Pending source binding Right"),
+        "Unbound source must consume horizontal keys");
+  check(model.notice == bounded_ui::BUSY_NOTICE && paint().contains("ABCDEFGHIJKL"),
+        "Queued new source must never pan the previous source viewport");
+  scene.settle();
+  model.selectSourceWidth(SourceWidthMode::COLUMN);
+  model.viewOptions.sourceLineNumbers = true;
+  model.saveViewOptions();
+  scene.settle();
+  check(scene.boundedWidth == model.boundedMaximumWidth() && scene.boundedWidth > 40,
+        "Source column must allow the physical-line-number gutter");
+  scene.size = {48, 28};
+  scene.settle();
+  check(scene.boundedWidth <= 48 && status().byteOffset == sourceAnchor && model.pageLayout == PageLayout::TWO_PAGES,
+        "Narrow source must retain its anchor and independent reading page setting");
+  ModelFixture reopened(fixture, state.path);
+  check(reopened.model->viewOptions.readingWidth == ReadingWidthMode::FULL_WIDTH &&
+          reopened.model->viewOptions.sourceWidth == SourceWidthMode::COLUMN,
+        "Independent width choices must persist");
+}
+
 void markdownRepresentations(const std::filesystem::path &fixture) {
   StateDirectory files;
   StateDirectory state;
@@ -3016,6 +3156,7 @@ int main(int argc, char **argv) {
     chooserBatchIntents(argv[1]);
     documentInfoEscape(argv[1]);
     markdownSwitchConsumerPressure(argv[1]);
+    independentDocumentWidths(argv[1]);
     markdownRepresentations(argv[1]);
     documentViewOptions(argv[1]);
     explicitTextEncoding(argv[1]);

@@ -140,15 +140,17 @@ sourceCodeProfile(const std::filesystem::path &path, BookFormat format, const Sy
  * @param language Native profile already selected for the current source.
  * @param lineNumbers Show proven physical-line numbers when explicitly requested.
  * @param code Static shared source-code profile; null preserves the native-only policy.
+ * @param wrap Wrap source lines at the available column edge when true.
  * @return Strict NUL-rejecting bounded projection config; construction performs no source I/O.
  */
 inline portals::DocumentViewConfig viewConfig(PageLayout layout, std::optional<TextEncoding> requested = {},
                                               portals::DocumentLanguage language = portals::DocumentLanguage::PLAIN,
                                               bool lineNumbers = false,
-                                              const portals::CodeLanguageProfile *code = nullptr) {
+                                              const portals::CodeLanguageProfile *code = nullptr, bool wrap = true) {
   portals::DocumentViewConfig config;
 
   config.columnCount = layout == PageLayout::TWO_PAGES ? 2 : 1;
+  config.wrap = wrap;
   // The shared profile owns both local preview and full refinement. Running
   // legacy AUTO prefix recovery beside it would duplicate I/O and workspace.
   config.language = code ? portals::DocumentLanguage::PLAIN : language;

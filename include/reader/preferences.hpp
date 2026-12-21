@@ -29,13 +29,31 @@ private:
   std::filesystem::path directory_;
 };
 
+/** @brief Width policy for reading text. */
+enum class ReadingWidthMode {
+  COLUMN, ///< Use the configured reading column width.
+  FULL_WIDTH ///< Use the available reading pane width.
+};
+
+/** @brief Width and wrapping policy for source text. */
+enum class SourceWidthMode {
+  COLUMN, ///< Use the configured column width.
+  FULL_WIDTH, ///< Wrap to the available source pane width.
+  NO_WRAP ///< Do not wrap source lines.
+};
+
 /** @brief Global document display choices. */
 struct DocumentViewPreferences {
   bool sourceLineNumbers{};  ///< Show physical line numbers in source views.
   bool readingFocusMarker{}; ///< Show the reading focus marker.
 
-  /** @return True when both display choices match. */
-  bool operator==(const DocumentViewPreferences &) const = default;
+  ReadingWidthMode readingWidth{ReadingWidthMode::COLUMN}; ///< Reading pane width policy.
+  SourceWidthMode sourceWidth{SourceWidthMode::FULL_WIDTH}; ///< Source pane width and wrapping policy.
+
+  /** @param other Choices to compare.
+   * @return True when all display choices match.
+   */
+  bool operator==(const DocumentViewPreferences &other) const = default;
 };
 
 /** @brief Global document display choices in a separate atomic file.
@@ -52,7 +70,7 @@ public:
   [[nodiscard]] std::optional<DocumentViewPreferences> load() const;
 
   /** @param preferences Choices to persist atomically.
-   * @throws ReaderError If atomic replacement fails; the previous file is preserved.
+   * @throws ReaderError If a width mode is invalid or atomic replacement fails; the previous file is preserved.
    */
   void save(DocumentViewPreferences preferences) const;
 

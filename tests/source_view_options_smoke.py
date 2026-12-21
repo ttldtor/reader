@@ -56,7 +56,7 @@ def settings_toggle(session, caption, status):
 
 def check_saved(state, lines, focus):
     root = ET.parse(state / 'view-options.xml').getroot()
-    require(root.tag == 'document-view' and root.get('version') == '1', 'Invalid view preference root')
+    require(root.tag == 'document-view' and root.get('version') in ('1', '2'), 'Invalid view preference root')
     require(root.get('source-line-numbers') == str(lines).lower(), 'Line-number preference not saved')
     require(root.get('reading-focus-marker') == str(focus).lower(), 'Focus-marker preference not saved')
 

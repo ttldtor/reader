@@ -26,7 +26,8 @@ from reader_ui_smoke import Session, clickCaption, fixtures, menuAction
 
 
 def settings_visible(text):
-    return 'Keymap:' in text and 'Theme:' in text
+    # Scrollable preference rows can be offscreen; the modal footer stays visible.
+    return 'Settings' in text and '[ Close ]' in text
 
 
 def choose_layout(session, state, caption):

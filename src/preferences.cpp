@@ -234,7 +234,12 @@ std::optional<DocumentViewPreferences> DocumentViewPreferenceStore::load() const
     root = node;
   }
 
-  if (!root || std::string_view(root.attribute("version").value()) != "1") {
+  if (!root) {
+    invalidDocumentView();
+  }
+
+  const std::string_view version = root.attribute("version").value();
+  if (version != "1" && version != "2") {
     invalidDocumentView();
   }
 
@@ -244,7 +249,7 @@ std::optional<DocumentViewPreferences> DocumentViewPreferenceStore::load() const
     }
   }
 
-  unsigned versions{}, lineNumbers{}, focusMarkers{};
+  unsigned versions{}, lineNumbers{}, focusMarkers{}, readingWidths{}, sourceWidths{};
 
   for (const auto attribute : root.attributes()) {
     const std::string_view name = attribute.name();
@@ -255,6 +260,10 @@ std::optional<DocumentViewPreferences> DocumentViewPreferenceStore::load() const
       ++lineNumbers;
     } else if (name == "reading-focus-marker") {
       ++focusMarkers;
+    } else if (name == "reading-width") {
+      ++readingWidths;
+    } else if (name == "source-width") {
+      ++sourceWidths;
     } else {
       invalidDocumentView();
     }
@@ -266,17 +275,58 @@ std::optional<DocumentViewPreferences> DocumentViewPreferenceStore::load() const
     return value == "true" || value == "false";
   };
 
-  if (versions != 1 || lineNumbers != 1 || focusMarkers != 1 || !validBool(lines) || !validBool(marker)) {
+  if (versions != 1 || lineNumbers != 1 || focusMarkers != 1 || !validBool(lines) || !validBool(marker) ||
+      (version == "1" && (readingWidths != 0 || sourceWidths != 0)) ||
+      (version == "2" && (readingWidths != 1 || sourceWidths != 1))) {
     invalidDocumentView();
   }
 
-  return DocumentViewPreferences{lines == "true", marker == "true"};
+  DocumentViewPreferences preferences{lines == "true", marker == "true"};
+  if (version == "2") {
+    const std::string_view reading = root.attribute("reading-width").value();
+    const std::string_view source = root.attribute("source-width").value();
+    if (reading == "column") {
+      preferences.readingWidth = ReadingWidthMode::COLUMN;
+    } else if (reading == "full-width") {
+      preferences.readingWidth = ReadingWidthMode::FULL_WIDTH;
+    } else {
+      invalidDocumentView();
+    }
+
+    if (source == "column") {
+      preferences.sourceWidth = SourceWidthMode::COLUMN;
+    } else if (source == "full-width") {
+      preferences.sourceWidth = SourceWidthMode::FULL_WIDTH;
+    } else if (source == "no-wrap") {
+      preferences.sourceWidth = SourceWidthMode::NO_WRAP;
+    } else {
+      invalidDocumentView();
+    }
+  }
+
+  return preferences;
 }
 
 void DocumentViewPreferenceStore::save(DocumentViewPreferences preferences) const {
-  const auto data = std::string("<document-view version=\"1\" source-line-numbers=\"") +
+  std::string_view reading;
+  switch (preferences.readingWidth) {
+  case ReadingWidthMode::COLUMN: reading = "column"; break;
+  case ReadingWidthMode::FULL_WIDTH: reading = "full-width"; break;
+  default: invalidDocumentView();
+  }
+
+  std::string_view source;
+  switch (preferences.sourceWidth) {
+  case SourceWidthMode::COLUMN: source = "column"; break;
+  case SourceWidthMode::FULL_WIDTH: source = "full-width"; break;
+  case SourceWidthMode::NO_WRAP: source = "no-wrap"; break;
+  default: invalidDocumentView();
+  }
+
+  const auto data = std::string("<document-view version=\"2\" source-line-numbers=\"") +
                     (preferences.sourceLineNumbers ? "true" : "false") + "\" reading-focus-marker=\"" +
-                    (preferences.readingFocusMarker ? "true" : "false") + "\"/>";
+                    (preferences.readingFocusMarker ? "true" : "false") + "\" reading-width=\"" +
+                    std::string(reading) + "\" source-width=\"" + std::string(source) + "\"/>";
   std::error_code error;
 
   std::filesystem::create_directories(directory_, error);

@@ -908,9 +908,42 @@ public:
     return sourceView() && viewOptions.sourceLineNumbers;
   }
 
+  int readingMaximumWidth() const noexcept {
+    return viewOptions.readingWidth == ReadingWidthMode::FULL_WIDTH
+             ? DEFAULT_VIEWPORT_POLICY.width.maximum
+             : documentViewportColumns(preference.columns, pageLayout == PageLayout::TWO_PAGES ? 2 : 1);
+  }
+
+  bool sourceWrapEnabled() const noexcept {
+    return !sourceView() || viewOptions.sourceWidth != SourceWidthMode::NO_WRAP;
+  }
+
   int boundedMaximumWidth() const noexcept {
-    return sourceView() ? DEFAULT_VIEWPORT_POLICY.width.maximum
-                        : documentViewportColumns(preference.columns, pageLayout == PageLayout::TWO_PAGES ? 2 : 1);
+    if (!sourceView())
+      return readingMaximumWidth();
+    // The pinned SDK uses a fixed nine-cell physical-line-number gutter.
+    constexpr int SOURCE_NUMBER_GUTTER_CELLS = 9;
+    return viewOptions.sourceWidth == SourceWidthMode::COLUMN
+             ? preference.columns + (sourceNumbersVisible() ? SOURCE_NUMBER_GUTTER_CELLS : 0)
+             : DEFAULT_VIEWPORT_POLICY.width.maximum;
+  }
+
+  void selectReadingWidth(ReadingWidthMode mode) {
+    if (viewOptions.readingWidth == mode)
+      return;
+    viewOptions.readingWidth = mode;
+    if (!textFile && !comic)
+      pendingReveal = currentText;
+    layoutChanged = true;
+    saveViewOptions();
+  }
+
+  void selectSourceWidth(SourceWidthMode mode) {
+    if (viewOptions.sourceWidth == mode)
+      return;
+    viewOptions.sourceWidth = mode;
+    layoutChanged = true;
+    saveViewOptions();
   }
 
   void saveViewOptions() {
@@ -2092,11 +2125,11 @@ public:
   ui::ThemeSelectionRef appearanceSelection; ///< Observes the native model to cancel previews after recovery close.
   ui::Ref<Label> settingsTheme;              ///< Observes the committed-mode label in Settings.
   ui::Ref<Label> settingsLayout;             ///< Observes the requested one/two-page arrangement.
-  ui::Ref<Label> settingsSourceNumbers, settingsFocusMarker;
-  ui::Ref<Label> settingsKeymap;             ///< Observes the effective keymap profile in Settings.
-  bool appearanceRequested{};                ///< Defers native opening until layout and gates input in the meantime.
-  bool appearanceClosedPending{};            ///< Queues preview cleanup and Settings reopening after dismissal.
-  bool settingsRequested{};                  ///< Queues Settings opening after the current modal has closed.
+  ui::Ref<Label> settingsSourceNumbers, settingsFocusMarker, settingsReadingWidth, settingsSourceWidth;
+  ui::Ref<Label> settingsKeymap;  ///< Observes the effective keymap profile in Settings.
+  bool appearanceRequested{};     ///< Defers native opening until layout and gates input in the meantime.
+  bool appearanceClosedPending{}; ///< Queues preview cleanup and Settings reopening after dismissal.
+  bool settingsRequested{};       ///< Queues Settings opening after the current modal has closed.
   ui::Ref<Menu> encodingMenu;
   ui::Ref<ScrollArea> encodingScroll;
   ui::Ref<Button> encodingPreferredButton;
@@ -3392,6 +3425,22 @@ public:
         return true;
     }
 
+    if (model_->sourceView() && (!model_->sourceWrapEnabled() || boundedWrap_ == false) && focused &&
+        *focused == pane_.bounded.node()) {
+      if (const auto *key = std::get_if<KeyEvent>(&event);
+          key && key->action != KeyAction::RELEASE && !key->modifiers.alt && !key->modifiers.control &&
+          !key->modifiers.shift && !key->modifiers.super &&
+          (key->key == InputKey::LEFT || key->key == InputKey::RIGHT)) {
+        keys_->reset();
+        if (!boundedBindingReady(*model_, pane_.bounded) || boundedWrap_ != model_->sourceWrapEnabled() ||
+            appliedSourceWidth_ != model_->viewOptions.sourceWidth || !flushBoundedRestore(*model_, pane_.bounded)) {
+          model_->notice.assign(bounded_ui::BUSY_NOTICE);
+          return true;
+        }
+        return managed_.input(app, event);
+      }
+    }
+
     const auto context = bookFocus || cardFocus ? KeymapContext::READING
                          : listFocus            ? KeymapContext::LIST
                                                 : KeymapContext::GLOBAL;
@@ -3671,6 +3720,20 @@ public:
       require(chrome_->settingsLayout.text().set(label).result(), "Could not update the reading layout setting.");
     }
 
+    if (chrome_->settingsReadingWidth.node() != Node<Label>{}) {
+      require(chrome_->settingsReadingWidth.text()
+                .set(model_->viewOptions.readingWidth == ReadingWidthMode::COLUMN ? "Reading width: Column"
+                                                                                  : "Reading width: Full window")
+                .result(),
+              "Could not update reading width setting.");
+      require(chrome_->settingsSourceWidth.text()
+                .set(model_->viewOptions.sourceWidth == SourceWidthMode::COLUMN       ? "Source width: Column"
+                     : model_->viewOptions.sourceWidth == SourceWidthMode::FULL_WIDTH ? "Source width: Full window"
+                                                                                      : "Source width: No wrap")
+                .result(),
+              "Could not update source width setting.");
+    }
+
     if (chrome_->settingsSourceNumbers.node() != Node<Label>{}) {
       require(chrome_->settingsSourceNumbers.text()
                 .set(model_->viewOptions.sourceLineNumbers ? "Source line numbers: On" : "Source line numbers: Off")
@@ -3926,8 +3989,10 @@ private:
                         width >= 2 * READING_VIEW.minColumnCells + READING_VIEW.columnGapCells;
 
     if (model_->hasTables) {
-      desired.tableViewportColumns =
-        std::min(model_->preference.columns, spread ? (width - READING_VIEW.columnGapCells) / 2 : width);
+      const auto pageWidth = spread ? (width - READING_VIEW.columnGapCells) / 2 : width;
+      desired.tableViewportColumns = model_->viewOptions.readingWidth == ReadingWidthMode::FULL_WIDTH
+                                       ? pageWidth
+                                       : std::min(model_->preference.columns, pageWidth);
     }
 
     if (desired.selection && desired.selection != previous.selection) {
@@ -4098,6 +4163,7 @@ private:
         }
 
         boundedNumbers_ = model_->sourceNumbersVisible();
+        boundedWrap_.reset();
         boundedViewActive_ = true;
       } else if (boundedViewActive_) {
         if (!admitBoundedAdmission(*model_, pane_.bounded.setModel(model_->boundedDocumentSource()),
@@ -4137,19 +4203,31 @@ private:
       boundedNumbers_ = model_->sourceNumbersVisible();
     }
 
+    if (model_->textFile && (newBook || boundedWrap_ != model_->sourceWrapEnabled())) {
+      if (!admitBoundedAdmission(*model_, setDocumentWrap(managed_, pane_.bounded.node(), model_->sourceWrapEnabled()),
+                                 "Could not change source wrapping.")) {
+        showBoundedBusy();
+        return;
+      }
+      boundedWrap_ = model_->sourceWrapEnabled();
+    }
+
     if (readingFocusMarker_ != model_->viewOptions.readingFocusMarker) {
       require(setMixedDocumentFocusMarker(managed_, pane_.text.node(), model_->viewOptions.readingFocusMarker),
               "Could not change the reading focus marker.");
       readingFocusMarker_ = model_->viewOptions.readingFocusMarker;
     }
 
-    if (newBook || model_->layoutChanged) {
+    if (newBook || model_->layoutChanged || appliedReadingWidth_ != model_->viewOptions.readingWidth ||
+        appliedSourceWidth_ != model_->viewOptions.sourceWidth ||
+        appliedBoundedWidth_ != model_->boundedMaximumWidth()) {
+      if (!newBook && !model_->textFile && !model_->comic && appliedReadingWidth_ != model_->viewOptions.readingWidth)
+        model_->pendingReveal = model_->currentText;
       const auto count =
         static_cast<std::uint8_t>(!model_->sourceView() && model_->pageLayout == PageLayout::TWO_PAGES ? 2 : 1);
       SizePolicy textPolicy = DEFAULT_VIEWPORT_POLICY;
 
-      textPolicy.width.maximum =
-        model_->textFile ? model_->boundedMaximumWidth() : documentViewportColumns(model_->preference.columns, count);
+      textPolicy.width.maximum = model_->textFile ? model_->boundedMaximumWidth() : model_->readingMaximumWidth();
       if (model_->textFile) {
         require(setSizePolicy(app.tree(), pane_.bounded.node(), textPolicy),
                 "Could not update the bounded reading width.");
@@ -4162,6 +4240,11 @@ private:
         require(setSizePolicy(app.tree(), pane_.text.node(), textPolicy), "Could not update the reading width.");
         require(setMixedDocumentColumns(managed_, pane_.text.node(), count), "Could not change the reading layout.");
         model_->layoutChanged = false;
+      }
+      if (!model_->layoutChanged) {
+        appliedReadingWidth_ = model_->viewOptions.readingWidth;
+        appliedSourceWidth_ = model_->viewOptions.sourceWidth;
+        appliedBoundedWidth_ = model_->boundedMaximumWidth();
       }
     }
 
@@ -4305,7 +4388,8 @@ private:
       presentation.format = model_->document->format;
       presentation.requested = model_->textFile->requestedEncoding();
       presentation.layout = model_->document->textLayout;
-      presentation.requestedColumns = static_cast<std::uint8_t>(!model_->sourceView() && model_->pageLayout == PageLayout::TWO_PAGES ? 2 : 1);
+      presentation.requestedColumns =
+        static_cast<std::uint8_t>(!model_->sourceView() && model_->pageLayout == PageLayout::TWO_PAGES ? 2 : 1);
       presentation.status = state;
       return bounded_ui::statusText(presentation);
     }
@@ -4577,7 +4661,10 @@ private:
   std::uint64_t generation_{};
   std::optional<MixedDocumentFrameRetention> pendingTextRetention_;
   bool boundedViewActive_{};
-  std::optional<bool> boundedNumbers_, readingFocusMarker_;
+  std::optional<bool> boundedNumbers_, boundedWrap_, readingFocusMarker_;
+  std::optional<ReadingWidthMode> appliedReadingWidth_;
+  std::optional<SourceWidthMode> appliedSourceWidth_;
+  std::optional<int> appliedBoundedWidth_;
   double wheel_{};
   std::string status_;
   std::string libraryStatus_;
@@ -6042,14 +6129,14 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
         ui::vbox(pane.body,
           ui::overlay(
             ui::mixedDocument(pane.text, model->sdk->source(), model->sdk->revision(), readingViewConfig(model->pageLayout, model->viewOptions.readingFocusMarker))
-              .maxWidth(documentViewportColumns(model->preference.columns, model->pageLayout == PageLayout::TWO_PAGES ? 2 : 1)).flexX(1).flexY(1).visible(!model->textFile && !model->csv && (!model->comic || !model->preference.images)),
+              .maxWidth(model->readingMaximumWidth()).flexX(1).flexY(1).visible(!model->textFile && !model->csv && (!model->comic || !model->preference.images)),
             ui::viewer(pane.bounded, model->boundedDocumentSource(),
                        bounded_ui::viewConfig(model->sourceView() ? PageLayout::ONE_PAGE : model->pageLayout,
                                               model->textFile
                                                 ? std::optional(model->textFile->requestedEncoding())
                                                 : std::optional<TextEncoding>{},
                                               model->boundedLanguage, model->sourceNumbersVisible(),
-                                              model->boundedCodeProfile))
+                                              model->boundedCodeProfile, model->sourceWrapEnabled()))
               .maxWidth(model->boundedMaximumWidth()).flexX(1).flexY(1).visible(static_cast<bool>(model->textFile)),
             ui::imageViewport(pane.image, model->pageSource).flexX(1).flexY(1)
               .visible(!model->textFile && static_cast<bool>(model->comic) && model->preference.images),
@@ -6163,6 +6250,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                          [&] {
                            selectKeymap(KeymapProfile::EMACS);
                          }),
+              ui::label("Reading"),
               ui::label(chrome->settingsLayout,
                         model->pageLayout == PageLayout::TWO_PAGES ? "Pages: Two pages" : "Pages: One page"),
               ui::button("One page",
@@ -6175,12 +6263,14 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                            model->selectPageLayout(PageLayout::TWO_PAGES);
                            refresh();
                          }),
-              ui::label(chrome->settingsSourceNumbers,
-                        model->viewOptions.sourceLineNumbers ? "Source line numbers: On" : "Source line numbers: Off"),
-              ui::button("Toggle source line numbers",
+              ui::label(chrome->settingsReadingWidth, "Reading width"),
+              ui::button("Reading column",
                          [model] {
-                           model->viewOptions.sourceLineNumbers = !model->viewOptions.sourceLineNumbers;
-                           model->saveViewOptions();
+                           model->selectReadingWidth(ReadingWidthMode::COLUMN);
+                         }),
+              ui::button("Full reading width",
+                         [model] {
+                           model->selectReadingWidth(ReadingWidthMode::FULL_WIDTH);
                          }),
               ui::label(chrome->settingsFocusMarker, model->viewOptions.readingFocusMarker
                                                        ? "Reading focus marker: On"
@@ -6188,6 +6278,26 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
               ui::button("Toggle reading focus marker",
                          [model] {
                            model->viewOptions.readingFocusMarker = !model->viewOptions.readingFocusMarker;
+                           model->saveViewOptions();
+                         }),
+              ui::label("Source"), ui::label(chrome->settingsSourceWidth, "Source width"),
+              ui::button("Source column",
+                         [model] {
+                           model->selectSourceWidth(SourceWidthMode::COLUMN);
+                         }),
+              ui::button("Full source width",
+                         [model] {
+                           model->selectSourceWidth(SourceWidthMode::FULL_WIDTH);
+                         }),
+              ui::button("Source without wrapping",
+                         [model] {
+                           model->selectSourceWidth(SourceWidthMode::NO_WRAP);
+                         }),
+              ui::label(chrome->settingsSourceNumbers,
+                        model->viewOptions.sourceLineNumbers ? "Source line numbers: On" : "Source line numbers: Off"),
+              ui::button("Toggle source line numbers",
+                         [model] {
+                           model->viewOptions.sourceLineNumbers = !model->viewOptions.sourceLineNumbers;
                            model->saveViewOptions();
                          }),
               ui::label("Reading options"), ui::button(align), ui::button(images), ui::button(textEncoding),

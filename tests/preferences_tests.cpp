@@ -197,12 +197,36 @@ void documentViewPreferences(const fs::path &root) {
     }
   }
 
+  for (const auto reading : {ReadingWidthMode::COLUMN, ReadingWidthMode::FULL_WIDTH}) {
+    for (const auto source : {SourceWidthMode::COLUMN, SourceWidthMode::FULL_WIDTH, SourceWidthMode::NO_WRAP}) {
+      const DocumentViewPreferences expected{true, false, reading, source};
+      store.save(expected);
+      check(store.load() == expected, "Independent width choices did not round-trip");
+    }
+  }
+
+  const auto valid = read(path);
+  rejects([&] { store.save({false, false, static_cast<ReadingWidthMode>(99), SourceWidthMode::COLUMN}); },
+          ErrorCode::INVALID_DOCUMENT);
+  rejects([&] { store.save({false, false, ReadingWidthMode::COLUMN, static_cast<SourceWidthMode>(99)}); },
+          ErrorCode::INVALID_DOCUMENT);
+  check(read(path) == valid, "Invalid width mode changed the existing preference");
+
   write(path, "<?xml version=\"1.0\"?>\n <document-view version=\"1\" source-line-numbers=\"true\" "
               "reading-focus-marker=\"false\"> \n </document-view>\n");
   check(store.load() == DocumentViewPreferences{true, false}, "Valid view preference XML was rejected");
+  store.save(*store.load());
+  check(read(path).find("version=\"2\"") != std::string::npos &&
+        store.load() == DocumentViewPreferences{true, false, ReadingWidthMode::COLUMN, SourceWidthMode::FULL_WIDTH},
+        "Version 1 migration did not preserve flags and default widths");
   for (const auto xml :
        {"", "<document-view",
         "<document-view version=\"2\" source-line-numbers=\"true\" reading-focus-marker=\"false\"/>",
+        "<document-view version=\"3\" source-line-numbers=\"true\" reading-focus-marker=\"false\"/>",
+        "<document-view version=\"1\" source-line-numbers=\"true\" reading-focus-marker=\"false\" reading-width=\"column\"/>",
+        "<document-view version=\"2\" source-line-numbers=\"true\" reading-focus-marker=\"false\" reading-width=\"no-wrap\" source-width=\"column\"/>",
+        "<document-view version=\"2\" source-line-numbers=\"true\" reading-focus-marker=\"false\" reading-width=\"column\" source-width=\"other\"/>",
+        "<document-view version=\"2\" source-line-numbers=\"true\" reading-focus-marker=\"false\" reading-width=\"column\" reading-width=\"column\" source-width=\"column\"/>",
         "<document-view version=\"1\" source-line-numbers=\"other\" reading-focus-marker=\"false\"/>",
         "<document-view version=\"1\" source-line-numbers=\"true\" reading-focus-marker=\"other\"/>",
         "<document-view version=\"1\" source-line-numbers=\"true\"/>",
