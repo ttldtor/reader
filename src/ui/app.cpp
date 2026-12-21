@@ -928,6 +928,36 @@ public:
              : DEFAULT_VIEWPORT_POLICY.width.maximum;
   }
 
+  bool widthModeAvailable() const noexcept {
+    return !comic && !csv && !libraryVisible && !cardVisible;
+  }
+
+  std::string widthModeCaption() const {
+    if (sourceView()) {
+      return viewOptions.sourceWidth == SourceWidthMode::COLUMN       ? "Source width: Column"
+             : viewOptions.sourceWidth == SourceWidthMode::FULL_WIDTH ? "Source width: Full window"
+                                                                      : "Source width: No wrap";
+    }
+
+    return viewOptions.readingWidth == ReadingWidthMode::COLUMN ? "Reading width: Column"
+                                                                : "Reading width: Full window";
+  }
+
+  void cycleWidthMode() {
+    if (!widthModeAvailable()) {
+      return;
+    }
+
+    if (sourceView()) {
+      selectSourceWidth(viewOptions.sourceWidth == SourceWidthMode::COLUMN       ? SourceWidthMode::FULL_WIDTH
+                        : viewOptions.sourceWidth == SourceWidthMode::FULL_WIDTH ? SourceWidthMode::NO_WRAP
+                                                                                 : SourceWidthMode::COLUMN);
+    } else {
+      selectReadingWidth(viewOptions.readingWidth == ReadingWidthMode::COLUMN ? ReadingWidthMode::FULL_WIDTH
+                                                                              : ReadingWidthMode::COLUMN);
+    }
+  }
+
   void selectReadingWidth(ReadingWidthMode mode) {
     if (viewOptions.readingWidth == mode)
       return;
@@ -3252,6 +3282,47 @@ public:
 
     if (chrome_->chooserOpened()) {
       keys_->reset();
+
+      const auto *settingsKey = std::get_if<KeyEvent>(&event);
+
+      if (chrome_->settingsDialog.opened().value_or(false) && settingsKey &&
+          settingsKey->action != KeyAction::RELEASE && !settingsKey->modifiers.shift && !settingsKey->modifiers.alt &&
+          !settingsKey->modifiers.control && !settingsKey->modifiers.super &&
+          (settingsKey->key == InputKey::UP || settingsKey->key == InputKey::DOWN)) {
+        const auto focused = app.router().focused();
+
+        if (!focused) {
+          return std::unexpected(focused.error());
+        }
+
+        // The router confines recovered focus to the top modal. Sibling dialogs
+        // keep their own arrow semantics even while Settings remains open.
+        if (*focused == Node<Widget>{}) {
+          return managed_.input(app, event);
+        }
+
+        const auto inSettings = app.tree().contains(chrome_->settingsDialog.node(), *focused);
+
+        if (!inSettings) {
+          return std::unexpected(inSettings.error());
+        }
+
+        if (*inSettings) {
+          auto traversal = *settingsKey;
+
+          traversal.key = InputKey::TAB;
+          traversal.modifiers.shift = settingsKey->key == InputKey::UP;
+
+          const auto routed = app.router().dispatch(traversal);
+
+          if (!routed) {
+            return std::unexpected(routed.error());
+          }
+
+          return true;
+        }
+      }
+
       if (const auto *key = std::get_if<KeyEvent>(&event); key && key->action != KeyAction::RELEASE &&
                                                            key->key == InputKey::F10 && !key->modifiers.alt &&
                                                            !key->modifiers.control && !key->modifiers.super) {
@@ -5189,6 +5260,12 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                         refresh();
                                                       }});
 
+  auto widthMode = actions.action(
+    "width-mode", ui::Action{{.caption = commandCaption(model->widthModeCaption()), .shortcut = "Shift+F5"}, [&] {
+                               model->cycleWidthMode();
+                               refresh();
+                             }});
+
   auto textEncoding = actions.action(
     "text-encoding",
     ui::Action{{.caption = commandCaption("Text encoding"), .shortcut = "Alt+E"}, [&] {
@@ -5750,6 +5827,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                                            {"recent", recent},
                                                                            {"contents", contents},
                                                                            {"alignment", align},
+                                                                           {"width-mode", widthMode},
                                                                            {"images", images},
                                                                            {"theme", theme},
                                                                            {"text-encoding", textEncoding},
@@ -5824,10 +5902,11 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     }
   };
 
-  chrome->menuActions = {read,         settings, open,   library, recent,       contents,      find,         findNext,
-                         findPrevious, align,    images, theme,   textEncoding, delimitedView, documentInfo, nextLink,
-                         previousLink, follow,   back,   up,      down,         previousPage,  nextPage,     beginning,
-                         ending,       fit,      zoomIn, zoomOut, reloadKeys,   quit};
+  chrome->menuActions = {read,          settings,     open,     library,      recent, contents, find,
+                         findNext,      findPrevious, align,    widthMode,    images, theme,    textEncoding,
+                         delimitedView, documentInfo, nextLink, previousLink, follow, back,     up,
+                         down,          previousPage, nextPage, beginning,    ending, fit,      zoomIn,
+                         zoomOut,       reloadKeys,   quit};
 
   updateKeyLabels();
 
@@ -5916,6 +5995,18 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     update(recent, model->recentAvailable());
     update(contents, model->contentsCount() != 0);
     update(align, model->hasText && !model->textFile);
+    update(widthMode, model->widthModeAvailable());
+
+    const auto widthMetadata = ReadingModel::require(widthMode.snapshot(), "Could not inspect the width command.");
+    const auto widthCaption = commandCaption(model->widthModeCaption());
+
+    if (widthMetadata->caption != widthCaption) {
+      auto changed = *widthMetadata;
+
+      changed.caption = widthCaption;
+      ReadingModel::require(widthMode.set(std::move(changed)).result(), "Could not update the width command.");
+    }
+
     update(images, model->hasIllustrations);
     update(nextLink, model->hasInternalLinks);
     update(previousLink, model->hasInternalLinks);

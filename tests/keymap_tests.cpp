@@ -153,6 +153,26 @@ void delimitedView(Fixtures &fixtures) {
   unhandled(custom, toggle, GLOBAL);
 }
 
+void widthMode(Fixtures &fixtures) {
+  const InputEvent toggle = portals::KeyEvent{InputKey::F5, 0, {.shift = true}};
+
+  for (const auto profile : {KeymapProfile::STANDARD, KeymapProfile::VIM, KeymapProfile::EMACS}) {
+    ReaderKeymap map(profile);
+
+    command(map, toggle, "width-mode", GLOBAL);
+    command(map, named(InputKey::F5), "alignment", GLOBAL);
+    command(map, named(InputKey::F6), "next-link", GLOBAL);
+    command(map, portals::KeyEvent{InputKey::F6, 0, {.shift = true}}, "previous-link", GLOBAL);
+    command(map, named(InputKey::F8), "page-fit", GLOBAL);
+    check(map.label("width-mode") == "Shift+F5", "Width command must expose its default gesture");
+  }
+
+  auto custom = fixtures.load(xml("<bind command=\"width-mode\" context=\"global\" keys=\"Alt+W\"/>"));
+
+  command(custom, character(U'w', false, false, true), "width-mode", GLOBAL);
+  unhandled(custom, toggle, GLOBAL);
+}
+
 void vimProfile() {
   ReaderKeymap map(KeymapProfile::VIM);
 
@@ -415,6 +435,7 @@ int main() {
 
     standardProfile();
     delimitedView(fixtures);
+    widthMode(fixtures);
     vimProfile();
     emacsProfile();
     pendingLifecycle(fixtures);

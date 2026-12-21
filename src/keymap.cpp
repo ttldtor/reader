@@ -64,6 +64,7 @@ bool validCommand(std::string_view command) noexcept {
                                        "recent",
                                        "contents",
                                        "alignment",
+                                       "width-mode",
                                        "images",
                                        "theme",
                                        "text-encoding",
@@ -452,6 +453,7 @@ ReaderKeymap::ReaderKeymap(KeymapProfile profile) : profile_(profile) {
   set("recent", GLOBAL, "F9");
   set("contents", GLOBAL, "F4");
   set("alignment", GLOBAL, "F5");
+  set("width-mode", GLOBAL, "Shift+F5");
   set("images", GLOBAL, "F7");
   set("theme", GLOBAL, "F12");
   set("text-encoding", GLOBAL, "Alt+E");

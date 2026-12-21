@@ -348,10 +348,13 @@ struct SceneFixture {
   std::int32_t boundedWidth{}, readingWidth{};
   CellSize size{80, 24};
   std::string imageGeometry;
+  ui::Ref<Button> settingsFirst, settingsSecond, settingsLast, settingsClose;
+  ui::Ref<ScrollArea> settingsScroll;
+  unsigned settingsActivations{};
 
   explicit SceneFixture(ModelFixture &fixture, ReaderKeymap *keys = nullptr,
                         std::function<void(std::string_view)> command = {}, bool withChoosers = false,
-                        bool withInfo = false)
+                        bool withInfo = false, bool withSettings = false)
       : book(fixture) {
     ApplicationOptions options;
     options.backgroundExecutor = &executor;
@@ -445,6 +448,51 @@ struct SceneFixture {
                                                                                [](FileDialogResult) {
                                                                                }))),
                             "fixture chooser layers");
+    } else if (withSettings) {
+      ReadingModel::require(
+        ui::mount(*managed,
+                  ui::overlayHost(std::move(body),
+                                  ui::dialog(chrome->settingsDialog, "Settings",
+                                             ui::vbox(ui::scrollArea(settingsScroll,
+                                                                     ui::vbox(ui::label("Settings heading"),
+                                                                              ui::button("First",
+                                                                                         [this] {
+                                                                                           ++settingsActivations;
+                                                                                         })
+                                                                                .reference(settingsFirst),
+                                                                              ui::button("Disabled",
+                                                                                         [] {
+                                                                                         })
+                                                                                .enabled(false),
+                                                                              ui::label("Not a control"),
+                                                                              ui::button("Second",
+                                                                                         [this] {
+                                                                                           ++settingsActivations;
+                                                                                         })
+                                                                                .reference(settingsSecond),
+                                                                              ui::label("Long settings section")
+                                                                                .height(20),
+                                                                              ui::button("Last",
+                                                                                         [this] {
+                                                                                           ++settingsActivations;
+                                                                                         })
+                                                                                .reference(settingsLast)),
+                                                                     {.horizontal = ScrollBarPolicy::NEVER,
+                                                                      .vertical = ScrollBarPolicy::AUTO,
+                                                                      .focusable = false})
+                                                        .height(6),
+                                                      ui::button("Close",
+                                                                 [this] {
+                                                                   chrome->closeSettings();
+                                                                 })
+                                                        .reference(settingsClose))),
+                                  ui::dialog(chrome->documentInfo, "Nested dialog",
+                                             ui::vbox(ui::lineEdit(chrome->documentInfoPath, "readonly",
+                                                                   ui::LineEditConfig{.options = {.readOnly = true}}),
+                                                      ui::button("Close nested",
+                                                                 [] {
+                                                                 }))))),
+        "fixture Settings layer");
     } else if (withInfo) {
       ReadingModel::require(
         ui::mount(*managed,
@@ -2359,6 +2407,123 @@ void documentInfoEscape(const std::filesystem::path &fixture) {
         "Escape must dismiss document information from its readonly path");
 }
 
+void settingsArrowFocus(const std::filesystem::path &fixture) {
+  ModelFixture book(fixture);
+  SceneFixture scene(book, nullptr, {}, false, false, true);
+  scene.settle();
+  ReadingModel::require(scene.chrome->settingsDialog.open().result(), "Open Settings fixture");
+  scene.settle();
+  ReadingModel::require(scene.settingsFirst.focus(), "Focus first Settings button");
+
+  const auto input = [&](KeyEvent event) {
+    const auto consumed = ReadingModel::require(scene.scene->input(*scene.app, event), "Settings host input");
+
+    if (!consumed) {
+      ReadingModel::require(scene.app->router().dispatch(event), "Settings default routing");
+    }
+
+    scene.settle();
+
+    return consumed;
+  };
+  const auto focused = [&] {
+    return ReadingModel::require(scene.app->router().focused(), "Settings focused control");
+  };
+  const auto offset = [&] {
+    return ReadingModel::require(scrollAreaLayout(scene.app->tree(), scene.settingsScroll.node()),
+                                 "Settings scroll observation")
+      .verticalOffset.raster;
+  };
+
+  check(!input(KeyEvent{.key = InputKey::DOWN, .action = KeyAction::RELEASE}) &&
+          focused() == Node<Widget>(scene.settingsFirst.node()),
+        "Arrow release changed Settings focus");
+  check(!input(KeyEvent{.key = InputKey::DOWN, .modifiers = {.control = true}}) &&
+          focused() == Node<Widget>(scene.settingsFirst.node()),
+        "Modified arrow changed Settings focus");
+  check(input(KeyEvent{.key = InputKey::DOWN}) && focused() == Node<Widget>(scene.settingsSecond.node()),
+        "Settings Down must skip labels and disabled controls");
+  check(input(KeyEvent{.key = InputKey::UP}) && focused() == Node<Widget>(scene.settingsFirst.node()),
+        "Settings Up must traverse backward");
+  input(KeyEvent{.key = InputKey::TAB});
+  check(focused() == Node<Widget>(scene.settingsSecond.node()), "Settings Tab traversal regressed");
+  const auto before = offset();
+  check(input(KeyEvent{.key = InputKey::DOWN}) && focused() == Node<Widget>(scene.settingsLast.node()),
+        "Settings Down must reach the offscreen control");
+  check(offset() > before, "Settings focus traversal must reveal the offscreen control");
+  input(KeyEvent{.key = InputKey::ENTER});
+  check(scene.settingsActivations == 1, "Settings Enter must activate the focused button once");
+  input(KeyEvent{.key = InputKey::UP});
+  check(focused() == Node<Widget>(scene.settingsSecond.node()) && offset() < before + 20,
+        "Settings Up must return focus and reveal the earlier control");
+
+  ReadingModel::require(scene.chrome->documentInfo.open().result(), "Open nested Settings dialog");
+  scene.settle();
+  ReadingModel::require(scene.chrome->documentInfoPath.focus(), "Focus nested readonly control");
+  check(!input(KeyEvent{.key = InputKey::DOWN}) && focused() == Node<Widget>(scene.chrome->documentInfoPath.node()),
+        "Settings translated arrows while another modal was topmost");
+  input(KeyEvent{.key = InputKey::ESCAPE});
+  check(!scene.chrome->documentInfo.opened().value_or(true) && scene.chrome->settingsDialog.opened().value_or(false),
+        "Nested Escape must preserve Settings");
+  input(KeyEvent{.key = InputKey::ESCAPE});
+  check(!scene.chrome->settingsDialog.opened().value_or(true), "Settings Escape dismissal regressed");
+}
+
+void widthModeKeyboard(const std::filesystem::path &fixture) {
+  StateDirectory files;
+  StateDirectory state;
+  const auto source = files.path / "keyboard-width.cpp";
+  std::ofstream(source) << "int width = 42;\n";
+  ModelFixture book(fixture, state.path);
+  auto &model = *book.model;
+  model.selectSourceWidth(SourceWidthMode::COLUMN);
+  ReaderKeymap keys;
+  unsigned calls{};
+  SceneFixture scene(book, &keys, [&](std::string_view command) {
+    if (command == "width-mode") {
+      ++calls;
+      model.cycleWidthMode();
+    }
+  });
+  scene.settle();
+  ReadingModel::require(scene.chrome->pane.focus(), "Focus width fixture");
+  model.selectPageLayout(PageLayout::TWO_PAGES);
+
+  const auto input = [&] {
+    check(
+      ReadingModel::require(scene.scene->input(*scene.app, KeyEvent{.key = InputKey::F5, .modifiers = {.shift = true}}),
+                            "Width command input"),
+      "Width gesture must be consumed by ReaderScene");
+    scene.settle();
+  };
+
+  input();
+  check(calls == 1 && model.viewOptions.readingWidth == ReadingWidthMode::FULL_WIDTH &&
+          model.viewOptions.sourceWidth == SourceWidthMode::COLUMN,
+        "Reading width gesture changed the wrong setting");
+  input();
+  check(model.viewOptions.readingWidth == ReadingWidthMode::COLUMN, "Reading width gesture must cycle back to column");
+  model.selectReadingWidth(ReadingWidthMode::FULL_WIDTH);
+  model.open(source);
+  scene.settle();
+  ReadingModel::require(scene.chrome->pane.focus(), "Focus source width fixture");
+  for (const auto mode : {SourceWidthMode::FULL_WIDTH, SourceWidthMode::NO_WRAP, SourceWidthMode::COLUMN}) {
+    input();
+    check(model.viewOptions.sourceWidth == mode && model.viewOptions.readingWidth == ReadingWidthMode::FULL_WIDTH &&
+            model.pageLayout == PageLayout::TWO_PAGES,
+          "Source width cycle changed reading width or page layout");
+  }
+  input();
+  ModelFixture reopened(fixture, state.path);
+  check(reopened.model->viewOptions.readingWidth == ReadingWidthMode::FULL_WIDTH &&
+          reopened.model->viewOptions.sourceWidth == SourceWidthMode::FULL_WIDTH,
+        "Width shortcut choices must survive restart");
+  const auto saved = model.viewOptions;
+  book.paged();
+  model.cycleWidthMode();
+  check(model.viewOptions == saved && !model.widthModeAvailable(), "Fixed pages must not change text width settings");
+}
+
 void markdownSwitchConsumerPressure(const std::filesystem::path &fixture) {
   StateDirectory files;
   const auto path = files.path / "consumer-pressure.md";
@@ -3155,6 +3320,8 @@ int main(int argc, char **argv) {
     catalogueSaveCompletionIdentity(argv[1]);
     chooserBatchIntents(argv[1]);
     documentInfoEscape(argv[1]);
+    settingsArrowFocus(argv[1]);
+    widthModeKeyboard(argv[1]);
     markdownSwitchConsumerPressure(argv[1]);
     independentDocumentWidths(argv[1]);
     markdownRepresentations(argv[1]);
