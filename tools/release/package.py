@@ -32,11 +32,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SDK_INFO = {
-    "windows": "de21f63e38bc91fd50a1d9aaf259b4043f8e118b9f8b9949b893a303f7bbc022",
-    "linux": "803f11b4e3e393783cd002e741b17341a24c49e3766d448107a8781c23d082b2",
+    "windows": "c6676b2d1bc6edeac966bd4158c6c5765f7adc54993cad27a2eefc9515e17db6",
+    "linux": "d411f494ec7484d53f87107f7af596bff48a9b5b1308ca97e6cd735c715ee4bf",
 }
-SDK_VERSION = "0.10.0"
-SDK_COMMIT = "001aca49a1fd4211a0ce6abc4eec00b925e530b3"
+SDK_VERSION = "0.11.0"
+SDK_COMMIT = "ef4a2d217bf40320c238f41712aa3dd26945d3e0"
 # Exact upstream notice bytes from the revisions pinned in cmake/Dependencies.cmake.
 EXTERNAL_NOTICES = {
     "pugixml": {"LICENSE.md": ("licenses/pugixml-LICENSE.md", "0d0b3772af2fa45628a548a3b34583707ebcc68bb6f83ec48ca273aab4a510f1")},
