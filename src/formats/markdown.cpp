@@ -536,8 +536,14 @@ private:
       const bool quoteParagraph = !hardBreak && current.quoteDepth && previous && previous->quoteDepth &&
                                   current.listMarker.empty() && !current.tableGroup && !previous->tableGroup;
 
-      if (!document.blocks.empty() && (containerGapPending || quoteParagraph)) {
+      const bool startsTable = current.tableGroup && (!previous || current.tableGroup != previous->tableGroup);
+
+      if (!document.blocks.empty() && (containerGapPending || quoteParagraph || startsTable)) {
         current.geometry.spaceBefore = BLOCK_GAP_ROWS;
+      }
+
+      if (current.tableGroup && previous && current.tableGroup == previous->tableGroup) {
+        current.geometry.spaceBefore = 0;
       }
     }
 

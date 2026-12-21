@@ -129,6 +129,10 @@ CellStyle spanStyle(const Paragraph &paragraph, const Span &span, bool selected,
                     BookFormat format, CodeToken computed = CodeToken::NONE) {
   auto style = paper(palette);
 
+  if (paragraph.tableHeader) {
+    style.foreground = palette.accent;
+  }
+
   if ((paragraph.preformatted && format != BookFormat::TEXT) || !paragraph.syntaxLanguage.empty() || span.code ||
       span.token != CodeToken::NONE) {
     style.background = palette.codeSurface;
@@ -146,7 +150,7 @@ CellStyle spanStyle(const Paragraph &paragraph, const Span &span, bool selected,
     style.foreground = palette.codeColors[token];
   }
 
-  style.bold = span.bold;
+  style.bold = span.bold || paragraph.tableHeader;
   style.italic = span.italic;
   style.underline = span.underline || !span.link.empty();
 

@@ -528,6 +528,80 @@ void paletteRevision() {
   check(std::ranges::equal(originalPixels, newPixels));
 }
 
+void tableHeaderStyles() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  Paragraph header;
+
+  header.tableHeader = true;
+  header.spans = {{"label"}, {"code"}, {"number"}, {"link"}};
+  header.spans[1].code = true;
+  header.spans[2].token = CodeToken::NUMBER;
+  header.spans[3].link = "destination";
+  book->blocks.emplace_back(std::move(header));
+  Paragraph body;
+  body.spans = {{"body"}};
+  book->blocks.emplace_back(std::move(body));
+  book->anchors.emplace("destination", 1);
+
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(adapter.has_value());
+  auto source = adapter->source();
+  auto presentation = adapter->presentation();
+
+  for (const auto mode : {ThemeMode::DARK, ThemeMode::LIGHT}) {
+    presentation.palette = resolveReaderTheme(mode);
+    check(adapter->setPresentation(presentation).has_value());
+    auto request = source->begin(adapter->revision());
+    check(request.has_value());
+    auto slice = worker([source, command = *request] {
+      return source->load(command);
+    });
+    check(slice.has_value());
+    unsigned seen{};
+
+    for (const auto &fragment : slice->fragments()) {
+      const auto &text = std::get<MixedTextFragment>(fragment);
+      if (text.bytes.empty()) {
+        continue;
+      }
+      const auto &style = text.spans.front().style;
+      if (text.bytes == "label") {
+        check(style.bold && style.foreground == presentation.palette.accent &&
+              style.background == presentation.palette.background && !text.format.rowBackground);
+        ++seen;
+      } else if (text.bytes == "code") {
+        check(style.bold && style.foreground == presentation.palette.inlineCode &&
+              style.background == presentation.palette.codeSurface);
+        ++seen;
+      } else if (text.bytes == "number") {
+        check(style.bold && style.foreground == presentation.palette.codeColors[static_cast<std::size_t>(CodeToken::NUMBER)]);
+        ++seen;
+      } else if (text.bytes == "link") {
+        check(style.bold && style.underline && style.foreground == presentation.palette.accent);
+        ++seen;
+      } else if (text.bytes == "body") {
+        check(!style.bold && style.foreground == presentation.palette.foreground &&
+              style.background == presentation.palette.background);
+        ++seen;
+      }
+    }
+    check(seen == 5);
+  }
+
+  presentation.selection = PortalsTextSelection{0, 0, 5};
+  check(adapter->setPresentation(presentation).has_value());
+  auto request = source->begin(adapter->revision());
+  check(request.has_value());
+  auto slice = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(slice.has_value());
+  const auto &selected = std::get<MixedTextFragment>(slice->fragments().front()).spans.front().style;
+  check(selected.bold && selected.foreground == presentation.palette.searchForeground &&
+        selected.background == presentation.palette.searchBackground);
+}
+
 void boldSearchRemainsVisible() {
   Resources resources;
   auto book = std::make_unique<Document>();
@@ -1176,6 +1250,7 @@ int main() {
     codeBackgroundDistinguishesBlocksFromInline();
     literalTextBackgroundRequiresCodeEvidence();
     paletteRevision();
+    tableHeaderStyles();
     boldSearchRemainsVisible();
     admittedAliasesAndFailure();
     failedAdoptionRetainsCreditThroughDestruction();

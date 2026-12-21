@@ -2,7 +2,9 @@
 
 Reader keeps table cells, authored column alignment, nested quotation levels and
 list continuation indents as document structure. Tables wrap text inside each
-cell. Header dividers separate labels from values without boxing every cell.
+cell. A table following another block has a separating row; header labels use
+the theme accent and bold text. Header dividers separate labels from values
+without boxing every cell.
 
 When a table has more columns than fit the current reading column, its header
 shows `columns X-Y/N`. Use **Alt+Left** and **Alt+Right** while a table is visible

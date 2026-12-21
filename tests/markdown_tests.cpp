@@ -228,6 +228,35 @@ void tablesAndBreaks() {
   check(text(parse("[unterminated *plain\n"), 0) == "[unterminated *plain", "Malformed Markdown remains readable");
 }
 
+void tableSpacing() {
+  const auto opening = parse("| A | B |\n| -- | -- |\n| a | b |\n");
+
+  check(paragraph(opening, 0).geometry.spaceBefore == 0 && paragraph(opening, 1).geometry.spaceBefore == 0,
+        "Opening table and its body have no extra gap");
+
+  const auto prose = parse("Introduction.\n\n| A | B |\n| -- | -- |\n| a | b |\n");
+
+  check(paragraph(prose, 1).geometry.spaceBefore == 1 && paragraph(prose, 2).geometry.spaceBefore == 0,
+        "A table after prose has one separator before its header");
+
+  const auto heading = parse("# Heading\n\n| A | B |\n| -- | -- |\n");
+
+  check(paragraph(heading, 0).geometry.spaceAfter == 1 && paragraph(heading, 1).geometry.spaceBefore == 0,
+        "A heading and table share their separator");
+
+  const auto nested = parse("> outer\n>\n> > | A | B |\n> > | -- | -- |\n> > | a | b |\n");
+
+  check(paragraph(nested, 0).geometry.spaceAfter == 1 && paragraph(nested, 1).geometry.spaceBefore == 0 &&
+          paragraph(nested, 1).quoteDepth == 2 && paragraph(nested, 2).geometry.spaceBefore == 0,
+        "A nested quote table starts its guide on the header row");
+
+  const auto list = parse("- intro\n\n  | A | B |\n  | -- | -- |\n  | a | b |\n");
+
+  check(paragraph(list, 1).geometry.spaceBefore == 1 && paragraph(list, 1).listIndent == 2 &&
+          paragraph(list, 2).geometry.spaceBefore == 0,
+        "A list table retains its indent and a single separator");
+}
+
 void containersAndTableCells() {
   const auto document =
     parse("> outer\n>\n> > nested\n\n"
@@ -457,6 +486,7 @@ int main() {
     imagesAndOwnership();
     footnotes();
     tablesAndBreaks();
+    tableSpacing();
     containersAndTableCells();
     containerOrderAndListSpacing();
     headingAndContainerRhythm();

@@ -211,6 +211,10 @@ def check_blocks(text, narrow):
 
 
 def check_table(text, narrow):
+    rows = text.splitlines()
+    prose = next(i for i, row in enumerate(rows) if 'Three editions of the same book:' in row)
+    header = next(i for i, row in enumerate(rows) if 'Edition' in row and 'Price' in row)
+    require(header >= prose + 2, 'Table header touches the preceding prose')
     heading_column = separated_heading(text, 'Notes')
     body_column = line_with(text, 'The price belongs').index('The price belongs')
     require(heading_column == body_column, 'Subheading is centered instead of aligned with body text')
@@ -238,6 +242,13 @@ def small_layouts(args, evidence, books, observations):
                     token = 'PROSE_AGAIN' if kind == 'blocks' else 'EPUB'
                     text = session.wait(lambda t: token in t, f'layout-{columns}')
                     (check_blocks if kind == 'blocks' else check_table)(text, columns == 48)
+                    if kind == 'tables':
+                        sample = session.capture(f'header-style-{columns}')
+                        require(style_at(sample, 'Price')[0] != style_at(sample, 'Pocket')[0],
+                                'Table header must differ from body beyond font weight')
+                        require(style_at(sample, 'Price')[1] == style_at(sample, 'Pocket')[1],
+                                'Table header unexpectedly became a filled panel')
+
                     if columns == 48:
                         colors[kind, theme] = style_at(session.capture('theme-sample'), 'open_book' if kind == 'blocks' else 'Pocket')
                 observations.extend(session.checks)
