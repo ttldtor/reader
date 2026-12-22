@@ -407,3 +407,42 @@ images must be distinguished from actual Reader output. See the supported
 Проверка режимов ширины: `python tests/width_modes_smoke.py --help` доступна без сборки и записи файлов. Рабочий запуск требует `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; `--theme both|light|dark` выбирает палитры (по умолчанию обе), `--conpty-dll FILE` — среду ConPTY в Windows. Создаются собственные фикстуры, состояние и VT/JSON-свидетельства; закрываются только собственные процессы, буфер обмена не меняется. Коды: 0 — успех/справка, 1 — ошибка, 2 — неверные параметры. Транспортные данные не подтверждают физические пиксели терминала.
 
 Клавиатурная проверка ширины: `python tests/width_keyboard_smoke.py --help` доступна без сборки и записи файлов. Для запуска нужны `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; необязательные `--theme both|light|dark` (по умолчанию обе) и `--conpty-dll FILE` выбирают палитру и среду ConPTY. Проверяются сочетания клавиш и фокус настроек при широкой и узкой раскладке. Создаются частные фикстуры, состояние и VT/JSON-свидетельства; закрываются только собственные процессы, буфер обмена не меняется. Коды: 0 — успех/справка, 1 — ошибка, 2 — неверные параметры. Транспортные данные не подтверждают физические пиксели.
+
+## Optional native Markdown graphics
+
+`READER_ENABLE_NATIVE_MATH` and `READER_ENABLE_NATIVE_DIAGRAMS` are independent
+CMake options, both OFF by default. Enabled engines are static C++23 targets
+`reader_math` and `reader_diagrams`; neither depends on Reader UI or Markdown.
+Their [math](../libs/math/README.md) and [diagram](../libs/diagrams/README.md)
+guides describe the bounded first-slice APIs.
+
+An enabled engine requires the optional `portals::drawing` target. Supply an
+installed Portals SDK with drawing enabled, or a matching `PortalsDrawing`
+package through `CMAKE_PREFIX_PATH`. A development SOURCE provider builds the
+component when Portals is configured with `PORTALS_ENABLE_DRAWING=ON`. The
+published Portals 0.11.0 base SDK alone does not contain this experimental target.
+
+```powershell
+cmake --preset windows-release -DPortals_DIR=C:/sdk/portals/lib/cmake/Portals -DPortalsDrawing_DIR=C:/sdk/drawing/lib/cmake/PortalsDrawing -DREADER_ENABLE_NATIVE_MATH=ON -DREADER_ENABLE_NATIVE_DIAGRAMS=ON
+cmake --build --preset windows-release --target reader reader_portals_document_tests reader_math_component_tests reader_diagrams_component_tests -j 2
+ctest --preset windows-release -R 'reader\.(portals_document|math_component|diagrams_component)$'
+```
+
+With both options OFF, no engine, drawing implementation, embedded font or engine
+test target enters Reader's build graph. The canonical Markdown blocks remain
+available as code text. The adapter prepares only demanded blocks on a worker;
+scene/text/font owners and raster outputs share the document's SourceBudget.
+There is no intermediate image encoding and no separate persistent pixel cache.
+RasterContext capacity rejections preserve a retryable failure rather than
+switching to text mid-revision. Its existing error contract does not distinguish
+shared-pressure rejection from custom per-domain hard caps; consumers must supply
+a domain large enough for their configured generated-image extent.
+
+The focused transport check is:
+
+    python tests/native_graphics_smoke.py --help
+
+With both native features built, it checks actual emitted SIXEL for wide/narrow
+light/dark output, resize, source round trips and unsupported-text fallback.
+It decodes captured rasters without synthesizing the formula or chain. Synthetic
+terminal capability replies do not establish physical terminal fidelity.

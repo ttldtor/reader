@@ -74,6 +74,11 @@ constexpr std::size_t READER_SOURCE_CONSUMERS = 16;
 constexpr std::size_t READER_BACKGROUND_WORKERS = 2;
 // MixedDocumentView reserves one widget column for its keyboard-focus gutter.
 constexpr int DOCUMENT_FOCUS_GUTTER = 1;
+// Native block text follows the negotiated terminal font scale, in raster pixels.
+constexpr int GRAPHIC_FONT_CELL_NUMERATOR = 3;
+constexpr int GRAPHIC_FONT_CELL_DENOMINATOR = 2;
+constexpr int GRAPHIC_MIN_FONT_HEIGHT = 12;
+constexpr int GRAPHIC_MAX_FONT_HEIGHT = 64;
 constexpr int PAGE_OVERLAP = 2;
 constexpr int MAX_PENDING_TEXT_PAGES = 32;
 constexpr int TEXT_WHEEL_LINES = 3;
@@ -544,6 +549,7 @@ public:
         }
         nextPreference.anchor = {selected, 0};
         nextPreference.textByteOffset = 0;
+        nextPreference.generatedImageFraction.reset();
         nextPreference.sourceByteOffset.reset();
         if (markdownReturn && sourceMark == markdownReturnByte)
           nextPreference = *markdownReturn;
@@ -557,6 +563,7 @@ public:
       nextPreference.images = false;
 
     if (nextTextFile) {
+      nextPreference.generatedImageFraction.reset();
       nextPreference.anchor = {};
       nextPreference.pageId.clear();
       nextPreference.pageView = {};
@@ -595,8 +602,27 @@ public:
 
     if (!nextTextFile && !nextComic && !nextSdk.document()->blocks.empty()) {
       const auto block = std::min(nextPreference.anchor.block, nextSdk.document()->blocks.size() - 1);
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+      // An explicit generated-image mark must not pass through legacy paragraph-byte conversion.
+      if (nextPreference.generatedImageFraction &&
+          std::holds_alternative<Paragraph>(nextSdk.document()->blocks[block])) {
+        nextAnchor = require(nextSdk.anchor(block), "Could not restore the generated graphic.");
+        const auto row = std::visit(
+          [](const auto &position) {
+            return position.block;
+          },
+          nextAnchor->position);
+
+        nextAnchor->position = MixedImagePosition{row, *nextPreference.generatedImageFraction};
+      }
+
+#endif
+      if (!nextAnchor && nextPreference.generatedImageFraction) {
+        nextAnchor = require(nextSdk.anchor(block), "Could not restore the graphic block as text.");
+      }
+
       // Legacy conversion belongs to explicit loading, before publication. Frame hooks never scan a paragraph.
-      if (nextPreference.textByteOffset) {
+      if (!nextAnchor && nextPreference.textByteOffset) {
         auto exact = nextSdk.verifiedAnchor(block, *nextPreference.textByteOffset);
         if (exact) {
           nextAnchor = *exact;
@@ -784,6 +810,7 @@ public:
     auto value = preference;
 
     value.sourceByteOffset.reset();
+    value.generatedImageFraction.reset();
     if (textFile) {
       value.anchor = {};
       value.pageId.clear();
@@ -811,6 +838,9 @@ public:
           } else {
             value.textByteOffset.reset();
             value.anchor.fraction = static_cast<double>(position.fraction) / MixedImagePosition::IMAGE_END;
+            if (std::holds_alternative<Paragraph>(document->blocks[value.anchor.block])) {
+              value.generatedImageFraction = position.fraction;
+            }
           }
         },
         currentText->position);
@@ -841,9 +871,20 @@ public:
     } else if (!document->blocks.empty()) {
       pendingReveal =
         require(sdk->anchor(value.anchor.block, value.textByteOffset.value_or(0)), "Could not restore text history.");
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+      if (value.generatedImageFraction && std::holds_alternative<Paragraph>(document->blocks[value.anchor.block])) {
+        const auto row = std::visit(
+          [](const auto &position) {
+            return position.block;
+          },
+          pendingReveal->position);
+
+        pendingReveal->position = MixedImagePosition{row, *value.generatedImageFraction};
+      }
+#endif
       if (auto *image = std::get_if<MixedImagePosition>(&pendingReveal->position)) {
-        image->fraction =
-          static_cast<std::uint32_t>(std::clamp(value.anchor.fraction, 0.0, 1.0) * MixedImagePosition::IMAGE_END);
+        image->fraction = value.generatedImageFraction.value_or(
+          static_cast<std::uint32_t>(std::clamp(value.anchor.fraction, 0.0, 1.0) * MixedImagePosition::IMAGE_END));
       }
     }
     unsaved = true;
@@ -4025,6 +4066,13 @@ private:
     if (const auto *old = std::get_if<MixedImagePosition>(&anchor.position)) {
       if (auto *image = std::get_if<MixedImagePosition>(&fresh.position))
         image->fraction = old->fraction;
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+      else if (std::holds_alternative<Paragraph>(model_->document->blocks[block])) {
+        // Preserve a generated graphic's logical fraction until worker resolution
+        // proves the new visual kind; the canonical document remains a paragraph.
+        fresh.position = *old;
+      }
+#endif
     }
     return fresh;
   }
@@ -4059,12 +4107,27 @@ private:
     const bool spread = model_->pageLayout == PageLayout::TWO_PAGES &&
                         width >= 2 * READING_VIEW.minColumnCells + READING_VIEW.columnGapCells;
 
+    const auto pageWidth = spread ? (width - READING_VIEW.columnGapCells) / 2 : width;
+    const auto columnWidth = model_->viewOptions.readingWidth == ReadingWidthMode::FULL_WIDTH
+                               ? pageWidth
+                               : std::min(model_->preference.columns, pageWidth);
+
     if (model_->hasTables) {
-      const auto pageWidth = spread ? (width - READING_VIEW.columnGapCells) / 2 : width;
-      desired.tableViewportColumns = model_->viewOptions.readingWidth == ReadingWidthMode::FULL_WIDTH
-                                       ? pageWidth
-                                       : std::min(model_->preference.columns, pageWidth);
+      desired.tableViewportColumns = columnWidth;
     }
+
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+    // openPortalsTerminal has already established a SIXEL-capable pixel geometry.
+    if (model_->comicCell.width > 0 && model_->comicCell.height > 0) {
+      const auto pixels = static_cast<std::int64_t>(columnWidth) * model_->comicCell.width;
+
+      desired.graphicViewportWidth = static_cast<int>(std::min<std::int64_t>(pixels, READING_VIEW.imageMaxWidth));
+      desired.graphicFontHeight =
+        static_cast<int>(std::clamp<std::int64_t>(static_cast<std::int64_t>(model_->comicCell.height) *
+                                                    GRAPHIC_FONT_CELL_NUMERATOR / GRAPHIC_FONT_CELL_DENOMINATOR,
+                                                  GRAPHIC_MIN_FONT_HEIGHT, GRAPHIC_MAX_FONT_HEIGHT));
+    }
+#endif
 
     if (desired.selection && desired.selection != previous.selection) {
       if (const auto column = tableColumnAt(*model_->document, desired.selection->block, desired.selection->begin)) {

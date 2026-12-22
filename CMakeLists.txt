@@ -8,6 +8,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 option(READER_BUILD_TESTS "Build Reader focused tests" ON)
 option(READER_BUILD_DOCS "Build API documentation with Doxygen" OFF)
+option(READER_ENABLE_NATIVE_MATH "Render supported Markdown math fences using native C++ drawing" OFF)
+option(READER_ENABLE_NATIVE_DIAGRAMS "Render supported Markdown diagram fences using native C++ drawing" OFF)
 set(READER_CLI_TEST_TIMEOUT 30 CACHE STRING "CLI process-test timeout in seconds")
 if(NOT READER_CLI_TEST_TIMEOUT MATCHES "^[1-9][0-9]*$")
   message(FATAL_ERROR "READER_CLI_TEST_TIMEOUT must be a positive number of seconds")
@@ -351,6 +353,26 @@ add_library(reader_portals STATIC src/render/portals_document.cpp src/render/por
 reader_options(reader_portals)
 target_link_libraries(reader_portals PUBLIC portals::core reader_images reader_theme PRIVATE reader_probe reader_formats)
 
+# Neither engine, drawing nor its embedded font enters the default link graph.
+if(READER_ENABLE_NATIVE_MATH OR READER_ENABLE_NATIVE_DIAGRAMS)
+  if(NOT TARGET portals::drawing)
+    find_package(PortalsDrawing CONFIG REQUIRED)
+  endif()
+  target_sources(reader_portals PRIVATE src/render/native_graphics.cpp)
+endif()
+if(READER_ENABLE_NATIVE_MATH)
+  add_subdirectory(libs/math)
+  target_link_libraries(reader_portals PRIVATE reader_math)
+endif()
+if(READER_ENABLE_NATIVE_DIAGRAMS)
+  add_subdirectory(libs/diagrams)
+  target_link_libraries(reader_portals PRIVATE reader_diagrams)
+endif()
+target_compile_definitions(reader_portals PUBLIC
+  READER_ENABLE_NATIVE_MATH=$<BOOL:${READER_ENABLE_NATIVE_MATH}>
+  READER_ENABLE_NATIVE_DIAGRAMS=$<BOOL:${READER_ENABLE_NATIVE_DIAGRAMS}>)
+
+
 add_library(reader_csv STATIC src/formats/csv_file.cpp src/render/csv_window_model.cpp)
 reader_options(reader_csv)
 target_link_libraries(reader_csv PUBLIC reader_portals reader_delimited_text reader_text)
@@ -465,6 +487,13 @@ add_executable(reader src/main.cpp)
 reader_options(reader)
 target_link_libraries(reader PRIVATE reader_app)
 reader_pdfium_runtime(reader)
+if(READER_ENABLE_NATIVE_MATH OR READER_ENABLE_NATIVE_DIAGRAMS)
+  add_custom_command(TARGET reader POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:reader>/licenses"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${PROJECT_SOURCE_DIR}/licenses/NotoSerif-OFL.txt"
+      "$<TARGET_FILE_DIR:reader>/licenses/NotoSerif-OFL.txt" VERBATIM)
+endif()
 if(READER_BUILD_TESTS)
   add_executable(reader_portals_host_tests tests/portals_host_tests.cpp src/ui/portals_terminal.cpp src/ui/csv_table.cpp src/ui/document_clipboard.cpp)
   reader_options(reader_portals_host_tests)
@@ -515,6 +544,9 @@ if(READER_BUILD_TESTS)
     add_test(NAME reader.markdown_source_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/markdown_source_smoke.py" --help)
     set_tests_properties(reader.markdown_source_smoke_help PROPERTIES TIMEOUT 10)
+    add_test(NAME reader.native_graphics_smoke_help COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/native_graphics_smoke.py" --help)
+    set_tests_properties(reader.native_graphics_smoke_help PROPERTIES TIMEOUT 10)
     add_test(NAME reader.csv_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/csv_smoke.py" --help)
     set_tests_properties(reader.csv_smoke_help PROPERTIES TIMEOUT 10)

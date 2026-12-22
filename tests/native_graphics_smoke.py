@@ -1,0 +1,225 @@
+# Copyright (c) 2026 ttldtor.
+# SPDX-License-Identifier: BSL-1.0
+"""Check native Markdown graphics in owned hidden terminals.
+
+Run: python tests/native_graphics_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY
+Requires both native graphics features and Python 3. --scenario selects all
+(default), rendering or navigation; --theme selects both palettes (default), dark
+or light for rendering. Checks wide/narrow light/dark,
+resize and source round trips. --conpty-dll selects an existing Windows runtime.
+Writes original fixtures, VT, reconstructed cells, decoded actual SIXEL PNGs and
+JSON only in the new evidence directory. Closes only owned hidden children.
+No user books or clipboard access. Graphics capabilities and 10x20 cell metrics
+are synthetic; decoded rasters do not prove physical terminal pixel fidelity.
+Exit 0: pass/help; 1: failure; 2: invalid arguments. --help writes nothing.
+"""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+import sys
+import zlib
+
+sys.dont_write_bytecode = True
+from native_smoke import require, reading_mark, synthetic_graphics_profile
+from reader_ui_smoke import Session
+from markdown_source_smoke import TOGGLE, ready
+
+DOCUMENT = "# Native graphics\n\nGRAPHICS_BEGIN\n\n~~~math\nE=mc^2\n~~~\n\n~~~diagram\nInput -> Process -> Output\n~~~\n\n~~~math\n\\unknown{x}\n~~~\n\nGRAPHICS_END\n"
+
+
+def chunk(kind, data):
+    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
+
+
+def decode(payload):
+    """Decode emitted RGB SIXEL without altering its geometry."""
+    match = re.match(rb'"(\d+);(\d+);(\d+);(\d+)', payload)
+    require(match is not None, 'Missing raster attributes')
+    width, height = int(match[3]), int(match[4])
+    require(0 < width <= 4096 and 0 < height <= 4096, 'Unbounded raster')
+    pixels = bytearray(width * height * 4)
+    palette = {}
+    color = x = y = 0
+    bounds = [width, height, 0, 0]
+    index = match.end()
+    while index < len(payload):
+        char = payload[index]
+        index += 1
+        if char == 35:
+            match = re.match(rb'(\d+)(?:;(\d+);(\d+);(\d+);(\d+))?', payload[index:])
+            require(match is not None, 'Invalid palette')
+            index += len(match[0])
+            color = int(match[1])
+            if match[2]:
+                require(match[2] == b'2', 'Only RGB palettes supported')
+                palette[color] = bytes([round(int(match[n]) * 255 / 100) for n in (3, 4, 5)] + [255])
+        elif char == 36:
+            x = 0
+        elif char == 45:
+            x = 0
+            y += 6
+        else:
+            count = 1
+            if char == 33:
+                match = re.match(rb'(\d+)([?-~])', payload[index:])
+                require(match is not None, 'Invalid repeat')
+                count = int(match[1])
+                char = match[2][0]
+                index += len(match[0])
+                require(count <= 4096, 'Unbounded repeat')
+            if 63 <= char <= 126:
+                value = char - 63
+                for bit in range(6):
+                    yy = y + bit
+                    if value & (1 << bit) and yy < height:
+                        left, right = max(0, x), min(width, x + count)
+                        if right > left:
+                            require(color in palette, 'Undefined color')
+                            start = (yy * width + left) * 4
+                            pixels[start:start + (right - left) * 4] = palette[color] * (right - left)
+                            bounds = [min(bounds[0], left), min(bounds[1], yy),
+                                      max(bounds[2], right), max(bounds[3], yy + 1)]
+                x += count
+            else:
+                require(char in (10, 13), 'Unexpected SIXEL byte')
+    scan = b''.join(b'\0' + pixels[y * width * 4:(y + 1) * width * 4] for y in range(height))
+    png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)) +
+           chunk(b'IDAT', zlib.compress(scan, 9)) + chunk(b'IEND', b''))
+    left, top, right, bottom = bounds
+    require(right > left and bottom > top, 'Empty graphic content')
+    content_width, content_height = right - left, bottom - top
+    content_scan = b''.join(b'\0' + pixels[(y * width + left) * 4:(y * width + right) * 4]
+                            for y in range(top, bottom))
+    content_png = (b'\x89PNG\r\n\x1a\n' +
+                   chunk(b'IHDR', struct.pack('>IIBBBBB', content_width, content_height, 8, 6, 0, 0, 0)) +
+                   chunk(b'IDAT', zlib.compress(content_scan, 9)) + chunk(b'IEND', b''))
+    return width, height, png, len(set(tuple(pixels[i:i + 4]) for i in range(0, len(pixels), 4))), bounds, content_png
+
+
+
+def capture_graphics(session, label):
+    raw = bytes(session.child.raw)
+    clears = list(re.finditer(rb'\x1b\[(?:2|3)J', raw))
+    frame = raw[clears[-1].start():] if clears else raw
+    matches = list(re.finditer(rb'\x1bP[0-9;]*q(.*?)\x1b\\', frame, re.S))
+    require(len(matches) >= 2, 'Both graphics must emit SIXEL')
+    unique = {}
+    for match in matches:
+        digest = hashlib.sha256(match[1]).hexdigest()
+        if digest in unique:
+            continue
+        width, height, png, colors, bounds, content_png = decode(match[1])
+        require(colors > 1, 'Blank generated raster')
+        file = session.folder / (label + '-raster-' + str(len(unique)) + '.png')
+        file.write_bytes(png)
+        content = file.with_stem(file.stem + '-content')
+        content.write_bytes(content_png)
+        unique[digest] = {'width': width, 'height': height, 'colors': colors,
+                          'file': file.name, 'sha256_sixel': digest, 'content_box': bounds,
+                          'content_width': bounds[2] - bounds[0], 'content_height': bounds[3] - bounds[1],
+                          'content_file': content.name}
+    result = list(unique.values())
+    (session.folder / (label + '-rasters.json')).write_text(json.dumps(result, indent=2) + '\n')
+    require(len(result) >= 2, 'Formula and chain must be distinct rasters')
+    return result
+
+
+def run(args, evidence, checks):
+    book = evidence / 'native-graphics.md'
+    book.write_text(DOCUMENT, encoding='utf-8')
+    original = hashlib.sha256(book.read_bytes()).hexdigest()
+    themes = ('dark', 'light') if args.theme == 'both' else (args.theme,)
+    for theme in (() if args.scenario == 'navigation' else themes):
+        with Session(args, evidence, 'graphics-' + theme, book, columns=112, rows=40, theme=theme) as session:
+            session.wait(lambda t: ready(t, False) and 'GRAPHICS_END' in t, 'wide-ready')
+            require('E=mc^2' not in session.text() and 'Input ->' not in session.text(), 'Supported fence stayed source')
+            require('\\unknown{x}' in session.text(), 'Unsupported formula lost source fallback')
+            wide = capture_graphics(session, 'wide')
+            session.send(TOGGLE)
+            session.wait(lambda t: ready(t, True) and 'E=mc^2' in t and 'Input -> Process -> Output' in t, 'source')
+            session.send(TOGGLE)
+            session.wait(lambda t: ready(t, False) and 'GRAPHICS_END' in t, 'back-to-reading')
+            session.resize(32, 40)
+            session.wait(lambda t: 'Loading' not in t and 'GRAPHICS_END' in t, 'narrow-ready')
+            narrow = capture_graphics(session, 'narrow')
+            require(all(row['content_width'] <= 300 for row in narrow[-2:]), 'Narrow graphics exceed column')
+            require(any(row['content_height'] > row['content_width'] for row in narrow), 'Narrow chain did not stack')
+            session.resize(112, 40)
+            session.wait(lambda t: ready(t, False) and 'GRAPHICS_END' in t, 'wide-restored')
+            capture_graphics(session, 'restored')
+            checks.append({'theme': theme, 'checks': session.checks, 'wide': wide, 'narrow': narrow})
+    require(hashlib.sha256(book.read_bytes()).hexdigest() == original, 'Source mutated')
+
+    if args.scenario == 'rendering':
+        return
+    final = evidence / 'nav.md'
+    state = evidence / 'navigation-state'
+    state.mkdir()
+    final.write_text('START_NAV\n\n' + ''.join('BODY_' + str(i).zfill(3) +
+                     ' ordinary canonical text.\n\n' for i in range(30)) +
+                     '~~~diagram\nInput -> Process -> Output\n~~~\n', encoding='utf-8')
+    # At this width the final vertical chain is taller than the viewport, so End
+    # must leave the first visible row inside the graphic, at a nonzero fraction.
+    with Session(args, evidence, 'final-graphic-navigation', final, columns=32, rows=12,
+                 theme='dark', state=state) as session:
+        text = session.wait(lambda t: 'Loading' not in t and 'START_NAV' in t, 'navigation-start')
+        match = re.search(r'block\s+\d+/(\d+)', text)
+        require(match is not None, 'Missing canonical block count')
+        last = int(match[1])
+        before = len(session.child.raw)
+        session.send(b'\x1b[F')
+        session.wait(lambda t: 'Loading' not in t and reading_mark(t) is not None and
+                     reading_mark(t)[0] == last and 'image ' in t, 'end-to-final-graphic')
+        require(b'\x1bP' in bytes(session.child.raw[before:]), 'End did not emit the final graphic')
+        mark = reading_mark(session.text())
+        require(mark[1] > 0, 'Final chain must exercise a nonzero image fraction')
+        session.send(TOGGLE)
+        session.wait(lambda t: 'Loading' not in t and 'Input' in t and 'Output' in t, 'final-graphic-source')
+        session.send(TOGGLE)
+        session.wait(lambda t: 'Loading' not in t and 'image ' in t and reading_mark(t) == mark,
+                     'final-graphic-roundtrip')
+        session.send(b'\x1b[5~')
+        session.wait(lambda t: 'Loading' not in t and reading_mark(t) is not None and
+                     reading_mark(t)[0] < last and ('BODY_' in t or 'text.' in t),
+                     'backfill-from-final-graphic')
+        session.send(b'\x1b[F')
+        session.wait(lambda t: 'Loading' not in t and 'image ' in t and reading_mark(t) == mark, 'save-graphic-mark')
+        checks.append({'case': 'final-graphic-navigation', 'checks': session.checks})
+    require(any('generated_image_fraction=' in file.read_text(encoding='utf-8')
+                for file in state.rglob('*.xml')), 'Explicit graphic mark was not saved')
+    with Session(args, evidence, 'graphic-restart', final, columns=32, rows=12,
+                 theme='dark', state=state) as session:
+        session.wait(lambda t: 'Loading' not in t and 'image ' in t and reading_mark(t) == mark,
+                     'restart-preserves-graphic-fraction')
+        checks.append({'case': 'graphic-restart', 'checks': session.checks})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--exe', type=Path, required=True, help='Reader with both native graphics features.')
+    parser.add_argument('--evidence-dir', type=Path, required=True, help='New directory for owned captures.')
+    parser.add_argument('--conpty-dll', type=Path, help='Optional existing Windows ConPTY runtime.')
+    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation'), default='all',
+                        help='Check both paths (default), rendered output or graphic position navigation.')
+    parser.add_argument('--theme', choices=('both', 'dark', 'light'), default='both',
+                        help='Palettes for the rendering scenario; default both.')
+    args = parser.parse_args()
+    args.evidence_dir.mkdir(parents=True, exist_ok=False)
+    checks = []
+    result = {'host_capabilities': synthetic_graphics_profile(), 'physical_pixels_verified': False, 'checks': checks}
+    try:
+        run(args, args.evidence_dir, checks)
+        result['passed'] = True
+    except Exception as error:
+        result.update(passed=False, error=str(error))
+    (args.evidence_dir / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    print(json.dumps(result, indent=2))
+    return 0 if result['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
