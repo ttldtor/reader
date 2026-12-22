@@ -62,6 +62,7 @@ SDK_NOTICES = {
     "lyra-LICENSE.txt": "licenses/lyra-LICENSE.txt",
     "monocypher-LICENCE.md": "licenses/monocypher-LICENCE.md",
 }
+DRAWING_NOTICES = ("LICENSE.txt", "LICENSE.stb", "OFL.txt", "provenance.json")
 PROJECT_NOTICES = (
     "LICENSE.txt", "THIRD_PARTY_NOTICES.md", "licenses/CHMate-LICENSE.txt",
     "licenses/NotoSerif-OFL.txt",
@@ -73,6 +74,12 @@ PROJECT_NOTICES = (
     "src/syntax/NOTICE.md", "src/formats/djvu/NOTICE.md", "src/formats/chm/NOTICE.md",
     "patches/lexilla-dmis-in-place.patch",
 )
+
+
+def cmake_enabled(value: str) -> bool:
+    """Interpret a cached CMake BOOL without assuming the ON spelling."""
+    normalized = value.upper()
+    return normalized not in {"", "0", "OFF", "NO", "FALSE", "N", "IGNORE", "NOTFOUND"} and not normalized.endswith("-NOTFOUND")
 
 
 def digest(path: Path) -> str:
@@ -112,6 +119,9 @@ def verify_sdk(sdk: Path, platform: str, cache: dict[str, str]) -> dict:
     for name, expected in files.items():
         if digest(sdk / name) != expected:
             raise ValueError(f"Portals SDK changed after verified fetch: {name}")
+    if any(cmake_enabled(cache.get(key, "")) for key in ("READER_ENABLE_NATIVE_MATH", "READER_ENABLE_NATIVE_DIAGRAMS")):
+        if Path(cache.get("PortalsDrawing_DIR", "")).resolve() != (sdk / "lib/cmake/PortalsDrawing").resolve():
+            raise ValueError("CMake PortalsDrawing_DIR does not identify the supplied SDK")
     return receipt
 
 
@@ -126,7 +136,7 @@ def verify_dependencies(build: Path, cache: dict[str, str], sources: dict[str, P
                 raise ValueError(f"Pinned {key} notice/source mismatch: {filename}")
 
 
-def collect_notices(stage: Path, sdk: Path, sources: dict[str, Path]) -> dict[str, str]:
+def collect_notices(stage: Path, sdk: Path, sources: dict[str, Path], *, drawing: bool = False) -> dict[str, str]:
     """Copy explicit mandatory notices and return the SHA manifest for the archive."""
     required = {}
     def copy(source: Path, name: str, expected: str | None = None) -> None:
@@ -141,6 +151,9 @@ def collect_notices(stage: Path, sdk: Path, sources: dict[str, Path]) -> dict[st
         copy(ROOT / name, name)
     for source_name, target_name in SDK_NOTICES.items():
         copy(sdk / "share/Portals/licenses" / source_name, target_name)
+    if drawing:
+        for name in DRAWING_NOTICES:
+            copy(sdk / "share/PortalsDrawing/licenses" / name, "licenses/portals-drawing/" + name)
     for key, files in EXTERNAL_NOTICES.items():
         for source_name, (target_name, expected) in files.items():
             copy(sources[key] / source_name, target_name, expected)
@@ -208,14 +221,16 @@ def main() -> int:
     stage.mkdir()
     for file in (exe, dll):
         shutil.copy2(args.build / file, stage / file)
-    required = collect_notices(stage, args.sdk_root, sources)
+    features = {key: cmake_enabled(cache.get(key, "")) for key in ("READER_ENABLE_NATIVE_MATH", "READER_ENABLE_NATIVE_DIAGRAMS")}
+    required = collect_notices(stage, args.sdk_root, sources, drawing=any(features.values()))
     (stage / "samples").mkdir()
-    shutil.copy2(ROOT / "samples/demo.fb2", stage / "samples/demo.fb2")
+    for sample in ("demo.fb2", "native-graphics.md"):
+        shutil.copy2(ROOT / "samples" / sample, stage / "samples" / sample)
     runtime_notices = args.build / "licenses/pdfium-8179"
     for file in (ROOT / "licenses/pdfium-8179").rglob("*"):
         if file.is_file() and digest(runtime_notices / file.relative_to(ROOT / "licenses/pdfium-8179")) != digest(file):
             raise ValueError("Build PDFium notices do not match the Reader notice manifest")
-    provenance = {"reader_version": args.version, "reader_commit": args.commit, "portals_version": receipt["version"], "portals_commit": receipt["source_commit"], "portals_archive_sha256": receipt["archive_sha256"], "platform": args.platform, "architecture": "x64", "configuration": "Release"}
+    provenance = {"reader_version": args.version, "reader_commit": args.commit, "portals_version": receipt["version"], "portals_commit": receipt["source_commit"], "portals_archive_sha256": receipt["archive_sha256"], "platform": args.platform, "architecture": "x64", "configuration": "Release", "features": features}
     (stage / "build-provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     (stage / "required-notices.json").write_text(json.dumps(required, indent=2, sort_keys=True) + "\n")
     archive = args.output / (name + (".zip" if args.platform == "windows" else ".tar.gz"))

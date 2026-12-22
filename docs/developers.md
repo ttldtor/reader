@@ -420,7 +420,7 @@ An enabled engine requires the optional `portals::drawing` target. Supply an
 installed Portals SDK with drawing enabled, or a matching `PortalsDrawing`
 package through `CMAKE_PREFIX_PATH`. A development SOURCE provider builds the
 component when Portals is configured with `PORTALS_ENABLE_DRAWING=ON`. The
-published Portals 0.11.0 base SDK alone does not contain this experimental target.
+Portals 0.12.0 release SDK includes this target and its required notices.
 
 ```powershell
 cmake --preset windows-release -DPortals_DIR=C:/sdk/portals/lib/cmake/Portals -DPortalsDrawing_DIR=C:/sdk/drawing/lib/cmake/PortalsDrawing -DREADER_ENABLE_NATIVE_MATH=ON -DREADER_ENABLE_NATIVE_DIAGRAMS=ON
@@ -453,9 +453,8 @@ unsupported Mermaid grammar is kept as source. This is syntax interoperability,
 not an embedded Mermaid runtime.
 
 
-The current development integration also requires the matching Portals SIXEL
-palette API, even with native graphics disabled; published SDK 0.11.0 does not
-provide that API. Use a coherent development SDK until a new SDK is published.
+This integration requires Portals 0.12.0 or newer, including its SIXEL palette
+API even with native graphics disabled. Use a coherent SDK from one release.
 
 The renderer owns one fixed palette for all Reader themes, including resolved
 terminal colors. Reserved theme anchors avoid the blue background introduced by

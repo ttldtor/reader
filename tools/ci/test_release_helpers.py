@@ -158,6 +158,36 @@ class ReleaseHelperTests(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     package.collect_notices(root / "missing", sdk, {})
 
+    def test_cmake_bool_values_preserve_native_feature_admission(self):
+        for value in ("ON", "TRUE", "YES", "Y", "1", "2", "true"):
+            self.assertTrue(package.cmake_enabled(value), value)
+        for value in ("", "0", "OFF", "NO", "FALSE", "N", "IGNORE", "NOTFOUND", "missing-NOTFOUND"):
+            self.assertFalse(package.cmake_enabled(value), value)
+
+    def test_optional_drawing_notices_are_required_only_when_enabled(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sdk = root / "sdk"
+            notices = sdk / "share/PortalsDrawing/licenses"
+            notices.mkdir(parents=True)
+            for name in package.DRAWING_NOTICES:
+                (notices / name).write_text("drawing " + name)
+            pdfium = root / "licenses/pdfium-8179"
+            pdfium.mkdir(parents=True)
+            (pdfium / "manifest.json").write_text("{}")
+            with patch.object(package, "ROOT", root), patch.object(package, "PROJECT_NOTICES", ()), \
+                 patch.object(package, "SDK_NOTICES", {}), patch.object(package, "EXTERNAL_NOTICES", {}):
+                required = package.collect_notices(root / "enabled", sdk, {}, drawing=True)
+                for name in package.DRAWING_NOTICES:
+                    self.assertEqual((root / "enabled/licenses/portals-drawing" / name).read_text(), "drawing " + name)
+                    self.assertIn("licenses/portals-drawing/" + name, required)
+                (notices / "OFL.txt").unlink()
+                with self.assertRaises(FileNotFoundError):
+                    package.collect_notices(root / "missing", sdk, {}, drawing=True)
+                required = package.collect_notices(root / "disabled", sdk, {})
+                self.assertFalse(any("portals-drawing" in name for name in required))
+
     def test_sdk_receipt_rejects_changed_sdk_and_wrong_cache(self):
         import hashlib
         import json
@@ -176,6 +206,11 @@ class ReleaseHelperTests(unittest.TestCase):
                 package.verify_sdk(sdk, "linux", cache)
             with self.assertRaises(ValueError):
                 package.verify_sdk(sdk, "windows", {"Portals_DIR": str(sdk)})
+            drawing_cache = cache | {"READER_ENABLE_NATIVE_MATH": "TRUE"}
+            with self.assertRaises(ValueError):
+                package.verify_sdk(sdk, "windows", drawing_cache)
+            drawing_cache["PortalsDrawing_DIR"] = str(sdk / "lib/cmake/PortalsDrawing")
+            package.verify_sdk(sdk, "windows", drawing_cache)
             config.write_text("changed")
             with self.assertRaises(ValueError):
                 package.verify_sdk(sdk, "windows", cache)
@@ -197,6 +232,8 @@ class ReleaseHelperTests(unittest.TestCase):
             self.assertIn("-S", args)
             self.assertIn("-B", args)
             self.assertIn("-DCMAKE_BUILD_TYPE=Release", args)
+            self.assertIn("-DREADER_ENABLE_NATIVE_MATH=ON", args)
+            self.assertIn("-DREADER_ENABLE_NATIVE_DIAGRAMS=ON", args)
             self.assertTrue(any(x.startswith("-DPortals_DIR=") for x in args))
             if sys.platform == "linux":
                 self.assertIn("-DCMAKE_C_COMPILER=/usr/bin/gcc-14", args)

@@ -76,7 +76,7 @@ limitation does not change nested lists and quotations in Reading view.
 
 Build with `READER_ENABLE_NATIVE_MATH=ON` and/or
 `READER_ENABLE_NATIVE_DIAGRAMS=ON` to render the first supported graphic blocks.
-Both options default to OFF. The graphics use C++ libraries, an embedded trusted
+Both source-build options default to OFF; portable release packages enable both. The graphics use C++ libraries, an embedded trusted
 Noto Serif font and the existing SIXEL transport; no JavaScript or external
 rendering process is used. See the [build guide](developers.md#optional-native-markdown-graphics).
 

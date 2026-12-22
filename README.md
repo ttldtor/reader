@@ -37,6 +37,7 @@ Open the **local library** to add book folders and search their catalogue. Reade
 - Literal text search and saved reading positions.
 - Two light and two dark palettes, plus automatic appearance; Standard, Vim and Emacs keymaps.
 - SIXEL illustrations rendered in the terminal beside the book text.
+- Native [math and linear Mermaid diagrams](docs/markdown.md#optional-native-graphics-experimental) in Markdown, with readable source fallback.
 - A standalone C++23 [MOBI6/KF8 core](libs/mobi/README.md).
 
 ### Two-page reading
@@ -60,7 +61,7 @@ desktop screenshots.*
 
 ## Build and open a sample
 
-Reader runs on **Windows x64** or **Linux x64 in WSL2**. You need a C++23 compiler, CMake 3.25 or newer, Ninja, a compatible **[Portals SDK 0.11.0 or newer](https://github.com/ttldtor/portals/releases/tag/v0.11.0)** with SIXEL support, and a terminal that supports SIXEL graphics. The first CMake configure downloads pinned dependencies and needs network access.
+Reader runs on **Windows x64** or **Linux x64 in WSL2**. You need a C++23 compiler, CMake 3.25 or newer, Ninja, a compatible **[Portals SDK 0.12.0 or newer](https://github.com/ttldtor/portals/releases/tag/v0.12.0)** with SIXEL support, and a terminal that supports SIXEL graphics. The first CMake configure downloads pinned dependencies and needs network access.
 
 In a Visual Studio Developer PowerShell, with the Portals SDK installed:
 

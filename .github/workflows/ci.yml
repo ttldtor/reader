@@ -66,7 +66,7 @@ jobs:
         if: steps.impact.outputs.mode != 'none'
         shell: pwsh
         run: |
-          $configureArgs = @('-S', '.', '-B', "$env:RUNNER_TEMP/reader-build", '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DREADER_BUILD_TESTS=ON', "-DPortals_DIR=$env:RUNNER_TEMP/portals/lib/cmake/Portals")
+          $configureArgs = @('-S', '.', '-B', "$env:RUNNER_TEMP/reader-build", '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DREADER_BUILD_TESTS=ON', '-DREADER_ENABLE_NATIVE_MATH=ON', '-DREADER_ENABLE_NATIVE_DIAGRAMS=ON', "-DPortals_DIR=$env:RUNNER_TEMP/portals/lib/cmake/Portals")
           if ($IsWindows) { $configureArgs += '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded', '-DCMAKE_CXX_FLAGS=/EHsc /bigobj' }
           if (-not $IsWindows) { $configureArgs += '-DCMAKE_C_COMPILER=/usr/bin/gcc-14', '-DCMAKE_CXX_COMPILER=/usr/bin/g++-14' }
           cmake @configureArgs
