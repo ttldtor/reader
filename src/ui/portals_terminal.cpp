@@ -4,8 +4,6 @@
 #include "reader_raster_profile.hpp"
 #include <reader/portals_terminal.hpp>
 
-#include <limits>
-
 #ifdef _WIN32
 #  ifndef NOMINMAX
 #    define NOMINMAX
@@ -17,8 +15,6 @@ namespace reader {
 namespace {
 using namespace portals;
 constexpr std::size_t OUTPUT_BYTES = 32 * 1024 * 1024;
-constexpr std::size_t WORK_PER_PIXEL = 256;
-constexpr std::size_t WORK_PER_ROW = 2048;
 constexpr auto MODE_TIMEOUT = std::chrono::milliseconds{2000};
 
 NativeTerminalHandles nativeHandles() {
@@ -38,27 +34,6 @@ template <class Value, class Error> Value require(std::expected<Value, Error> re
   return std::move(*result);
 }
 
-RasterPreparationLimits preparationLimits(CanvasPixelSize pixels, std::shared_ptr<SourceBudget> budget) {
-  RasterPreparationLimits limits;
-  const auto width = static_cast<std::size_t>(pixels.width);
-  const auto height = static_cast<std::size_t>(pixels.height);
-  auto available = std::numeric_limits<std::size_t>::max() - limits.max_work;
-
-  if (height > available / WORK_PER_ROW) {
-    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Terminal graphics work allowance overflows.");
-  }
-
-  available -= height * WORK_PER_ROW;
-
-  if (width > available / height / WORK_PER_PIXEL) {
-    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Terminal graphics work allowance overflows.");
-  }
-
-  limits.max_work += height * WORK_PER_ROW + width * height * WORK_PER_PIXEL;
-  limits.budget = std::move(budget);
-
-  return limits;
-}
 } // namespace
 
 std::expected<PortalsTerminal, TerminalError>
@@ -111,15 +86,28 @@ openPortalsTerminal(const ReaderOptions &preferences, const RasterContext &resou
   session.application.raster.emplace();
 
   auto &raster = *session.application.raster;
+  std::optional<RgbColor> terminalForeground;
+  std::optional<RgbColor> terminalBackground;
+
+  if (capabilities.default_colors) {
+    const auto &colors = *capabilities.default_colors;
+
+    terminalForeground = RgbColor{colors.foreground.red, colors.foreground.green, colors.foreground.blue};
+    terminalBackground = RgbColor{colors.background.red, colors.background.green, colors.background.blue};
+  }
+
+  const auto rendererOptions = detail::readerRasterOptions(pixels, terminalForeground, terminalBackground);
+
   raster.renderer =
-    require(detail::configureReaderRaster(raster.writer, pixels), "Could not create the SIXEL renderer.");
+    require(detail::createReaderRaster(raster.writer, rendererOptions), "Could not create the SIXEL renderer.");
   raster.writer.synchronized_updates = true;
   raster.writer.geometry = {cell, 1,
                             capabilities.geometry_overridden ? RasterGeometryProvenance::EXPLICIT_OVERRIDE
                                                              : RasterGeometryProvenance::NEGOTIATED,
                             resources.domainId()};
-  raster.writer.preparation = require(RasterPreparationDomain::create(preparationLimits(pixels, std::move(budget))),
-                                      "Shared memory budget cannot admit raster preparation.");
+  raster.writer.preparation = require(
+    RasterPreparationDomain::create(detail::readerRasterPreparationLimits(pixels, std::move(budget), rendererOptions)),
+    "Shared memory budget cannot admit raster preparation.");
   raster.writer.output_capacity_bytes = OUTPUT_BYTES;
   raster.writer.limits.max_output_bytes = OUTPUT_BYTES;
   session.cell = {cell.width, cell.height};

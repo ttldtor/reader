@@ -446,3 +446,34 @@ With both native features built, it checks actual emitted SIXEL for wide/narrow
 light/dark output, resize, source round trips and unsupported-text fallback.
 It decodes captured rasters without synthesizing the formula or chain. Synthetic
 terminal capability replies do not establish physical terminal fidelity.
+
+The diagram engine exposes a bounded Mermaid frontend and shares its native
+chain layout with the low-level chain API. Reader recognizes the mermaid fence;
+unsupported Mermaid grammar is kept as source. This is syntax interoperability,
+not an embedded Mermaid runtime.
+
+
+The current development integration also requires the matching Portals SIXEL
+palette API, even with native graphics disabled; published SDK 0.11.0 does not
+provide that API. Use a coherent development SDK until a new SDK is published.
+
+The renderer owns one fixed palette for all Reader themes, including resolved
+terminal colors. Reserved theme anchors avoid the blue background introduced by
+RGB332 quantization. SIXEL expresses palette components as integer percentages,
+so an anchored color can still differ by about one 8-bit channel unit. Theme
+changes reuse the palette; replacing it requires repainting retained graphics.
+Preparation work is derived from the actual anchor count and encoding passes;
+this does not raise image memory limits.
+
+Run `reader_portals_host_tests --raster-profile` for the focused native palette
+and large-image work-budget regression, without the unrelated host checks.
+`--help` needs no input files or terminal and performs no checks. Exit codes are
+0 for success/help, 1 for a failed check, and 2 for invalid arguments. The focused
+mode uses in-memory fixtures and does not start UI processes or write files.
+
+`native_graphics_smoke.py --scenario rendering|navigation|palette|all` selects
+transport checks (default: all); `--theme both|dark|light` scopes the rendering
+cases. The palette case cycles all built-in themes and resolved AUTO in one
+session, checks decoded backgrounds against actual text cells and verifies that
+palette registers stay fixed. Evidence includes original VT output and decoded
+rasters; this remains separate from physical terminal qualification.

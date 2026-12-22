@@ -167,6 +167,57 @@ void nativeRasterUpdates() {
   }
 }
 
+void nativeRasterPaletteWorkBudget() {
+  const CanvasPixelSize screen{1920, 1080};
+  const auto options = reader::detail::readerRasterOptions(screen);
+  check(options.exact_color_count >= 8, "All four built-in theme pairs must be retained");
+
+  SceneFrameWriterOptions writer;
+  auto renderer = ReadingModel::require(reader::detail::createReaderRaster(writer, options), "palette encoder");
+  auto context = ReadingModel::require(RasterContext::create(), "large raster context");
+  auto buffer = ReadingModel::require(context.makeBuffer({1280, 1080}), "large raster pixels");
+
+  for (std::size_t offset = 0; offset < buffer.pixels().size(); offset += 3) {
+    buffer.pixels()[offset] = 46;
+    buffer.pixels()[offset + 1] = 52;
+    buffer.pixels()[offset + 2] = 64;
+  }
+
+  auto image = ReadingModel::require(std::move(buffer).seal(), "large raster seal");
+  const auto viewport = ReadingModel::require(CellRect::from({}, {1920, 1080}), "large raster viewport");
+  const RasterPaintGeometry geometry{{1, 1}, 1, RasterGeometryProvenance::EXPLICIT_OVERRIDE, context.domainId()};
+  const RasterCommand command{image, {0, 0, 1280, 1080}, {0, 0, 1280, 1080}, {0, 0, 1280, 1080}, viewport, geometry};
+  auto withoutAnchors = options;
+  withoutAnchors.exact_color_count = 0;
+  const auto previous = reader::detail::readerRasterPreparationLimits(screen, {}, withoutAnchors);
+  const auto current = reader::detail::readerRasterPreparationLimits(screen, {}, options);
+  check(current.max_encoded_bytes == previous.max_encoded_bytes &&
+          current.max_scratch_bytes == previous.max_scratch_bytes,
+        "Palette work accounting must not increase memory limits");
+
+  {
+    RasterPreparation preparation(previous);
+    const auto rejected = renderer->prepare(command, preparation, {});
+    check(!rejected && rejected.error().kind == SceneWriterErrorKind::WORK_LIMIT,
+          "Previous allowance must expose the tall-image anchor-work regression");
+  }
+
+  {
+    RasterPreparation preparation(current);
+    const auto encoded = renderer->prepare(command, preparation, {});
+    check(encoded.has_value(), "Derived palette-work allowance must encode the same tall image");
+  }
+
+  bool overflowRejected = false;
+  try {
+    (void)reader::detail::readerRasterPreparationLimits(
+      {std::numeric_limits<std::int32_t>::max(), std::numeric_limits<std::int32_t>::max()}, {}, options);
+  } catch (const ReaderError &error) {
+    overflowRejected = error.code == ErrorCode::LIMIT_EXCEEDED;
+  }
+  check(overflowRejected, "Work estimate overflow must be rejected before admission");
+}
+
 class ColdPages final : public PageSource {
 public:
   const std::filesystem::path &sourcePath() const noexcept override {
@@ -3297,6 +3348,20 @@ void csvWindowsAndColumns() {
 
 int main(int argc, char **argv) {
   try {
+    if (argc == 2 && std::string_view(argv[1]) == "--help") {
+      std::cout << "Usage: reader_portals_host_tests DEMO_FB2 | --raster-profile | --help\n"
+                   "DEMO_FB2 runs host contracts with an original local fixture.\n"
+                   "--raster-profile runs only palette, work and writer contracts without files or windows.\n"
+                   "Exit 0: pass/help; 1: assertion, invalid arguments or setup failure.\n";
+      return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--raster-profile") {
+      nativeRasterUpdates();
+      nativeRasterPaletteWorkBudget();
+      std::cout << "Reader raster profile checks passed.\n";
+      return 0;
+    }
+
     check(argc == 2, "Expected the original demo FB2 fixture path");
     csvControlLayout();
     csvLiteralView();
@@ -3316,6 +3381,7 @@ int main(int argc, char **argv) {
     boundedSqlSyntax();
     managedRunnerFailures();
     nativeRasterUpdates();
+    nativeRasterPaletteWorkBudget();
     cardAdmissionFallback(argv[1]);
     catalogueSaveCompletionIdentity(argv[1]);
     chooserBatchIntents(argv[1]);

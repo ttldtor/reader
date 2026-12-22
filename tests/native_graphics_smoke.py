@@ -4,7 +4,7 @@
 
 Run: python tests/native_graphics_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY
 Requires both native graphics features and Python 3. --scenario selects all
-(default), rendering or navigation; --theme selects both palettes (default), dark
+(default), rendering, navigation or palette; --theme selects both palettes (default), dark
 or light for rendering. Checks wide/narrow light/dark,
 resize and source round trips. --conpty-dll selects an existing Windows runtime.
 Writes original fixtures, VT, reconstructed cells, decoded actual SIXEL PNGs and
@@ -28,7 +28,7 @@ from native_smoke import require, reading_mark, synthetic_graphics_profile
 from reader_ui_smoke import Session
 from markdown_source_smoke import TOGGLE, ready
 
-DOCUMENT = "# Native graphics\n\nGRAPHICS_BEGIN\n\n~~~math\nE=mc^2\n~~~\n\n~~~diagram\nInput -> Process -> Output\n~~~\n\n~~~math\n\\unknown{x}\n~~~\n\nGRAPHICS_END\n"
+DOCUMENT = "# Native graphics\n\nGRAPHICS_BEGIN\n\n~~~math\nE=mc^2\n~~~\n\n~~~mermaid\nflowchart LR\nA[Input] --> B[Process] --> C[Output]\n~~~\n\n~~~math\n\\unknown{x}\n~~~\n\nGRAPHICS_END\n"
 
 
 def chunk(kind, data):
@@ -97,7 +97,7 @@ def decode(payload):
     content_png = (b'\x89PNG\r\n\x1a\n' +
                    chunk(b'IHDR', struct.pack('>IIBBBBB', content_width, content_height, 8, 6, 0, 0, 0)) +
                    chunk(b'IDAT', zlib.compress(content_scan, 9)) + chunk(b'IEND', b''))
-    return width, height, png, len(set(tuple(pixels[i:i + 4]) for i in range(0, len(pixels), 4))), bounds, content_png
+    return width, height, png, len(set(tuple(pixels[i:i + 4]) for i in range(0, len(pixels), 4))), bounds, content_png, list(pixels[(top * width + left) * 4:(top * width + left) * 4 + 3])
 
 
 
@@ -107,22 +107,42 @@ def capture_graphics(session, label):
     frame = raw[clears[-1].start():] if clears else raw
     matches = list(re.finditer(rb'\x1bP[0-9;]*q(.*?)\x1b\\', frame, re.S))
     require(len(matches) >= 2, 'Both graphics must emit SIXEL')
-    unique = {}
+    screen = session.capture(label + '-colors')
+    for row, cells in enumerate(screen.grid):
+        line = ''.join(cells)
+        if 'GRAPHICS_BEGIN' in line:
+            color = screen.colors[row][line.index('GRAPHICS_BEGIN')][1]
+            expected = [int(color[index:index + 2], 16) for index in (1, 3, 5)]
+            break
+    else:
+        raise AssertionError('No normal-text background observation')
+
+    # Theme repaints replace images at the same location without necessarily
+    # clearing the terminal. Compare the latest pixels at each location.
+    latest = {}
     for match in matches:
-        digest = hashlib.sha256(match[1]).hexdigest()
-        if digest in unique:
-            continue
-        width, height, png, colors, bounds, content_png = decode(match[1])
+        decoded = decode(match[1])
+        latest[tuple(decoded[4])] = (match[1], decoded)
+
+    result = []
+    for payload, decoded in latest.values():
+        width, height, png, colors, bounds, content_png, background = decoded
         require(colors > 1, 'Blank generated raster')
-        file = session.folder / (label + '-raster-' + str(len(unique)) + '.png')
+        require(all(abs(actual - wanted) <= 2 for actual, wanted in zip(background, expected)),
+                'SIXEL background differs from text cells: ' + str(background) + ' vs ' + str(expected))
+        definitions = re.findall(rb'#([0-9]+);2;([0-9]+);([0-9]+);([0-9]+)', payload)
+        require(len(definitions) == 256, 'Incomplete stable palette')
+        palette_sha = hashlib.sha256(repr(definitions).encode('ascii')).hexdigest()
+        file = session.folder / (label + '-raster-' + str(len(result)) + '.png')
         file.write_bytes(png)
         content = file.with_stem(file.stem + '-content')
         content.write_bytes(content_png)
-        unique[digest] = {'width': width, 'height': height, 'colors': colors,
-                          'file': file.name, 'sha256_sixel': digest, 'content_box': bounds,
-                          'content_width': bounds[2] - bounds[0], 'content_height': bounds[3] - bounds[1],
-                          'content_file': content.name}
-    result = list(unique.values())
+        result.append({'width': width, 'height': height, 'colors': colors,
+                       'file': file.name, 'sha256_sixel': hashlib.sha256(payload).hexdigest(),
+                       'content_box': bounds, 'content_width': bounds[2] - bounds[0],
+                       'content_height': bounds[3] - bounds[1], 'content_file': content.name,
+                       'background_rgb': background, 'cell_background_rgb': expected,
+                       'palette_sha256': palette_sha})
     (session.folder / (label + '-rasters.json')).write_text(json.dumps(result, indent=2) + '\n')
     require(len(result) >= 2, 'Formula and chain must be distinct rasters')
     return result
@@ -133,14 +153,14 @@ def run(args, evidence, checks):
     book.write_text(DOCUMENT, encoding='utf-8')
     original = hashlib.sha256(book.read_bytes()).hexdigest()
     themes = ('dark', 'light') if args.theme == 'both' else (args.theme,)
-    for theme in (() if args.scenario == 'navigation' else themes):
+    for theme in (() if args.scenario in ('navigation', 'palette') else themes):
         with Session(args, evidence, 'graphics-' + theme, book, columns=112, rows=40, theme=theme) as session:
             session.wait(lambda t: ready(t, False) and 'GRAPHICS_END' in t, 'wide-ready')
-            require('E=mc^2' not in session.text() and 'Input ->' not in session.text(), 'Supported fence stayed source')
+            require('E=mc^2' not in session.text() and 'A[Input]' not in session.text(), 'Supported fence stayed source')
             require('\\unknown{x}' in session.text(), 'Unsupported formula lost source fallback')
             wide = capture_graphics(session, 'wide')
             session.send(TOGGLE)
-            session.wait(lambda t: ready(t, True) and 'E=mc^2' in t and 'Input -> Process -> Output' in t, 'source')
+            session.wait(lambda t: ready(t, True) and 'E=mc^2' in t and 'A[Input]' in t and 'C[Output]' in t, 'source')
             session.send(TOGGLE)
             session.wait(lambda t: ready(t, False) and 'GRAPHICS_END' in t, 'back-to-reading')
             session.resize(32, 40)
@@ -161,7 +181,7 @@ def run(args, evidence, checks):
     state.mkdir()
     final.write_text('START_NAV\n\n' + ''.join('BODY_' + str(i).zfill(3) +
                      ' ordinary canonical text.\n\n' for i in range(30)) +
-                     '~~~diagram\nInput -> Process -> Output\n~~~\n', encoding='utf-8')
+                     '~~~mermaid\nflowchart LR\nA[Input] --> B[Process] --> C[Output]\n~~~\n', encoding='utf-8')
     # At this width the final vertical chain is taller than the viewport, so End
     # must leave the first visible row inside the graphic, at a nonzero fraction.
     with Session(args, evidence, 'final-graphic-navigation', final, columns=32, rows=12,
@@ -203,8 +223,8 @@ def main():
     parser.add_argument('--exe', type=Path, required=True, help='Reader with both native graphics features.')
     parser.add_argument('--evidence-dir', type=Path, required=True, help='New directory for owned captures.')
     parser.add_argument('--conpty-dll', type=Path, help='Optional existing Windows ConPTY runtime.')
-    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation'), default='all',
-                        help='Check both paths (default), rendered output or graphic position navigation.')
+    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation', 'palette'), default='all',
+                        help='Check both paths (default), rendered output, graphic navigation or stable palette/theme switching.')
     parser.add_argument('--theme', choices=('both', 'dark', 'light'), default='both',
                         help='Palettes for the rendering scenario; default both.')
     args = parser.parse_args()
@@ -213,6 +233,23 @@ def main():
     result = {'host_capabilities': synthetic_graphics_profile(), 'physical_pixels_verified': False, 'checks': checks}
     try:
         run(args, args.evidence_dir, checks)
+        if args.scenario in ('all', 'palette'):
+            palette_book = args.evidence_dir / 'palette.md'
+            palette_book.write_text(DOCUMENT, encoding='utf-8')
+            replies = {10: b'\x1b]10;rgb:20/20/20\x07', 11: b'\x1b]11;rgb:f4f4/f4f4/f4f4\x07'}
+            with Session(args, args.evidence_dir, 'theme-palette', palette_book, columns=112, rows=40,
+                         theme='auto', default_colors=replies) as session:
+                session.wait(lambda t: ready(t, False) and 'GRAPHICS_END' in t, 'palette-auto')
+                baseline = capture_graphics(session, 'auto')
+                stable_palette = baseline[0]['palette_sha256']
+                for mode in ('light', 'paper', 'dark', 'midnight', 'auto'):
+                    session.send(b'\x1b[24~')
+                    session.wait(lambda t, mode=mode: 'Theme: ' + mode in t, 'palette-' + mode)
+                    current = capture_graphics(session, mode)
+                    require(all(row['palette_sha256'] == stable_palette for row in current),
+                            'Theme switch reassigned palette registers')
+                checks.append({'case': 'theme-palette', 'checks': session.checks})
+
         result['passed'] = True
     except Exception as error:
         result.update(passed=False, error=str(error))
