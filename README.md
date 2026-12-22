@@ -50,7 +50,7 @@ The mode works with plain text, source code, e-books, PDF, DjVu and comics. Narr
 divider; the saved two-page choice returns when space permits. CSV/TSV keeps
 its separate table view.
 
-| Light spread | Dark spread |
+| Two-page view — light theme | Two-page view — dark theme |
 | --- | --- |
 | ![Alice in two-page reading, light theme](docs/images/reader-two-page-light.png) | ![Alice in two-page reading, dark theme](docs/images/reader-two-page-dark.png) |
 
