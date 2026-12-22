@@ -17,7 +17,13 @@ source archive in SOURCE mode, so Debug never links the Release SDK/CRT. Portals
 tests, examples, docs and tools remain disabled. The release job also runs the
 existing settings/keymaps/UX, PDF/DjVu/comic and native Markdown graphics UI
 scenarios. Native math and diagrams are enabled in both CI and release profiles;
-source-build defaults remain OFF. Release packages retain the drawing component
+source-build defaults remain OFF. Release qualification also runs the native CI
+helper checks and the themes UI scenario. For an unprotected release merge at the
+same commit, the duplicate push-triggered native CI may be cancelled before its
+build once this qualification run has been dispatched successfully; documentation
+checks remain separate. Do not cancel required branch checks or qualification
+jobs. Record the superseded run and replacement qualification together.
+Release packages retain the drawing component
 notices and record the enabled features. Windows graphical
 smokes require a modern SIXEL-capable ConPTY; an inbox runtime that filters SIXEL
 is not an equivalent pass. Physical terminal presentation requires a separate

@@ -59,6 +59,13 @@ jobs:
         if: runner.os == 'Windows'
         with:
           arch: x64
+      - name: CI helper tests
+        shell: pwsh
+        run: |
+          python tools/ci/test_release_helpers.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/ci/test_fetch_conpty.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Fetch matching Portals
         shell: pwsh
         run: |
@@ -95,7 +102,7 @@ jobs:
           $exe = if ($IsWindows) { 'reader.exe' } else { 'reader' }
           $terminalArgs = @()
           if ($IsWindows) { $terminalArgs = @('--conpty-dll', "$env:RUNNER_TEMP/conpty/conpty.dll") }
-          foreach ($scenario in @('settings', 'keymaps', 'ux')) {
+          foreach ($scenario in @('settings', 'keymaps', 'themes', 'ux')) {
             python tests/reader_ui_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/ui-$scenario" --scenario $scenario @terminalArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
