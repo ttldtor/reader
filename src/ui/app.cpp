@@ -3710,6 +3710,7 @@ public:
 
     if (auto result = managed_.prepareViews(app, snapshot); !result)
       return result;
+    textNavigationQueued_ = false;
     serviceTextPageIntent(app);
     if (auto result = prepareReadingDivider(app, snapshot); !result)
       return result;
@@ -4033,6 +4034,7 @@ private:
     const auto direction = model_->pendingTextPages > 0 ? 1 : -1;
     require(scrollMixedDocument(managed_, pane_.text.node(), direction * model_->pageStepRows()),
             "Could not advance the reading page.");
+    textNavigationQueued_ = true;
     model_->pendingTextPages -= direction;
   }
 
@@ -4118,7 +4120,8 @@ private:
 
 #if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
     // openPortalsTerminal has already established a SIXEL-capable pixel geometry.
-    if (model_->comicCell.width > 0 && model_->comicCell.height > 0) {
+    if (model_->document->format == BookFormat::MARKDOWN && model_->comicCell.width > 0 &&
+        model_->comicCell.height > 0) {
       const auto pixels = static_cast<std::int64_t>(columnWidth) * model_->comicCell.width;
 
       desired.graphicViewportWidth = static_cast<int>(std::min<std::int64_t>(pixels, READING_VIEW.imageMaxWidth));
@@ -4146,11 +4149,27 @@ private:
     }
 
     desired.tableFirstColumn = model_->tableFirstColumn;
-    const auto requested =
-      require(mixedDocumentViewStatus(app.tree(), pane_.text.node()), "Could not inspect book presentation.").revision;
+    const auto state =
+      require(mixedDocumentViewStatus(app.tree(), pane_.text.node()), "Could not inspect book presentation.");
+    const auto requested = state.revision;
     if (previous == desired && requested == model_->sdk->revision())
       return true;
-    const auto anchor = model_->pendingReveal ? model_->pendingReveal : model_->currentText;
+
+    auto withoutSyntaxRefresh = desired;
+    withoutSyntaxRefresh.syntaxEpoch = previous.syntaxEpoch;
+    const bool syntaxOnlyRefresh = withoutSyntaxRefresh == previous;
+    if (syntaxOnlyRefresh && requested == model_->sdk->revision() && (textNavigationQueued_ || state.preparing)) {
+      // Highlight availability must not replace a source while its admitted
+      // navigation is queued or running: setModel retires that relative intent.
+      return true;
+    }
+
+    const auto accepted = syntaxOnlyRefresh && state.anchor &&
+                              state.anchor->resource == model_->sdk->source()->resource() &&
+                              state.anchor->revision == requested
+                            ? state.anchor
+                            : model_->currentText;
+    const auto anchor = model_->pendingReveal ? model_->pendingReveal : accepted;
     if (previous != desired) {
       if (!pendingTextRetention_ || previous.palette != desired.palette)
         pendingTextRetention_ = previous.palette == desired.palette ? MixedDocumentFrameRetention::PRESERVE
@@ -4231,6 +4250,7 @@ private:
     const bool newBook = generation_ != model_->bookGeneration;
     if (newBook) {
       pendingTextRetention_.reset();
+      textNavigationQueued_ = false;
       // Fluent frame sizing belongs to the outer Border. The inner Column must
       // fill that allocation instead of measuring only its one-row status label.
       require(setSizePolicy(app.tree(), pane_.body.node(), DEFAULT_VIEWPORT_POLICY),
@@ -4427,11 +4447,13 @@ private:
         require(revealMixedDocument(managed_, pane_.text.node(), currentRevision(*model_->pendingReveal)),
                 "Could not reveal the document anchor.");
         model_->pendingReveal.reset();
+        textNavigationQueued_ = true;
       }
       if (model_->pendingRows && !model_->comic) {
         require(scrollMixedDocument(managed_, pane_.text.node(), model_->pendingRows),
                 "Could not scroll the document.");
         model_->pendingRows = 0;
+        textNavigationQueued_ = true;
       }
     }
 
@@ -4794,6 +4816,7 @@ private:
   CellRect readingBounds_;
   std::uint64_t generation_{};
   std::optional<MixedDocumentFrameRetention> pendingTextRetention_;
+  bool textNavigationQueued_{};
   bool boundedViewActive_{};
   std::optional<bool> boundedNumbers_, boundedWrap_, readingFocusMarker_;
   std::optional<ReadingWidthMode> appliedReadingWidth_;

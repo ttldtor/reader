@@ -1611,6 +1611,157 @@ void twoColumnTextNavigation() {
   checkReadingDivider(scene, true);
 }
 
+void markdownScrollProgress(const std::filesystem::path &file) {
+  constexpr unsigned MAX_PREPARATION_TURNS = 512;
+  constexpr unsigned MAX_DOCUMENT_PAGES = 256;
+  constexpr std::size_t TAIL_PROBE_BYTES = 128;
+  ModelFixture book(file, {}, {}, ThemeMode::DARK, false, SyntaxMode::AUTO);
+  SceneFixture scene(book);
+
+  scene.size = {112, 34};
+
+  const auto settled = [&] {
+    unsigned idleTurns{};
+
+    for (unsigned turn = 0; turn != MAX_PREPARATION_TURNS; ++turn) {
+      scene.pump();
+      scene.executor.runOne();
+      scene.pump();
+      const auto frame = ReadingModel::require(
+        mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()), "Markdown progress status");
+
+      check(!frame.error, "Markdown page preparation failed");
+
+      if (frame.anchor && !frame.preparing && !book.model->pendingTextPages) {
+        // A consumed page intent queues navigation after preparation. Observe a
+        // subsequent preparation turn before accepting this frame as settled.
+        if (++idleTurns == 2)
+          return frame;
+      } else {
+        idleTurns = 0;
+      }
+    }
+    throw std::runtime_error("Markdown page did not complete within the bounded worker turns");
+  };
+
+  const auto normalize = [](std::string_view text) {
+    std::string result;
+
+    for (const auto value : text)
+      if (value != ' ' && value != '\n' && value != '\r' && value != '\t')
+        result.push_back(value);
+
+    return result;
+  };
+  const auto *last = std::get_if<Paragraph>(&book.model->document->blocks.back());
+
+  check(last, "The Markdown progress fixture must end with a text paragraph");
+  std::string ending;
+
+  for (const auto &span : last->spans)
+    ending += span.text;
+
+  auto suffix = ending.size() > TAIL_PROBE_BYTES ? ending.size() - TAIL_PROBE_BYTES : 0;
+
+  while (suffix < ending.size() && (static_cast<unsigned char>(ending[suffix]) & 0xc0) == 0x80)
+    ++suffix;
+
+  const auto wanted = normalize(std::string_view(ending).substr(suffix));
+
+  check(!wanted.empty(), "The Markdown progress fixture needs nonempty final text");
+  std::string original;
+
+  for (const auto &block : book.model->document->blocks)
+    if (const auto *paragraph = std::get_if<Paragraph>(&block))
+      for (const auto &span : paragraph->spans)
+        original += span.text;
+
+  original = normalize(original);
+  const auto occurrence = original.find(wanted);
+
+  check(occurrence != std::string::npos && original.find(wanted, occurrence + 1) == std::string::npos,
+        "The Markdown progress fixture needs a unique final text suffix");
+
+  class ProgressCapture final : public PaintContext, public RasterPaintContext {
+  public:
+    TextCapture text;
+    RasterPaintGeometry pixels;
+
+    std::expected<void, TreeError> submit(std::span<const RenderCommand> values) override {
+      return text.submit(values);
+    }
+
+    RasterPaintContext *rasterPaint() noexcept override {
+      return this;
+    }
+
+    RasterPaintGeometry geometry() const noexcept override {
+      return pixels;
+    }
+
+    std::expected<void, RasterError> submit(RasterCommand) override {
+      return {};
+    }
+  };
+
+  const auto tailVisible = [&] {
+    ProgressCapture capture;
+
+    capture.pixels = {{1, 2}, 1, RasterGeometryProvenance::EXPLICIT_OVERRIDE, book.raster->domainId()};
+    ReadingModel::require(scene.app->tree().frame([&] {
+      ReadingModel::require(scene.app->tree().paint(scene.chrome->pane.text.node(), capture), "Progress mixed paint");
+    }),
+                          "Progress mixed frame");
+    std::string visible;
+
+    for (const auto &run : capture.text.commands) {
+      const auto text = ReadingModel::require(GraphemeText::from(run.bytes, {}), "Progress paint graphemes");
+      const auto graphemes = text.graphemes();
+      const auto first = std::min(run.first, graphemes.size());
+      const auto end = first + std::min(run.count, graphemes.size() - first);
+      auto x = run.origin.x;
+
+      for (auto index = first; index != end; ++index) {
+        const auto &grapheme = graphemes[index];
+
+        if (run.clip.contains(CellPoint{x, run.origin.y}) &&
+            run.clip.contains(CellPoint{x + grapheme.cells - 1, run.origin.y}))
+          visible.append(run.bytes, grapheme.byte_begin, grapheme.byte_end - grapheme.byte_begin);
+
+        x += grapheme.cells;
+      }
+    }
+
+    return normalize(visible).contains(wanted);
+  };
+
+  auto frame = settled();
+  bool reachedEnd{};
+
+  for (unsigned page = 0; page != MAX_DOCUMENT_PAGES; ++page) {
+    if (tailVisible()) {
+      reachedEnd = true;
+      break;
+    }
+
+    book.model->pageBy(1);
+    frame = settled();
+  }
+
+  check(reachedEnd, "Markdown pages failed to reach the document tail");
+  book.model->edge(false);
+  frame = settled();
+  const auto *position = frame.anchor ? std::get_if<MixedTextPosition>(&frame.anchor->position) : nullptr;
+
+  check(position && position->block.value == 1 && position->byteOffset == 0,
+        "Markdown Home failed to restore the document origin");
+  book.model->edge(true);
+  frame = settled();
+
+  check(tailVisible(), "Markdown End failed to show the final paragraph");
+  std::cout << "Markdown page progress, Home and End checks passed.\n";
+}
+
 void pendingTextPageGeometry() {
   StateDirectory state;
   const auto file = state.path / "pending-page-geometry.txt";
@@ -3349,9 +3500,12 @@ void csvWindowsAndColumns() {
 int main(int argc, char **argv) {
   try {
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
-      std::cout << "Usage: reader_portals_host_tests DEMO_FB2 | --raster-profile | --help\n"
+      std::cout << "Usage: reader_portals_host_tests DEMO_FB2 | --raster-profile | --markdown-progress FILE | "
+                   "--reading-navigation | --help\n"
                    "DEMO_FB2 runs host contracts with an original local fixture.\n"
                    "--raster-profile runs only palette, work and writer contracts without files or windows.\n"
+                   "--markdown-progress FILE checks page progress through a local Markdown fixture without windows.\n"
+                   "--reading-navigation runs existing page geometry, spread and theme navigation checks.\n"
                    "Exit 0: pass/help; 1: assertion, invalid arguments or setup failure.\n";
       return 0;
     }
@@ -3359,6 +3513,19 @@ int main(int argc, char **argv) {
       nativeRasterUpdates();
       nativeRasterPaletteWorkBudget();
       std::cout << "Reader raster profile checks passed.\n";
+      return 0;
+    }
+
+    if (argc == 3 && std::string_view(argv[1]) == "--markdown-progress") {
+      markdownScrollProgress(argv[2]);
+      return 0;
+    }
+
+    if (argc == 2 && std::string_view(argv[1]) == "--reading-navigation") {
+      pendingThemeFrame();
+      pendingTextPageGeometry();
+      twoColumnTextNavigation();
+      std::cout << "Reader reading navigation checks passed.\n";
       return 0;
     }
 

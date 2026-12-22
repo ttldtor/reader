@@ -477,3 +477,19 @@ cases. The palette case cycles all built-in themes and resolved AUTO in one
 session, checks decoded backgrounds against actual text cells and verifies that
 palette registers stay fixed. Evidence includes original VT output and decoded
 rasters; this remains separate from physical terminal qualification.
+
+
+`reader_portals_host_tests --markdown-progress FILE` checks a local Markdown
+fixture through the real host model: PageDown to the end, Home and End. It uses
+bounded worker turns and pages, reads FILE and its local image resources, and
+opens no UI windows or persistent reading state. The report-sized fixture is
+supplied explicitly; the default host suite is unchanged. Exit codes are 0 for
+success/help and 1 for setup, arguments or failed assertions. Use `--help`
+without inputs to see all selectors.
+
+The progress fixture must end with a text paragraph whose final UTF-8 suffix is
+unique. Completion is checked against visible accepted text; the transport EOF
+flag is not the acceptance condition. The regular AUTO syntax mode is enabled.
+`--reading-navigation` runs only the existing page-geometry, two-column and
+pending-theme checks using owned temporary fixtures. It has no arguments or UI
+windows, removes its own temporary data, and uses the same exit codes as above.
