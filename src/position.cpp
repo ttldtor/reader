@@ -22,6 +22,7 @@ namespace reader {
 namespace {
 constexpr std::size_t MAX_STATE_BYTES = 64 * 1024;
 constexpr std::size_t MAX_BLOCK = 1000000;
+constexpr std::uint32_t MAX_GENERATED_IMAGE_FRACTION = 65536;
 constexpr int MIN_COLUMNS = 10;
 constexpr int MAX_COLUMNS = 200;
 
@@ -99,6 +100,9 @@ bool valid(const ReadingPosition &position) {
          position.pageView.offsetX >= 0 && position.pageView.offsetY >= 0 && position.pageView.offsetX <= 131072 &&
          position.pageView.offsetY <= 131072 && (!position.textByteOffset || position.pageId.empty()) &&
          (!position.sourceByteOffset || (!position.textByteOffset && position.pageId.empty())) &&
+         (!position.generatedImageFraction ||
+          (*position.generatedImageFraction <= MAX_GENERATED_IMAGE_FRACTION && !position.textByteOffset &&
+           !position.sourceByteOffset && position.pageId.empty() && position.comicFingerprint == 0)) &&
          (position.pageView.fit == PageFit::PAGE || position.pageView.fit == PageFit::WIDTH ||
           position.pageView.fit == PageFit::ACTUAL) &&
          position.columns >= MIN_COLUMNS && position.columns <= MAX_COLUMNS &&
@@ -169,7 +173,7 @@ std::optional<ReadingPosition> PositionStore::load(const std::filesystem::path &
 
   auto root = xml.child("position");
   const std::string_view version = root.attribute("version").value();
-  if (!root || (version != "1" && version != "2" && version != "3" && version != "4") ||
+  if (!root || (version != "1" && version != "2" && version != "3" && version != "4" && version != "5") ||
       source->path != root.attribute("source").value())
     return std::nullopt;
   std::uintmax_t savedSize{};
@@ -184,7 +188,7 @@ std::optional<ReadingPosition> PositionStore::load(const std::filesystem::path &
       !parseNumber(root.attribute("columns").value(), position.columns) ||
       !parseNumber(root.attribute("images").value(), images) || (images != 0 && images != 1))
     return std::nullopt;
-  if (version == "2" || version == "3" || version == "4") {
+  if (version == "2" || version == "3" || version == "4" || version == "5") {
     int fit{};
     position.pageId = root.attribute("page").value();
     if (!parseNumber(root.attribute("fit").value(), fit) || fit < 0 || fit > 2 ||
@@ -212,6 +216,18 @@ std::optional<ReadingPosition> PositionStore::load(const std::filesystem::path &
 
     position.sourceByteOffset = offset;
   } else if (root.attribute("source_byte")) {
+    return std::nullopt;
+  }
+
+  if (version == "5") {
+    std::uint32_t fraction{};
+
+    if (root.attribute("text_byte") || !parseNumber(root.attribute("generated_image_fraction").value(), fraction)) {
+      return std::nullopt;
+    }
+
+    position.generatedImageFraction = fraction;
+  } else if (root.attribute("generated_image_fraction")) {
     return std::nullopt;
   }
 
@@ -245,7 +261,13 @@ void PositionStore::save(const std::filesystem::path &book, const ReadingPositio
       ioError("Cannot allocate position XML");
   };
 
-  attribute("version", position.sourceByteOffset ? "4" : position.textByteOffset ? "3" : "2");
+  attribute("version", position.generatedImageFraction ? "5"
+                       : position.sourceByteOffset     ? "4"
+                       : position.textByteOffset       ? "3"
+                                                       : "2");
+  if (position.generatedImageFraction) {
+    attribute("generated_image_fraction", std::to_string(*position.generatedImageFraction));
+  }
   if (position.sourceByteOffset) {
     attribute("source_byte", std::to_string(*position.sourceByteOffset));
   }

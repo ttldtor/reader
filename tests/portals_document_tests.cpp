@@ -81,6 +81,229 @@ struct Resources {
   }
 };
 
+#if READER_ENABLE_NATIVE_MATH && READER_ENABLE_NATIVE_DIAGRAMS
+void nativeRootPressureRetainsImageKind() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  book->format = BookFormat::MARKDOWN;
+  Paragraph paragraph;
+  paragraph.preformatted = true;
+  paragraph.codeLanguage = "math";
+  paragraph.spans = {{"E=mc^2\n"}};
+  book->blocks.emplace_back(std::move(paragraph));
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(adapter.has_value());
+  auto anchor = adapter->verifiedAnchor(0, 2);
+  check(anchor.has_value());
+  auto presentation = adapter->presentation();
+  presentation.graphicViewportWidth = 1000;
+  presentation.graphicFontHeight = 24;
+  const auto revision = adapter->setPresentation(presentation);
+  check(revision.has_value());
+  auto source = adapter->source();
+
+  // Warm the shared face and release the first page and pixels before applying pressure.
+  {
+    auto request = source->begin(*revision, {}, *anchor);
+    check(request.has_value());
+    auto page = worker([source, command = *request] {
+      return source->load(command);
+    });
+    check(page.has_value() && !page->fragments().empty() &&
+          std::holds_alternative<MixedImageFragment>(page->fragments().front()));
+  }
+  const auto page = MixedDocumentOptions{};
+  const auto available = resources.root->options().maxBytes - resources.root->usage().bytes;
+  check(available > page.pageBytes + page.envelopeBytes);
+  auto pressure = resources.root->reserve({available - page.pageBytes - page.envelopeBytes});
+  check(pressure.has_value());
+  auto request = source->begin(*revision, {}, *anchor);
+  check(request.has_value());
+  auto denied = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(!denied && denied.error() == SourceError::WOULD_BLOCK);
+  pressure = std::unexpected(SourceError::CLOSED);
+
+  // Use a new request generation for the same canonical anchor and presentation revision.
+  request = source->begin(*revision, {}, *anchor);
+  check(request.has_value());
+  auto retried = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(retried.has_value() && !retried->fragments().empty() &&
+        std::holds_alternative<MixedImageFragment>(retried->fragments().front()));
+  check(adapter->revision() == *revision);
+}
+
+void nativeGraphicBlocksPreserveCanonicalDocument() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  book->format = BookFormat::MARKDOWN;
+  Paragraph math;
+  math.preformatted = true;
+  math.codeLanguage = "math";
+  math.spans = {{"E=mc^2\n"}};
+  book->blocks.emplace_back(std::move(math));
+  Paragraph diagram;
+  diagram.preformatted = true;
+  diagram.codeLanguage = "diagram";
+  diagram.spans = {{"A -> B -> C\n"}};
+  book->blocks.emplace_back(std::move(diagram));
+  Paragraph bad;
+  bad.preformatted = true;
+  bad.codeLanguage = "math";
+  bad.spans = {{"\\unsupported{x}\n"}};
+  book->blocks.emplace_back(std::move(bad));
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+  check(adapter.has_value());
+  auto canonical = adapter->verifiedAnchor(0, 2);
+  check(canonical.has_value());
+  auto presentation = adapter->presentation();
+  presentation.graphicViewportWidth = 1000;
+  presentation.graphicFontHeight = 24;
+  check(adapter->setPresentation(presentation).has_value());
+  auto source = adapter->source();
+  auto request = source->begin(adapter->revision(), {}, *canonical);
+  check(request.has_value());
+  auto image = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(image.has_value() && !image->fragments().empty());
+  check(std::holds_alternative<MixedImageFragment>(image->fragments().front()));
+  check(image->revealedAnchor().has_value() &&
+        std::get<MixedImagePosition>(image->revealedAnchor()->position).fraction == 0);
+  auto endAnchor = adapter->verifiedAnchor(0, std::string_view("E=mc^2\n").size());
+  check(endAnchor.has_value());
+  auto endRequest = source->begin(adapter->revision(), {}, *endAnchor);
+  check(endRequest.has_value());
+  auto endImage = worker([source, command = *endRequest] {
+    return source->load(command);
+  });
+  check(endImage.has_value() && endImage->revealedAnchor().has_value() &&
+        std::get<MixedImagePosition>(endImage->revealedAnchor()->position).fraction == MixedImagePosition::IMAGE_END);
+  auto &graphic = std::get<MixedImageFragment>(image->fragments().front());
+  check(graphic.image.budget() == resources.root);
+  check(std::get<Paragraph>(adapter->document()->blocks[0]).spans[0].text == "E=mc^2\n");
+  auto secondAnchor = adapter->anchor(1);
+  request = source->begin(adapter->revision(), {}, *secondAnchor);
+  check(request.has_value());
+  auto second = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(second.has_value() && std::holds_alternative<MixedImageFragment>(second->fragments().front()));
+  auto badAnchor = adapter->anchor(2);
+  request = source->begin(adapter->revision(), {}, *badAnchor);
+  check(request.has_value());
+  auto fallback = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(fallback.has_value() && std::holds_alternative<MixedTextFragment>(fallback->fragments().front()));
+  presentation.renderedBlocks = false;
+  auto next = adapter->setPresentation(presentation);
+  check(next.has_value());
+  MixedAnchor imageAnchor{source->resource(), *next - 1, MixedImagePosition{RowId{1, 1}, 0}};
+  request = source->begin(*next, {}, imageAnchor);
+  check(request.has_value());
+  auto text = worker([source, command = *request] {
+    return source->load(command);
+  });
+  check(text.has_value() && std::holds_alternative<MixedTextFragment>(text->fragments().front()));
+  auto staleRequest = *request;
+  presentation.graphicFontHeight = 25;
+  check(adapter->setPresentation(presentation).has_value());
+  auto stale = worker([source, command = staleRequest] {
+    return source->load(command);
+  });
+  check(!stale && stale.error() == SourceError::REVISION_CHANGED);
+  auto cancelledRequest = source->begin(adapter->revision());
+  check(cancelledRequest.has_value());
+  std::stop_source cancelled;
+  cancelled.request_stop();
+  auto stopped = worker([source, command = *cancelledRequest, token = cancelled.get_token()] {
+    return source->load(command, token);
+  });
+  check(!stopped && stopped.error() == SourceError::CANCELLED);
+  presentation.graphicViewportWidth = -1;
+  check(!adapter->setPresentation(presentation));
+  presentation.graphicViewportWidth = 1000;
+  presentation.graphicFontHeight = -1;
+  check(!adapter->setPresentation(presentation));
+
+  auto single = std::make_unique<Document>();
+  single->format = BookFormat::MARKDOWN;
+  Paragraph lastMath;
+  lastMath.preformatted = true;
+  lastMath.codeLanguage = "math";
+  lastMath.spans = {{"E=mc^2\n"}};
+  single->blocks.emplace_back(std::move(lastMath));
+  auto singleAdapter = PortalsDocument::create(std::move(single), resources.root, resources.raster);
+  check(singleAdapter.has_value());
+  auto singleAnchor = singleAdapter->verifiedAnchor(0, 2);
+  check(singleAnchor.has_value());
+  auto singlePresentation = singleAdapter->presentation();
+  singlePresentation.graphicViewportWidth = 1000;
+  singlePresentation.graphicFontHeight = 24;
+  check(singleAdapter->setPresentation(singlePresentation).has_value());
+  auto singleSource = singleAdapter->source();
+  auto singleRequest = singleSource->begin(singleAdapter->revision(), {}, *singleAnchor);
+  check(singleRequest.has_value());
+  auto singleImage = worker([singleSource, command = *singleRequest] {
+    return singleSource->load(command);
+  });
+  check(singleImage.has_value() && !singleImage->fragments().empty() &&
+        std::holds_alternative<MixedImageFragment>(singleImage->fragments().front()));
+
+  // Unknown off-screen visual kinds must not become incorrect context hints.
+  auto contextBook = std::make_unique<Document>();
+  contextBook->format = BookFormat::MARKDOWN;
+  Paragraph firstText;
+  firstText.spans = {{"before"}};
+  contextBook->blocks.emplace_back(std::move(firstText));
+  Paragraph contextGraphic;
+  contextGraphic.preformatted = true;
+  contextGraphic.codeLanguage = "math";
+  contextGraphic.spans = {{"E=mc^2"}};
+  contextBook->blocks.emplace_back(std::move(contextGraphic));
+  auto contextAdapter = PortalsDocument::create(std::move(contextBook), resources.root, resources.raster);
+  check(contextAdapter.has_value());
+  auto firstAnchor = contextAdapter->anchor(0);
+  auto secondAnchor2 = contextAdapter->anchor(1);
+  check(firstAnchor.has_value() && secondAnchor2.has_value());
+  check(contextAdapter->setPresentation(singlePresentation).has_value());
+  auto contextSource = contextAdapter->source();
+  auto firstRequest = contextSource->begin(contextAdapter->revision(), {}, *firstAnchor);
+  check(firstRequest.has_value());
+  auto firstPage = worker([contextSource, command = *firstRequest] {
+    return contextSource->load(command);
+  });
+  check(firstPage.has_value() && !firstPage->blockContext().has_value());
+
+  auto previousBook = std::make_unique<Document>();
+  previousBook->format = BookFormat::MARKDOWN;
+  Paragraph previousGraphic;
+  previousGraphic.preformatted = true;
+  previousGraphic.codeLanguage = "diagram";
+  previousGraphic.spans = {{"A -> B -> C"}};
+  previousBook->blocks.emplace_back(std::move(previousGraphic));
+  Paragraph lastText;
+  lastText.spans = {{"after"}};
+  previousBook->blocks.emplace_back(std::move(lastText));
+  auto previousAdapter = PortalsDocument::create(std::move(previousBook), resources.root, resources.raster);
+  check(previousAdapter.has_value());
+  auto lastAnchor = previousAdapter->anchor(1);
+  check(lastAnchor.has_value());
+  check(previousAdapter->setPresentation(singlePresentation).has_value());
+  auto previousSource = previousAdapter->source();
+  auto lastRequest = previousSource->begin(previousAdapter->revision(), {}, *lastAnchor);
+  check(lastRequest.has_value());
+  auto lastPage = worker([previousSource, command = *lastRequest] {
+    return previousSource->load(command);
+  });
+  check(lastPage.has_value() && !lastPage->blockContext().has_value());
+}
+#endif
+
 void canonicalFragmentsAndLinks() {
   Resources resources;
   auto book = std::make_unique<Document>();
@@ -1242,6 +1465,10 @@ void coldPlaceholderAndCancellation() {
 
 int main() {
   try {
+#if READER_ENABLE_NATIVE_MATH && READER_ENABLE_NATIVE_DIAGRAMS
+    nativeRootPressureRetainsImageKind();
+    nativeGraphicBlocksPreserveCanonicalDocument();
+#endif
     canonicalFragmentsAndLinks();
     structuredBlockMetadata();
     structuredTableRanges();

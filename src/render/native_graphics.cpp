@@ -1,0 +1,161 @@
+// Copyright (c) 2026 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+#include "native_graphics.hpp"
+#if READER_ENABLE_NATIVE_MATH
+#  include <reader_math/reader_math.hpp>
+#endif
+#if READER_ENABLE_NATIVE_DIAGRAMS
+#  include <reader_diagrams/reader_diagrams.hpp>
+#endif
+#include <algorithm>
+#include <array>
+#include <string_view>
+#include <type_traits>
+
+namespace reader::detail {
+using portals::SourceError;
+
+namespace {
+constexpr std::size_t MAX_GRAPHIC_INPUT_BYTES = 4096;
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+template <class Error> std::optional<SourceError> retryError(Error error) {
+  if (error == Error::WOULD_BLOCK)
+    return SourceError::WOULD_BLOCK;
+  if (error == Error::NO_MEMORY)
+    return SourceError::NO_MEMORY;
+  if (error == Error::CANCELLED)
+    return SourceError::CANCELLED;
+  return std::nullopt;
+}
+
+std::optional<SourceError> drawingError(portals::drawing::Error error) {
+  using E = portals::drawing::Error;
+  if (error == E::WOULD_BLOCK)
+    return SourceError::WOULD_BLOCK;
+  if (error == E::ALLOCATION_FAILURE)
+    return SourceError::NO_MEMORY;
+  if (error == E::CANCELLED)
+    return SourceError::CANCELLED;
+  if (error == E::RASTER_FAILURE)
+    return SourceError::WOULD_BLOCK;
+  return std::nullopt;
+}
+#endif
+} // namespace
+
+std::expected<std::optional<NativePrepared>, SourceError>
+prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookFormat format,
+                     const PortalsDocumentPresentation &presentation,
+                     const std::shared_ptr<portals::SourceBudget> &budget, std::stop_token stop) {
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+  if (stop.stop_requested())
+    return std::unexpected(SourceError::CANCELLED);
+  if (format != BookFormat::MARKDOWN || !paragraph.preformatted || !presentation.renderedBlocks ||
+      presentation.graphicViewportWidth <= 0 || presentation.graphicFontHeight <= 0)
+    return std::nullopt;
+  bool math = false, diagram = false;
+#  if READER_ENABLE_NATIVE_MATH
+  math = paragraph.codeLanguage == "math";
+#  endif
+#  if READER_ENABLE_NATIVE_DIAGRAMS
+  diagram = paragraph.codeLanguage == "diagram";
+#  endif
+  if (!math && !diagram)
+    return std::nullopt;
+  auto scratch = budget->reserve({.bytes = MAX_GRAPHIC_INPUT_BYTES});
+  if (!scratch)
+    return std::unexpected(scratch.error());
+  std::array<char, MAX_GRAPHIC_INPUT_BYTES> bytes{};
+  std::size_t size = 0;
+  for (const auto &span : paragraph.spans) {
+    if (span.text.size() > bytes.size() - size)
+      return std::nullopt;
+    std::copy(span.text.begin(), span.text.end(), bytes.begin() + size);
+    size += span.text.size();
+  }
+  std::string_view text(bytes.data(), size);
+  constexpr std::string_view WHITESPACE = " \t\n\r";
+  const auto first = text.find_first_not_of(WHITESPACE);
+  if (first == std::string_view::npos)
+    return std::nullopt;
+  text = text.substr(first, text.find_last_not_of(WHITESPACE) - first + 1);
+#  if READER_ENABLE_NATIVE_MATH
+  if (math && !reader_math::validateFormula(text, MAX_GRAPHIC_INPUT_BYTES, 128))
+    return std::nullopt;
+#  endif
+#  if READER_ENABLE_NATIVE_DIAGRAMS
+  if (diagram && !reader_diagrams::validateChain(text, MAX_GRAPHIC_INPUT_BYTES, 128))
+    return std::nullopt;
+#  endif
+  portals::drawing::Font font;
+  {
+    std::lock_guard lock(state.mutex);
+    if (!state.font) {
+      auto face = portals::drawing::Font::builtinSerif(budget);
+      if (!face) {
+        if (auto error = drawingError(face.error()))
+          return std::unexpected(*error);
+        return std::unexpected(SourceError::CALLBACK_FAILED);
+      }
+      state.font = std::move(*face);
+    }
+    font = *state.font;
+  }
+  auto fg = presentation.palette.foreground;
+  portals::drawing::Color foreground{fg.red, fg.green, fg.blue};
+  auto bg = presentation.palette.background;
+  portals::drawing::Color background{bg.red, bg.green, bg.blue};
+  auto prepare = [&](auto prepared) -> std::expected<std::optional<NativePrepared>, SourceError> {
+    if (!prepared) {
+      if (auto error = retryError(prepared.error()))
+        return std::unexpected(*error);
+      using E = std::remove_cvref_t<decltype(prepared.error())>;
+      if (prepared.error() == E::INVALID_INPUT || prepared.error() == E::UNSUPPORTED || prepared.error() == E::LIMIT)
+        return std::nullopt;
+      return std::unexpected(SourceError::CALLBACK_FAILED);
+    }
+    return std::optional<NativePrepared>{NativePrepared{std::move(prepared->scene), prepared->extent}};
+  };
+#  if READER_ENABLE_NATIVE_MATH
+  if (math) {
+    reader_math::Options options;
+    options.fontHeight = presentation.graphicFontHeight;
+    options.maxWidth = presentation.graphicViewportWidth;
+    options.foreground = foreground;
+    return prepare(reader_math::prepareFormula(text, font, budget, options, stop));
+  }
+#  endif
+#  if READER_ENABLE_NATIVE_DIAGRAMS
+  if (diagram) {
+    reader_diagrams::Options options;
+    options.fontHeight = presentation.graphicFontHeight;
+    options.maxWidth = presentation.graphicViewportWidth;
+    options.foreground = foreground;
+    options.fill = background;
+    return prepare(reader_diagrams::prepareChain(text, font, budget, options, stop));
+  }
+#  endif
+#else
+  (void)state;
+  (void)paragraph;
+  (void)format;
+  (void)presentation;
+  (void)budget;
+  (void)stop;
+#endif
+  return std::nullopt;
+}
+
+std::expected<portals::RasterImage, SourceError>
+rasterNativeGraphic(const NativePrepared &prepared, const PortalsDocumentPresentation &presentation,
+                    const std::shared_ptr<portals::RasterContext> &raster, std::stop_token stop) {
+  auto bg = presentation.palette.background;
+  auto image = prepared.scene.render(*raster, prepared.extent, {bg.red, bg.green, bg.blue}, stop);
+  if (!image) {
+    if (auto error = drawingError(image.error()))
+      return std::unexpected(*error);
+    return std::unexpected(SourceError::WOULD_BLOCK);
+  }
+  return std::move(*image);
+}
+} // namespace reader::detail

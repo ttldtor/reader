@@ -559,3 +559,18 @@ transcript receives a typed readable fallback rather than raw-code EXACT.
 Ordinary source-code groups keep the scalable source backend. Book admission keeps
 its existing control-byte policy (preformatted LF/TAB preserved, CR mapped to space);
 standalone literal source decoding remains a separate original-byte path.
+
+## Optional native Markdown graphics
+
+The canonical document keeps math and diagram fences as preformatted Paragraphs.
+The worker adapter prepares owning drawing scenes only for demanded blocks;
+Reader math/diagram semantics stay separate from Portals fonts, drawing and
+SIXEL transport. No new Block variant, temporary PNG or renderer process is used.
+Font/scene credits and output pixels share the document SourceBudget.
+
+An explicit generated-image mark distinguishes image fractions from paragraph
+bytes in source round trips, history and persisted state (version 5). Legacy
+state versions 1–4 remain readable. A source view stores original-file bytes
+and cannot simultaneously carry that graphic mark. Worker resolution proves the
+current visual kind; unsupported layouts remain text. Unknown off-screen kinds
+never appear as proven navigation context.

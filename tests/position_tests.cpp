@@ -184,6 +184,73 @@ int main() {
       check(read(state) == ambiguousXml, "Invalid save must not overwrite previous state");
     }
 
+    for (std::uint32_t fraction : {0u, 65536u}) {
+      auto generated = original;
+      generated.generatedImageFraction = fraction;
+      store.save(book, generated);
+
+      auto restored = store.load(book);
+      check(restored && restored->generatedImageFraction == fraction && !restored->textByteOffset &&
+              !restored->sourceByteOffset && restored->pageId.empty(),
+            "Generated graphic position must roundtrip including both endpoints");
+      const auto xml = read(state);
+      check(xml.find("version=\"5\"") != std::string::npos, "Generated graphic needs schema five");
+      check(xml.find("generated_image_fraction=\"" + std::to_string(fraction) + "\"") != std::string::npos,
+            "Generated graphic fraction must be serialized");
+    }
+
+    auto generated = original;
+    generated.generatedImageFraction = 65536;
+    store.save(book, generated);
+    const auto generatedXml = read(state);
+    for (const auto invalidFraction : {"-1", "65537", "4294967296", "3junk", ""}) {
+      auto malformed = generatedXml;
+      replace(malformed, "generated_image_fraction=\"65536\"",
+              std::string("generated_image_fraction=\"") + invalidFraction + "\"");
+      write(state, malformed);
+      check(!store.load(book), "Invalid generated graphic fraction accepted");
+    }
+    for (const auto extra : {" text_byte=\"17\"", " source_byte=\"17\""}) {
+      auto ambiguousGenerated = generatedXml;
+      replace(ambiguousGenerated, "generated_image_fraction=\"65536\"",
+              std::string("generated_image_fraction=\"65536\"") + extra);
+      write(state, ambiguousGenerated);
+      check(!store.load(book), "Ambiguous generated and text coordinates accepted");
+    }
+    for (const auto &[before, after] : {std::pair{"page=\"\"", "page=\"page.png\""},
+                                        {"manifest=\"0\"", "manifest=\"42\""},
+                                        {"generated_image_fraction=\"65536\"", ""}}) {
+      auto malformed = generatedXml;
+      replace(malformed, before, after);
+      write(state, malformed);
+      check(!store.load(book), "Generated graphic with missing marker or comic position accepted");
+    }
+    auto wrongVersion = generatedXml;
+    replace(wrongVersion, "version=\"5\"", "version=\"2\"");
+    write(state, wrongVersion);
+    check(!store.load(book), "Generated marker accepted in legacy schema");
+    for (int coordinate = 0; coordinate < 5; ++coordinate) {
+      auto ambiguousGenerated = generated;
+      if (coordinate == 0)
+        ambiguousGenerated.textByteOffset = 0;
+      if (coordinate == 1)
+        ambiguousGenerated.sourceByteOffset = 0;
+      if (coordinate == 2)
+        ambiguousGenerated.pageId = "page.png";
+      if (coordinate == 3)
+        ambiguousGenerated.comicFingerprint = 42;
+      if (coordinate == 4)
+        ambiguousGenerated.generatedImageFraction = 65537;
+      bool rejectedGenerated = false;
+      try {
+        store.save(book, ambiguousGenerated);
+      } catch (const ReaderError &) {
+        rejectedGenerated = true;
+      }
+      check(rejectedGenerated && read(state) == wrongVersion,
+            "Invalid generated position must not overwrite previous state");
+    }
+
     write(state, good);
     check(!store.load(book)->textByteOffset && !store.load(book)->sourceByteOffset,
           "Version-two bookmark must retain legacy fallback");

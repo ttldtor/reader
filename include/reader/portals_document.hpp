@@ -36,9 +36,12 @@ struct PortalsDocumentPresentation {
   std::uint64_t syntaxEpoch{};    ///< Shared code availability; changing it reflows while preserving source anchors.
   std::size_t tableFirstColumn{}; ///< First requested table column; clamped independently for each row.
   int tableViewportColumns{80};   ///< Effective width of one reading column; positive, including block gutters.
+  bool renderedBlocks{true};      ///< Enable optional rendered Markdown blocks independently of book images.
+  int graphicViewportWidth{};     ///< Available graphic width in pixels; zero disables graphic preparation.
+  int graphicFontHeight{};        ///< Graphic font height in pixels; zero disables graphic preparation.
 
   /** @param other Presentation inputs for the same immutable document.
-   * @return True when alignment, image visibility, selected interval, palette and syntax availability match.
+   * @return True when all presentation inputs, including graphic geometry, match.
    */
   bool operator==(const PortalsDocumentPresentation &other) const = default;
 };

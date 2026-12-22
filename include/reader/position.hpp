@@ -21,6 +21,7 @@ struct ReadingPosition {
     textByteOffset; ///< Canonical paragraph UTF-8 byte mark; provider validates the grapheme boundary.
   std::optional<std::uint64_t>
     sourceByteOffset; ///< Original-file byte mark for bounded text; mutually exclusive with textByteOffset and pageId.
+  std::optional<std::uint32_t> generatedImageFraction; ///< Generated paragraph graphic position, 0..65536 inclusive.
 };
 
 /** @brief Owning small per-book local position store; no network or implicit terminal I/O. */

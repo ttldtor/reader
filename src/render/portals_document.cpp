@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include "code_group_syntax.hpp"
+#include "native_graphics.hpp"
 #include <portals/text.hpp>
 #include <reader/image.hpp>
 #include <reader/portals_document.hpp>
@@ -258,6 +259,7 @@ struct PortalsDocumentState {
   std::shared_ptr<SourceBudget> root;
   std::shared_ptr<const Document> document;
   std::shared_ptr<RasterContext> raster;
+  NativeGraphics nativeGraphics;
   std::unique_ptr<ImageStore> images;
   std::atomic<std::shared_ptr<const PresentationOwner>> current;
   Limits limits;
@@ -273,6 +275,32 @@ struct PortalsDocumentState {
 
 namespace {
 using State = detail::PortalsDocumentState;
+
+// A candidate's visual kind is known only after preparation on the worker.
+// Avoid preparing off-screen blocks solely to populate optional context hints.
+bool mayRenderNativeBlock(const State &state, const PresentationOwner &presentation, std::size_t block) {
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+  if (state.document->format != BookFormat::MARKDOWN || !presentation.value.renderedBlocks ||
+      presentation.value.graphicViewportWidth <= 0 || presentation.value.graphicFontHeight <= 0)
+    return false;
+  const auto *paragraph = std::get_if<Paragraph>(&state.document->blocks[block]);
+  if (!paragraph || !paragraph->preformatted)
+    return false;
+#  if READER_ENABLE_NATIVE_MATH
+  if (paragraph->codeLanguage == "math")
+    return true;
+#  endif
+#  if READER_ENABLE_NATIVE_DIAGRAMS
+  if (paragraph->codeLanguage == "diagram")
+    return true;
+#  endif
+#else
+  (void)state;
+  (void)presentation;
+  (void)block;
+#endif
+  return false;
+}
 
 std::expected<MixedAnchor, SourceError> blockAnchor(const State &state, const PresentationOwner &presentation,
                                                     std::size_t block, std::uint64_t offset) {
@@ -615,6 +643,34 @@ public:
         ++fragments;
         continue;
       }
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+      if (!rawTable && std::holds_alternative<Paragraph>(value)) {
+        const auto &paragraph = std::get<Paragraph>(value);
+        if (fragments && state_->document->format == BookFormat::MARKDOWN && paragraph.preformatted &&
+            (paragraph.codeLanguage == "math" || paragraph.codeLanguage == "diagram"))
+          break;
+        auto prepared = detail::prepareNativeGraphic(state_->nativeGraphics, paragraph, state_->document->format,
+                                                     presentation->value, state_->root, stop);
+        if (!prepared)
+          return std::unexpected(prepared.error());
+        if (state_->current.load()->revision != presentation->revision)
+          return std::unexpected(SourceError::REVISION_CHANGED);
+        if (*prepared) {
+          if (offset)
+            return std::unexpected(SourceError::INVALID_CURSOR);
+          auto raster = detail::rasterNativeGraphic(**prepared, presentation->value, state_->raster, stop);
+          if (!raster)
+            return std::unexpected(raster.error());
+          if (state_->current.load()->revision != presentation->revision)
+            return std::unexpected(SourceError::REVISION_CHANGED);
+          if (auto appended = out.image(row, std::move(*raster)); !appended)
+            return std::unexpected(appended.error());
+          ++block;
+          ++fragments;
+          break;
+        }
+      }
+#endif
       if (const auto *image = std::get_if<ImageBlock>(&value); image && presentation->value.images) {
         // Let projection consume preceding text before admitting the next full image owner.
         if (fragments)
@@ -756,10 +812,39 @@ public:
     }
     const auto block = static_cast<std::size_t>(row.value - 1);
     auto result = blockAnchor(*state_, *presentation, block, 0);
-    if (!result || result->position.index() != anchor.position.index()) {
+    if (!result)
+      return std::unexpected(result.error());
+    bool generatedImage = false;
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+    if (const auto *paragraph = std::get_if<Paragraph>(&state_->document->blocks[block])) {
+      auto prepared = detail::prepareNativeGraphic(state_->nativeGraphics, *paragraph, state_->document->format,
+                                                   presentation->value, state_->root, stop);
+      if (!prepared)
+        return std::unexpected(prepared.error());
+      generatedImage = prepared->has_value();
+      if (state_->current.load()->revision != presentation->revision)
+        return std::unexpected(SourceError::REVISION_CHANGED);
+    }
+#endif
+    if (generatedImage) {
+      if (const auto *oldImage = std::get_if<MixedImagePosition>(&anchor.position))
+        result->position = *oldImage;
+      else {
+        const auto offset = std::get<MixedTextPosition>(anchor.position).byteOffset;
+        const auto &paragraph = std::get<Paragraph>(state_->document->blocks[block]);
+        const auto length = paragraphBytes(paragraph);
+        // Preserve the semantic end boundary; interior bytes map to the image start.
+        const auto fraction = length && offset == length ? MixedImagePosition::IMAGE_END : 0;
+        result->position = MixedImagePosition{row, fraction};
+      }
+    } else if (result->position.index() == anchor.position.index()) {
+      result->position = anchor.position;
+    } else if (std::holds_alternative<Paragraph>(state_->document->blocks[block]) &&
+               std::holds_alternative<MixedImagePosition>(anchor.position)) {
+      result->position = MixedTextPosition{row, 0};
+    } else {
       return std::unexpected(SourceError::ROW_NOT_FOUND);
     }
-    result->position = anchor.position;
     if (const auto *position = std::get_if<MixedTextPosition>(&anchor.position)) {
       if (const auto *paragraph = std::get_if<Paragraph>(&state_->document->blocks[block])) {
         auto checked = boundary(*state_, paragraph, {}, position->byteOffset, false, stop);
@@ -777,9 +862,21 @@ public:
     if (stop.stop_requested()) {
       return std::unexpected(SourceError::CANCELLED);
     }
+    const auto lastIndex = state_->document->blocks.size() - 1;
+    if ((block != lastIndex && mayRenderNativeBlock(*state_, *presentation, lastIndex)) ||
+        (block && mayRenderNativeBlock(*state_, *presentation, block - 1))) {
+      return MixedAnchorResolution{*result, {state_->resource.identity, {block, 0}}, std::nullopt};
+    }
     auto last = blockAnchor(*state_, *presentation, state_->document->blocks.size() - 1, 0);
     if (!last) {
       return std::unexpected(last.error());
+    }
+    // The context's last hint must use the resolved visual kind for the same block.
+    if (block + 1 == state_->document->blocks.size()) {
+      if (std::holds_alternative<MixedImagePosition>(result->position))
+        last->position = MixedImagePosition{row, 0};
+      else
+        last->position = MixedTextPosition{row, 0};
     }
     MixedBlockContext context{std::nullopt, *last};
     if (block) {
@@ -887,7 +984,7 @@ std::expected<PortalsDocument, SourceError> PortalsDocument::create(std::unique_
     }
     auto owner = std::make_shared<DocumentOwner>(std::move(admitted));
     std::shared_ptr<const Document> book(owner, owner->document.get());
-    auto stateCredit = budget->reserve({OWNER_ALLOWANCE});
+    auto stateCredit = budget->reserve({std::max(OWNER_ALLOWANCE, sizeof(State))});
     if (!stateCredit) {
       return std::unexpected(stateCredit.error());
     }
@@ -1000,6 +1097,7 @@ std::expected<void, SourceError> PortalsDocument::cancelCode() noexcept {
 
 std::expected<std::uint64_t, SourceError> PortalsDocument::setPresentation(PortalsDocumentPresentation value) {
   if (value.alignment < Alignment::LEFT || value.alignment > Alignment::JUSTIFY || value.tableViewportColumns <= 0 ||
+      value.graphicViewportWidth < 0 || value.graphicFontHeight < 0 ||
       (value.selection &&
        (value.selection->block >= state_->document->blocks.size() || value.selection->begin >= value.selection->end))) {
     return std::unexpected(SourceError::INVALID_ARGUMENT);

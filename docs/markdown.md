@@ -71,3 +71,29 @@ Embedded language colors currently apply to top-level fenced blocks with up to
 three leading spaces. Fences nested in lists or quotations retain Markdown's code
 presentation; their inner-language coloring is not composed yet. This Source
 limitation does not change nested lists and quotations in Reading view.
+
+## Optional native graphics (experimental)
+
+Build with `READER_ENABLE_NATIVE_MATH=ON` and/or
+`READER_ENABLE_NATIVE_DIAGRAMS=ON` to render the first supported graphic blocks.
+Both options default to OFF. The graphics use C++ libraries, an embedded trusted
+Noto Serif font and the existing SIXEL transport; no JavaScript or external
+rendering process is used. See the [build guide](developers.md#optional-native-markdown-graphics).
+
+A `math` fence accepts the first bounded ASCII formula grammar, including
+`E=mc^2` and grouped superscripts such as `x^{12}`. This is not a full LaTeX
+implementation. A `diagram` fence accepts one line of UTF-8 labels separated by
+`->`, for example `Input -> Process -> Output`. A narrow column uses a vertical
+chain when the labels fit. Matrices, integrals, chemistry and general diagram
+languages remain future work.
+
+[The native graphics sample](../samples/native-graphics.md) contains both blocks.
+Their geometry uses the negotiated terminal cell dimensions and current reading
+column; theme changes create a new presentation revision. Unsupported notation,
+oversized input or a layout that cannot fit remains readable code text. Temporary
+memory admission failure never silently changes the block kind in that revision.
+
+The original file remains unchanged. Shift+F4 reveals its source with the normal
+Markdown highlighting. Search and saved positions retain canonical block/text
+coordinates; glyph-level selection and highlighting inside the generated raster
+are not provided in this first slice.
