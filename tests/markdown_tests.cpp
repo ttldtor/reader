@@ -257,6 +257,37 @@ void tableSpacing() {
         "A list table retains its indent and a single separator");
 }
 
+void tableAndImageBoundaries() {
+  const auto document = parse("Before.\n\n![plot](plot.png)\n\nAfter.\n\n"
+                              "| A | B |\n| -- | -- |\n| a | b |\n\nTail.\n");
+
+  check(document.blocks.size() == 6 && std::holds_alternative<ImageBlock>(document.blocks[1]),
+        "Block spacing must not insert synthetic paragraphs or alter image identity");
+  check(paragraph(document, 0).geometry.spaceAfter == 1 && paragraph(document, 2).geometry.spaceBefore == 1,
+        "Text before and after an image must have one blank row");
+  check(paragraph(document, 3).geometry.spaceBefore == 1 && paragraph(document, 4).geometry.spaceBefore == 0 &&
+          paragraph(document, 4).geometry.spaceAfter == 0 && paragraph(document, 5).geometry.spaceBefore == 1,
+        "A whole table is separated from prose without spacing its internal rows");
+
+  const auto heading = parse("# Heading\n\n![plot](plot.png)\n\n## After\n");
+
+  check(paragraph(heading, 0).geometry.spaceAfter == 1 && paragraph(heading, 2).geometry.spaceBefore == 1,
+        "Heading and image boundaries share one separator");
+
+  const auto tableImage = parse("| A | B |\n| -- | -- |\n| a | b |\n\n![plot](plot.png)\n\nAfter.\n");
+
+  check(tableImage.blocks.size() == 4 && paragraph(tableImage, 1).geometry.spaceAfter == 1 &&
+          paragraph(tableImage, 3).geometry.spaceBefore == 1,
+        "The final table row owns spacing before an adjacent image");
+
+  const auto quote = parse("| A | B |\n| -- | -- |\n| a | b |\n\n> After.\n");
+
+  check(paragraph(quote, 1).geometry.spaceAfter == 1 && paragraph(quote, 2).geometry.spaceBefore == 0,
+        "A table owns the separator before a newly entered quote");
+  check(parse("![plot](plot.png)\n").blocks.size() == 1,
+        "An image-only document must retain its original single block");
+}
+
 void containersAndTableCells() {
   const auto document =
     parse("> outer\n>\n> > nested\n\n"
@@ -487,6 +518,7 @@ int main() {
     footnotes();
     tablesAndBreaks();
     tableSpacing();
+    tableAndImageBoundaries();
     containersAndTableCells();
     containerOrderAndListSpacing();
     headingAndContainerRhythm();

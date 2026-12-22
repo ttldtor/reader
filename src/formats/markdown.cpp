@@ -17,6 +17,7 @@ namespace reader::formats {
 namespace {
 constexpr unsigned MAX_MARKDOWN_NESTING = 256;
 constexpr std::size_t MAX_CODE_LANGUAGE_BYTES = 128;
+constexpr double BLOCK_GAP_ROWS = 1;
 
 [[noreturn]] void limitExceeded(std::string_view what) {
   throw ReaderError(ErrorCode::LIMIT_EXCEEDED, std::string(what));
@@ -524,7 +525,6 @@ private:
   }
 
   void applyBlockPresentation(bool hardBreak) {
-    constexpr double BLOCK_GAP_ROWS = 1;
     auto *previous = document.blocks.empty() ? nullptr : std::get_if<Paragraph>(&document.blocks.back());
 
     if (current.heading) {
@@ -537,8 +537,11 @@ private:
                                   current.listMarker.empty() && !current.tableGroup && !previous->tableGroup;
 
       const bool startsTable = current.tableGroup && (!previous || current.tableGroup != previous->tableGroup);
+      const bool followsTable = previous && previous->tableGroup && current.tableGroup != previous->tableGroup;
+      const bool followsImage = !document.blocks.empty() && std::holds_alternative<ImageBlock>(document.blocks.back());
 
-      if (!document.blocks.empty() && (containerGapPending || quoteParagraph || startsTable)) {
+      if (!document.blocks.empty() &&
+          (containerGapPending || quoteParagraph || startsTable || followsTable || followsImage)) {
         current.geometry.spaceBefore = BLOCK_GAP_ROWS;
       }
 
@@ -810,6 +813,12 @@ private:
 
     if (heading != 0) {
       budget.append(headingTitle, image.alternative);
+    }
+
+    if (!document.blocks.empty()) {
+      if (auto *previous = std::get_if<Paragraph>(&document.blocks.back())) {
+        previous->geometry.spaceAfter = std::max(previous->geometry.spaceAfter, BLOCK_GAP_ROWS);
+      }
     }
 
     document.blocks.emplace_back(ImageBlock{std::move(image.uri), std::move(image.alternative)});

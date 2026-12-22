@@ -112,3 +112,9 @@ The original file remains unchanged. Shift+F4 reveals its source with the normal
 Markdown highlighting. Search and saved positions retain canonical block/text
 coordinates; glyph-level selection and highlighting inside the generated raster
 are not provided in this first slice.
+
+
+Tables and Markdown images share one blank terminal row with adjacent text.
+The separator belongs to the block boundary; rows of the same table remain
+contiguous. Heading spacing is shared rather than added twice. This changes
+presentation geometry only and does not insert synthetic source paragraphs.
