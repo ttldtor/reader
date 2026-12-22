@@ -1,0 +1,110 @@
+name: Release Windows Debug recovery
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: true
+        type: string
+      source_commit:
+        required: true
+        type: string
+      harness_commit:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  windows-debug:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_commit }}
+          fetch-depth: 0
+      - name: Verify source and test overlay
+        shell: pwsh
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          HARNESS_COMMIT: ${{ inputs.harness_commit }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          $source = $env:SOURCE_COMMIT
+          $harness = $env:HARNESS_COMMIT
+          $tag = $env:RELEASE_TAG
+          if ($source -notmatch '^[0-9a-f]{40}$' -or $harness -notmatch '^[0-9a-f]{40}$' -or $tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid source, harness or tag' }
+          git fetch origin main --tags
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((git rev-parse HEAD) -ne $source -or (git rev-parse "refs/tags/${tag}^{commit}") -ne $source) { throw 'Unexpected release source or tag' }
+          $versionLine = 'project(Reader VERSION ' + $tag.Substring(1) + ' LANGUAGES C CXX)'
+          if (-not ((git show "${source}:CMakeLists.txt") -ccontains $versionLine)) { throw 'Tag version does not match source project version' }
+          git merge-base --is-ancestor $source origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Release source is not on main' }
+          git merge-base --is-ancestor $source $harness
+          if ($LASTEXITCODE -ne 0) { throw 'Harness does not descend from release source' }
+          $changed = @(git diff --name-only $source $harness)
+          $expected = @('tests/reader_ui_smoke.py')
+          $allowed = @('.github/workflows/release-debug-recovery.yml', 'tests/reader_ui_smoke.py')
+          if (($changed -join "`n") -cne ($allowed -join "`n")) { throw 'Unexpected test overlay paths' }
+          git restore --source=$harness --worktree -- $expected
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($file in $expected) {
+            $actual = git hash-object -- $file
+            $expectedBlob = git rev-parse "${harness}:$file"
+            if ($actual -cne $expectedBlob) { throw "Unexpected overlay bytes: $file" }
+          }
+          $evidence = "$env:RUNNER_TEMP/reader-debug-recovery"
+          New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+          @{ source_commit = $source; harness_commit = $harness; release_tag = $tag; overlay_blobs = @{ 'tests/reader_ui_smoke.py' = (git hash-object -- $expected[0]) } } |
+            ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 "$evidence/identity.json"
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Test harness contracts
+        shell: pwsh
+        run: python tests/settings_smoke_contract_tests.py
+      - name: Fetch pinned source SDK and Windows console
+        shell: pwsh
+        run: |
+          python tools/ci/fetch_portals.py source "$env:RUNNER_TEMP/portals"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/ci/fetch_conpty.py "$env:RUNNER_TEMP/conpty"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Configure Debug
+        shell: pwsh
+        run: |
+          $argsList = @('-S', '.', '-B', "$env:RUNNER_TEMP/reader-build", '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Debug', '-DREADER_BUILD_TESTS=ON', '-DREADER_PORTALS_PROVIDER=SOURCE', "-DREADER_PORTALS_SOURCE_DIR=$env:RUNNER_TEMP/portals", '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDebug', '-DCMAKE_CXX_FLAGS=/EHsc /bigobj')
+          cmake @argsList
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and full CTest
+        shell: pwsh
+        run: |
+          cmake --build "$env:RUNNER_TEMP/reader-build" --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash "$env:RUNNER_TEMP/reader-build/reader.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Encoding utf8 "$env:RUNNER_TEMP/reader-debug-recovery/reader-sha256.txt" $hash
+          ctest --test-dir "$env:RUNNER_TEMP/reader-build" --output-on-failure --parallel 2 --output-junit "$env:RUNNER_TEMP/reader-debug-recovery/ctest.xml"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Full UI and paged-reader smoke
+        shell: pwsh
+        run: |
+          $exe = "$env:RUNNER_TEMP/reader-build/reader.exe"
+          $dll = "$env:RUNNER_TEMP/conpty/conpty.dll"
+          $evidence = "$env:RUNNER_TEMP/reader-debug-recovery"
+          foreach ($scenario in @('settings', 'keymaps', 'ux')) {
+            python tests/reader_ui_smoke.py --exe $exe --evidence-dir "$evidence/ui-$scenario" --scenario $scenario --conpty-dll $dll
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($scenario in @('pdf', 'djvu', 'comic')) {
+            python "tests/${scenario}_smoke.py" --exe $exe --evidence-dir "$evidence/$scenario-smoke" --conpty-dll $dll
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python tests/two_page_smoke.py --exe $exe --evidence-dir "$evidence/two-page-smoke" --conpty-dll $dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reader-windows-debug-recovery
+          path: |
+            ${{ runner.temp }}/reader-debug-recovery
+            ${{ runner.temp }}/reader-build/reader.exe
+          if-no-files-found: warn

@@ -1672,9 +1672,9 @@ def settings(args, evidence, plain):
             menuAction(session, 'Settings', 'settings-resize-menu')
             session.wait(settings_visible, 'settings-before-resize')
             clickCaption(session, '[ Appearance... ]')
-            session.wait(appearance_visible, 'settings-appearance-before-resize')
-            clickCaption(session, 'Dark' if changed == 'light' else 'Light')
-            session.wait(lambda t: 'Preview dialog colors.' in t, 'settings-resize-draft')
+            waitSettled(session, appearance_visible, 'settings-appearance-before-resize')
+            clickAppearanceChoice(session, 'Dark' if changed == 'light' else 'Light', changed)
+            waitPreviewPalette(session, mode, 'settings-resize-draft')
             check_dialog_colors(mode, 'settings-resize-draft-colors')
             # Queue successive geometry changes without waiting for a recreated
             # scene's first layout, retaining the pending modal across restarts.
@@ -1690,14 +1690,14 @@ def settings(args, evidence, plain):
 
             if columns == 144:
                 clickCaption(session, '[ Appearance... ]')
-                session.wait(appearance_visible, 'settings-recovery-open')
-                clickCaption(session, 'Dark' if changed == 'light' else 'Light')
-                session.wait(lambda t: 'Preview dialog colors.' in t, 'settings-recovery-preview')
+                waitSettled(session, appearance_visible, 'settings-recovery-open')
+                clickAppearanceChoice(session, 'Dark' if changed == 'light' else 'Light', changed)
+                waitPreviewPalette(session, mode, 'settings-recovery-preview')
                 check_dialog_colors(mode, 'settings-recovery-preview-colors')
                 clickCaption(session, 'Close (keep preview)')
                 session.wait(settings_visible, 'settings-recovery-close')
                 clickCaption(session, '[ Appearance... ]')
-                session.wait(appearance_visible, 'settings-recovery-reopen')
+                waitSettled(session, appearance_visible, 'settings-recovery-reopen')
                 session.send(b'\x1b')
                 session.wait(lambda t: settings_visible(t) and 'Theme: ' + changed in t,
                              'settings-recovery-cancel-no-stranded-preview')
