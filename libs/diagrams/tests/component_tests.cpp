@@ -46,6 +46,42 @@ int main() {
   auto limited = portals::SourceBudget::create(limitedOptions);
   check(limited.has_value(), "small budget");
   check(!subject::prepareChain("A -> B -> C", *font, *limited), "budget rejection");
+  const std::string_view mermaid = "flowchart LR\n A[Input] --> B[Process] --> C[Output]";
+  check(subject::validateMermaid(mermaid, 256, 8).has_value(), "Mermaid LR syntax");
+  auto mermaidHorizontal = subject::prepareMermaid(mermaid, *font, *budget);
+  check(mermaidHorizontal.has_value(), "Mermaid LR layout");
+  auto mermaidVertical = subject::prepareMermaid("graph TB\n A[Input] --> B[Process] --> C[Output]", *font, *budget);
+  check(mermaidVertical.has_value() && mermaidVertical->extent.height > mermaidHorizontal->extent.height,
+        "TB forces vertical layout");
+  auto mermaidDown = subject::prepareMermaid("flowchart TD\n A --> B --> C", *font, *budget);
+  check(mermaidDown.has_value() && mermaidDown->extent.height > mermaidHorizontal->extent.height,
+        "TD forces vertical layout");
+  check(subject::validateMermaid("graph LR\n A[\"Текст --> другой\"] --> B", 256, 8).has_value(),
+        "quoted UTF-8 and arrow remain label text");
+  check(subject::validateMermaid("graph LR\n A -->\n B --> C", 256, 8).has_value(), "multiline chain");
+  for (const auto *bad :
+       {"flowchart RL\n A --> B", "flowchart LR\n A --> B --> A", "flowchart LR\n A --> B\n A --> C",
+        "flowchart LR\n A --> B & C", "flowchart LR\n A[Broken --> B", "flowchart LR\n A --> end",
+        "flowchart LR\n A[кириллица] --> B", "flowchart LR\n A[&amp;] --> B", "flowchart LR\n A[<b>X</b>] --> B",
+        "flowchart LR\n A((circle)) --> B", "flowchart LR\n A --> B; style A fill:red", "flowchart LR\n A -->"}) {
+    check(!subject::validateMermaid(bad, 256, 8), "unsupported Mermaid accepted");
+  }
+  check(!subject::validateMermaid("flowchart LR\n A --> B --> C", 256, 2), "Mermaid node limit");
+  check(!subject::validateMermaid(mermaid, 5, 8), "Mermaid byte limit");
+  check(!subject::validateMermaid("flowchart LR\n A[\"\xC0\x80\"] --> B", 256, 8), "invalid UTF-8");
+  std::string longMermaid = "flowchart TB\n";
+  for (int i = 0; i < 44; ++i) {
+    if (i != 0)
+      longMermaid += " --> ";
+    longMermaid += "N" + std::to_string(i) + "[x]";
+  }
+  subject::Options longOptions;
+  longOptions.maxWidth = 180;
+  check(subject::prepareMermaid(longMermaid, *font, *budget, longOptions).has_value(),
+        "44-node Mermaid chain fits drawing command capacity");
+  std::stop_source mermaidStop;
+  mermaidStop.request_stop();
+  check(!subject::prepareMermaid(mermaid, *font, *budget, {}, mermaidStop.get_token()), "Mermaid cancellation");
   source.clear();
   font = std::unexpected(portals::drawing::Error::INVALID_ARGUMENT);
   auto image = prepared->scene.render(*raster, prepared->extent, {0, 0, 0});

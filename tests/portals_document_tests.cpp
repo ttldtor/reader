@@ -82,6 +82,45 @@ struct Resources {
 };
 
 #if READER_ENABLE_NATIVE_MATH && READER_ENABLE_NATIVE_DIAGRAMS
+void unsupportedNativeDiagramsRemainSource() {
+  const std::array<std::pair<std::string_view, std::string_view>, 5> cases{{
+    {"mermaid", "sequenceDiagram\nA->>B: hello"},
+    {"mermaid", "flowchart LR\nA --> B\nA --> C"},
+    {"mermaid", "flowchart LR\nA --> B --> A"},
+    {"mermaid", "flowchart LR\nA(Round) --> B[Box]"},
+    {"diagram", "Input -> Process -> Output"},
+  }};
+
+  for (const auto &[language, content] : cases) {
+    Resources resources;
+    auto book = std::make_unique<Document>();
+    book->format = BookFormat::MARKDOWN;
+    Paragraph paragraph;
+    paragraph.preformatted = true;
+    paragraph.codeLanguage = language;
+    paragraph.spans = {{std::string(content)}};
+    book->blocks.emplace_back(std::move(paragraph));
+
+    auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+    check(adapter.has_value());
+    auto presentation = adapter->presentation();
+    presentation.graphicViewportWidth = 1000;
+    presentation.graphicFontHeight = 24;
+    check(adapter->setPresentation(presentation).has_value());
+
+    auto source = adapter->source();
+    auto request = source->begin(adapter->revision());
+    check(request.has_value());
+    auto page = worker([source, command = *request] {
+      return source->load(command);
+    });
+    check(page.has_value() && !page->fragments().empty());
+    const auto *text = std::get_if<MixedTextFragment>(&page->fragments().front());
+    check(text && text->bytes == content && text->blockEnd);
+    check(resources.raster->usage().resources == 0);
+  }
+}
+
 void nativeRootPressureRetainsImageKind() {
   Resources resources;
   auto book = std::make_unique<Document>();
@@ -147,8 +186,8 @@ void nativeGraphicBlocksPreserveCanonicalDocument() {
   book->blocks.emplace_back(std::move(math));
   Paragraph diagram;
   diagram.preformatted = true;
-  diagram.codeLanguage = "diagram";
-  diagram.spans = {{"A -> B -> C\n"}};
+  diagram.codeLanguage = "mermaid";
+  diagram.spans = {{"flowchart LR\nA[Input] --> B[Process] --> C[Output]\n"}};
   book->blocks.emplace_back(std::move(diagram));
   Paragraph bad;
   bad.preformatted = true;
@@ -283,8 +322,8 @@ void nativeGraphicBlocksPreserveCanonicalDocument() {
   previousBook->format = BookFormat::MARKDOWN;
   Paragraph previousGraphic;
   previousGraphic.preformatted = true;
-  previousGraphic.codeLanguage = "diagram";
-  previousGraphic.spans = {{"A -> B -> C"}};
+  previousGraphic.codeLanguage = "mermaid";
+  previousGraphic.spans = {{"flowchart LR\nA[Input] --> B[Process] --> C[Output]"}};
   previousBook->blocks.emplace_back(std::move(previousGraphic));
   Paragraph lastText;
   lastText.spans = {{"after"}};
@@ -1467,6 +1506,7 @@ int main() {
   try {
 #if READER_ENABLE_NATIVE_MATH && READER_ENABLE_NATIVE_DIAGRAMS
     nativeRootPressureRetainsImageKind();
+    unsupportedNativeDiagramsRemainSource();
     nativeGraphicBlocksPreserveCanonicalDocument();
 #endif
     canonicalFragmentsAndLinks();

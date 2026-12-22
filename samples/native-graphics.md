@@ -6,10 +6,11 @@ The formula uses measured font glyphs, including a raised exponent.
 E=mc^2
 ```
 
-The same drawing component renders a chain. In a narrow reading column, it stacks the blocks vertically.
+The same drawing component renders a limited Mermaid flowchart chain. In a narrow reading column, it stacks the blocks vertically.
 
-```diagram
-Input -> Process -> Output
+```mermaid
+flowchart LR
+    A[Input] --> B[Process] --> C[Output]
 ```
 
 ## Readable fallback

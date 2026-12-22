@@ -44,6 +44,24 @@ struct Prepared {
  * @return Success or a syntax or configured-limit error.
  */
 std::expected<void, Error> validateChain(std::string_view input, std::size_t maxInputBytes, std::size_t maxItems);
+/** @brief Validate the supported single-chain Mermaid flowchart subset without allocating.
+ * @param input Borrowed Mermaid source, used only during the call.
+ * @param maxInputBytes Maximum accepted source length in bytes.
+ * @param maxItems Maximum distinct node count, from 2 to 128 inclusive.
+ * @return Success or a syntax, unsupported-feature or configured-limit error.
+ */
+std::expected<void, Error> validateMermaid(std::string_view input, std::size_t maxInputBytes, std::size_t maxItems);
+/** @brief Lay out a supported Mermaid flowchart chain with owned output.
+ * @param input Borrowed Mermaid source, used only during the call.
+ * @param font Owning font lease on the supplied budget root.
+ * @param budget Root charged for transient layout and the returned scene.
+ * @param options Positive bounds, font size and opaque colors.
+ * @param stop Cooperative cancellation token.
+ * @return Owned scene and extent, or a typed error with no partial result.
+ */
+std::expected<Prepared, Error> prepareMermaid(std::string_view input, const portals::drawing::Font &font,
+                                              std::shared_ptr<portals::SourceBudget> budget, Options options = {},
+                                              std::stop_token stop = {});
 /** @brief Parse and lay out one supported block without performing I/O.
  * @param input Borrowed UTF-8 source, retained only until this call returns.
  * @param font Owning font lease on the supplied budget root.

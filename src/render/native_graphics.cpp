@@ -58,7 +58,7 @@ prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookForm
   math = paragraph.codeLanguage == "math";
 #  endif
 #  if READER_ENABLE_NATIVE_DIAGRAMS
-  diagram = paragraph.codeLanguage == "diagram";
+  diagram = paragraph.codeLanguage == "mermaid";
 #  endif
   if (!math && !diagram)
     return std::nullopt;
@@ -84,7 +84,7 @@ prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookForm
     return std::nullopt;
 #  endif
 #  if READER_ENABLE_NATIVE_DIAGRAMS
-  if (diagram && !reader_diagrams::validateChain(text, MAX_GRAPHIC_INPUT_BYTES, 128))
+  if (diagram && !reader_diagrams::validateMermaid(text, MAX_GRAPHIC_INPUT_BYTES, 128))
     return std::nullopt;
 #  endif
   portals::drawing::Font font;
@@ -132,7 +132,7 @@ prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookForm
     options.maxWidth = presentation.graphicViewportWidth;
     options.foreground = foreground;
     options.fill = background;
-    return prepare(reader_diagrams::prepareChain(text, font, budget, options, stop));
+    return prepare(reader_diagrams::prepareMermaid(text, font, budget, options, stop));
   }
 #  endif
 #else

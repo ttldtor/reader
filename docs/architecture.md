@@ -562,7 +562,7 @@ standalone literal source decoding remains a separate original-byte path.
 
 ## Optional native Markdown graphics
 
-The canonical document keeps math and diagram fences as preformatted Paragraphs.
+The canonical document keeps math and mermaid fences as preformatted Paragraphs.
 The worker adapter prepares owning drawing scenes only for demanded blocks;
 Reader math/diagram semantics stay separate from Portals fonts, drawing and
 SIXEL transport. No new Block variant, temporary PNG or renderer process is used.

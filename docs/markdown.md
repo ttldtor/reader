@@ -82,10 +82,25 @@ rendering process is used. See the [build guide](developers.md#optional-native-m
 
 A `math` fence accepts the first bounded ASCII formula grammar, including
 `E=mc^2` and grouped superscripts such as `x^{12}`. This is not a full LaTeX
-implementation. A `diagram` fence accepts one line of UTF-8 labels separated by
-`->`, for example `Input -> Process -> Output`. A narrow column uses a vertical
-chain when the labels fit. Matrices, integrals, chemistry and general diagram
-languages remain future work.
+implementation.
+
+A `mermaid` fence accepts a deliberately limited flowchart subset: a single
+linear chain with unique ASCII IDs, rectangular nodes and `-->` links.
+Start with `flowchart LR` (or `graph LR`); `TB`/`TD` requests a vertical
+chain. Labels can be ASCII text in square brackets or quoted UTF-8 text.
+For example:
+
+```mermaid
+flowchart LR
+    A[Input] --> B[Process] --> C[Output]
+```
+
+The native C++ parser follows this subset of the
+[Mermaid flowchart syntax](https://mermaid.js.org/syntax/flowchart.html);
+it does not run Mermaid JavaScript. LR chains can stack vertically in a narrow
+reading column. Branches, cycles, other node shapes, styles, directives and other
+diagram types remain readable source. The earlier prototype `diagram` fence
+has no special rendering. Matrices, integrals and chemistry remain future work.
 
 [The native graphics sample](../samples/native-graphics.md) contains both blocks.
 Their geometry uses the negotiated terminal cell dimensions and current reading

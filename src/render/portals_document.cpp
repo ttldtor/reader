@@ -291,7 +291,7 @@ bool mayRenderNativeBlock(const State &state, const PresentationOwner &presentat
     return true;
 #  endif
 #  if READER_ENABLE_NATIVE_DIAGRAMS
-  if (paragraph->codeLanguage == "diagram")
+  if (paragraph->codeLanguage == "mermaid")
     return true;
 #  endif
 #else
@@ -647,7 +647,7 @@ public:
       if (!rawTable && std::holds_alternative<Paragraph>(value)) {
         const auto &paragraph = std::get<Paragraph>(value);
         if (fragments && state_->document->format == BookFormat::MARKDOWN && paragraph.preformatted &&
-            (paragraph.codeLanguage == "math" || paragraph.codeLanguage == "diagram"))
+            (paragraph.codeLanguage == "math" || paragraph.codeLanguage == "mermaid"))
           break;
         auto prepared = detail::prepareNativeGraphic(state_->nativeGraphics, paragraph, state_->document->format,
                                                      presentation->value, state_->root, stop);
