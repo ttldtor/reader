@@ -1350,8 +1350,11 @@ def ux(args, evidence, plain, toc):
             s.send(b'\x1b')
             s.wait(lambda t: 'Open file' not in t and reading_mark(t) == before, 'ux-cancel-preserves-position')
             s.send(b'\x0f')
-            s.wait(lambda t: 'Open file' in t and 'Up' in t, 'ux-reopen-for-selection')
+            waitSettled(s, lambda t: 'Open file' in t and 'Up' in t, 'ux-reopen-for-selection')
             replaceDialogPath(s, second.resolve())
+            # Observe the typed native path before committing the modal.
+            waitSettled(s, lambda t: any('Path' in row and second.name in row
+                                        for row in t.splitlines()), 'ux-unicode-path-entry-ready')
             s.send(b'\r')
             s.wait(lambda t: 'UX SECOND BOOK' in t and 'Open file' not in t,
                    'ux-open-unicode-native-path')

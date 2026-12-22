@@ -1,0 +1,106 @@
+name: Reader 0.4.0 retained Debug UI
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows-debug-ui:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify immutable sources and producer results
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = '881f45485b58853607df6a5f62a7e5644a493037'
+          $producerHarness = '4a642d1ad048d8710900d051cc876d16d6936626'
+          git fetch origin main --tags
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((git rev-parse 'refs/tags/v0.4.0^{commit}') -cne $source) { throw 'Source tag changed' }
+          git merge-base --is-ancestor $source HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Harness does not descend from release source' }
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Harness is not on main' }
+          $allowed = @('.github/workflows/release-debug-recovery.yml', '.github/workflows/release-ui-continuation.yml', 'docs/releasing.md', 'docs/releasing.ru.md', 'tests/reader_ui_smoke.py')
+          $changed = @(git diff --name-only $source HEAD)
+          if (($changed -join "`n") -cne ($allowed -join "`n")) { throw 'Unexpected product or dependency changes' }
+          if (-not ((git show "${source}:CMakeLists.txt") -ccontains 'project(Reader VERSION 0.4.0 LANGUAGES C CXX)')) { throw 'Unexpected source version' }
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $api = "https://api.github.com/repos/${{ github.repository }}/actions/runs"
+          $debug = Invoke-RestMethod -Uri "$api/51012280686" -Headers $headers
+          $release = Invoke-RestMethod -Uri "$api/51007956609" -Headers $headers
+          if ($debug.head_sha -cne $producerHarness -or $release.head_sha -cne $source -or $debug.run_attempt -ne 1 -or $release.run_attempt -ne 1) { throw 'Unexpected producer run identity' }
+          if ($debug.path -cne '.github/workflows/release-debug-recovery.yml' -or $release.path -cne '.github/workflows/release.yml') { throw 'Unexpected producer workflow' }
+          $jobs = (Invoke-RestMethod -Uri "$api/51007956609/jobs?per_page=100" -Headers $headers).jobs
+          foreach ($name in @('native (ubuntu-24.04, linux, Release)', 'native (ubuntu-24.04, linux, Debug)', 'native (windows-2022, windows, Release)')) {
+            $matching = @($jobs | Where-Object name -CEQ $name)
+            if ($matching.Count -ne 1 -or $matching[0].conclusion -cne 'success') { throw "Missing successful configuration: $name" }
+          }
+      - uses: actions/download-artifact@v4
+        with:
+          name: reader-windows-debug-recovery
+          run-id: 51012280686
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/retained-debug
+      - uses: actions/download-artifact@v4
+        with:
+          name: reader-windows
+          run-id: 51007956609
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/retained-release
+      - name: Verify retained executable and prior coverage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = "$env:RUNNER_TEMP/retained-debug"
+          $proof = "$root/reader-debug-recovery"
+          $identity = Get-Content -Raw "$proof/identity.json" | ConvertFrom-Json
+          if ($identity.source_commit -cne '881f45485b58853607df6a5f62a7e5644a493037' -or $identity.harness_commit -cne '4a642d1ad048d8710900d051cc876d16d6936626' -or $identity.release_tag -cne 'v0.4.0') { throw 'Unexpected Debug artifact provenance' }
+          if ($identity.overlay_blobs.'tests/reader_ui_smoke.py' -cne '4b221cbfad696d14245de1c6e735ec66c03af21f') { throw 'Unexpected producer test overlay blob' }
+          $exeHash = (Get-FileHash "$root/reader-build/reader.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($exeHash -cne '5d0215963504e1442ed18e618691b47b9d5ed6e7f971bbd091afac881466658a' -or $exeHash -cne (Get-Content -Raw "$proof/reader-sha256.txt").Trim()) { throw 'Debug executable hash mismatch' }
+          [xml]$ctest = Get-Content -Raw "$proof/ctest.xml"
+          if ($ctest.testsuite.tests -ne '72' -or $ctest.testsuite.failures -ne '0' -or $ctest.testsuite.skipped -ne '0') { throw 'Prior full CTest did not pass' }
+          foreach ($scenario in @('settings', 'keymaps')) {
+            $summary = Get-Content -Raw "$proof/ui-$scenario/summary.json" | ConvertFrom-Json
+            if ($summary.passed -ne $true -or $summary.checks.Count -eq 0) { throw "Prior $scenario UI coverage did not pass" }
+          }
+          $archive = "$env:RUNNER_TEMP/retained-release/reader-v0.4.0-windows-x64.zip"
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'b1656471f3186411d1eacc97ad2b6180cef66c5c6229305aa160d0ce3a584557') { throw 'Release package hash mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP/portable"
+          $portable = "$env:RUNNER_TEMP/portable/reader-v0.4.0-windows-x64"
+          $releaseIdentity = Get-Content -Raw "$portable/build-provenance.json" | ConvertFrom-Json
+          if ($releaseIdentity.reader_commit -cne $identity.source_commit -or $releaseIdentity.reader_version -cne '0.4.0' -or $releaseIdentity.portals_version -cne '0.11.0' -or $releaseIdentity.portals_commit -cne 'ef4a2d217bf40320c238f41712aa3dd26945d3e0' -or $releaseIdentity.portals_archive_sha256 -cne 'c6676b2d1bc6edeac966bd4158c6c5765f7adc54993cad27a2eefc9515e17db6') { throw 'Unexpected portable provenance' }
+          Copy-Item -LiteralPath "$portable/pdfium.dll" -Destination "$root/reader-build/pdfium.dll"
+          New-Item -ItemType Directory "$env:RUNNER_TEMP/ui-continuation" | Out-Null
+          @{ source_commit = $identity.source_commit; producer_harness_commit = $identity.harness_commit; continuation_harness_commit = (git rev-parse HEAD); executable_sha256 = $exeHash; original_release_run = 51007956609; debug_producer_run = 51012280686; prior_ctest_passed = 72; prior_ui_passed = @('settings', 'keymaps') } | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/ui-continuation/identity.json"
+      - name: Check test harness and fetch pinned console
+        shell: pwsh
+        run: |
+          python tests/settings_smoke_contract_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/ci/fetch_conpty.py "$env:RUNNER_TEMP/conpty"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Complete missing UI and paged-reader coverage
+        shell: pwsh
+        run: |
+          $exe = "$env:RUNNER_TEMP/retained-debug/reader-build/reader.exe"
+          $dll = "$env:RUNNER_TEMP/conpty/conpty.dll"
+          $evidence = "$env:RUNNER_TEMP/ui-continuation"
+          python tests/reader_ui_smoke.py --exe $exe --evidence-dir "$evidence/ui-ux" --scenario ux --conpty-dll $dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($scenario in @('pdf', 'djvu', 'comic', 'two_page')) {
+            python "tests/${scenario}_smoke.py" --exe $exe --evidence-dir "$evidence/$scenario-smoke" --conpty-dll $dll
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reader-v0.4.0-ui-continuation
+          path: ${{ runner.temp }}/ui-continuation
+          if-no-files-found: warn

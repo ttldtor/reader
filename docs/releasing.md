@@ -33,7 +33,9 @@ gh run list --workflow release.yml --limit 5
 
 After all four configurations pass, the workflow verifies the downloaded
 artifact hashes and creates a GitHub Release draft; it does not publish the draft.
-Wait for the particular run to succeed. Download its `reader-windows` and
+For the normal path, wait for the particular run to succeed. If a harness-only
+failure occurs, use the strict retained-artifact recovery procedure below.
+Download the successful Release jobs' `reader-windows` and
 `reader-linux` artifacts, validate both SHA256SUMS independently and inspect
 `build-provenance.json` inside each archive. The artifacts are portable Release
 packages with PDFium, original sample, Reader/third-party licenses and notices.
@@ -57,3 +59,21 @@ They pin the official Portals SDK archive SHA-256 and source commit; changing th
 SDK requires updating these values and requalifying both configurations. Record
 an actual passing run ID, source commit, version, toolchain and package hashes
 with the release. Source revision, SDK and runtime versions must stay coherent.
+
+## Retained-artifact recovery
+
+A failed qualification run remains failed. If only the test harness or runner
+failed, preserve successful configuration results and the exact Release packages.
+A separate successful server recovery or UI continuation may supply only the
+missing gates; do not rebuild already qualified Release packages. Record the
+original run and each recovery, source tag/commit, test harness revisions and
+binary SHA-256 separately. Product changes require a new version/tag and full
+qualification; test-only recovery must not change product or dependency inputs.
+
+The retained Debug UI continuation verifies the producer runs, artifact identity,
+executable hash, source tag, prior full CTest and completed UI summaries before
+running the missing UX/PDF/DjVu/comic/two-page scenarios on that same executable.
+Its test overlay is restricted to reviewed workflow, release-guide and smoke-test
+paths. Publication requires independent review of complete successful coverage
+for all four configurations and verified packages, plus the separate physical
+terminal check. A local diagnostic pass alone cannot replace a server gate.
