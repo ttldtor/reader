@@ -124,7 +124,9 @@ void headingsAndLinks() {
 
   source += "# \xd0\x9f\xd1\x80\xd0\xb8\xd0\xb2\xd0\xb5\xd1\x82\n\n";
   source += "[first](#mixed-title) [second](#mixed-title-1) [unicode](#%D0%9F%D1%80%D0%B8%D0%B2%D0%B5%D1%82) ";
-  source += "[remote](https://example.org/) [other](other.md#mixed-title)\n";
+  source += "[remote](https://example.org/) [other](other.md#mixed-title) [missing](#missing) "
+            "[**bold**](https://example.org/bold) [`code`](../code.md) [reference][ref]\n\n"
+            "[ref]: ../reference.md\n";
 
   const auto document = parse(source);
 
@@ -139,20 +141,39 @@ void headingsAndLinks() {
           "Contents use safe generated targets");
   }
 
-  unsigned activeLinks{};
+  unsigned localLinks{};
+  unsigned preservedLinks{};
+  bool missingLink{};
 
   for (const auto &span : paragraph(document, 5).spans) {
-    if (!span.link.empty()) {
-      check(document.anchors.contains(span.link), "Literal and percent-encoded fragments resolve");
-      ++activeLinks;
-    }
+    const auto label = std::string_view(span.text).substr(span.text.find_first_not_of(' '));
 
-    if (span.text == "remote" || span.text == "other") {
-      check(span.link.empty(), "External and cross-document links are visible but inactive");
+    if (label == "first" || label == "second" || label == "unicode") {
+      check(document.anchors.contains(span.link), "Literal and percent-encoded fragments resolve");
+      ++localLinks;
+    } else if (label == "remote" || label == "other" || label == "bold" || label == "code" ||
+               label == "reference") {
+      const auto expected = label == "remote"  ? "https://example.org/"
+                            : label == "other" ? "other.md#mixed-title"
+                            : label == "bold"  ? "https://example.org/bold"
+                            : label == "code"  ? "../code.md"
+                                                   : "../reference.md";
+      check(span.link == expected && span.underline, "External and relative destinations remain styled and owned");
+      if (label == "bold")
+        check(span.bold, "Link preserves bold label");
+      if (label == "code")
+        check(span.code, "Link preserves code label");
+      ++preservedLinks;
+    } else if (label == "missing") {
+      missingLink = true;
+      check(span.link.starts_with('#') && !document.anchors.contains(span.link),
+            "Missing local fragment stays an unresolved local anchor");
     }
   }
 
-  check(activeLinks == 3, "Only three local links are interactive");
+
+  check(localLinks == 3 && preservedLinks == 5 && missingLink,
+        "Local, external, relative and reference links are retained");
 }
 
 void imagesAndOwnership() {

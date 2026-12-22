@@ -56,6 +56,9 @@ static_assert(requires(FileDialogBrowser &browser, const FileDialogPageRequest &
   browser.requestPage(std::filesystem::path{}, page);
 });
 constexpr MixedDocumentViewConfig DOCUMENT_VIEW{.imageMaxWidth = 1280, .imageUpscale = false, .imageCentered = true};
+constexpr std::size_t LINK_LABEL_PREVIEW_BYTES = 240;
+constexpr std::size_t LINK_LABEL_PREVIEW_RUNS = 64;
+constexpr std::size_t LINK_ADDRESS_FIELD_BYTES = 128 * 1024;
 // Batch bounded projection quanta without UI round trips during page navigation.
 constexpr auto READING_VIEW = [] {
   auto config = DOCUMENT_VIEW;
@@ -2190,6 +2193,11 @@ public:
   ui::Ref<Dialog> documentInfo;
   ui::Ref<Label> documentInfoTitle, documentInfoFile;
   ui::Ref<LineEdit> documentInfoPath;
+  ui::Ref<Dialog> documentLinks;                         ///< Scene-owned, display-only document address inspector.
+  ui::Ref<Label> documentLinkTitle, documentLinkCounter; ///< Selected label preview and ordinal.
+  ui::Ref<LineEdit> documentLinkAddress;                 ///< Read-only, horizontally scrollable retained URI/key.
+  std::size_t documentLinkIndex{};                       ///< Current O(1) index into the admitted immutable document.
+
   ui::Ref<Dialog> settingsDialog;            ///< Observes the scene-owned Settings modal.
   ui::Ref<Dialog> appearanceDialog;          ///< Observes the scene-owned native selector dialog.
   ui::Ref<ThemeSelector> appearanceSelector; ///< Weak facade for the scene-owned native selector view.
@@ -2230,11 +2238,117 @@ public:
   bool returnToBook{};
   bool libraryFilterChanged{};
 
+  /** @brief Update the selected address without reading source data or activating it.
+   * @param index Existing document-link ordinal, clamped to the current immutable index.
+   * @throws ReaderError If the scene cannot update its owned controls.
+   */
+  void showDocumentLink(std::size_t index) {
+    const auto count = model_->sdk ? model_->sdk->linkCount() : 0;
+
+    if (!count)
+      return;
+
+    documentLinkIndex = std::min(index, count - 1);
+    const auto link = model_->sdk->linkAt(documentLinkIndex);
+
+    if (!link)
+      return;
+
+    std::string title;
+    bool shortened{};
+    std::size_t inspectedRuns{};
+
+    for (const auto &span : link->spans) {
+      if (inspectedRuns++ == LINK_LABEL_PREVIEW_RUNS) {
+        shortened = true;
+        break;
+      }
+
+      auto take = std::min(LINK_LABEL_PREVIEW_BYTES - title.size(), span.text.size());
+
+      while (take && take < span.text.size() && (static_cast<unsigned char>(span.text[take]) & 0xc0) == 0x80)
+        --take;
+
+      title.append(span.text, 0, take);
+
+      if (take != span.text.size()) {
+        shortened = true;
+        break;
+      }
+    }
+
+    if (shortened)
+      title += "...";
+
+    ReadingModel::require(documentLinkTitle.text().set(sanitizeText(title)).result(), "Could not show link label.");
+    ReadingModel::require(
+      documentLinkCounter.text().set(std::format("Link {} of {}", documentLinkIndex + 1, count)).result(),
+      "Could not show link ordinal.");
+    std::string address;
+
+    if (link->address.size() > LINK_ADDRESS_FIELD_BYTES)
+      address = "Address exceeds the inspector field limit; use View source.";
+    else {
+      auto valid = GraphemeText::from(link->address);
+      address = valid ? sanitizeText(link->address) : "Invalid UTF-8 address; use View source.";
+    }
+
+    ReadingModel::require(documentLinkAddress.text().set(address).result(), "Could not show link address.");
+  }
+
+  /** @brief Inspect the first link in or after the visible paragraph; never open its target.
+   * @throws ReaderError If the scene cannot update or open its owned controls.
+   */
+  void showDocumentLinks() {
+    const auto count = model_->sdk ? model_->sdk->linkCount() : 0;
+
+    if (!count)
+      return;
+
+    const auto block = model_->currentText && model_->currentText->resource == model_->sdk->source()->resource()
+                         ? std::visit(
+                             [](const auto &position) {
+                               return position.block.value - 1;
+                             },
+                             model_->currentText->position)
+                         : 0;
+    std::size_t first{}, end = count;
+
+    while (first < end) {
+      const auto middle = first + (end - first) / 2;
+      const auto link = model_->sdk->linkAt(middle);
+
+      if (link && link->block < block)
+        first = middle + 1;
+      else
+        end = middle;
+    }
+
+    closeSettings();
+    showDocumentLink(first < count ? first : count - 1);
+    ReadingModel::require(documentLinks.open().result(), "Could not open link addresses.");
+  }
+
+  /** @param direction Negative selects the previous address; positive selects the next.
+   * @throws ReaderError If the selected address cannot be displayed.
+   */
+  void stepDocumentLink(int direction) {
+    const auto count = model_->sdk ? model_->sdk->linkCount() : 0;
+
+    if (!count)
+      return;
+
+    const auto index = direction < 0 ? (documentLinkIndex ? documentLinkIndex - 1 : 0)
+                       : direction > 0 && documentLinkIndex < count - 1 ? documentLinkIndex + 1
+                                                                        : documentLinkIndex;
+    showDocumentLink(index);
+  }
+
   bool chooserOpened() const {
     return bookChooser.opened() || folderChooser.opened() || textEncodingChooser.opened().value_or(false) ||
            settingsDialog.opened().value_or(false) || documentInfo.opened().value_or(false) ||
-           appearanceDialog.opened().value_or(false) || appearanceRequested || model_->resumeBookChooser ||
-           model_->resumeFolderChooser;
+           documentLinks.opened().value_or(false) || appearanceDialog.opened().value_or(false) || appearanceRequested ||
+           model_->resumeBookChooser || model_->resumeFolderChooser;
   }
 
   /** @brief Dismiss Settings if open, preserving its deferred focus return.
@@ -2777,6 +2891,34 @@ private:
   std::optional<std::size_t> lastSelected_;
   std::uint64_t lastHeight_{};
 };
+
+auto documentLinksDialog(const std::shared_ptr<ReaderChrome> &chrome) {
+  return ui::dialog(
+    chrome->documentLinks, "Link addresses",
+    ui::vbox(
+      ui::label(chrome->documentLinkCounter, "").flexX(1), ui::label(chrome->documentLinkTitle, "").flexX(1),
+      ui::label("Address (Left/Right to scroll)"),
+      ui::lineEdit(chrome->documentLinkAddress, "",
+                   ui::LineEditConfig{.options = {.limits = {LINK_ADDRESS_FIELD_BYTES, LINK_ADDRESS_FIELD_BYTES,
+                                                             LINK_ADDRESS_FIELD_BYTES, LINK_ADDRESS_FIELD_BYTES * 2},
+                                                  .readOnly = true}})
+        .flexX(1),
+      ui::label("Relative paths use this document's folder."),
+      ui::hbox(ui::button("Previous",
+                          [weak = std::weak_ptr(chrome)] {
+                            if (const auto owner = weak.lock())
+                              owner->stepDocumentLink(-1);
+                          }),
+               ui::button("Next",
+                          [weak = std::weak_ptr(chrome)] {
+                            if (const auto owner = weak.lock())
+                              owner->stepDocumentLink(1);
+                          }),
+               ui::button("Close", [weak = std::weak_ptr(chrome)] {
+                 if (const auto owner = weak.lock())
+                   ReadingModel::require(owner->documentLinks.dismiss().result(), "Could not close link addresses.");
+               }))));
+}
 
 // Search owns immutable model pins; its callbacks stay on the application's UI thread.
 class BookSearch final : public std::enable_shared_from_this<BookSearch> {
@@ -3370,6 +3512,21 @@ public:
         if (command_)
           command_("quit");
         return true;
+      }
+
+      if (chrome_->documentLinks.opened().value_or(false)) {
+        if (const auto *key = std::get_if<KeyEvent>(&event); key && key->action != KeyAction::RELEASE &&
+                                                             !key->modifiers.alt && !key->modifiers.control &&
+                                                             !key->modifiers.super && !key->modifiers.shift) {
+          if (key->key == InputKey::ESCAPE) {
+            ReadingModel::require(chrome_->documentLinks.dismiss().result(), "Could not close link addresses.");
+            return true;
+          }
+          if (key->key == InputKey::UP || key->key == InputKey::DOWN) {
+            chrome_->stepDocumentLink(key->key == InputKey::UP ? -1 : 1);
+            return true;
+          }
+        }
       }
 
       if (chrome_->documentInfo.opened().value_or(false)) {
@@ -4249,6 +4406,9 @@ private:
     };
     const bool newBook = generation_ != model_->bookGeneration;
     if (newBook) {
+      if (chrome_->documentLinks.opened().value_or(false))
+        require(chrome_->documentLinks.dismiss().result(), "Could not close the previous book's link addresses.");
+      chrome_->documentLinkIndex = 0;
       pendingTextRetention_.reset();
       textNavigationQueued_ = false;
       // Fluent frame sizing belongs to the outer Border. The inner Column must
@@ -5398,6 +5558,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
         ReadingModel::require(chrome->documentInfo.open().result(), "Could not open document information.");
       }});
 
+  auto documentLinks = actions.action("document-links", ui::Action{{.caption = commandCaption("Link addresses")}, [&] {
+                                                                     chrome->showDocumentLinks();
+                                                                   }});
+
   auto images =
     actions.action("images", ui::Action{{.caption = commandCaption("Images on/off"), .shortcut = "F7"}, [&] {
                                           model->toggleImages();
@@ -5988,11 +6152,11 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     }
   };
 
-  chrome->menuActions = {read,          settings,     open,     library,      recent, contents, find,
-                         findNext,      findPrevious, align,    widthMode,    images, theme,    textEncoding,
-                         delimitedView, documentInfo, nextLink, previousLink, follow, back,     up,
-                         down,          previousPage, nextPage, beginning,    ending, fit,      zoomIn,
-                         zoomOut,       reloadKeys,   quit};
+  chrome->menuActions = {
+    read,          settings,  open,         library, recent, contents,     find,          findNext,
+    findPrevious,  align,     widthMode,    images,  theme,  textEncoding, delimitedView, documentInfo,
+    documentLinks, nextLink,  previousLink, follow,  back,   up,           down,          previousPage,
+    nextPage,      beginning, ending,       fit,     zoomIn, zoomOut,      reloadKeys,    quit};
 
   updateKeyLabels();
 
@@ -6022,6 +6186,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     update(textEncoding, model->csv || model->document->textDecoding.has_value() || model->textFile.has_value(),
            !model->document->source.empty());
     update(documentInfo, !model->libraryVisible && !model->document->source.empty());
+    update(documentLinks, !model->libraryVisible && model->sdk && model->sdk->linkCount() != 0);
     update(delimitedView, model->isDelimited() || model->document->format == BookFormat::MARKDOWN);
 
     auto viewMetadata = ReadingModel::require(delimitedView.snapshot(), "Could not inspect the table view command.");
@@ -6384,6 +6549,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
             owner->chooserFolderFocus = false;
           }
         }),
+      documentLinksDialog(chrome),
       ui::dialog(chrome->documentInfo, "Document info",
                  ui::vbox(ui::label(chrome->documentInfoTitle, "").flexX(1),
                           ui::label(chrome->documentInfoFile, "").flexX(1), ui::label("Path (Left/Right to scroll)"),

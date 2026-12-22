@@ -152,7 +152,7 @@ struct Span {
   bool bold{};      ///< Bold presentation.
   bool italic{};    ///< Italic presentation.
   bool underline{}; ///< Explicit underline, e.g. a hyperlink.
-  std::string link; ///< Canonical internal target key; empty for ordinary text/external links.
+  std::string link; ///< Internal target key or retained address for inspection; empty for ordinary text.
   bool code{};      ///< Inline code/legacy teletype contrast; whitespace preservation is separate.
   CodeToken authoredToken{CodeToken::NONE}; ///< Token role explicitly marked by the source book.
   CodeToken token{CodeToken::NONE};         ///< Effective presentation role after optional highlighting.

@@ -553,8 +553,9 @@ struct SceneFixture {
                                                                    ui::LineEditConfig{.options = {.readOnly = true}}),
                                                       ui::button("Close",
                                                                  [] {
-                                                                 }))))),
-        "fixture document information layer");
+                                                                 }))),
+                                  documentLinksDialog(chrome))),
+        "fixture document information layers");
     } else {
       ReadingModel::require(ui::mount(*managed, std::move(body)), "fixture widgets");
     }
@@ -2587,6 +2588,40 @@ void chooserBatchIntents(const std::filesystem::path &path) {
         "A previous chooser close focused a hidden reading pane after a later command");
 }
 
+void documentLinkAddresses() {
+  StateDirectory state;
+  const auto path = state.path / "addresses.md";
+
+  std::ofstream(path) << "# Heading\n\n[Website](https://example.org/a?x=1&amp;y=2) "
+                         "[Local](other.md#part) [Here](#heading)\n";
+  ModelFixture book(path);
+  SceneFixture scene(book, nullptr, {}, false, true);
+
+  scene.size = {32, 30};
+  scene.settle();
+  const auto document = book.model->document;
+  const auto origin = book.model->currentText;
+
+  check(book.model->sdk->linkCount() == 3, "Address inspector fixture lost retained links");
+  scene.chrome->showDocumentLinks();
+  scene.settle();
+  check(scene.chrome->documentLinks.opened().value_or(false) && scene.chrome->documentLinkIndex == 0,
+        "Address inspector did not open on its first link");
+  check(scene.chrome->documentLinkAddress.text().get().value_or("") == "https://example.org/a?x=1&y=2",
+        "Address inspector changed the retained web URI");
+  ReadingModel::require(scene.chrome->documentLinkAddress.focus(), "Focus readonly address");
+  check(ReadingModel::require(scene.scene->input(*scene.app, KeyEvent{.key = InputKey::DOWN}), "Next address"),
+        "Down must navigate the address inspector");
+  check(scene.chrome->documentLinkIndex == 1 &&
+          scene.chrome->documentLinkAddress.text().get().value_or("") == "other.md#part",
+        "Relative document address was lost or resolved during inspection");
+  (void)ReadingModel::require(scene.scene->input(*scene.app, KeyEvent{.key = InputKey::UP}), "Previous address");
+  check(scene.chrome->documentLinkIndex == 0 && book.model->document == document && book.model->currentText == origin,
+        "Inspecting addresses changed the document or reading position");
+  (void)ReadingModel::require(scene.scene->input(*scene.app, KeyEvent{.key = InputKey::ESCAPE}), "Close addresses");
+  check(!scene.chrome->documentLinks.opened().value_or(true), "Escape did not close the address inspector");
+}
+
 void documentInfoEscape(const std::filesystem::path &fixture) {
   ModelFixture book(fixture);
   SceneFixture scene(book, nullptr, {}, false, true);
@@ -3501,11 +3536,12 @@ int main(int argc, char **argv) {
   try {
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
       std::cout << "Usage: reader_portals_host_tests DEMO_FB2 | --raster-profile | --markdown-progress FILE | "
-                   "--reading-navigation | --help\n"
+                   "--reading-navigation | --link-addresses | --help\n"
                    "DEMO_FB2 runs host contracts with an original local fixture.\n"
                    "--raster-profile runs only palette, work and writer contracts without files or windows.\n"
                    "--markdown-progress FILE checks page progress through a local Markdown fixture without windows.\n"
                    "--reading-navigation runs existing page geometry, spread and theme navigation checks.\n"
+                   "--link-addresses checks the readonly address inspector with an owned Markdown fixture.\n"
                    "Exit 0: pass/help; 1: assertion, invalid arguments or setup failure.\n";
       return 0;
     }
@@ -3526,6 +3562,12 @@ int main(int argc, char **argv) {
       pendingTextPageGeometry();
       twoColumnTextNavigation();
       std::cout << "Reader reading navigation checks passed.\n";
+      return 0;
+    }
+
+    if (argc == 2 && std::string_view(argv[1]) == "--link-addresses") {
+      documentLinkAddresses();
+      std::cout << "Reader link address checks passed.\n";
       return 0;
     }
 
@@ -3553,6 +3595,7 @@ int main(int argc, char **argv) {
     catalogueSaveCompletionIdentity(argv[1]);
     chooserBatchIntents(argv[1]);
     documentInfoEscape(argv[1]);
+    documentLinkAddresses();
     settingsArrowFocus(argv[1]);
     widthModeKeyboard(argv[1]);
     markdownSwitchConsumerPressure(argv[1]);

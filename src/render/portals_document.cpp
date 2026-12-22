@@ -20,6 +20,7 @@ namespace reader {
 namespace {
 using namespace portals;
 constexpr std::size_t OWNER_ALLOWANCE = 4096;
+constexpr std::size_t LINK_INDEX_OWNER_ALLOWANCE = 128;
 constexpr std::size_t CODE_WINDOW_BYTES = 64 * 1024;
 constexpr std::size_t CODE_RUNS = 128;
 constexpr std::uint64_t RAW_TABLE_CURSOR = std::uint64_t{1} << 63;
@@ -81,6 +82,18 @@ std::optional<std::size_t> retainedBytes(const Document &document) {
     }
   }
   return bytes;
+}
+
+struct LinkEntry {
+  std::size_t block;
+  std::size_t firstSpan;
+  std::size_t spanCount;
+};
+
+bool beginsLink(const Paragraph &paragraph, std::size_t index) noexcept {
+  const auto &address = paragraph.spans[index].link;
+
+  return !address.empty() && (!index || paragraph.spans[index - 1].link != address);
 }
 
 // Validate scalar encoding before in-place canonicalization; no repair or extra buffer is used.
@@ -256,6 +269,10 @@ struct PortalsCodeOwner {
 
 struct PortalsDocumentState {
   SourceCredit credit;
+  SourceCredit linkCredit;
+  // The exact array retires before its admission credit; entries own no document strings.
+  std::unique_ptr<LinkEntry[]> links;
+  std::size_t linkCount{};
   std::shared_ptr<SourceBudget> root;
   std::shared_ptr<const Document> document;
   std::shared_ptr<RasterContext> raster;
@@ -917,6 +934,8 @@ std::expected<PortalsDocument, SourceError> PortalsDocument::create(std::unique_
       return std::unexpected(documentCredit.error());
     }
     DocumentOwner admitted{std::move(*documentCredit), std::move(document)};
+    std::size_t linkCount{};
+
     for (auto &block : admitted.document->blocks) {
       if (auto *paragraph = std::get_if<Paragraph>(&block)) {
         if (paragraphBytes(*paragraph) > limits.maxTextParagraphBytes) {
@@ -937,9 +956,15 @@ std::expected<PortalsDocument, SourceError> PortalsDocument::create(std::unique_
             })) {
           return std::unexpected(SourceError::INVALID_REPLY);
         }
-        for (auto &span : paragraph->spans) {
+        for (std::size_t index = 0; index < paragraph->spans.size(); ++index) {
+          auto &span = paragraph->spans[index];
+
           if (!canonicalize(span.text, paragraph->preformatted)) {
             return std::unexpected(SourceError::INVALID_REPLY);
+          }
+
+          if (beginsLink(*paragraph, index) && !addBytes(linkCount, 1)) {
+            return std::unexpected(SourceError::PAGE_TOO_LARGE);
           }
         }
         const auto length = paragraphBytes(*paragraph);
@@ -982,6 +1007,54 @@ std::expected<PortalsDocument, SourceError> PortalsDocument::create(std::unique_
         }
       }
     }
+
+    SourceCredit linkCredit;
+    std::unique_ptr<LinkEntry[]> links;
+
+    if (linkCount) {
+      std::size_t indexBytes = LINK_INDEX_OWNER_ALLOWANCE;
+
+      if (!addBytes(indexBytes, linkCount, sizeof(LinkEntry))) {
+        return std::unexpected(SourceError::PAGE_TOO_LARGE);
+      }
+
+      auto admission = budget->reserve({indexBytes});
+
+      if (!admission) {
+        return std::unexpected(admission.error());
+      }
+
+      linkCredit = std::move(*admission);
+      links = std::make_unique<LinkEntry[]>(linkCount);
+
+      std::size_t entry{};
+
+      for (std::size_t block = 0; block < admitted.document->blocks.size(); ++block) {
+        const auto *paragraph = std::get_if<Paragraph>(&admitted.document->blocks[block]);
+
+        if (!paragraph) {
+          continue;
+        }
+
+        for (std::size_t first = 0; first < paragraph->spans.size();) {
+          if (!beginsLink(*paragraph, first)) {
+            ++first;
+
+            continue;
+          }
+
+          auto end = first + 1;
+
+          while (end < paragraph->spans.size() && paragraph->spans[end].link == paragraph->spans[first].link) {
+            ++end;
+          }
+
+          links[entry++] = {block, first, end - first};
+          first = end;
+        }
+      }
+    }
+
     auto owner = std::make_shared<DocumentOwner>(std::move(admitted));
     std::shared_ptr<const Document> book(owner, owner->document.get());
     auto stateCredit = budget->reserve({std::max(OWNER_ALLOWANCE, sizeof(State))});
@@ -996,6 +1069,9 @@ std::expected<PortalsDocument, SourceError> PortalsDocument::create(std::unique_
       std::make_shared<PresentationOwner>(std::move(*presentationCredit), PortalsDocumentPresentation{}, 1);
     auto state = std::make_shared<State>();
     state->credit = std::move(*stateCredit);
+    state->linkCredit = std::move(linkCredit);
+    state->links = std::move(links);
+    state->linkCount = linkCount;
     state->root = budget;
     state->document = std::move(book);
     state->raster = std::move(raster);
@@ -1049,6 +1125,22 @@ std::expected<PortalsDocument, SourceError> PortalsDocument::create(std::unique_
 
 std::shared_ptr<const Document> PortalsDocument::document() const noexcept {
   return state_->document;
+}
+
+std::size_t PortalsDocument::linkCount() const noexcept {
+  return state_ ? state_->linkCount : 0;
+}
+
+std::optional<PortalsDocumentLink> PortalsDocument::linkAt(std::size_t index) const noexcept {
+  if (!state_ || index >= state_->linkCount) {
+    return {};
+  }
+
+  const auto &entry = state_->links[index];
+  const auto &paragraph = std::get<Paragraph>(state_->document->blocks[entry.block]);
+  const auto spans = std::span<const Span>(paragraph.spans).subspan(entry.firstSpan, entry.spanCount);
+
+  return PortalsDocumentLink{entry.block, spans, spans.front().link};
 }
 
 std::shared_ptr<MixedDocumentSource> PortalsDocument::source() const noexcept {

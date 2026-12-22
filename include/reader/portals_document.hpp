@@ -4,11 +4,14 @@
 
 #include "document.hpp"
 #include "theme.hpp"
+#include <cstddef>
 #include <expected>
 #include <memory>
 #include <optional>
 #include <portals/mixed_document.hpp>
+#include <span>
 #include <stop_token>
+#include <string_view>
 
 namespace portals {
 class BackgroundExecutor;
@@ -25,6 +28,16 @@ struct PortalsTextSelection {
    * @return True when the block and both byte boundaries match.
    */
   bool operator==(const PortalsTextSelection &other) const = default;
+};
+
+/** @brief Borrowed address and contiguous label runs from one immutable document paragraph.
+ * This view owns no document or index storage and grants no external activation permission.
+ * Keep its PortalsDocument or source owner alive while inspecting the spans or address.
+ */
+struct PortalsDocumentLink {
+  std::size_t block{};         ///< Zero-based original paragraph block, independent of screen rows.
+  std::span<const Span> spans; ///< Adjacent original label runs sharing the same nonempty link value.
+  std::string_view address;    ///< Original retained address/key; not validated as an activation target.
 };
 
 /** @brief Presentation of one immutable book; changing it advances the source revision. */
@@ -59,7 +72,7 @@ struct PortalsCodeOwner;
 } // namespace detail
 
 /** @brief Cold SDK adapter; the parsed book and every escaping alias retain their byte credit.
- * Explicit creation canonicalizes transferred spans without constructing screen rows. Parser
+ * Explicit creation canonicalizes transferred spans and admits an address index without screen rows. Parser
  * temporary allocations remain governed by Reader's format limits, outside the SDK ledger.
  */
 class PortalsDocument {
@@ -76,6 +89,19 @@ public:
 
   /** @return Canonical immutable book; the alias retains the complete admitted owner. */
   std::shared_ptr<const Document> document() const noexcept;
+  /** @brief Inspect the cold-built immutable address index without scanning the document.
+   * @return Number of link groups in original block/span order; zero for a moved-from adapter.
+   * UI-safe constant work; performs no allocation, source read or callback.
+   */
+  std::size_t linkCount() const noexcept;
+  /** @brief Borrow one address and its contiguous styled label without reading source pages.
+   * @param index Zero-based group ordinal; an out-of-range value returns nullopt.
+   * @return Original paragraph label spans and address, or nullopt for an out-of-range ordinal.
+   * Adjacent runs with the same nonempty address form one group, including bold/code labels.
+   * The result retains no owner: keep this adapter or its source alive for the borrow's lifetime.
+   * UI-safe constant work; no allocation, source I/O, callback or external activation occurs.
+   */
+  std::optional<PortalsDocumentLink> linkAt(std::size_t index) const noexcept;
   /** @return Cold native SDK source sharing the application executor and root. */
   std::shared_ptr<portals::MixedDocumentSource> source() const noexcept;
   /** @return Current positive presentation revision. */

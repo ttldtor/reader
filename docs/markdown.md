@@ -118,3 +118,13 @@ Tables and Markdown images share one blank terminal row with adjacent text.
 The separator belongs to the block boundary; rows of the same table remain
 contiguous. Heading spacing is shared rather than added twice. This changes
 presentation geometry only and does not insert synthetic source paragraphs.
+
+
+Web and relative Markdown links retain their addresses and use the theme accent
+with underlining. Choose **Link addresses** in the menu to inspect the first link in or after the current
+paragraph, then use Up/Down or Previous/Next to browse the document index.
+The address field is read-only; Left/Right scrolls long values and Escape closes
+the dialog. Relative paths are relative to the document folder. Internal anchor
+activation remains available through the existing link navigation. External
+opening is not part of this version. The inspector shows addresses up to 128 KiB;
+larger values remain in the original source, available with Shift+F4.

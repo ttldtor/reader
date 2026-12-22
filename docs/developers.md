@@ -493,3 +493,10 @@ flag is not the acceptance condition. The regular AUTO syntax mode is enabled.
 `--reading-navigation` runs only the existing page-geometry, two-column and
 pending-theme checks using owned temporary fixtures. It has no arguments or UI
 windows, removes its own temporary data, and uses the same exit codes as above.
+
+
+`reader_portals_host_tests --link-addresses` checks retained web/relative/internal
+addresses, readonly navigation, Escape and position preservation with owned
+fixtures. It opens no browser, writes no clipboard data and creates no persistent
+reading state. Exit codes are 0 for success/help and 1 for setup or assertion
+failure; `--help` requires no fixture and performs no checks.

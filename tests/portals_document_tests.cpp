@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <new>
 #include <source_location>
 #include <stdexcept>
@@ -18,12 +19,23 @@
 
 namespace allocation_probe {
 thread_local bool failNext{};
+thread_local bool inspectNextArray{};
+thread_local bool failNextArray{};
+const void *watchedArray{};
+portals::SourceBudget *arrayRoot{};
+std::size_t arrayAllocationBytes{}, arrayAdmissionBytes{}, arrayRetirementThreshold{};
+bool arrayDestroyed{}, arrayChargedDuringDestruction{};
 const void *watched{};
 portals::SourceBudget *root{};
 std::size_t baseline{};
 bool destroyed{}, chargedDuringDestruction{};
 
 void observe(void *storage) noexcept {
+  if (watchedArray && storage == watchedArray) {
+    arrayDestroyed = true;
+    arrayChargedDuringDestruction = arrayRoot && arrayRoot->usage().bytes > arrayRetirementThreshold;
+  }
+
   if (storage == watched) {
     destroyed = true;
     chargedDuringDestruction = root && root->usage().bytes > baseline;
@@ -39,6 +51,35 @@ void *operator new(std::size_t bytes) {
     return storage;
   }
   throw std::bad_alloc();
+}
+
+void *operator new[](std::size_t bytes) {
+  const bool inspect = std::exchange(allocation_probe::inspectNextArray, false);
+
+  if (inspect) {
+    allocation_probe::arrayAllocationBytes = bytes;
+    allocation_probe::arrayAdmissionBytes = allocation_probe::arrayRoot->usage().bytes;
+
+    if (std::exchange(allocation_probe::failNextArray, false)) {
+      throw std::bad_alloc();
+    }
+  }
+
+  auto *storage = ::operator new(bytes);
+
+  if (inspect) {
+    allocation_probe::watchedArray = storage;
+  }
+
+  return storage;
+}
+
+void operator delete[](void *storage) noexcept {
+  ::operator delete(storage);
+}
+
+void operator delete[](void *storage, std::size_t) noexcept {
+  ::operator delete(storage);
 }
 
 void operator delete(void *storage) noexcept {
@@ -900,6 +941,171 @@ void boldSearchRemainsVisible() {
   check(selected.bold && selected.background != initial.background);
 }
 
+void linkIndexOrderAndStyledGroups() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+  Paragraph first;
+
+  first.spans = {{"plain "}, {"one"}, {"bold", true}, {"code"}, {" two"}, {" gap "}, {"again"}, {"empty"}};
+  first.spans[1].link = "https://example.test/one";
+  first.spans[2].link = first.spans[1].link;
+  first.spans[3].link = first.spans[1].link;
+  first.spans[3].code = true;
+  first.spans[4].link = "mailto:reader@example.test";
+  first.spans[6].link = first.spans[1].link;
+  first.spans[7].text.clear();
+  first.spans[7].link = first.spans[1].link;
+  book->blocks.emplace_back(std::move(first));
+  book->blocks.emplace_back(ImageBlock{"missing", "not decoded by address inspection"});
+  Paragraph last;
+
+  last.spans = {{"internal"}, {"next"}};
+  last.spans[0].link = "chapter";
+  last.spans[1].link = "https://example.test/one";
+  book->blocks.emplace_back(std::move(last));
+  book->anchors.emplace("chapter", 2);
+
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+
+  check(adapter.has_value() && adapter->linkCount() == 5);
+  const auto document = adapter->document();
+  const auto &paragraph = std::get<Paragraph>(document->blocks[0]);
+  const auto firstLink = adapter->linkAt(0);
+  const auto secondLink = adapter->linkAt(1);
+  const auto repeatedLink = adapter->linkAt(2);
+  const auto internal = adapter->linkAt(3);
+  const auto finalLink = adapter->linkAt(4);
+
+  check(firstLink && firstLink->block == 0 && firstLink->address == "https://example.test/one" &&
+        firstLink->spans.data() == paragraph.spans.data() + 1 && firstLink->spans.size() == 3);
+  check(firstLink->spans[1].bold && firstLink->spans[2].code);
+  check(firstLink->address.data() == paragraph.spans[1].link.data());
+  check(secondLink && secondLink->block == 0 && secondLink->address == "mailto:reader@example.test" &&
+        secondLink->spans.size() == 1);
+  check(repeatedLink && repeatedLink->block == 0 && repeatedLink->spans.size() == 2 &&
+        repeatedLink->spans.data() == paragraph.spans.data() + 6);
+  check(internal && internal->block == 2 && internal->address == "chapter");
+  check(finalLink && finalLink->block == 2 && finalLink->address == firstLink->address);
+  check(!adapter->linkAt(5) && !adapter->linkAt(std::numeric_limits<std::size_t>::max()));
+  check(adapter->target("chapter").has_value());
+  check(adapter->target("https://example.test/one").error() == SourceError::ROW_NOT_FOUND);
+
+  const auto before = resources.root->usage();
+  const auto imageBytes = resources.raster->usage().resident_bytes;
+
+  allocation_probe::failNext = true;
+  const auto allocationFreeCount = adapter->linkCount();
+  const auto allocationFreeLink = adapter->linkAt(4);
+  const bool noAllocation = allocation_probe::failNext;
+
+  allocation_probe::failNext = false;
+  check(noAllocation && allocationFreeCount == 5 && allocationFreeLink->address == firstLink->address);
+  check(resources.root->usage().bytes == before.bytes && resources.root->usage().work == before.work &&
+        resources.root->usage().pages == before.pages && resources.raster->usage().resident_bytes == imageBytes);
+  check(!adapter->hasUnavailableImages());
+
+  auto presentation = adapter->presentation();
+
+  presentation.palette = resolveReaderTheme(ThemeMode::LIGHT);
+  presentation.images = false;
+  check(adapter->setPresentation(presentation).has_value());
+  check(adapter->linkCount() == 5 && adapter->linkAt(0)->spans.data() == firstLink->spans.data() &&
+        adapter->linkAt(0)->address.data() == firstLink->address.data());
+
+  auto moved = std::move(*adapter);
+
+  check(adapter->linkCount() == 0 && !adapter->linkAt(0));
+  check(moved.linkCount() == 5 && moved.linkAt(0)->address == firstLink->address);
+}
+
+std::unique_ptr<Document> indexedBook(std::size_t count) {
+  auto book = std::make_unique<Document>();
+  Paragraph paragraph;
+
+  paragraph.spans.reserve(count);
+
+  for (std::size_t index = 0; index < count; ++index) {
+    Span span{"label"};
+
+    span.link = index % 2 ? "one" : "two";
+    paragraph.spans.push_back(std::move(span));
+  }
+
+  book->blocks.emplace_back(std::move(paragraph));
+
+  return book;
+}
+
+void linkIndexAdmissionAndOwnerRetirement() {
+  constexpr std::size_t LINK_COUNT = 4096;
+  Resources resources;
+  const auto initial = resources.root->usage().bytes;
+  std::shared_ptr<MixedDocumentSource> source;
+  std::shared_ptr<const Document> document;
+  std::optional<PortalsDocumentLink> borrowed;
+
+  allocation_probe::arrayRoot = resources.root.get();
+  allocation_probe::inspectNextArray = true;
+  allocation_probe::arrayDestroyed = false;
+  allocation_probe::arrayChargedDuringDestruction = false;
+
+  {
+    auto adapter = PortalsDocument::create(indexedBook(LINK_COUNT), resources.root, resources.raster);
+
+    check(adapter.has_value() && adapter->linkCount() == LINK_COUNT);
+    check(!allocation_probe::inspectNextArray && allocation_probe::watchedArray);
+    check(allocation_probe::arrayAllocationBytes >= LINK_COUNT * 3 * sizeof(std::size_t));
+    source = adapter->source();
+    document = adapter->document();
+    borrowed = adapter->linkAt(LINK_COUNT - 1);
+    allocation_probe::arrayRetirementThreshold = allocation_probe::arrayAdmissionBytes - 1;
+  }
+
+  check(!allocation_probe::arrayDestroyed && borrowed && borrowed->address == "one" &&
+        borrowed->spans.front().text == "label");
+  const auto admitted = resources.root->usage().bytes;
+
+  borrowed.reset();
+  source.reset();
+  check(allocation_probe::arrayDestroyed && allocation_probe::arrayChargedDuringDestruction);
+  check(resources.root->usage().bytes < admitted);
+  const auto documentBytes = resources.root->usage().bytes - initial;
+
+  check(allocation_probe::arrayAdmissionBytes >= initial + documentBytes + allocation_probe::arrayAllocationBytes);
+  check(std::get<Paragraph>(document->blocks.front()).spans.back().link == "one");
+  document.reset();
+  check(resources.root->usage().bytes == initial);
+  allocation_probe::watchedArray = nullptr;
+  allocation_probe::arrayRoot = nullptr;
+
+  // Leave room for the same admitted document, but none for its additional index.
+  auto pressure = resources.root->reserve({resources.root->options().maxBytes - initial - documentBytes});
+
+  check(pressure.has_value());
+  allocation_probe::arrayRoot = resources.root.get();
+  allocation_probe::inspectNextArray = true;
+
+  auto denied = PortalsDocument::create(indexedBook(LINK_COUNT), resources.root, resources.raster);
+
+  check(!denied && denied.error() == SourceError::WOULD_BLOCK && allocation_probe::inspectNextArray);
+  allocation_probe::inspectNextArray = false;
+  pressure = std::unexpected(SourceError::CLOSED);
+  check(resources.root->usage().bytes == initial);
+
+  allocation_probe::inspectNextArray = true;
+  allocation_probe::failNextArray = true;
+
+  auto failed = PortalsDocument::create(indexedBook(LINK_COUNT), resources.root, resources.raster);
+
+  check(!failed && failed.error() == SourceError::NO_MEMORY && !allocation_probe::failNextArray);
+  check(!allocation_probe::inspectNextArray && resources.root->usage().bytes == initial);
+  allocation_probe::arrayRoot = nullptr;
+
+  auto empty = PortalsDocument::create(std::make_unique<Document>(), resources.root, resources.raster);
+
+  check(empty.has_value() && empty->linkCount() == 0 && !empty->linkAt(0));
+}
+
 void admittedAliasesAndFailure() {
   Resources resources;
   const auto initial = resources.root->usage().bytes;
@@ -1510,6 +1716,8 @@ int main() {
     nativeGraphicBlocksPreserveCanonicalDocument();
 #endif
     canonicalFragmentsAndLinks();
+    linkIndexOrderAndStyledGroups();
+    linkIndexAdmissionAndOwnerRetirement();
     structuredBlockMetadata();
     structuredTableRanges();
     tableSemanticAnchorBoundaries();

@@ -310,9 +310,7 @@ public:
     case MD_SPAN_A: {
       auto href = attribute(static_cast<MD_SPAN_A_DETAIL *>(detail)->href);
 
-      if (!href.starts_with('#')) {
-        href.clear();
-      } else {
+      if (href.starts_with('#')) {
         href = internalTarget({}, href);
       }
 
