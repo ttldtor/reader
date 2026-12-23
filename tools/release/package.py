@@ -31,6 +31,14 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+SAMPLE_FILES = (
+    "demo.fb2",
+    "native-graphics.md",
+    "math-fractions.md",
+    "math-prescripts.md",
+    "math-integrals.md",
+    "integral-area.md",
+)
 SDK_INFO = {
     "windows": "8a0f3e12a8c605c60533ea609bf8e133e692d09810973c59cfcbf4b66c5d6e92",
     "linux": "c5dd08077d028d5dc745efd3ca69a51c772fef55536ba281c3f563d6a7a22dbf",
@@ -119,7 +127,7 @@ def verify_sdk(sdk: Path, platform: str, cache: dict[str, str]) -> dict:
     for name, expected in files.items():
         if digest(sdk / name) != expected:
             raise ValueError(f"Portals SDK changed after verified fetch: {name}")
-    if any(cmake_enabled(cache.get(key, "")) for key in ("READER_ENABLE_NATIVE_MATH", "READER_ENABLE_NATIVE_DIAGRAMS")):
+    if any(cmake_enabled(cache.get(key, "")) for key in ("READER_ENABLE_NATIVE_MATH", "READER_ENABLE_NATIVE_DIAGRAMS", "READER_ENABLE_NATIVE_PLOTS")):
         drawing_dir = cache.get("PortalsDrawing_DIR", "")
         if drawing_dir:
             if Path(drawing_dir).resolve() != (sdk / "lib/cmake/PortalsDrawing").resolve():
@@ -234,10 +242,10 @@ def main() -> int:
     stage.mkdir()
     for file in (exe, dll):
         shutil.copy2(args.build / file, stage / file)
-    features = {key: cmake_enabled(cache.get(key, "")) for key in ("READER_ENABLE_NATIVE_MATH", "READER_ENABLE_NATIVE_DIAGRAMS")}
+    features = {key: cmake_enabled(cache.get(key, "")) for key in ("READER_ENABLE_NATIVE_MATH", "READER_ENABLE_NATIVE_DIAGRAMS", "READER_ENABLE_NATIVE_PLOTS")}
     required = collect_notices(stage, args.sdk_root, sources, drawing=any(features.values()))
     (stage / "samples").mkdir()
-    for sample in ("demo.fb2", "native-graphics.md"):
+    for sample in SAMPLE_FILES:
         shutil.copy2(ROOT / "samples" / sample, stage / "samples" / sample)
     runtime_notices = args.build / "licenses/pdfium-8179"
     for file in (ROOT / "licenses/pdfium-8179").rglob("*"):

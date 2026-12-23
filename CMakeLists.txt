@@ -10,6 +10,7 @@ option(READER_BUILD_TESTS "Build Reader focused tests" ON)
 option(READER_BUILD_DOCS "Build API documentation with Doxygen" OFF)
 option(READER_ENABLE_NATIVE_MATH "Render supported Markdown math fences using native C++ drawing" OFF)
 option(READER_ENABLE_NATIVE_DIAGRAMS "Render supported Markdown diagram fences using native C++ drawing" OFF)
+option(READER_ENABLE_NATIVE_PLOTS "Render sampled Markdown plots using native C++ drawing" OFF)
 set(READER_CLI_TEST_TIMEOUT 30 CACHE STRING "CLI process-test timeout in seconds")
 if(NOT READER_CLI_TEST_TIMEOUT MATCHES "^[1-9][0-9]*$")
   message(FATAL_ERROR "READER_CLI_TEST_TIMEOUT must be a positive number of seconds")
@@ -353,8 +354,8 @@ add_library(reader_portals STATIC src/render/portals_document.cpp src/render/por
 reader_options(reader_portals)
 target_link_libraries(reader_portals PUBLIC portals::core reader_images reader_theme PRIVATE reader_probe reader_formats)
 
-# Neither engine, drawing nor its embedded font enters the default link graph.
-if(READER_ENABLE_NATIVE_MATH OR READER_ENABLE_NATIVE_DIAGRAMS)
+# Optional engines, drawing and its embedded font stay outside the default link graph.
+if(READER_ENABLE_NATIVE_MATH OR READER_ENABLE_NATIVE_DIAGRAMS OR READER_ENABLE_NATIVE_PLOTS)
   if(NOT TARGET portals::drawing)
     find_package(PortalsDrawing CONFIG REQUIRED)
   endif()
@@ -368,9 +369,14 @@ if(READER_ENABLE_NATIVE_DIAGRAMS)
   add_subdirectory(libs/diagrams)
   target_link_libraries(reader_portals PRIVATE reader_diagrams)
 endif()
+if(READER_ENABLE_NATIVE_PLOTS)
+  add_subdirectory(libs/plots)
+  target_link_libraries(reader_portals PRIVATE reader_plots)
+endif()
 target_compile_definitions(reader_portals PUBLIC
   READER_ENABLE_NATIVE_MATH=$<BOOL:${READER_ENABLE_NATIVE_MATH}>
-  READER_ENABLE_NATIVE_DIAGRAMS=$<BOOL:${READER_ENABLE_NATIVE_DIAGRAMS}>)
+  READER_ENABLE_NATIVE_DIAGRAMS=$<BOOL:${READER_ENABLE_NATIVE_DIAGRAMS}>
+  READER_ENABLE_NATIVE_PLOTS=$<BOOL:${READER_ENABLE_NATIVE_PLOTS}>)
 
 
 add_library(reader_csv STATIC src/formats/csv_file.cpp src/render/csv_window_model.cpp)
@@ -395,6 +401,7 @@ if(READER_BUILD_TESTS)
   target_include_directories(reader_portals_document_tests SYSTEM PRIVATE "${stb_SOURCE_DIR}")
   target_link_libraries(reader_portals_document_tests PRIVATE reader_portals Threads::Threads)
   add_test(NAME reader.portals_document COMMAND reader_portals_document_tests)
+  add_test(NAME reader.portals_document_help COMMAND reader_portals_document_tests --help)
   set_tests_properties(reader.portals_document PROPERTIES TIMEOUT 30)
   add_executable(reader_code_group_integration_tests tests/code_group_integration_tests.cpp)
   reader_options(reader_code_group_integration_tests)
@@ -487,7 +494,7 @@ add_executable(reader src/main.cpp)
 reader_options(reader)
 target_link_libraries(reader PRIVATE reader_app)
 reader_pdfium_runtime(reader)
-if(READER_ENABLE_NATIVE_MATH OR READER_ENABLE_NATIVE_DIAGRAMS)
+if(READER_ENABLE_NATIVE_MATH OR READER_ENABLE_NATIVE_DIAGRAMS OR READER_ENABLE_NATIVE_PLOTS)
   add_custom_command(TARGET reader POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:reader>/licenses"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different

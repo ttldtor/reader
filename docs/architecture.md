@@ -598,3 +598,18 @@ command budget. These are math-extension shapes, not glyph substitution through
 a different font. Explicit thin spaces are zero-ink nodes with a measured advance.
 Their presence does not end unary-operand intent. All shapes enter the same
 owned scene and existing SIXEL raster path as measured text and fraction bars.
+
+## Optional sampled plot extension
+
+`reader_plots` owns sampled-data layout and the first finite function frontend.
+The generic API accepts synchronous borrowed point spans and label views, validates
+finite ordered data and axes, then copies drawing commands/text into an owning
+scene. It retains no point or caption view. Function sampling scratch, tick
+scratch and command storage are admitted before use on the same SourceBudget.
+Shading interpolates normalized positions with `std::lerp`; it never extrapolates
+past supplied data. Fixed point, width, label and tick bounds keep preparation
+finite. Source builds omit this library and its tests when the feature is OFF.
+
+Reader recognizes an experimental `plot` fence only when enabled, supplies
+theme colors/viewport and reuses native-block preparation, revision, anchors,
+image fractions and transport. Portals needs no plot-specific changes.

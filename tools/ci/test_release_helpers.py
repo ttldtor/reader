@@ -283,6 +283,7 @@ endif()
             self.assertIn("-DCMAKE_BUILD_TYPE=Release", args)
             self.assertIn("-DREADER_ENABLE_NATIVE_MATH=ON", args)
             self.assertIn("-DREADER_ENABLE_NATIVE_DIAGRAMS=ON", args)
+            self.assertIn("-DREADER_ENABLE_NATIVE_PLOTS=ON", args)
             self.assertTrue(any(x.startswith("-DPortals_DIR=") for x in args))
             if sys.platform == "linux":
                 self.assertIn("-DCMAKE_C_COMPILER=/usr/bin/gcc-14", args)

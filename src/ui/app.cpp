@@ -605,7 +605,7 @@ public:
 
     if (!nextTextFile && !nextComic && !nextSdk.document()->blocks.empty()) {
       const auto block = std::min(nextPreference.anchor.block, nextSdk.document()->blocks.size() - 1);
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
       // An explicit generated-image mark must not pass through legacy paragraph-byte conversion.
       if (nextPreference.generatedImageFraction &&
           std::holds_alternative<Paragraph>(nextSdk.document()->blocks[block])) {
@@ -874,7 +874,7 @@ public:
     } else if (!document->blocks.empty()) {
       pendingReveal =
         require(sdk->anchor(value.anchor.block, value.textByteOffset.value_or(0)), "Could not restore text history.");
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
       if (value.generatedImageFraction && std::holds_alternative<Paragraph>(document->blocks[value.anchor.block])) {
         const auto row = std::visit(
           [](const auto &position) {
@@ -4225,7 +4225,7 @@ private:
     if (const auto *old = std::get_if<MixedImagePosition>(&anchor.position)) {
       if (auto *image = std::get_if<MixedImagePosition>(&fresh.position))
         image->fraction = old->fraction;
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
       else if (std::holds_alternative<Paragraph>(model_->document->blocks[block])) {
         // Preserve a generated graphic's logical fraction until worker resolution
         // proves the new visual kind; the canonical document remains a paragraph.
@@ -4275,7 +4275,7 @@ private:
       desired.tableViewportColumns = columnWidth;
     }
 
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
     // openPortalsTerminal has already established a SIXEL-capable pixel geometry.
     if (model_->document->format == BookFormat::MARKDOWN && model_->comicCell.width > 0 &&
         model_->comicCell.height > 0) {

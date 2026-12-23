@@ -410,11 +410,12 @@ images must be distinguished from actual Reader output. See the supported
 
 ## Optional native Markdown graphics
 
-`READER_ENABLE_NATIVE_MATH` and `READER_ENABLE_NATIVE_DIAGRAMS` are independent
-CMake options, both OFF by default. Enabled engines are static C++23 targets
-`reader_math` and `reader_diagrams`; neither depends on Reader UI or Markdown.
-Their [math](../libs/math/README.md) and [diagram](../libs/diagrams/README.md)
-guides describe the bounded first-slice APIs.
+`READER_ENABLE_NATIVE_MATH`, `READER_ENABLE_NATIVE_DIAGRAMS` and
+`READER_ENABLE_NATIVE_PLOTS` are independent
+CMake options, all OFF by default. Enabled engines are static C++23 targets
+`reader_math`, `reader_diagrams` and `reader_plots`; they do not depend on Reader UI
+or Markdown. Their [math](../libs/math/README.md), [diagram](../libs/diagrams/README.md)
+and [plot](../libs/plots/README.md) guides describe the bounded APIs.
 
 An enabled engine requires the optional `portals::drawing` target. Supply an
 installed Portals SDK with drawing enabled, or a matching `PortalsDrawing`
@@ -423,7 +424,7 @@ component when Portals is configured with `PORTALS_ENABLE_DRAWING=ON`. The
 Portals 0.12.0 release SDK includes this target and its required notices.
 
 ```powershell
-cmake --preset windows-release -DPortals_DIR=C:/sdk/portals/lib/cmake/Portals -DPortalsDrawing_DIR=C:/sdk/drawing/lib/cmake/PortalsDrawing -DREADER_ENABLE_NATIVE_MATH=ON -DREADER_ENABLE_NATIVE_DIAGRAMS=ON
+cmake --preset windows-release -DPortals_DIR=C:/sdk/portals/lib/cmake/Portals -DPortalsDrawing_DIR=C:/sdk/drawing/lib/cmake/PortalsDrawing -DREADER_ENABLE_NATIVE_MATH=ON -DREADER_ENABLE_NATIVE_DIAGRAMS=ON -DREADER_ENABLE_NATIVE_PLOTS=ON
 cmake --build --preset windows-release --target reader reader_portals_document_tests reader_math_component_tests reader_diagrams_component_tests -j 2
 ctest --preset windows-release -R 'reader\.(portals_document|math_component|diagrams_component)$'
 ```
@@ -470,7 +471,7 @@ and large-image work-budget regression, without the unrelated host checks.
 0 for success/help, 1 for a failed check, and 2 for invalid arguments. The focused
 mode uses in-memory fixtures and does not start UI processes or write files.
 
-`native_graphics_smoke.py --scenario rendering|navigation|palette|fractions|prescripts|integrals|all` selects
+`native_graphics_smoke.py --scenario rendering|navigation|palette|fractions|prescripts|integrals|plots|all` selects
 transport checks (default: all); `--theme both|dark|light` scopes the rendering
 cases. The palette case cycles all built-in themes and resolved AUTO in one
 session, checks decoded backgrounds against actual text cells and verifies that
@@ -518,3 +519,20 @@ constructs integral/infinity contours with fixed segment counts through the
 existing Drawing API; no extra font, renderer process or runtime is loaded.
 The component tests retain the existing scene command cap and check its
 exhaustion, limits, font sizes, source ownership and bound-order equivalence.
+
+The optional `reader_plots` library exposes `preparePlot(span<Point>, Bounds,
+Font, SourceBudget, Options)` for reusable sampled-data scenes. Its function
+frontend is independent of the generic renderer; `parsePlot` accepts the
+reciprocal quadratic and finite interval, and `prepareFunctionPlot` samples it.
+
+Enable it with `-DREADER_ENABLE_NATIVE_PLOTS=ON`; build
+`reader_plots_component_tests` for point/geometry/admission/lifetime checks.
+`reader_portals_document_tests --native-graphics` selects the related provider
+checks; `--help` prints usage without creating sources or running tests.
+`native_graphics_smoke.py --scenario plots` checks the actual mixed example
+in narrow/wide light/dark terminals, including source and resize.
+The scenario requires both native math and native plots in the supplied exe.
+
+A plot derives finite command capacity from admitted pixel width, point count
+and bounded ticks. The temporary sample/tick buffers and immutable scene share
+the document budget. This does not change the math renderer's command limit.

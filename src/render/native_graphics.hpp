@@ -9,20 +9,20 @@
 #include <portals/source_budget.hpp>
 #include <reader/portals_document.hpp>
 #include <stop_token>
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
 #  include <portals/drawing.hpp>
 #endif
 
 namespace reader::detail {
 /** @brief Worker-safe holder of the optional embedded face, charged to the document root. */
 struct NativeGraphics {
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
   std::mutex mutex;
   std::optional<portals::drawing::Font> font;
 #endif
 };
 
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
 /** @brief Owning drawing scene and the required pixel extent. */
 struct NativePrepared {
   portals::drawing::Scene scene; ///< Immutable commands retaining text, font leases and credits.

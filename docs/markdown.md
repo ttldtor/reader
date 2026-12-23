@@ -125,7 +125,7 @@ Integral and infinity signs use bounded native vector contours because the
 pinned serif face lacks those glyphs. Letters, digits and pi use font metrics.
 The existing scene-command capacity is unchanged; complex expressions that
 exceed it keep readable-source fallback. Explicit `\limits`, double/triple
-integrals, aligned derivations and graphs are not supported in this slice.
+integrals and aligned derivations are not supported in this slice.
 This is not a full LaTeX implementation.
 
 [Fractions and indices](../samples/math-fractions.md) is a complete Markdown example.
@@ -174,3 +174,28 @@ the dialog. Relative paths are relative to the document folder. Internal anchor
 activation remains available through the existing link navigation. External
 opening is not part of this version. The inspector shows addresses up to 128 KiB;
 larger values remain in the original source, available with Shift+F4.
+
+## Optional sampled plots (experimental)
+
+`READER_ENABLE_NATIVE_PLOTS=ON` enables a separate native C++ extension; it
+defaults to OFF in source builds. The first `plot` fence is a Reader-specific
+bounded frontend, not a standard Markdown feature or general expression language:
+
+```plot
+y=1/(1+x^2)
+x = -6,6
+```
+
+Only this function is accepted. The optional increasing x interval defaults to
+[-6,6], with endpoints within [-1000,1000]; spaces and blank lines are ignored.
+The extension evaluates finite sample points, draws a piecewise-linear curve,
+axes and labels, and fills to the zero baseline. It creates an owning Drawing
+scene through the existing SIXEL path, without JS or external renderers.
+Unknown expressions remain readable source, and fitting/admission follows the
+existing native-block fallback and retry rules.
+
+The visible finite area is distinguished from the full real-line integral: at
+[-6,6], the former is approximately 2.8113 and the latter is pi. Sampling is a
+visual approximation, not a numerical proof. The graph follows the reading
+column and palette; source switching preserves the original Markdown.
+[Integral and shaded area](../samples/integral-area.md) is a runnable example.

@@ -13,6 +13,7 @@
 #include <new>
 #include <source_location>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 #include "image_allocation_fixture.hpp"
@@ -1708,13 +1709,96 @@ void coldPlaceholderAndCancellation() {
 }
 } // namespace
 
-int main() {
+void nativePlotBlocksPreserveKindAndSource() {
+  constexpr bool enabled = READER_ENABLE_NATIVE_PLOTS != 0;
+  constexpr std::string_view SUPPORTED = "y=1/(1+x^2)\nx=-6,6";
+
+  for (const auto &[content, width, expectedImage] : std::array<std::tuple<std::string_view, int, bool>, 3>{
+         {{SUPPORTED, 300, enabled}, {"y=sin(x)", 300, false}, {SUPPORTED, 100, false}}}) {
+    Resources resources;
+    auto book = std::make_unique<Document>();
+    book->format = BookFormat::MARKDOWN;
+    Paragraph paragraph;
+    paragraph.preformatted = true;
+    paragraph.codeLanguage = "plot";
+    paragraph.spans = {{std::string(content)}};
+    book->blocks.emplace_back(std::move(paragraph));
+    auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+    check(adapter.has_value());
+    auto presentation = adapter->presentation();
+    presentation.graphicViewportWidth = width;
+    presentation.graphicFontHeight = 24;
+    check(adapter->setPresentation(presentation).has_value());
+    auto source = adapter->source();
+    auto load = [&] {
+      auto request = source->begin(adapter->revision());
+      check(request.has_value());
+
+      return worker([source, command = *request] {
+        return source->load(command);
+      });
+    };
+    {
+      auto page = load();
+      check(page.has_value() && !page->fragments().empty());
+      check(std::holds_alternative<MixedImageFragment>(page->fragments().front()) == expectedImage);
+
+      if (!expectedImage) {
+        const auto *text = std::get_if<MixedTextFragment>(&page->fragments().front());
+        check(text && text->bytes == content);
+      }
+    }
+
+    if (expectedImage) {
+      const auto pageOptions = MixedDocumentOptions{};
+      const auto available = resources.root->options().maxBytes - resources.root->usage().bytes;
+      check(available > pageOptions.pageBytes + pageOptions.envelopeBytes);
+      auto pressure = resources.root->reserve({available - pageOptions.pageBytes - pageOptions.envelopeBytes});
+      check(pressure.has_value());
+      auto denied = load();
+      check(!denied && denied.error() == SourceError::WOULD_BLOCK);
+      pressure = std::unexpected(SourceError::CLOSED);
+      auto retried = load();
+      check(retried && !retried->fragments().empty() &&
+            std::holds_alternative<MixedImageFragment>(retried->fragments().front()));
+    }
+
+    presentation.renderedBlocks = false;
+    check(adapter->setPresentation(presentation).has_value());
+    auto raw = load();
+    check(raw && !raw->fragments().empty());
+    const auto *text = std::get_if<MixedTextFragment>(&raw->fragments().front());
+    check(text && text->bytes == content && !adapter->hasUnavailableImages());
+  }
+}
+
+int main(int argc, char **argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--help") {
+    std::cout
+      << "Reader SDK document contract tests\n"
+         "Usage: reader_portals_document_tests [--native-graphics | --help]\n"
+         "Default: all document contracts. --native-graphics: native fence, fallback and admission checks only.\n"
+         "--help runs no checks. In-memory fixtures; stdout/stderr only; no UI or user state.\n"
+         "Exit: 0 success/help, 1 check failure, 2 invalid arguments.\n";
+    return 0;
+  }
+  const bool graphicsOnly = argc == 2 && std::string_view(argv[1]) == "--native-graphics";
+  if (argc > 2 || (argc == 2 && !graphicsOnly)) {
+    std::cerr << "Use --help for supported test modes.\n";
+    return 2;
+  }
   try {
+    nativePlotBlocksPreserveKindAndSource();
 #if READER_ENABLE_NATIVE_MATH && READER_ENABLE_NATIVE_DIAGRAMS
     nativeRootPressureRetainsImageKind();
     unsupportedNativeDiagramsRemainSource();
     nativeGraphicBlocksPreserveCanonicalDocument();
 #endif
+    if (graphicsOnly) {
+      std::cout << "Reader native graphic document checks passed\n";
+      return 0;
+    }
+
     canonicalFragmentsAndLinks();
     linkIndexOrderAndStyledGroups();
     linkIndexAdmissionAndOwnerRetirement();

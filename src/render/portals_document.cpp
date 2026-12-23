@@ -296,7 +296,7 @@ using State = detail::PortalsDocumentState;
 // A candidate's visual kind is known only after preparation on the worker.
 // Avoid preparing off-screen blocks solely to populate optional context hints.
 bool mayRenderNativeBlock(const State &state, const PresentationOwner &presentation, std::size_t block) {
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
   if (state.document->format != BookFormat::MARKDOWN || !presentation.value.renderedBlocks ||
       presentation.value.graphicViewportWidth <= 0 || presentation.value.graphicFontHeight <= 0)
     return false;
@@ -309,6 +309,10 @@ bool mayRenderNativeBlock(const State &state, const PresentationOwner &presentat
 #  endif
 #  if READER_ENABLE_NATIVE_DIAGRAMS
   if (paragraph->codeLanguage == "mermaid")
+    return true;
+#  endif
+#  if READER_ENABLE_NATIVE_PLOTS
+  if (paragraph->codeLanguage == "plot")
     return true;
 #  endif
 #else
@@ -660,11 +664,12 @@ public:
         ++fragments;
         continue;
       }
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
       if (!rawTable && std::holds_alternative<Paragraph>(value)) {
         const auto &paragraph = std::get<Paragraph>(value);
         if (fragments && state_->document->format == BookFormat::MARKDOWN && paragraph.preformatted &&
-            (paragraph.codeLanguage == "math" || paragraph.codeLanguage == "mermaid"))
+            (paragraph.codeLanguage == "math" || paragraph.codeLanguage == "mermaid" ||
+             paragraph.codeLanguage == "plot"))
           break;
         auto prepared = detail::prepareNativeGraphic(state_->nativeGraphics, paragraph, state_->document->format,
                                                      presentation->value, state_->root, stop);
@@ -832,7 +837,7 @@ public:
     if (!result)
       return std::unexpected(result.error());
     bool generatedImage = false;
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
     if (const auto *paragraph = std::get_if<Paragraph>(&state_->document->blocks[block])) {
       auto prepared = detail::prepareNativeGraphic(state_->nativeGraphics, *paragraph, state_->document->format,
                                                    presentation->value, state_->root, stop);

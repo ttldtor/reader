@@ -37,7 +37,7 @@
 - Поиск по тексту и сохранение места чтения.
 - Две светлые и две тёмные палитры, а также автоматическое оформление; раскладки Standard, Vim и Emacs.
 - Иллюстрации SIXEL в терминале рядом с текстом книги.
-- Нативные [формулы и линейные схемы Mermaid](docs/markdown.md#optional-native-graphics-experimental) в Markdown; неподдерживаемая запись остаётся исходником.
+- Нативные [формулы и линейные схемы Mermaid](docs/markdown.md#optional-native-graphics-experimental), а также отключаемые [графики](docs/markdown.md#optional-sampled-plots-experimental) в Markdown; неподдерживаемая запись остаётся исходником.
 - Самостоятельное ядро MOBI6/KF8 на C++23: [MOBI core](libs/mobi/README.md).
 
 ### Двухстраничный режим

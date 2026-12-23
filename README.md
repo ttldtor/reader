@@ -37,7 +37,7 @@ Open the **local library** to add book folders and search their catalogue. Reade
 - Literal text search and saved reading positions.
 - Two light and two dark palettes, plus automatic appearance; Standard, Vim and Emacs keymaps.
 - SIXEL illustrations rendered in the terminal beside the book text.
-- Native [math and linear Mermaid diagrams](docs/markdown.md#optional-native-graphics-experimental) in Markdown, with readable source fallback.
+- Native [math and linear Mermaid diagrams](docs/markdown.md#optional-native-graphics-experimental), plus optional [sampled plots](docs/markdown.md#optional-sampled-plots-experimental) in Markdown, with readable source fallback.
 - A standalone C++23 [MOBI6/KF8 core](libs/mobi/README.md).
 
 ### Two-page reading

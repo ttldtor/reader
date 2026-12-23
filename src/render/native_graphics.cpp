@@ -7,6 +7,9 @@
 #if READER_ENABLE_NATIVE_DIAGRAMS
 #  include <reader_diagrams/reader_diagrams.hpp>
 #endif
+#if READER_ENABLE_NATIVE_PLOTS
+#  include <reader_plots/reader_plots.hpp>
+#endif
 #include <algorithm>
 #include <array>
 #include <string_view>
@@ -17,7 +20,7 @@ using portals::SourceError;
 
 namespace {
 constexpr std::size_t MAX_GRAPHIC_INPUT_BYTES = 4096;
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
 template <class Error> std::optional<SourceError> retryError(Error error) {
   if (error == Error::WOULD_BLOCK)
     return SourceError::WOULD_BLOCK;
@@ -47,20 +50,23 @@ std::expected<std::optional<NativePrepared>, SourceError>
 prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookFormat format,
                      const PortalsDocumentPresentation &presentation,
                      const std::shared_ptr<portals::SourceBudget> &budget, std::stop_token stop) {
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
   if (stop.stop_requested())
     return std::unexpected(SourceError::CANCELLED);
   if (format != BookFormat::MARKDOWN || !paragraph.preformatted || !presentation.renderedBlocks ||
       presentation.graphicViewportWidth <= 0 || presentation.graphicFontHeight <= 0)
     return std::nullopt;
-  bool math = false, diagram = false;
+  bool math = false, diagram = false, plot = false;
 #  if READER_ENABLE_NATIVE_MATH
   math = paragraph.codeLanguage == "math";
 #  endif
 #  if READER_ENABLE_NATIVE_DIAGRAMS
   diagram = paragraph.codeLanguage == "mermaid";
 #  endif
-  if (!math && !diagram)
+#  if READER_ENABLE_NATIVE_PLOTS
+  plot = paragraph.codeLanguage == "plot";
+#  endif
+  if (!math && !diagram && !plot)
     return std::nullopt;
   auto scratch = budget->reserve({.bytes = MAX_GRAPHIC_INPUT_BYTES});
   if (!scratch)
@@ -86,6 +92,18 @@ prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookForm
 #  if READER_ENABLE_NATIVE_DIAGRAMS
   if (diagram && !reader_diagrams::validateMermaid(text, MAX_GRAPHIC_INPUT_BYTES, 128))
     return std::nullopt;
+#  endif
+#  if READER_ENABLE_NATIVE_PLOTS
+  std::optional<reader_plots::FunctionPlot> plotSpec;
+
+  if (plot) {
+    auto parsed = reader_plots::parsePlot(text);
+
+    if (!parsed)
+      return std::nullopt;
+
+    plotSpec = *parsed;
+  }
 #  endif
   portals::drawing::Font font;
   {
@@ -133,6 +151,26 @@ prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookForm
     options.foreground = foreground;
     options.fill = background;
     return prepare(reader_diagrams::prepareMermaid(text, font, budget, options, stop));
+  }
+#  endif
+#  if READER_ENABLE_NATIVE_PLOTS
+  if (plotSpec) {
+    reader_plots::Options options;
+
+    options.maxWidth = std::min(720, presentation.graphicViewportWidth);
+    options.fontHeight = std::clamp(presentation.graphicFontHeight * 0.75, 12.0, 24.0);
+    options.foreground = foreground;
+
+    const auto accent = presentation.palette.accent;
+    const auto selection = presentation.palette.selection;
+
+    options.curve = {accent.red, accent.green, accent.blue};
+    options.fill = {selection.red, selection.green, selection.blue};
+    options.grid = {static_cast<unsigned char>((fg.red + bg.red * 3) / 4),
+                    static_cast<unsigned char>((fg.green + bg.green * 3) / 4),
+                    static_cast<unsigned char>((fg.blue + bg.blue * 3) / 4)};
+
+    return prepare(reader_plots::prepareFunctionPlot(*plotSpec, font, budget, options, stop));
   }
 #  endif
 #else
