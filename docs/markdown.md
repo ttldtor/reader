@@ -80,6 +80,13 @@ Both source-build options default to OFF; portable release packages enable both.
 Noto Serif font and the existing SIXEL transport; no JavaScript or external
 rendering process is used. See the [build guide](developers.md#optional-native-markdown-graphics).
 
+Generated formulas, diagrams and plots leave their exact background color
+transparent, revealing the page's original text-cell background. This avoids
+SIXEL's integer-percent rounding on the page surface. Theme colors are unchanged;
+ordinary book illustrations remain opaque. Old graphics are cleared before
+replacement, scrolling or resize.
+
+
 A `math` fence accepts a bounded formula grammar with ASCII atoms and these constructs:
 
 | Construct | Example |

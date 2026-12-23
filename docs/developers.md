@@ -454,14 +454,21 @@ unsupported Mermaid grammar is kept as source. This is syntax interoperability,
 not an embedded Mermaid runtime.
 
 
-This integration requires Portals 0.12.0 or newer, including its SIXEL palette
-API even with native graphics disabled. Use a coherent SDK from one release.
+This integration requires a coherent Portals SDK with the SIXEL palette API and
+per-command `RasterCommand::transparent_color` support, including its propagation
+through mixed image blocks. Published Portals 0.12.0 does not include the latter;
+use the matching updated SDK for this source revision.
 
 The renderer owns one fixed palette for all Reader themes, including resolved
 terminal colors. Reserved theme anchors avoid the blue background introduced by
 RGB332 quantization. SIXEL expresses palette components as integer percentages,
-so an anchored color can still differ by about one 8-bit channel unit. Theme
-changes reuse the palette; replacing it requires repainting retained graphics.
+so an anchored color can still differ by about one 8-bit channel unit. Native
+blocks therefore key out their exact source background before palette conversion;
+terminal text cells provide the original page RGB. Other pixel colors keep the
+normal fixed-palette approximation, and ordinary illustrations have no key.
+Reader uses conservative cell-row cleanup before graphics updates. Keyed blocks
+knock out to terminal cells, not to an image underneath; this is not alpha compositing.
+Theme changes reuse the palette; replacing it requires repainting retained graphics.
 Preparation work is derived from the actual anchor count and encoding passes;
 this does not raise image memory limits.
 
@@ -471,7 +478,7 @@ and large-image work-budget regression, without the unrelated host checks.
 0 for success/help, 1 for a failed check, and 2 for invalid arguments. The focused
 mode uses in-memory fixtures and does not start UI processes or write files.
 
-`native_graphics_smoke.py --scenario rendering|navigation|palette|fractions|prescripts|integrals|plots|sine|expressions|plot-math|all` selects
+`native_graphics_smoke.py --scenario rendering|navigation|palette|fractions|prescripts|integrals|plots|sine|expressions|plot-math|background|all` selects
 transport checks (default: all); `--theme both|dark|light` scopes the rendering
 cases. The palette case cycles all built-in themes and resolved AUTO in one
 session, checks decoded backgrounds against actual text cells and verifies that
@@ -555,3 +562,13 @@ failures and input trace persistence without an executable, network or UI child.
 `--help` uses unittest help without running checks. The UI harness retains
 `input-trace.jsonl` beside its owned VT and snapshots; text/color captures share
 one immutable observation, and palette waits retain their matched frame.
+
+`native_graphics_smoke.py --scenario background` selects a focused regression on
+`samples/integral-area.md`: light/dark and resolved AUTO, 112-to-32-column resize,
+line scrolling with partially clipped graphics, Home and width restoration.
+It decodes freshly emitted SIXEL after each action and requires transparent
+pixels inside the actual graphic content, instead of accepting a color tolerance
+for opaque background rectangles. Its synthetic 10x20 cell geometry, color replies
+and transport observations do not constitute physical terminal qualification.
+`python tests/native_graphics_contract_tests.py` checks the decoder's transparent
+holes and the sample's End/Home position predicates without launching Reader.

@@ -45,14 +45,14 @@ inline portals::SixelRendererOptions readerRasterOptions(portals::CanvasPixelSiz
   return options;
 }
 
-/** @brief Create the matched opaque renderer without changing palette registers between images.
+/** @brief Create the matched conservative renderer with stable palette registers.
  * @param writer Writer qualification updated only on successful creation.
  * @param options Owning immutable session palette and encoded extent.
  * @return Encoder or a typed failure, leaving writer unchanged.
  */
 inline std::expected<std::shared_ptr<portals::RasterRenderer>, portals::SceneWriterError>
 createReaderRaster(portals::SceneFrameWriterOptions &writer, const portals::SixelRendererOptions &options) {
-  constexpr portals::RasterWriterProfile PROFILE{1, 1, true, true, true, true, true};
+  constexpr portals::RasterWriterProfile PROFILE{1, 1, true, true, true, true, false};
   auto renderer = portals::createSixelRenderer(PROFILE, options);
 
   if (renderer) {
@@ -68,9 +68,10 @@ createReaderRaster(portals::SceneFrameWriterOptions &writer, const portals::Sixe
  * @param terminalForeground Complete startup terminal foreground, or no observation.
  * @param terminalBackground Complete startup terminal background, or no observation.
  * @return Owning encoder or an unchanged writer and typed encoder failure.
- * Images are opaque RGB24. Transparent prefix/band padding and complete opaque clip
- * coverage permit updates without preliminary cell erasure. This is not an atomic
- * presentation guarantee. Every theme uses the same immutable palette registers.
+ * Native blocks use their exact source background as an opt-in transparent color key.
+ * Conservative cell-row cleanup removes prior graphics before keyed updates, scroll or
+ * resize; ordinary illustrations remain opaque. This is not an atomic-presentation
+ * guarantee. Every theme uses the same immutable palette registers.
  */
 inline std::expected<std::shared_ptr<portals::RasterRenderer>, portals::SceneWriterError>
 configureReaderRaster(portals::SceneFrameWriterOptions &writer, portals::CanvasPixelSize pixels,

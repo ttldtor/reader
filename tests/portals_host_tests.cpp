@@ -128,9 +128,10 @@ void nativeRasterUpdates() {
     SceneFrameWriterOptions options;
     auto renderer = ReadingModel::require(reader::detail::configureReaderRaster(options, {12, 12}), "Reader encoder");
     check(renderer->profile() == options.profile, "Reader encoder/writer qualifications diverged");
-    if (conservative) {
-      options.profile.opaque_raster_updates = false;
-      renderer = ReadingModel::require(createSixelRenderer(options.profile, {{12, 12}}), "conservative encoder");
+    check(!options.profile.opaque_raster_updates, "Reader keyed graphics require conservative cleanup");
+    if (!conservative) {
+      options.profile.opaque_raster_updates = true;
+      renderer = ReadingModel::require(createSixelRenderer(options.profile, {{12, 12}}), "opaque control encoder");
     }
     options.geometry = geometry;
     options.preparation = domain;
@@ -155,7 +156,7 @@ void nativeRasterUpdates() {
     check(writer.flush(TerminalDeadline::max()).status == TerminalStatus::PROGRESS, "Native replacement did not flush");
     check(output.images > images, "Changed Reader tile did not produce real SIXEL");
     check(conservative ? output.cellWrites > writes : output.cellWrites == writes,
-          "Reader native profile must omit preliminary cell erasure; conservative control must retain it");
+          "Reader must erase prior graphics; the explicit opaque control may omit cleanup");
 
     auto mismatched = options;
     mismatched.profile.opaque_raster_updates = !options.profile.opaque_raster_updates;
@@ -1007,7 +1008,6 @@ public:
 
     return false;
   }
-
 
   std::expected<void, TreeError> submit(std::span<const RenderCommand> values) override {
     for (const auto &value : values) {

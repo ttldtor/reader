@@ -685,7 +685,7 @@ public:
             return std::unexpected(raster.error());
           if (state_->current.load()->revision != presentation->revision)
             return std::unexpected(SourceError::REVISION_CHANGED);
-          if (auto appended = out.image(row, std::move(*raster)); !appended)
+          if (auto appended = out.image(row, std::move(*raster), presentation->value.palette.background); !appended)
             return std::unexpected(appended.error());
           ++block;
           ++fragments;

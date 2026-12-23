@@ -265,6 +265,7 @@ void nativeGraphicBlocksPreserveCanonicalDocument() {
         std::get<MixedImagePosition>(endImage->revealedAnchor()->position).fraction == MixedImagePosition::IMAGE_END);
   auto &graphic = std::get<MixedImageFragment>(image->fragments().front());
   check(graphic.image.budget() == resources.root);
+  check(graphic.transparent_color == presentation.palette.background);
   check(std::get<Paragraph>(adapter->document()->blocks[0]).spans[0].text == "E=mc^2\n");
   auto secondAnchor = adapter->anchor(1);
   request = source->begin(adapter->revision(), {}, *secondAnchor);
@@ -273,6 +274,7 @@ void nativeGraphicBlocksPreserveCanonicalDocument() {
     return source->load(command);
   });
   check(second.has_value() && std::holds_alternative<MixedImageFragment>(second->fragments().front()));
+  check(std::get<MixedImageFragment>(second->fragments().front()).transparent_color == presentation.palette.background);
   auto badAnchor = adapter->anchor(2);
   request = source->begin(adapter->revision(), {}, *badAnchor);
   check(request.has_value());
@@ -280,6 +282,21 @@ void nativeGraphicBlocksPreserveCanonicalDocument() {
     return source->load(command);
   });
   check(fallback.has_value() && std::holds_alternative<MixedTextFragment>(fallback->fragments().front()));
+  for (const auto mode : {ThemeMode::LIGHT, ThemeMode::DARK, ThemeMode::AUTO}) {
+    presentation.palette = resolveReaderTheme(mode, RgbColor{216, 222, 233}, RgbColor{40, 44, 52});
+    check(adapter->setPresentation(presentation).has_value());
+    const auto themedRequest = source->begin(adapter->revision());
+    check(themedRequest.has_value());
+    const auto themed = worker([source, command = *themedRequest] {
+      return source->load(command);
+    });
+    check(themed.has_value() && std::holds_alternative<MixedImageFragment>(themed->fragments().front()));
+    const auto &generated = std::get<MixedImageFragment>(themed->fragments().front());
+    check(generated.transparent_color == presentation.palette.background);
+    const auto pixels = generated.image.pixels();
+    check(pixels[0] == presentation.palette.background.red && pixels[1] == presentation.palette.background.green &&
+          pixels[2] == presentation.palette.background.blue);
+  }
   presentation.renderedBlocks = false;
   auto next = adapter->setPresentation(presentation);
   check(next.has_value());
@@ -1521,6 +1538,7 @@ void unavailableImageKeepsItsKind() {
   check(slice.has_value() && adapter->hasUnavailableImages());
   check(std::holds_alternative<MixedImageFragment>(slice->fragments().front()));
   check(std::get<MixedImageFragment>(slice->fragments().front()).image.valid());
+  check(!std::get<MixedImageFragment>(slice->fragments().front()).transparent_color);
   check(slice->fragments().size() == 1 && slice->continuation().edge == SourceEdge::MORE);
   request->start = {SourceAnchorKind::CURSOR, slice->continuation().next, {}};
   slice = worker([source, command = *request] {
@@ -1748,6 +1766,9 @@ void nativePlotBlocksPreserveKindAndSource() {
       auto page = load();
       check(page.has_value() && !page->fragments().empty());
       check(std::holds_alternative<MixedImageFragment>(page->fragments().front()) == expectedImage);
+      if (expectedImage)
+        check(std::get<MixedImageFragment>(page->fragments().front()).transparent_color ==
+              presentation.palette.background);
 
       if (!expectedImage) {
         const auto *text = std::get_if<MixedTextFragment>(&page->fragments().front());

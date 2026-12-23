@@ -3,9 +3,10 @@
 """Check native Markdown graphics in owned hidden terminals.
 
 Run: python tests/native_graphics_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY
-Requires both native graphics features and Python 3. --scenario selects all
+Requires the native math, diagram and plot features and Python 3. --scenario selects all
 (default), rendering, navigation, palette, fractions, prescripts, integrals or plots/sine/plot-math; --theme selects both palettes (default), dark
-or light for rendering. Fractions, prescripts, integrals and plots check the checked-in examples.
+or light for rendering. Background also checks resolved AUTO; it uses the checked-in integral example.
+Fractions, prescripts, integrals and plots check the checked-in examples.
 Checks wide/narrow light/dark,
 resize and source round trips. --conpty-dll selects an existing Windows runtime.
 Writes original fixtures, VT, reconstructed cells, decoded actual SIXEL PNGs and
@@ -98,25 +99,33 @@ def decode(payload):
     content_png = (b'\x89PNG\r\n\x1a\n' +
                    chunk(b'IHDR', struct.pack('>IIBBBBB', content_width, content_height, 8, 6, 0, 0, 0)) +
                    chunk(b'IDAT', zlib.compress(content_scan, 9)) + chunk(b'IEND', b''))
-    return width, height, png, len(set(tuple(pixels[i:i + 4]) for i in range(0, len(pixels), 4))), bounds, content_png, list(pixels[(top * width + left) * 4:(top * width + left) * 4 + 3])
+    transparent = sum(pixels[(y * width + x) * 4 + 3] == 0
+                      for y in range(top, bottom) for x in range(left, right))
+    return width, height, png, len(set(tuple(pixels[i:i + 4]) for i in range(0, len(pixels), 4))), bounds, content_png, transparent
 
 
 
-def capture_graphics(session, label, marker='GRAPHICS_BEGIN'):
-    raw = bytes(session.child.raw)
+def capture_graphics(session, label, marker='GRAPHICS_BEGIN', *, since=0, minimum=2, background=None):
+    raw = bytes(session.child.raw[since:])
     clears = list(re.finditer(rb'\x1b\[(?:2|3)J', raw))
     frame = raw[clears[-1].start():] if clears else raw
     matches = list(re.finditer(rb'\x1bP[0-9;]*q(.*?)\x1b\\', frame, re.S))
-    require(len(matches) >= 2, 'Both graphics must emit SIXEL')
+    require(len(matches) >= minimum, 'Visible graphics must emit complete SIXEL')
     screen = session.capture(label + '-colors')
-    for row, cells in enumerate(screen.grid):
-        line = ''.join(cells)
-        if marker in line:
-            color = screen.colors[row][line.index(marker)][1]
-            expected = [int(color[index:index + 2], 16) for index in (1, 3, 5)]
-            break
+    expected = background
+    if expected is None:
+        for row, cells in enumerate(screen.grid):
+            line = ''.join(cells)
+            if marker in line:
+                color = screen.colors[row][line.index(marker)][1]
+                expected = [int(color[index:index + 2], 16) for index in (1, 3, 5)]
+                break
+        else:
+            raise AssertionError('No normal-text background observation')
     else:
-        raise AssertionError('No normal-text background observation')
+        color = screen.colors[2][2][1]
+        observed = [int(color[index:index + 2], 16) for index in (1, 3, 5)]
+        require(observed == expected, 'Page-cell background changed while scrolling')
 
     # Theme repaints replace images at the same location without necessarily
     # clearing the terminal. Compare the latest pixels at each location.
@@ -127,10 +136,11 @@ def capture_graphics(session, label, marker='GRAPHICS_BEGIN'):
 
     result = []
     for payload, decoded in latest.values():
-        width, height, png, colors, bounds, content_png, background = decoded
+        width, height, png, colors, bounds, content_png, transparent = decoded
         require(colors > 1, 'Blank generated raster')
-        require(all(abs(actual - wanted) <= 2 for actual, wanted in zip(background, expected)),
-                'SIXEL background differs from text cells: ' + str(background) + ' vs ' + str(expected))
+        require(bounds[2] <= screen.columns * 10 and bounds[3] <= screen.rows * 20,
+                'Graphic paints outside the current synthetic viewport')
+        require(transparent > 0, 'Native graphic paints an opaque background rectangle')
         definitions = re.findall(rb'#([0-9]+);2;([0-9]+);([0-9]+);([0-9]+)', payload)
         require(len(definitions) == 256, 'Incomplete stable palette')
         palette_sha = hashlib.sha256(repr(definitions).encode('ascii')).hexdigest()
@@ -142,10 +152,11 @@ def capture_graphics(session, label, marker='GRAPHICS_BEGIN'):
                        'file': file.name, 'sha256_sixel': hashlib.sha256(payload).hexdigest(),
                        'content_box': bounds, 'content_width': bounds[2] - bounds[0],
                        'content_height': bounds[3] - bounds[1], 'content_file': content.name,
-                       'background_rgb': background, 'cell_background_rgb': expected,
+                       'background_policy': 'page cells through exact source color key',
+                       'transparent_pixels_inside_content': transparent, 'cell_background_rgb': expected,
                        'palette_sha256': palette_sha})
     (session.folder / (label + '-rasters.json')).write_text(json.dumps(result, indent=2) + '\n')
-    require(len(result) >= 2, 'Formula and chain must be distinct rasters')
+    require(len(result) >= minimum, 'Visible graphics must remain distinct rasters')
     return result
 
 
@@ -295,13 +306,55 @@ def run_math_sample(args, evidence, checks, case):
     require(hashlib.sha256(book.read_bytes()).hexdigest() == original, 'Math source mutated')
 
 
+def run_background(args, evidence, checks):
+    """Exercise the checked-in integral sample while its graphics cross viewport edges."""
+    book = evidence / 'integral-area.md'
+    book.write_bytes((Path(__file__).resolve().parents[1] / 'samples/integral-area.md').read_bytes())
+    replies = {10: b'\x1b]10;rgb:d8/de/e9\x07', 11: b'\x1b]11;rgb:28/2c/34\x07'}
+    themes = ('dark', 'light', 'auto') if args.theme == 'both' else (args.theme,)
+    for theme in themes:
+        with Session(args, evidence, 'background-' + theme, book, columns=112, rows=40,
+                     theme=theme, default_colors=replies) as session:
+            session.wait(lambda t: ready(t, False) and 'The curve' in t, 'background-wide-ready')
+            baseline = capture_graphics(session, 'background-wide', 'The curve')
+            background = baseline[0]['cell_background_rgb']
+
+            def fresh_graphic(offset):
+                return re.search(rb'\x1bP[0-9;]*q.*?\x1b\\', bytes(session.child.raw[offset:]), re.S) is not None
+
+            offset = len(session.child.raw)
+            session.resize(32, 24)
+            session.wait(lambda t: ready(t, False) and fresh_graphic(offset), 'background-narrow-ready')
+            capture_graphics(session, 'background-narrow', since=offset, minimum=1, background=background)
+            for step in range(3):
+                before = reading_mark(session.text())
+                offset = len(session.child.raw)
+                session.send(b'\x1b[B')
+                session.wait(lambda t: ready(t, False) and reading_mark(t) is not None and reading_mark(t) != before and fresh_graphic(offset),
+                             'background-down-' + str(step))
+                capture_graphics(session, 'background-scrolled-' + str(step), since=offset, minimum=1,
+                                 background=background)
+            offset = len(session.child.raw)
+            session.send(b'\x1b[H')
+            session.wait(lambda t: at_sample_boundary(t, ('The curve',), end=False) and fresh_graphic(offset),
+                         'background-home')
+            capture_graphics(session, 'background-home', since=offset, minimum=1, background=background)
+            offset = len(session.child.raw)
+            session.resize(112, 40)
+            session.wait(lambda t: ready(t, False) and 'The curve' in t and fresh_graphic(offset),
+                         'background-wide-restored')
+            capture_graphics(session, 'background-restored', since=offset, background=background)
+            checks.append({'case': 'background', 'theme': theme, 'checks': session.checks,
+                           'cell_background_rgb': background})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--exe', type=Path, required=True, help='Reader with both native graphics features.')
+    parser.add_argument('--exe', type=Path, required=True, help='Reader with native math, diagram and plot features.')
     parser.add_argument('--evidence-dir', type=Path, required=True, help='New directory for owned captures.')
     parser.add_argument('--conpty-dll', type=Path, help='Optional existing Windows ConPTY runtime.')
-    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation', 'palette', 'fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions', 'plot-math'), default='all',
-                        help='Check both paths (default), rendered output, graphic navigation, stable palette/theme switching or fraction/index/prescript/integral/plot samples; plot-math selects both plot examples.')
+    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation', 'palette', 'fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions', 'plot-math', 'background'), default='all',
+                        help='Check both paths (default), rendered output, graphic navigation, stable palette/theme switching or fraction/index/prescript/integral/plot samples; plot-math selects plot examples; background checks scroll/resize and exact transparent backgrounds.')
     parser.add_argument('--theme', choices=('both', 'dark', 'light'), default='both',
                         help='Palettes for the rendering scenario; default both.')
     args = parser.parse_args()
@@ -309,10 +362,12 @@ def main():
     checks = []
     result = {'host_capabilities': synthetic_graphics_profile(), 'physical_pixels_verified': False, 'checks': checks}
     try:
+        if args.scenario == 'background':
+            run_background(args, args.evidence_dir, checks)
         for case in ('fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions'):
             if args.scenario in ('all', case) or (args.scenario == 'plot-math' and case in ('plots', 'sine', 'expressions')):
                 run_math_sample(args, args.evidence_dir, checks, case)
-        if args.scenario not in ('fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions', 'plot-math'):
+        if args.scenario not in ('fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions', 'plot-math', 'background'):
             run(args, args.evidence_dir, checks)
         if args.scenario in ('all', 'palette'):
             palette_book = args.evidence_dir / 'palette.md'
