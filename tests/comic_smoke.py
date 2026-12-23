@@ -26,14 +26,15 @@ if os.name == 'nt':
 else:
     from posix_smoke import PtyReader, require
 
-def first_draw_color(frame):
-    """Resolve the first painted SIXEL run through the frame's RGB palette."""
+def painted_colors(frame):
+    """Resolve all painted SIXEL runs through the frame's RGB palette."""
     header = re.match(rb'\x1bP[0-9;]*q', frame)
     if not header or not frame.endswith(b'\x1b\\'):
         raise ValueError('Invalid SIXEL frame')
     payload = frame[header.end():-2]
     palette = {}
     selected = 0
+    colors = set()
     index = 0
     while index < len(payload):
         char = payload[index]
@@ -60,19 +61,21 @@ def first_draw_color(frame):
             if match[2] != b'?':
                 if selected not in palette:
                     raise ValueError('Undefined SIXEL color')
-                return palette[selected]
+                colors.add(palette[selected])
             index += len(match[0])
         elif 63 <= char <= 126:
             if char != 63:
                 if selected not in palette:
                     raise ValueError('Undefined SIXEL color')
-                return palette[selected]
+                colors.add(palette[selected])
             index += 1
         elif char in (10, 13, 36, 45):
             index += 1
         else:
             raise ValueError('Invalid SIXEL command')
-    raise ValueError('SIXEL frame contains no painted pixels')
+    if not colors:
+        raise ValueError('SIXEL frame contains no painted pixels')
+    return colors
 
 
 class Session:
@@ -146,9 +149,13 @@ def scroll_checks(exe, evidence, dll):
         s.wait(lambda t: 'page 3/3' in t and 'Loading' not in t, 'Last page at its top')
         before = s.rasters()
         s.send(b'\x1b[A')
-        s.wait(lambda t: 'page 2/3' in t and s.rasters() > before, 'Up crosses to previous page')
+        s.wait(lambda t: 'page 2/3' in t and 'Loading' not in t and s.rasters() > before, 'Up crosses to previous page')
         payload = sixel_frames(s.session)[-1]
-        require(first_draw_color(payload) == (0, 100, 0), 'Backward scrolling must enter the bottom (green) of the previous page')
+        (evidence / 'previous-bottom.vt').write_bytes(s.raw())
+        (evidence / 'previous-bottom.sixel').write_bytes(payload)
+        colors = painted_colors(payload)
+        require((0, 100, 0) in colors and (100, 0, 0) not in colors,
+                f'Backward scrolling must enter the green bottom, colors: {sorted(colors)}')
         before = s.rasters()
         s.send(b'\x1b[A')
         s.wait(lambda t: 'page 2/3' in t and s.rasters() > before, 'Further Up stays inside previous tall page')
@@ -185,9 +192,13 @@ def scroll_checks(exe, evidence, dll):
         s.wait(lambda t: 'page 1/3' in t and '| comic' in t, 'Contents opens first page')
         before = s.rasters()
         s.send(b'\x1b[1;3D')
-        s.wait(lambda t: 'page 2/3' in t and s.rasters() > before, 'History restores backward-crossing position')
+        s.wait(lambda t: 'page 2/3' in t and 'Loading' not in t and s.rasters() > before, 'History restores backward-crossing position')
         payload = sixel_frames(s.session)[-1]
-        require(first_draw_color(payload) == (0, 100, 0), 'Contents history lost the previous-page bottom anchor')
+        (evidence / 'history-bottom.vt').write_bytes(s.raw())
+        (evidence / 'history-bottom.sixel').write_bytes(payload)
+        colors = painted_colors(payload)
+        require((0, 100, 0) in colors and (100, 0, 0) not in colors,
+                f'Contents history lost the green bottom anchor, colors: {sorted(colors)}')
         checks.append('contents history preserves the deferred previous-page bottom')
 
         (evidence / 'scroll-boundaries.txt').write_text(s.text(), encoding='utf-8')
