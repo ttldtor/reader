@@ -124,59 +124,76 @@ int main() {
           std::equal(cornerOrder.pixels().begin(), cornerOrder.pixels().end(), reversedCorners.pixels().begin()),
         "four-corner right index order preserves pixels");
 
-  subject::Options cornerOptions;
-  cornerOptions.fontHeight = 64;
-  auto corners = subject::prepareFormula(R"(\prescript{a}{b}{X}_c^d)", *font, *budget, cornerOptions);
-  check(corners.has_value(), "four corner layout");
-  auto cornerImage = corners->scene.render(*raster, corners->extent, {0, 0, 0});
-  check(cornerImage.has_value(), "four corner raster");
-  const auto inkAt = [&](int x, int y) {
-    const auto offset = static_cast<std::size_t>(y * corners->extent.width + x) * 3;
-    const auto pixels = cornerImage->pixels();
+  auto checkCornerRows = [&](std::string_view source, bool sameUpper, bool sameLower) {
+    subject::Options cornerOptions;
+    cornerOptions.fontHeight = 64;
+    auto corners = subject::prepareFormula(source, *font, *budget, cornerOptions);
+    check(corners.has_value(), "four corner layout");
+    auto cornerImage = corners->scene.render(*raster, corners->extent, {0, 0, 0});
+    check(cornerImage.has_value(), "four corner raster");
+    const auto inkAt = [&](int x, int y) {
+      const auto offset = static_cast<std::size_t>(y * corners->extent.width + x) * 3;
+      const auto pixels = cornerImage->pixels();
 
-    return pixels[offset] || pixels[offset + 1] || pixels[offset + 2];
-  };
-  std::vector<std::pair<int, int>> columns;
-  bool inBand = false;
+      return pixels[offset] || pixels[offset + 1] || pixels[offset + 2];
+    };
+    std::vector<std::pair<int, int>> columns;
+    bool inBand = false;
 
-  for (int x = 0; x < corners->extent.width; ++x) {
-    bool ink = false;
-
-    for (int y = 0; y < corners->extent.height; ++y)
-      ink = ink || inkAt(x, y);
-
-    if (ink && !inBand)
-      columns.emplace_back(x, x + 1);
-    else if (ink)
-      columns.back().second = x + 1;
-
-    inBand = ink;
-  }
-
-  check(columns.size() == 3, "left indices, base and right indices occupy three separated columns");
-
-  for (const auto column : {columns.front(), columns.back()}) {
-    std::vector<std::pair<int, int>> rows;
-    inBand = false;
-
-    for (int y = 0; y < corners->extent.height; ++y) {
+    for (int x = 0; x < corners->extent.width; ++x) {
       bool ink = false;
 
-      for (int x = column.first; x < column.second; ++x)
+      for (int y = 0; y < corners->extent.height; ++y)
         ink = ink || inkAt(x, y);
 
       if (ink && !inBand)
-        rows.emplace_back(y, y + 1);
+        columns.emplace_back(x, x + 1);
       else if (ink)
-        rows.back().second = y + 1;
+        columns.back().second = x + 1;
 
       inBand = ink;
     }
 
-    check(rows.size() == 2, "upper and lower ink are separated on each side");
-    check(rows.front().second < corners->baseline && rows.back().second > corners->baseline,
-          "each side has ink above and below the base baseline");
-  }
+    check(columns.size() == 3, "left indices, base and right indices occupy three separated columns");
+
+    std::vector<std::vector<std::pair<int, int>>> sides;
+
+    for (const auto column : {columns.front(), columns.back()}) {
+      std::vector<std::pair<int, int>> rows;
+      inBand = false;
+
+      for (int y = 0; y < corners->extent.height; ++y) {
+        bool ink = false;
+
+        for (int x = column.first; x < column.second; ++x)
+          ink = ink || inkAt(x, y);
+
+        if (ink && !inBand)
+          rows.emplace_back(y, y + 1);
+        else if (ink)
+          rows.back().second = y + 1;
+
+        inBand = ink;
+      }
+
+      check(rows.size() == 2, "upper and lower ink are separated on each side");
+      check(rows.front().second < corners->baseline && rows.back().second > corners->baseline,
+            "each side has ink above and below the base baseline");
+      sides.push_back(rows);
+    }
+
+    if (sameUpper)
+      check(sides[0].front() == sides[1].front(), "identical upper glyphs share pixel rows across both sides");
+
+    if (sameLower)
+      check(sides[0].back() == sides[1].back(), "identical lower glyphs share pixel rows across both sides");
+  };
+
+  checkCornerRows(R"(\prescript{a}{b}{X}_c^d)", false, false);
+  checkCornerRows(R"(\prescript{a}{b}{X}_c^a)", true, false);
+  checkCornerRows(R"(\prescript{a}{b}{X}_b^d)", false, true);
+  checkCornerRows(R"({{\prescript{a}{b}{X}}}_c^a)", true, false);
+  checkCornerRows(R"({{\prescript{a}{b}{X}}}_b^d)", false, true);
 
   auto plainX = subject::prepareFormula("x", *font, *budget);
   auto compactIndices = subject::prepareFormula("x_1^2", *font, *budget);

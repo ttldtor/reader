@@ -103,7 +103,10 @@ height and keep a minimum separation between upper and lower contents.
 for lower-right and upper-right indices. Either left argument may be empty;
 the base is required and nonempty. With both left arguments empty, the result
 matches the base exactly. Other empty groups remain invalid. Right indices
-keep their existing order-independent layout and duplicate checks.
+keep their existing order-independent layout and duplicate checks. For the same
+base, left/right upper indices share one baseline, and left/right lower indices
+share another. Letter tops can still differ because glyph heights differ.
+Single-atom groups around the base preserve this alignment.
 
 See [Four corner indices](../samples/math-prescripts.md) for labeled corners,
 carbon-14 and omitted-left-index examples. The spelling follows the `mathtools`

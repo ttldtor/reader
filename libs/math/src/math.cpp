@@ -527,6 +527,61 @@ private:
     return {};
   }
 
+  void alignCorners(Node &right, Node &left) {
+    // A single-atom group is transparent: braces around a prescript must not
+    // restore independent corner baselines. Rebuild each row on the way out.
+    if (left.kind == Kind::ROW && left.first != NONE && nodes_[left.first].next == NONE) {
+      alignCorners(right, nodes_[left.first]);
+      const double advance = left.box.advance;
+      left.box = {.advance = advance};
+      include(left.box, nodes_[left.first]);
+      left.box.right = std::max(left.box.right, advance);
+      right.box = left.box;
+
+      return;
+    }
+
+    if (left.kind != Kind::PRESCRIPTS)
+      return;
+
+    double upperBaseline = 0, lowerBaseline = 0;
+
+    for (auto index : {left.upper, right.upper}) {
+      if (index != NONE)
+        upperBaseline = std::min(upperBaseline, nodes_[index].y);
+    }
+
+    for (auto index : {left.lower, right.lower}) {
+      if (index != NONE)
+        lowerBaseline = std::max(lowerBaseline, nodes_[index].y);
+    }
+
+    for (auto index : {left.upper, right.upper}) {
+      if (index != NONE)
+        nodes_[index].y = upperBaseline;
+    }
+
+    for (auto index : {left.lower, right.lower}) {
+      if (index != NONE)
+        nodes_[index].y = lowerBaseline;
+    }
+
+    // Sharing the farther baseline only increases each pair's clearance.
+    // Rebuild the already measured left wrapper bounds before publishing them
+    // through the outer right-index wrapper; its horizontal layout is unchanged.
+    const double advance = left.box.advance;
+    left.box = {.advance = advance};
+    include(left.box, nodes_[left.first]);
+
+    for (auto index : {left.upper, left.lower}) {
+      if (index != NONE)
+        include(left.box, nodes_[index]);
+    }
+
+    left.box.right = std::max(left.box.right, advance);
+    right.box = left.box;
+  }
+
   std::expected<void, Error> scripts(Node &node, double size, bool prepend = false) {
     auto result = measure(node.first, size);
 
@@ -572,6 +627,9 @@ private:
       upper.y -= correction;
       lower.y += correction;
     }
+
+    if (!prepend)
+      alignCorners(node, base);
 
     double columnWidth = 0;
 
