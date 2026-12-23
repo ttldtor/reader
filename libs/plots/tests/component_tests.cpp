@@ -111,6 +111,17 @@ int main() {
   }
   check(!subject::parsePlot("y=s in(x)"), "function token boundary preserved");
   check(!subject::parsePlot("y=1 2"), "number token boundary preserved");
+  for (auto source : {"y=1/sin(x)\nx=0.5,1", "y=1/cos(x)\nx=-0.5,0.5"}) {
+    auto spec = subject::parsePlot(source);
+    check(spec.has_value(), "ordinary trigonometric composition parsed");
+    auto prepared = subject::prepareFunctionPlot(*spec, *font, *budget, options);
+    check(prepared.has_value(), "ordinary trigonometric composition has certified segments");
+    check(countColor(image(*prepared), options.curve) > 10, "ordinary composition has visible curve pixels");
+  }
+  auto unresolved = subject::parsePlot("y=1/(sin(100000*x)+0.5)\nx=-1,1");
+  check(unresolved.has_value(), "unresolved high-frequency expression parsed");
+  auto noCurve = subject::prepareFunctionPlot(*unresolved, *font, *budget, options);
+  check(!noCurve && noCurve.error() == subject::Error::UNSUPPORTED, "no successful axes-only expression result");
   auto overflowArea = subject::parsePlot("y=1e308");
   check(overflowArea.has_value(), "finite high-magnitude expression");
   const auto rejectedArea = subject::prepareFunctionPlot(*overflowArea, *font, *budget, options);

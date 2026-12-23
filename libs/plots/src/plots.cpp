@@ -444,7 +444,7 @@ std::expected<Prepared, Error> prepareFunctionPlot(FunctionPlot plot, const port
     count = std::max(count, required);
   }
 
-  std::size_t written = 0;
+  std::size_t written = 0, connectedSegments = 0;
   bool gap = true;
   double yMin = 0, yMax = 0, sampledArea = 0;
   bool hadGap = false;
@@ -473,6 +473,8 @@ std::expected<Prepared, Error> prepareFunctionPlot(FunctionPlot plot, const port
       hadGap = true;
 
     if (connected) {
+      ++connectedSegments;
+
       const auto previous = samples[written - 1];
       sampledArea += (previous.y * 0.5 + *y * 0.5) * (x - previous.x);
 
@@ -486,7 +488,7 @@ std::expected<Prepared, Error> prepareFunctionPlot(FunctionPlot plot, const port
     gap = false;
   }
 
-  if (written < 2)
+  if (written < 2 || connectedSegments == 0)
     return std::unexpected(Error::UNSUPPORTED);
 
   std::array<char, 64> caption{};

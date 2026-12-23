@@ -9,7 +9,7 @@
 #include <numbers>
 // POSIX headers may define MAX_INPUT before this standalone public header.
 #ifndef MAX_INPUT
-#define MAX_INPUT 255
+#  define MAX_INPUT 255
 #endif
 constexpr auto CALLER_INPUT_LIMIT = MAX_INPUT;
 #include <reader_expression/reader_expression.hpp>
@@ -158,6 +158,40 @@ void continuity() {
   check(!tangent.continuous(1e300, 1e300), "unresolved large tangent argument fails closed");
 }
 
+void trigonometricContinuity() {
+  check(expression("1/sin(x)").continuous(0.5, 1), "positive reciprocal sine branch certified");
+  check(expression("1/sin(x)").continuous(-1, -0.5), "negative reciprocal sine branch certified");
+  check(!expression("1/sin(x)").continuous(-0.1, 0.1), "reciprocal sine zero crossing rejected");
+  check(!expression("1/sin(x)").continuous(0, 1), "reciprocal sine zero endpoint rejected");
+  check(expression("1/cos(x)").continuous(0.5, 1), "positive reciprocal cosine branch certified");
+  check(expression("1/cos(x)").continuous(-0.5, 0.5), "reciprocal cosine across positive maximum certified");
+  check(expression("1/cos(x)").continuous(2, 3), "negative reciprocal cosine branch certified");
+  check(!expression("1/cos(x)").continuous(1, 2), "reciprocal cosine zero crossing rejected");
+  check(!expression("1/(sin(x)-.99)").continuous(1.3, 1.8), "interior sine maximum included");
+  check(!expression("1/(sin(x)+.99)").continuous(-1.8, -1.3), "interior sine minimum included");
+  check(!expression("1/(cos(x)-.99)").continuous(-0.2, 0.2), "interior cosine maximum included");
+  check(!expression("1/(cos(x)+.99)").continuous(2.9, 3.4), "interior cosine minimum included");
+
+  const auto shiftedSinePeak = 20.5 * std::numbers::pi;
+  const auto shiftedCosinePeak = 20 * std::numbers::pi;
+  const auto sineZero = std::numbers::pi;
+  const auto cosineZero = std::numbers::pi / 2;
+
+  check(!expression("1/(sin(x)-.99)").continuous(shiftedSinePeak - 0.2, shiftedSinePeak + 0.2),
+        "translated sine maximum included");
+  check(!expression("1/(cos(x)-.99)").continuous(shiftedCosinePeak - 0.2, shiftedCosinePeak + 0.2),
+        "translated cosine maximum included");
+  check(!expression("1/sin(x)").continuous(std::nextafter(sineZero, 0.0), std::nextafter(sineZero, 4.0)),
+        "adjacent floating endpoints cannot hide sine zero");
+  check(!expression("1/cos(x)").continuous(std::nextafter(cosineZero, 0.0), std::nextafter(cosineZero, 2.0)),
+        "adjacent floating endpoints cannot hide cosine zero");
+
+  for (const auto source : {"1/sin(x)", "1/cos(x)"}) {
+    check(!expression(source).continuous(-100, 100), "broad trigonometric interval retains full range");
+    check(!expression(source).continuous(1e300, 1e300), "unresolved large trigonometric phase retains full range");
+  }
+}
+
 void grammarAndBounds() {
   for (const auto source : {"",     " ",   "()",   "x+",     "*x",      "1//2",     "2**3", "2^^3", "2x",
                             "2(x)", "x x", "1 2",  "sin x",  "sin()",   "sin(x,x)", "(x",   "x)",   "1e",
@@ -244,6 +278,7 @@ int main() {
   arithmetic();
   functions();
   continuity();
+  trigonometricContinuity();
   grammarAndBounds();
   ownershipAndMath();
   std::cout << "bounded expression checks passed\n";

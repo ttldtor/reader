@@ -47,7 +47,12 @@ values; no symbolic simplification or cancellation is performed.
 `continuous(lo, hi)` certifies an inclusive finite interval by conservative
 interval propagation, rather than checking only sample coordinates. Every
 arithmetic endpoint is expanded with `std::nextafter`; `pi` and `e` are also
-enclosed. Sine and cosine use the full `[-1,1]` range. Tangent rejects every
+enclosed. Sine and cosine use outward-expanded endpoint values and include
+any possible interior extrema detected in the enclosed `x/(2*pi)` phase.
+Broad intervals, failed phase arithmetic, or phase values too large to resolve
+quarter-period shifts retain the full `[-1,1]` range. This certifies safe
+reciprocal branches such as `1/sin(x)` over `[0.5,1]` without overlooking
+interior peaks or zero crossings. Tangent rejects every
 integer crossing in the enclosed `x/pi+1/2` range, including unresolved large
 arguments. Division rejects denominator intervals containing zero; square root
 requires nonnegative arguments, and logarithm requires strictly positive ones.
@@ -59,7 +64,7 @@ arbitrary-precision arithmetic package.
 
 False negatives are deliberate: `1/(x-x+1)` over `[0,2]` cannot be certified
 because ordinary interval arithmetic loses repeated-variable correlation.
-Large tangent inputs, narrow neighborhoods of poles, and intervals near
+Unresolved large trigonometric inputs, narrow neighborhoods of poles, and intervals near
 floating-point overflow may also be refused. A false result means "not
 certified", not "known discontinuous". Consumers must not connect samples
 across an interval that was refused, even if its endpoint values are finite.

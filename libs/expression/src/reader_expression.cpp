@@ -530,6 +530,52 @@ bool tanPole(double lo, double hi) noexcept {
   return !translated || std::ceil(translated->lo) <= std::floor(translated->hi);
 }
 
+bool containsPeriodicPoint(Interval phase, double offset) noexcept {
+  const auto shifted = range(phase.lo - offset, phase.hi - offset);
+
+  return !shifted || std::ceil(shifted->lo) <= std::floor(shifted->hi);
+}
+
+Range trigonometricRange(Kind kind, Interval argument) noexcept {
+  // Extrema repeat at fixed fractional phases of x/(2*pi). Enclose the
+  // period and every phase operation so uncertain extrema are included.
+  const auto period = range(2 * down(std::numbers::pi), 2 * up(std::numbers::pi));
+
+  if (!period)
+    return Interval{-1, 1};
+
+  const auto phase = divide(argument, *period);
+
+  if (!phase)
+    return Interval{-1, 1};
+
+  const auto phaseWidth = up(phase->hi - phase->lo);
+
+  // A full period needs both extrema. If a quarter-period shift is no
+  // longer distinguishable, endpoint-based narrowing cannot be justified.
+  if (!std::isfinite(phaseWidth) || phaseWidth >= 1 || phase->lo + 0.25 == phase->lo || phase->hi + 0.25 == phase->hi)
+    return Interval{-1, 1};
+
+  const bool sine = kind == Kind::SIN;
+  const auto left = sine ? std::sin(argument.lo) : std::cos(argument.lo);
+  const auto right = sine ? std::sin(argument.hi) : std::cos(argument.hi);
+  auto result = range(std::min(left, right), std::max(left, right));
+
+  if (!result)
+    return Interval{-1, 1};
+
+  result->lo = std::max(-1.0, result->lo);
+  result->hi = std::min(1.0, result->hi);
+
+  if (containsPeriodicPoint(*phase, sine ? 0.25 : 0.0))
+    result->hi = 1;
+
+  if (containsPeriodicPoint(*phase, sine ? -0.25 : 0.5))
+    result->lo = -1;
+
+  return result;
+}
+
 Range powers(Interval a, Interval b, std::optional<double> constantExponent) noexcept {
   if (a.lo < 0) {
     if (!constantExponent || !integral(*constantExponent))
@@ -589,7 +635,7 @@ Range unaryRange(Kind kind, Interval a) noexcept {
     return range(-a.hi, -a.lo, false);
   case Kind::SIN:
   case Kind::COS:
-    return Interval{-1, 1};
+    return trigonometricRange(kind, a);
   case Kind::TAN:
     if (tanPole(a.lo, a.hi))
       return std::nullopt;

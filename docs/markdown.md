@@ -200,7 +200,8 @@ break both lines and fill at potential poles or undefined regions, including
 between samples. Some safe intervals can also be omitted when continuity
 cannot be established conservatively. This is sampled visualization, not a
 proof of continuity, integration or faithful capture of arbitrarily rapid
-oscillation. An entirely undefined domain stays readable source.
+oscillation. An entirely undefined domain or a sampling for which no continuous segment can
+be established stays readable source instead of displaying empty axes.
 
 The y axis scales to finite sampled values and zero. Very large values may
 compress nearby detail. General-expression area captions approximate only the
