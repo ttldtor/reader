@@ -29,9 +29,19 @@ class TraceValidation(unittest.TestCase):
                    ('send', '1b5b32317e')]
         events = [{'kind': kind, 'raw_offset': index + 1, **({'hex': key} if key else {})}
                   for index, (kind, key) in enumerate(actions)]
+        for index, event in enumerate(events):
+            event.update(columns=112 if index in (0, 6) else 32,
+                         rows=40 if index in (0, 6) else 24)
         events[0].update(next_columns=32, next_rows=24)
         events[5].update(next_columns=112, next_rows=40)
         return events
+
+    def test_rejects_inconsistent_recorded_geometry(self):
+        for index in (0, 3, 6):
+            events = self.valid_trace()
+            events[index]['columns'] = 80
+            with self.assertRaisesRegex(ValueError, 'geometry'):
+                module.validate_events(events, 7)
 
     def test_rejects_bad_offset(self):
         events = self.valid_trace()

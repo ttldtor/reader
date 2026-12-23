@@ -80,8 +80,11 @@ def validate_events(events, raw_size):
         raise ValueError('Unexpected action sequence')
     if (events[0].get('next_columns'), events[0].get('next_rows'), events[5].get('next_columns'), events[5].get('next_rows')) != (32, 24, 112, 40):
         raise ValueError('Unexpected resize sequence')
+    expected_geometries = [(112, 40), *[(32, 24)] * 5, (112, 40)]
     previous = 0
-    for event in events:
+    for index, event in enumerate(events):
+        if (event.get('columns'), event.get('rows')) != expected_geometries[index]:
+            raise ValueError('Unexpected recorded terminal geometry')
         offset = event.get('raw_offset')
         if not isinstance(offset, int) or not previous < offset <= raw_size:
             raise ValueError('Invalid capture offset')
