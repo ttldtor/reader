@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
@@ -359,10 +360,11 @@ def main():
                         help='Palettes for the rendering scenario; default both.')
     args = parser.parse_args()
     args.evidence_dir.mkdir(parents=True, exist_ok=False)
+    executable_sha256 = hashlib.sha256(args.exe.read_bytes()).hexdigest()
     checks = []
     result = {'host_capabilities': synthetic_graphics_profile(), 'physical_pixels_verified': False, 'checks': checks}
     try:
-        if args.scenario == 'background':
+        if args.scenario in ('all', 'background'):
             run_background(args, args.evidence_dir, checks)
         for case in ('fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions'):
             if args.scenario in ('all', case) or (args.scenario == 'plot-math' and case in ('plots', 'sine', 'expressions')):
@@ -386,6 +388,15 @@ def main():
                             'Theme switch reassigned palette registers')
                 checks.append({'case': 'theme-palette', 'checks': session.checks})
 
+        require(hashlib.sha256(args.exe.read_bytes()).hexdigest() == executable_sha256, 'Executable changed during capture')
+        for folder in sorted(args.evidence_dir.glob('background-*')):
+            identity = {
+                'schema_version': 1, 'executable_sha256': executable_sha256,
+                'source_commit': os.environ.get('READER_SOURCE_COMMIT'),
+                'session_sha256': hashlib.sha256((folder / 'session.vt').read_bytes()).hexdigest(),
+                'input_trace_sha256': hashlib.sha256((folder / 'input-trace.jsonl').read_bytes()).hexdigest(),
+            }
+            (folder / 'capture-identity.json').write_text(json.dumps(identity, indent=2) + '\n')
         result['passed'] = True
     except Exception as error:
         result.update(passed=False, error=str(error))

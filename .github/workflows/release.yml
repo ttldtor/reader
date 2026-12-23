@@ -248,6 +248,8 @@ jobs:
       - name: Native Markdown graphics smoke
         id: graphics
         shell: pwsh
+        env:
+          READER_SOURCE_COMMIT: ${{ needs.validate.outputs.commit }}
         run: |
           $exe = if ($IsWindows) { 'reader.exe' } else { 'reader' }
           $terminalArgs = @()
@@ -277,8 +279,76 @@ jobs:
             ${{ runner.temp }}/native-graphics-smoke
           if-no-files-found: error
           retention-days: 14
-  draft:
+  terminal-pixels:
     needs: [validate, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.harness }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: inputs-windows-Release
+          path: retained
+      - uses: actions/download-artifact@v4
+        with:
+          name: qualification-windows-Release
+          path: qualification
+      - uses: actions/download-artifact@v4
+        with:
+          name: reader-windows
+          path: package
+      - name: Install reference terminal
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xterm x11-apps xfonts-base xauth xdotool
+      - name: Verify retained executable and portable package identity
+        env:
+          EXPECTED_SOURCE: ${{ needs.validate.outputs.commit }}
+          EXPECTED_HARNESS: ${{ needs.validate.outputs.harness }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, zipfile
+          root = pathlib.Path('.')
+          identity = json.loads((root / 'retained/identity.json').read_text())
+          assert identity['source_commit'] == os.environ['EXPECTED_SOURCE']
+          assert identity['harness_commit'] == os.environ['EXPECTED_HARNESS']
+          assert identity['platform'] == 'windows' and identity['configuration'] == 'Release'
+          expected = identity['files']['build/reader.exe']
+          assert hashlib.sha256((root / 'retained/build/reader.exe').read_bytes()).hexdigest() == expected
+          archives = list((root / 'package').glob('*.zip'))
+          assert len(archives) == 1
+          with zipfile.ZipFile(archives[0]) as archive:
+              members = [name for name in archive.namelist() if name.endswith('/reader.exe')]
+              assert len(members) == 1
+              assert hashlib.sha256(archive.read(members[0])).hexdigest() == expected
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              print('READER_EXE_SHA256=' + expected, file=output)
+          PY
+      - name: Check virtual-terminal contracts
+        run: python3 tests/test_virtual_terminal_pixels.py
+      - name: Replay retained output and check real framebuffer pixels
+        env:
+          EXPECTED_SOURCE: ${{ needs.validate.outputs.commit }}
+        run: |
+          set -euo pipefail
+          for theme in dark light auto; do
+            xvfb-run -a -s '-screen 0 1280x960x24 -nolisten tcp' python3 tests/virtual_terminal_pixels.py \
+              --source "qualification/native-graphics-smoke/background-$theme" \
+              --out "pixels/$theme" --theme "$theme" \
+              --expected-exe-sha256 "$READER_EXE_SHA256" --expected-source-commit "$EXPECTED_SOURCE"
+          done
+      - name: Preserve reference-terminal frames and provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terminal-pixels-windows-Release
+          path: pixels
+          if-no-files-found: error
+          retention-days: 14
+  draft:
+    needs: [validate, native, terminal-pixels]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
