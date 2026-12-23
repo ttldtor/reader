@@ -94,6 +94,15 @@ indices without braces consume one atom. Both indices share the same horizontal
 position, in either source order. Empty groups and duplicate upper/lower indices
 are invalid. Input remains bounded to 4096 bytes, 128 syntax nodes (including
 rows and script containers), and nesting depth 32; output must fit the viewport.
+Binary operators (`+`, `-`, `*`) and relations (`=`, `<`, `>`) receive automatic
+spacing; unary signs remain close to their operand. Indices use measured glyph
+height and keep a minimum separation between upper and lower contents.
+
+Left indices are not implemented yet. In LaTeX, the `mathtools` package offers
+`\prescript{a}{b}{X}_c^d` for four corner indices; see its
+[manual, section 4.2](https://tug.ctan.org/macros/latex/contrib/mathtools/mathtools.pdf#page=33).
+That notation currently stays readable source in Reader.
+
 This is not a full LaTeX implementation. Integrals are not supported yet.
 
 [Fractions and indices](../samples/math-fractions.md) is a complete Markdown example.

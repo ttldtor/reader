@@ -83,6 +83,28 @@ int main() {
           std::equal(combined.pixels().begin(), combined.pixels().end(), reversed.pixels().begin()),
         "script source order preserves exact raster");
 
+  auto plainX = subject::prepareFormula("x", *font, *budget);
+  auto compactIndices = subject::prepareFormula("x_1^2", *font, *budget);
+  auto indexMetrics = font->measure("1", subject::Options{}.fontHeight * 0.65);
+  check(plainX && compactIndices && indexMetrics, "compact index metrics");
+  check(compactIndices->extent.height < plainX->extent.height + (indexMetrics->inkBottom - indexMetrics->inkTop) +
+                                          subject::Options{}.fontHeight * 0.30,
+        "paired indices stay close to the base body");
+  auto noOperator = subject::prepareFormula(R"(1\frac{1}{2})", *font, *budget);
+  auto withPlus = subject::prepareFormula(R"(1+\frac{1}{2})", *font, *budget);
+  auto plusMetrics = font->measure("+", subject::Options{}.fontHeight);
+  check(noOperator && withPlus && plusMetrics, "operator spacing layouts");
+  check(withPlus->extent.width - noOperator->extent.width > plusMetrics->advance + 6,
+        "plus has visible space beside the fraction bar");
+  auto unary = subject::prepareFormula("-x", *font, *budget);
+  auto minusMetrics = font->measure("-", subject::Options{}.fontHeight);
+  check(unary && minusMetrics && unary->extent.width - plainX->extent.width < minusMetrics->advance + 3,
+        "unary minus has no binary operator padding");
+
+  auto chainedUnary = subject::prepareFormula("--x", *font, *budget);
+  check(chainedUnary && chainedUnary->extent.width - plainX->extent.width < 2 * minusMetrics->advance + 3,
+        "chained unary signs keep prefix spacing");
+
   for (double size : {4.0, 24.0, 128.0}) {
     subject::Options options;
     options.fontHeight = size;

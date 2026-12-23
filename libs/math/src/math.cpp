@@ -368,7 +368,42 @@ public:
   }
 
 private:
+  enum class Spacing {
+    ORDINARY,
+    BINARY,
+    RELATION,
+    OPEN,
+    CLOSE
+  };
+
+  Spacing spacing(const Node &node) const {
+    if (node.kind != Kind::TEXT)
+      return Spacing::ORDINARY;
+
+    if (node.text == "+" || node.text == "-" || node.text == "*")
+      return Spacing::BINARY;
+
+    if (node.text == "=" || node.text == "<" || node.text == ">")
+      return Spacing::RELATION;
+
+    if (node.text == "(" || node.text == "[")
+      return Spacing::OPEN;
+
+    if (node.text == ")" || node.text == "]")
+      return Spacing::CLOSE;
+
+    return Spacing::ORDINARY;
+  }
+
   std::expected<void, Error> row(Node &node, double size) {
+    std::size_t previous = NONE;
+    Spacing previousClass = Spacing::OPEN;
+    bool operandExpected = true;
+    constexpr double BINARY_SPACE = 0.22, RELATION_SPACE = 0.28;
+    auto space = [](Spacing value) {
+      return value == Spacing::RELATION ? RELATION_SPACE : value == Spacing::BINARY ? BINARY_SPACE : 0.0;
+    };
+
     for (auto child = node.first; child != NONE; child = nodes_[child].next) {
       auto result = measure(child, size);
 
@@ -376,9 +411,28 @@ private:
         return result;
 
       auto &item = nodes_[child];
+      const auto rawClass = spacing(item);
+      auto currentClass = rawClass;
+      const bool unary = operandExpected;
+      const bool trailing = item.next == NONE || spacing(nodes_[item.next]) == Spacing::CLOSE;
+
+      if (currentClass == Spacing::BINARY && (unary || trailing))
+        currentClass = Spacing::ORDINARY;
+
+      const double gap = size * std::max(space(previousClass), space(currentClass));
       item.x = node.box.advance;
+
+      if (previous != NONE && gap > 0) {
+        const auto &before = nodes_[previous];
+        // Use ink bounds too: a fraction bar extends past its nominal advance.
+        item.x = std::max(item.x, before.x + before.box.right) + gap - std::min(0.0, item.box.left);
+      }
+
       include(node.box, item);
-      node.box.advance += item.box.advance;
+      node.box.advance = item.x + item.box.advance;
+      previous = child;
+      previousClass = currentClass;
+      operandExpected = rawClass == Spacing::OPEN || rawClass == Spacing::BINARY || rawClass == Spacing::RELATION;
     }
 
     node.box.right = std::max(node.box.right, node.box.advance);
@@ -439,8 +493,17 @@ private:
     const double scriptX = std::max(base.box.advance, base.box.right) + size * 0.04;
     const double scriptSize = std::max(MIN_FONT_HEIGHT, size * SCRIPT_SCALE);
 
-    // Both scripts start at the same x, regardless of source order. Place their
-    // ink above/below a gap around the baseline, including nested fractions.
+    auto reference = font_.measure("x", size);
+
+    if (!reference)
+      return std::unexpected(mapDrawing(reference.error()));
+
+    const double xHeight = std::max(1.0, -reference->inkTop);
+    constexpr double UPPER_SHIFT = 0.65, LOWER_SHIFT = 0.14;
+    constexpr double UPPER_BOTTOM = 0.25, LOWER_TOP = 0.55, PAIR_GAP = 0.08;
+
+    // Small indices overlap the vertical body of the base. Only tall script
+    // contents and an upper/lower collision require additional displacement.
     for (auto child : {node.upper, node.lower}) {
       if (child == NONE)
         continue;
@@ -452,8 +515,24 @@ private:
 
       auto &script = nodes_[child];
       script.x = scriptX;
-      script.y = child == node.upper ? std::min(-size * 0.48, -size * 0.18 - script.box.bottom)
-                                     : std::max(size * 0.25, size * 0.08 - script.box.top);
+      script.y = child == node.upper ? std::min(-xHeight * UPPER_SHIFT, -xHeight * UPPER_BOTTOM - script.box.bottom)
+                                     : std::max(size * LOWER_SHIFT, -xHeight * LOWER_TOP - script.box.top);
+    }
+
+    if (node.upper != NONE && node.lower != NONE) {
+      auto &upper = nodes_[node.upper];
+      auto &lower = nodes_[node.lower];
+      const double separation = lower.y + lower.box.top - upper.y - upper.box.bottom;
+      const double correction = std::max(0.0, std::max(1.0, size * PAIR_GAP) - separation) / 2;
+      upper.y -= correction;
+      lower.y += correction;
+    }
+
+    for (auto child : {node.upper, node.lower}) {
+      if (child == NONE)
+        continue;
+
+      const auto &script = nodes_[child];
       include(node.box, script);
       node.box.advance = std::max(node.box.advance, scriptX + script.box.advance);
     }
