@@ -1,0 +1,134 @@
+name: Release 0.6.1 graphics continuation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  graphics:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch recovery metadata
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/graphics-evidence" | Out-Null
+          gh api "repos/${{ github.repository }}/actions/runs/51402357071" | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/graphics-evidence/run.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh api "repos/${{ github.repository }}/actions/runs/51402357071/attempts/1/jobs?per_page=100" | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/graphics-evidence/jobs.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 17693418458
+          merge-multiple: true
+          path: ${{ runner.temp }}/retained-inputs
+          run-id: 51402357071
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 17694246655
+          merge-multiple: true
+          path: ${{ runner.temp }}/retained-evidence
+          run-id: 51402357071
+          github-token: ${{ github.token }}
+      - name: Validate provenance and admitted paths
+        shell: pwsh
+        env:
+          DISPATCH_HARNESS: ${{ github.sha }}
+        run: |
+          git fetch origin main --tags
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $source = '4fa665034332cf1d6be7a463fb6ba3eaba1ae337'
+          $tag = git rev-parse 'refs/tags/v0.6.1^{commit}'
+          if ($LASTEXITCODE -ne 0 -or $tag -cne $source) { throw 'Wrong source tag' }
+          git merge-base --is-ancestor $source $env:DISPATCH_HARNESS
+          if ($LASTEXITCODE -ne 0) { throw 'Source is not an ancestor of harness' }
+          git merge-base --is-ancestor '03e8b33acba14771eec52a4f5c59ca1d7d5de578' $env:DISPATCH_HARNESS
+          if ($LASTEXITCODE -ne 0) { throw 'Recovery harness is not an ancestor' }
+          git merge-base --is-ancestor $env:DISPATCH_HARNESS origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Harness is not an ancestor of main' }
+          git diff --name-only $source $env:DISPATCH_HARNESS | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/graphics-evidence/paths.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          import json, os
+          from pathlib import Path
+          from tools.ci.graphics_recovery_061 import read_json, validate_run, validate_paths, validate_artifacts
+          root = Path(os.environ['RUNNER_TEMP'])
+          out = root / 'graphics-evidence'
+          validate_paths((out / 'paths.txt').read_text(encoding='utf-8-sig').splitlines())
+          validate_run(read_json(out / 'run.json'), read_json(out / 'jobs.json'))
+          identity = validate_artifacts(root / 'retained-inputs', root / 'retained-evidence')
+          identity['dispatch_harness'] = os.environ['DISPATCH_HARNESS']
+          (out / 'identity.json').write_text(json.dumps(identity, indent=2) + '\n', encoding='utf-8')
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validate continuation contracts
+        shell: pwsh
+        run: |
+          python tests/graphics_recovery_contract_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/native_graphics_contract_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Apply and verify test-only overlay
+        shell: pwsh
+        env:
+          DISPATCH_HARNESS: ${{ github.sha }}
+        run: |
+          git checkout --detach 4fa665034332cf1d6be7a463fb6ba3eaba1ae337
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $paths = @('tests/native_graphics_smoke.py', 'tests/native_graphics_contract_tests.py')
+          git restore --source=$env:DISPATCH_HARNESS --worktree -- $paths
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $blobs = @{}
+          foreach ($path in $paths) {
+            $actual = git hash-object -- $path
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $expected = git rev-parse "$($env:DISPATCH_HARNESS):$path"
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw "Overlay differs: $path" }
+            $blobs[$path] = $actual
+          }
+          $identityPath = "$env:RUNNER_TEMP/graphics-evidence/identity.json"
+          $identity = Get-Content -Raw $identityPath | ConvertFrom-Json
+          $identity | Add-Member -NotePropertyName overlay_blobs -NotePropertyValue $blobs
+          $identity | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 $identityPath
+      - name: Fetch pinned Windows test console
+        shell: pwsh
+        run: |
+          python tools/ci/fetch_conpty.py "$env:RUNNER_TEMP/conpty"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native Markdown graphics smoke
+        id: graphics
+        shell: pwsh
+        run: |
+          python tests/native_graphics_smoke.py --exe "$env:RUNNER_TEMP/retained-inputs/reader.exe" --evidence-dir "$env:RUNNER_TEMP/graphics-captures" --conpty-dll "$env:RUNNER_TEMP/conpty/conpty.dll"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify retained executable remains unchanged
+        if: always()
+        id: retained
+        shell: pwsh
+        run: |
+          $exe = "$env:RUNNER_TEMP/retained-inputs/reader.exe"
+          if (-not (Test-Path -LiteralPath $exe)) { throw 'Retained executable missing' }
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -cne 'a24494c90a53cacb771e8f1a4b6d5696edd6f0e49e4b3c8406ed7e2b9ce988cc') { throw 'Retained executable changed' }
+      - name: Record outcomes
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/graphics-evidence" | Out-Null
+          @{ graphics = '${{ steps.graphics.outcome }}'; retained_executable = '${{ steps.retained.outcome }}' } |
+            ConvertTo-Json | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/graphics-evidence/gates.json"
+      - name: Preserve graphics evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: recovery-windows-Debug-graphics-continuation
+          path: |
+            ${{ runner.temp }}/graphics-evidence
+            ${{ runner.temp }}/graphics-captures
+          if-no-files-found: error
+          retention-days: 14

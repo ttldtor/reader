@@ -172,3 +172,19 @@ bounded recovery has been dispatched; documentation checks remain active.
 The ordinary release workflow uses this same sequential CTest schedule for
 Windows Debug; other profiles retain two test jobs, and all configurations
 retain two build jobs. Per-test deadlines and the catalogue workload are unchanged.
+
+### Reader 0.6.1 retained Debug graphics continuation
+
+If the fixed Debug recovery passes build, all 80 CTest and every ordinary UI
+scenario but fails only the graphics fixture's End/Home observation, use
+`release-061-graphics-continuation.yml`. It validates that exact recovery,
+its source tag, retained executable hash, complete test/UI evidence and the
+original three-profile producer coverage. Only reviewed test/workflow/guide
+changes are admitted. The graphics fixture observes the actual canonical
+last/first block before sending the next navigation or resize input.
+
+The continuation runs the full native-graphics smoke on the same retained
+Debug executable in both themes and wide/narrow terminals. It does not invoke
+CMake, compile, repeat CTest or repeat the already successful ordinary UI suite.
+Keep both failed runs, the successful continuation and their harness identities
+in the release ledger. Release archives and the physical package check are reused.

@@ -220,6 +220,17 @@ def run(args, evidence, checks):
 
 
 
+def at_sample_boundary(text, tokens, *, end):
+    """Observe sample navigation before issuing the next fixture input."""
+    if not ready(text, False) or not all(token in text for token in tokens):
+        return False
+    blocks = re.search(r'\bblock\s+(\d+)/(\d+)', text)
+    mark = reading_mark(text)
+    if blocks is None or mark is None:
+        return False
+    return mark[0] == int(blocks[2]) if end else mark == (1, 0)
+
+
 def run_math_sample(args, evidence, checks, case):
     expected_rasters = 2 if case in ('plots', 'sine', 'expressions') else 3
     if case == 'fractions':
@@ -274,9 +285,9 @@ def run_math_sample(args, evidence, checks, case):
             session.send(TOGGLE)
             session.wait(lambda t: ready(t, False) and ready_marker in t, prefix + '-reading')
             session.send(b'\x1b[F')
-            session.wait(lambda t: 'Loading' not in t and all(token in t for token in end_tokens), prefix + '-end')
+            session.wait(lambda t: at_sample_boundary(t, end_tokens, end=True), prefix + '-end')
             session.send(b'\x1b[H')
-            session.wait(lambda t: ready(t, False) and marker in t, prefix + '-home')
+            session.wait(lambda t: at_sample_boundary(t, (marker,), end=False), prefix + '-home')
             session.resize(112, 40)
             session.wait(lambda t: ready(t, False) and ready_marker in t, prefix + '-wide-restored')
             capture_graphics(session, prefix + '-restored', marker)
