@@ -31,14 +31,18 @@ class FakeSession:
         self.sizes = [(0, 48, 20)]
         self.sent = []
         self.captures = []
+        self.observations = []
     def text(self):
         return self.child.current
     def idle(self):
         pass
     def send(self, value):
         self.sent.append(value)
-    def capture(self, label):
+    def observe(self):
+        return ui.Session.observe(self)
+    def capture(self, label, *, screen=None):
         self.captures.append(label)
+        self.observations.append(screen)
 
 class SettingsSmokeContractTests(unittest.TestCase):
     def test_wait_rechecks_after_settle(self):
@@ -72,11 +76,13 @@ class SettingsSmokeContractTests(unittest.TestCase):
         s.child.pump = pump
         ui.waitPreviewPalette(s, 'light', 'preview')
         self.assertEqual(s.captures, ['preview'])
+        self.assertIsNotNone(s.observations[0])
 
     def test_preview_requires_selected_palette(self):
         s = FakeSession(frame(LIGHT))
         ui.waitPreviewPalette(s, 'light', 'preview')
         self.assertEqual(s.captures, ['preview'])
+        self.assertIsNotNone(s.observations[0])
         s = FakeSession(frame(DARK))
         with patch.object(ui.time, 'monotonic', side_effect=[0, 0, 9]), patch.object(ui.time, 'sleep'):
             with self.assertRaises(AssertionError):

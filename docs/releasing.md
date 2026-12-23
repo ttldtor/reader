@@ -93,7 +93,7 @@ The release tag identifies product source. The dispatch commit identifies the
 qualification workflow and test harness. When they differ, admission requires
 both commits to be on `main`, the product commit to precede the harness, and all
 differences to be limited to the release/continuation workflows, the comic palette smoke and its two
-contract-test files, the reviewed packaging helper and its focused tests, and this
+contract-test files, the deterministic settings-smoke contract fixture, the reviewed packaging helper and its focused tests, and this
 release guide in English/Russian. CMake, dependency pins and product changes are
 rejected before compilation. The allowlisted workflow/test/packaging files are
 restored from the exact dispatch commit and checked against their Git blob identities; source/harness identities are retained
@@ -145,3 +145,8 @@ Comic raster predicates wait for the committed visual endpoint within the same
 placement. Normal fit-width setup observes its red top before distance checks;
 intentional input bursts during preparation remain unchanged. VT/SIXEL traces
 are retained on wait failure too.
+
+A test-only settings fixture correction may adapt its fake session to the existing
+observer API. The exact fixture path is admitted and overlaid with its Git blob
+identity; product UI, CMake and SDK pins remain rejected. Existing negative palette
+assertions and all four configuration gates remain required.

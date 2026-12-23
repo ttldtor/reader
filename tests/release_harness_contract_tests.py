@@ -18,7 +18,8 @@ import unittest
 
 WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/release.yml'
 OVERLAY = ('.github/workflows/release.yml', 'tests/comic_smoke.py',
-           'tests/comic_palette_contract_tests.py', 'tests/release_harness_contract_tests.py',
+           'tests/comic_palette_contract_tests.py', 'tests/settings_smoke_contract_tests.py',
+           'tests/release_harness_contract_tests.py',
            'tools/release/package.py', 'tools/ci/test_release_helpers.py')
 
 
@@ -77,6 +78,15 @@ class HarnessAdmissionTests(unittest.TestCase):
     def test_comic_harness_correction_is_admitted(self):
         result = self.admit('tests/comic_smoke.py')
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_settings_fixture_correction_is_admitted(self):
+        result = self.admit('tests/settings_smoke_contract_tests.py')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_product_ui_change_is_rejected(self):
+        result = self.admit('src/ui/app.cpp')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Not a harness-only change', result.stderr)
 
     def test_product_build_change_is_rejected(self):
         result = self.admit('CMakeLists.txt')
