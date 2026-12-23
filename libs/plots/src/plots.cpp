@@ -9,7 +9,7 @@
 
 namespace reader_plots {
 namespace {
-constexpr std::size_t MAX_INPUT = 4096, MAX_POINTS = 4096, MAX_LABEL = 512, MAX_TICKS = 9;
+constexpr std::size_t MAX_PLOT_INPUT_BYTES = 4096, MAX_POINTS = 4096, MAX_LABEL = 512, MAX_TICKS = 9;
 constexpr std::size_t FUNCTION_SAMPLES = 513;
 constexpr double DOMAIN_LIMIT = 1000, PADDING = 8;
 
@@ -107,10 +107,10 @@ std::expected<Ticks, Error> ticks(double lo, double hi) {
 } // namespace
 
 std::expected<FunctionPlot, Error> parsePlot(std::string_view input, std::size_t maxInputBytes) {
-  if (maxInputBytes == 0 || maxInputBytes > MAX_INPUT || input.size() > maxInputBytes)
+  if (maxInputBytes == 0 || maxInputBytes > MAX_PLOT_INPUT_BYTES || input.size() > maxInputBytes)
     return std::unexpected(Error::LIMIT);
 
-  std::array<char, MAX_INPUT> compact{};
+  std::array<char, MAX_PLOT_INPUT_BYTES> compact{};
   FunctionPlot plot;
   bool function = false, domain = false;
 

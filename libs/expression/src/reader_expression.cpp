@@ -389,7 +389,7 @@ private:
 } // namespace detail
 
 std::expected<Expression, Error> compile(std::string_view input) noexcept {
-  if (input.size() > MAX_INPUT)
+  if (input.size() > MAX_EXPRESSION_BYTES)
     return std::unexpected(Error::LIMIT);
 
   Expression expression;

@@ -10,10 +10,10 @@
 
 /** @brief Bounded owned scalar expressions for native mathematical plots. */
 namespace reader_expression {
-inline constexpr std::size_t MAX_INPUT = 512;      ///< Maximum input bytes, including whitespace.
-inline constexpr std::size_t MAX_NODES = 128;      ///< Maximum owned syntax nodes.
-inline constexpr std::size_t MAX_DEPTH = 24;       ///< Maximum syntax height and nested parser descent.
-inline constexpr std::size_t MAX_MATH_TEXT = 4096; ///< Maximum serialized formula bytes.
+inline constexpr std::size_t MAX_EXPRESSION_BYTES = 512; ///< Maximum input bytes, including whitespace.
+inline constexpr std::size_t MAX_NODES = 128;            ///< Maximum owned syntax nodes.
+inline constexpr std::size_t MAX_DEPTH = 24;             ///< Maximum syntax height and nested parser descent.
+inline constexpr std::size_t MAX_MATH_TEXT = 4096;       ///< Maximum serialized formula bytes.
 
 /** @brief Compilation or serialization failure without a partial result. */
 enum class Error {
@@ -114,7 +114,7 @@ private:
   friend class detail::Parser;
   friend std::expected<Expression, Error> compile(std::string_view) noexcept;
   std::array<detail::Node, MAX_NODES> nodes_{};
-  std::array<char, MAX_INPUT> source_{};
+  std::array<char, MAX_EXPRESSION_BYTES> source_{};
   std::uint16_t nodeCount_{}, root_{}, sourceSize_{};
 };
 

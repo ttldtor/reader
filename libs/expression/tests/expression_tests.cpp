@@ -7,7 +7,15 @@
 #include <iostream>
 #include <limits>
 #include <numbers>
+// POSIX headers may define MAX_INPUT before this standalone public header.
+#ifndef MAX_INPUT
+#define MAX_INPUT 255
+#endif
+constexpr auto CALLER_INPUT_LIMIT = MAX_INPUT;
 #include <reader_expression/reader_expression.hpp>
+static_assert(MAX_INPUT == CALLER_INPUT_LIMIT, "the caller macro must remain intact");
+static_assert(reader_expression::MAX_EXPRESSION_BYTES == 512);
+#undef MAX_INPUT
 #include <string>
 #include <utility>
 
@@ -159,8 +167,8 @@ void grammarAndBounds() {
   for (const auto source : {"y", "s in(x)", "pow(x)", "atan(x)", "SIN(x)", "nan", "inf"})
     failure(source, subject::Error::UNSUPPORTED);
 
-  failure(std::string(subject::MAX_INPUT + 1, 'x'), subject::Error::LIMIT);
-  check(subject::compile(std::string(subject::MAX_INPUT - 1, ' ') + "x").has_value(),
+  failure(std::string(subject::MAX_EXPRESSION_BYTES + 1, 'x'), subject::Error::LIMIT);
+  check(subject::compile(std::string(subject::MAX_EXPRESSION_BYTES - 1, ' ') + "x").has_value(),
         "inclusive byte capacity accepted");
 
   const auto nested = std::string(subject::MAX_DEPTH - 1, '(') + "x" + std::string(subject::MAX_DEPTH - 1, ')');
