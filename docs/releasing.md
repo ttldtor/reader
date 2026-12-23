@@ -150,3 +150,21 @@ A test-only settings fixture correction may adapt its fake session to the existi
 observer API. The exact fixture path is admitted and overlaid with its Git blob
 identity; product UI, CMake and SDK pins remain rejected. Existing negative palette
 assertions and all four configuration gates remain required.
+
+### Reader 0.6.1 isolated Windows Debug recovery
+
+`release-061-debug-recovery.yml` is fixed to the existing 0.6.1 source tag and
+the failed qualification producer. It requires successful Windows/Linux Release
+and Linux Debug profiles, verified producer identity and all 80 prior CTest
+results, with only the known library-service deadline failure. The original run
+remains failed. No library implementation, test source or deadline is overlaid.
+
+The recovery builds only Windows Debug with the same source SDK and /MTd profile.
+It runs the same 80 tests sequentially to isolate filesystem-heavy catalogue
+checks, then all existing UI/native-graphics scenarios. Debug binaries and their
+hashes are uploaded before CTest. A new failure therefore retains diagnostic
+inputs. Release archives from the producer are reused without rebuilding or
+repackaging. Publication requires a reviewed combined ledger of those three
+profiles, this recovery and the physical Release-package check. A duplicate
+non-required main-push native CI may be cancelled before compilation after this
+bounded recovery has been dispatched; documentation checks remain active.

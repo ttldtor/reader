@@ -174,5 +174,88 @@ class RawSnapshotTests(unittest.TestCase):
         self.assertFalse(any(name.startswith('sdk/') or '/_deps/' in name for name in identity['files']))
 
 
+class Debug061PolicyTests(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        path = WORKFLOW.parents[2] / 'tools/ci/recovery_061.py'
+        spec = importlib.util.spec_from_file_location('recovery_policy', path)
+        self.policy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.policy)
+        p = self.policy
+        self.run = {'id': p.PRODUCER_RUN, 'run_attempt': 1, 'head_sha': p.PRODUCER_HARNESS,
+                    'repository': {'full_name': 'ttldtor/reader'}, 'event': 'workflow_dispatch',
+                    'path': '.github/workflows/release.yml', 'status': 'completed', 'conclusion': 'failure'}
+        self.jobs = [{'name': n, 'status': 'completed', 'conclusion': 'success'} for n in (*p.REQUIRED_PROFILES, 'validate')]
+        self.jobs += [{'name': 'draft', 'status': 'completed', 'conclusion': 'skipped'},
+                      {'name': p.DEBUG_PROFILE, 'status': 'completed', 'conclusion': 'failure',
+                       'steps': [{'name': 'Build and full CTest', 'conclusion': 'failure'}]}]
+        self.identity = {'source_commit': p.SOURCE_COMMIT, 'harness_commit': p.PRODUCER_HARNESS,
+                         'overlay_blobs': dict(p.PRODUCER_BLOBS)}
+        self.log = ''
+        for i in range(1, 81):
+            name = p.FAILED_TEST if i == 51 else f'reader.case{i}'
+            output = 'Library worker exceeded the test deadline' if i == 51 else 'body'
+            outcome = 'Failed' if i == 51 else 'Passed'
+            self.log += f'{i}/80 Test: {name}\nOutput:\n{output}\n<end of output>\nTest {outcome}.\n'
+
+    def validate(self):
+        return self.policy.validate_producer(self.run, self.jobs, self.identity, self.log)
+
+    def test_exact_failed_producer_preserves_three_successful_profiles(self):
+        result = self.validate()
+        self.assertEqual((result['prior_tests'], result['prior_passed']), (80, 79))
+        self.assertEqual(len(result['expected_test_names']), 80)
+
+    def test_wrong_producer_attempt_or_repository_is_rejected(self):
+        for key, value in [('run_attempt', 2), ('id', 1), ('head_sha', 'a'*40), ('conclusion', 'success')]:
+            original = self.run[key]
+            self.run[key] = value
+            with self.assertRaises(ValueError): self.validate()
+            self.run[key] = original
+        self.run['repository']['full_name'] = 'other/repo'
+        with self.assertRaises(ValueError): self.validate()
+
+    def test_other_profile_failure_or_missing_profile_is_rejected(self):
+        self.jobs[0]['conclusion'] = 'failure'
+        with self.assertRaises(ValueError): self.validate()
+        self.jobs[0]['conclusion'] = 'success'
+        self.jobs.pop(0)
+        with self.assertRaises(ValueError): self.validate()
+
+    def test_retained_source_and_overlay_must_match(self):
+        self.identity['source_commit'] = 'a'*40
+        with self.assertRaises(ValueError): self.validate()
+        self.identity['source_commit'] = self.policy.SOURCE_COMMIT
+        self.identity['overlay_blobs']['tools/release/package.py'] = 'b'*40
+        with self.assertRaises(ValueError): self.validate()
+
+    def test_incomplete_or_different_failure_log_is_rejected(self):
+        original = self.log
+        self.log = original.replace('80/80 Test:', '79/80 Test:')
+        with self.assertRaises(ValueError): self.validate()
+        self.log = original.replace('Library worker exceeded the test deadline', 'assertion changed')
+        with self.assertRaises(ValueError): self.validate()
+        self.log = original.replace('reader.library_service', 'reader.some_other_test')
+        with self.assertRaises(ValueError): self.validate()
+        self.log = original.replace('Test Failed.', 'Test Passed.')
+        with self.assertRaises(ValueError): self.validate()
+
+    def test_product_build_and_pin_changes_are_rejected(self):
+        allowed = sorted(self.policy.ALLOWED_HARNESS_PATHS)
+        self.policy.validate_harness_paths(allowed)
+        for path in ('CMakeLists.txt', 'src/library.cpp', 'tools/ci/fetch_portals.py'):
+            with self.assertRaises(ValueError): self.policy.validate_harness_paths(allowed+[path])
+
+    def test_workflow_has_only_debug_and_retains_before_serial_ctest(self):
+        workflow = (WORKFLOW.parent / 'release-061-debug-recovery.yml').read_text()
+        self.assertIn('-DCMAKE_BUILD_TYPE=Debug', workflow)
+        self.assertIn('-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDebug', workflow)
+        self.assertIn('--parallel 1 --output-junit', workflow)
+        self.assertLess(workflow.index('name: Retain Debug inputs'), workflow.index('name: Full serial CTest'))
+        self.assertNotIn('Package Release', workflow)
+        self.assertNotIn('gh release', workflow)
+        for flag in ('MATH', 'DIAGRAMS', 'PLOTS'): self.assertIn(f'READER_ENABLE_NATIVE_{flag}=ON', workflow)
+
+
 if __name__ == '__main__':
     unittest.main()
