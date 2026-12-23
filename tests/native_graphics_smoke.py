@@ -4,8 +4,8 @@
 
 Run: python tests/native_graphics_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY
 Requires both native graphics features and Python 3. --scenario selects all
-(default), rendering, navigation, palette, fractions or prescripts; --theme selects both palettes (default), dark
-or light for rendering. Fractions and prescripts check the checked-in math examples.
+(default), rendering, navigation, palette, fractions, prescripts or integrals; --theme selects both palettes (default), dark
+or light for rendering. Fractions, prescripts and integrals check the checked-in math examples.
 Checks wide/narrow light/dark,
 resize and source round trips. --conpty-dll selects an existing Windows runtime.
 Writes original fixtures, VT, reconstructed cells, decoded actual SIXEL PNGs and
@@ -224,13 +224,18 @@ def run_math_sample(args, evidence, checks, case):
     if case == 'fractions':
         filename, prefix = 'math-fractions.md', 'fraction'
         marker, ready_marker = 'The first step', 'Fractions can also'
-        source_marker, fallback = r'\frac{\pi}{2}', r'\int_'
+        source_marker, fallback = r'\frac{\pi}{2}', r'\unknown{x}'
         end_tokens = ('layout.', 'Both')
-    else:
+    elif case == 'prescripts':
         filename, prefix = 'math-prescripts.md', 'prescript'
         marker, ready_marker = 'Each corner', 'Empty left indices'
         source_marker, fallback = r'\prescript{a}{b}{X}', r'\unknown{x}'
         end_tokens = ('four-corner', 'example.')
+    else:
+        filename, prefix = 'math-integrals.md', 'integral'
+        marker, ready_marker = 'The area under', 'A finite interval'
+        source_marker, fallback = r'\int_{-\infty}', r'\unknown{x}'
+        end_tokens = ('integral', 'example.')
     sample = Path(__file__).resolve().parents[1] / 'samples' / filename
     book = evidence / sample.name
     book.write_bytes(sample.read_bytes())
@@ -268,8 +273,8 @@ def main():
     parser.add_argument('--exe', type=Path, required=True, help='Reader with both native graphics features.')
     parser.add_argument('--evidence-dir', type=Path, required=True, help='New directory for owned captures.')
     parser.add_argument('--conpty-dll', type=Path, help='Optional existing Windows ConPTY runtime.')
-    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation', 'palette', 'fractions', 'prescripts'), default='all',
-                        help='Check both paths (default), rendered output, graphic navigation, stable palette/theme switching or fraction/index/prescript samples.')
+    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation', 'palette', 'fractions', 'prescripts', 'integrals'), default='all',
+                        help='Check both paths (default), rendered output, graphic navigation, stable palette/theme switching or fraction/index/prescript/integral samples.')
     parser.add_argument('--theme', choices=('both', 'dark', 'light'), default='both',
                         help='Palettes for the rendering scenario; default both.')
     args = parser.parse_args()
@@ -277,10 +282,10 @@ def main():
     checks = []
     result = {'host_capabilities': synthetic_graphics_profile(), 'physical_pixels_verified': False, 'checks': checks}
     try:
-        for case in ('fractions', 'prescripts'):
+        for case in ('fractions', 'prescripts', 'integrals'):
             if args.scenario in ('all', case):
                 run_math_sample(args, args.evidence_dir, checks, case)
-        if args.scenario not in ('fractions', 'prescripts'):
+        if args.scenario not in ('fractions', 'prescripts', 'integrals'):
             run(args, args.evidence_dir, checks)
         if args.scenario in ('all', 'palette'):
             palette_book = args.evidence_dir / 'palette.md'

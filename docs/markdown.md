@@ -88,6 +88,8 @@ A `math` fence accepts a bounded formula grammar with ASCII atoms and these cons
 | Grouped or nested expressions | `{ab}_{12}`, `a^{b^2}` |
 | Fractions, including nested fractions | `\frac{1}{2}`, `\frac{1}{1+\frac{1}{x^2}}` |
 | Left and four-corner indices | `\prescript{a}{b}{X}_c^d`, `\prescript{}{b}{X}` |
+| Integral with side limits | `\int_{-\infty}^{\infty}\frac{1}{1+x^2}\,dx=\pi` |
+| Explicit thin space | `\,` |
 | Named symbols | `\pi`, `\infty` |
 
 The braces around both fraction arguments are required. Whitespace is ignored;
@@ -113,7 +115,18 @@ carbon-14 and omitted-left-index examples. The spelling follows the `mathtools`
 [manual, section 4.2](https://tug.ctan.org/macros/latex/contrib/mathtools/mathtools.pdf#page=33);
 Reader implements this bounded subset directly in C++ and does not load LaTeX.
 
-This is not a full LaTeX implementation. Integrals are not supported yet.
+`\int` uses upper/lower side limits, in either source order; either or both may
+be omitted. Limits follow the ends of the taller integral sign. `\,` adds a thin
+space, for example before `dx`. Plain input whitespace still has no width.
+The [integral sample](../samples/math-integrals.md) shows the integral over the
+real line equal to pi, its positive half and a finite interval.
+
+Integral and infinity signs use bounded native vector contours because the
+pinned serif face lacks those glyphs. Letters, digits and pi use font metrics.
+The existing scene-command capacity is unchanged; complex expressions that
+exceed it keep readable-source fallback. Explicit `\limits`, double/triple
+integrals, aligned derivations and graphs are not supported in this slice.
+This is not a full LaTeX implementation.
 
 [Fractions and indices](../samples/math-fractions.md) is a complete Markdown example.
 
@@ -133,7 +146,7 @@ The native C++ parser follows this subset of the
 it does not run Mermaid JavaScript. LR chains can stack vertically in a narrow
 reading column. Branches, cycles, other node shapes, styles, directives and other
 diagram types remain readable source. The earlier prototype `diagram` fence
-has no special rendering. Matrices, integrals and chemistry remain future work.
+has no special rendering. Matrices, multiple integrals and chemistry remain future work.
 
 [The native graphics sample](../samples/native-graphics.md) contains both blocks.
 Their geometry uses the negotiated terminal cell dimensions and current reading

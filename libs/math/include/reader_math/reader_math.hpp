@@ -39,7 +39,7 @@ struct Prepared {
 };
 
 /** @brief Validate the bounded formula grammar without allocating or checking glyphs or geometry.
- * Supports ASCII atoms, groups, fractions, right indices, prescript left indices, pi and infinity commands.
+ * Supports ASCII atoms, groups, fractions, indices, prescripts, integral bounds, thin spaces, pi and infinity.
  * Whitespace is ignored. Nesting is capped at 32. Only prescript index arguments may be empty;
  * bases, other groups and duplicate right indices are invalid.
  * @param input Borrowed source, used only during the call.

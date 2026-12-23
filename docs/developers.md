@@ -470,7 +470,7 @@ and large-image work-budget regression, without the unrelated host checks.
 0 for success/help, 1 for a failed check, and 2 for invalid arguments. The focused
 mode uses in-memory fixtures and does not start UI processes or write files.
 
-`native_graphics_smoke.py --scenario rendering|navigation|palette|fractions|prescripts|all` selects
+`native_graphics_smoke.py --scenario rendering|navigation|palette|fractions|prescripts|integrals|all` selects
 transport checks (default: all); `--theme both|dark|light` scopes the rendering
 cases. The palette case cycles all built-in themes and resolved AUTO in one
 session, checks decoded backgrounds against actual text cells and verifies that
@@ -511,3 +511,10 @@ The `prescripts` scenario uses `samples/math-prescripts.md` through the same
 math-sample harness: four labeled corners, carbon-14 and omitted left indices.
 It verifies the three generated rasters, both themes, 32/112-column resize,
 source round trips, Home/End, unsupported-command fallback and unchanged source.
+
+The `integrals` scenario checks `samples/math-integrals.md` with the same
+math-sample harness and 32/112-column light/dark checks. The native math engine
+constructs integral/infinity contours with fixed segment counts through the
+existing Drawing API; no extra font, renderer process or runtime is loaded.
+The component tests retain the existing scene command cap and check its
+exhaustion, limits, font sizes, source ownership and bound-order equivalence.

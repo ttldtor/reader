@@ -18,10 +18,10 @@ Fractions can also occur inside indices:
 A_{\frac{1}{2}}^{n+1}
 ```
 
-Unsupported notation remains readable source. Integrals and graphs are a later step.
+Unsupported notation remains readable source. See math-integrals.md for definite integrals. Graphs are a later step.
 
 ```math
-\int_{-\infty}^{\infty}\frac{1}{1+x^2}\,dx = \pi
+\unknown{x}
 ```
 
 Use Shift+F4 to compare the original Markdown. Both themes and narrow reading columns use the same native C++ layout.

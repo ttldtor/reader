@@ -63,6 +63,21 @@ int main() {
   const auto nestedLimit = subject::validateFormula(nestedPrescripts, 4096, 128);
   check(!nestedLimit && nestedLimit.error() == subject::Error::LIMIT, "prescript depth limit");
 
+  for (const auto *valid :
+       {R"(\int_{-\infty}^{\infty}\frac{1}{1+x^2}\,dx=\pi)", R"(\int_0^1 x\,dx)", R"(\int^1_0 x\,dx)",
+        R"({\int}_0^1 x\,dx)", R"(\int x\,dx)", R"(\int_0 x\,dx)", R"(\int^1 x\,dx)", R"(\infty)"}) {
+    check(subject::validateFormula(valid, 4096, 128).has_value(), valid);
+  }
+
+  for (const auto *invalid : {R"(\int_)", R"(\int^{})", R"(\int_0_1)", R"(\int^1^2)"}) {
+    const auto result = subject::validateFormula(invalid, 4096, 128);
+    check(!result && result.error() == subject::Error::INVALID_INPUT, invalid);
+  }
+
+  const auto unsupportedLimits = subject::validateFormula(R"(\int\limits_0^1)", 4096, 128);
+  check(!unsupportedLimits && unsupportedLimits.error() == subject::Error::UNSUPPORTED,
+        "unsupported explicit limits mode remains source");
+
   const auto unknown = subject::validateFormula(R"(\unknown{x})", 4096, 128);
   check(!unknown && unknown.error() == subject::Error::UNSUPPORTED, "typed unsupported command");
   check(subject::validateFormula("x", 1, 2).has_value(), "exact input and node limits");
@@ -105,6 +120,29 @@ int main() {
   check(combined.extent().width == reversed.extent().width && combined.extent().height == reversed.extent().height &&
           std::equal(combined.pixels().begin(), combined.pixels().end(), reversed.pixels().begin()),
         "script source order preserves exact raster");
+
+  auto definite = render(R"(\int_0^1 x\,dx)");
+  auto definiteReversed = render(R"(\int^1_0 x\,dx)");
+  check(definite.extent().width == definiteReversed.extent().width &&
+          definite.extent().height == definiteReversed.extent().height &&
+          std::equal(definite.pixels().begin(), definite.pixels().end(), definiteReversed.pixels().begin()),
+        "integral bound source order preserves exact raster");
+  auto integralOnly = subject::prepareFormula(R"(\int)", *font, *budget);
+  auto boundedIntegral = subject::prepareFormula(R"(\int_0^1)", *font, *budget);
+  check(integralOnly && boundedIntegral && boundedIntegral->extent.height > integralOnly->extent.height,
+        "bounds extend above and below the integral");
+  auto naturalSpace = subject::prepareFormula("xdx", *font, *budget);
+  auto thinSpace = subject::prepareFormula(R"(x\,dx)", *font, *budget);
+  check(naturalSpace && thinSpace && thinSpace->extent.width - naturalSpace->extent.width >= 3 &&
+          thinSpace->extent.width - naturalSpace->extent.width <= 5,
+        "thinspace advances by one sixth of the default font height");
+  const auto commandCap = subject::prepareFormula(R"(\int\int\int\int\int\int)", *font, *budget);
+  check(!commandCap && commandCap.error() == subject::Error::LIMIT,
+        "curve commands respect the unchanged scene capacity");
+  subject::Options integralHeightLimit;
+  integralHeightLimit.maxHeight = 1;
+  const auto integralTooTall = subject::prepareFormula(R"(\int_0^1)", *font, *budget, integralHeightLimit);
+  check(!integralTooTall && integralTooTall.error() == subject::Error::LIMIT, "integral height limit");
 
   auto bareBase = render("X");
   auto emptyLeft = render(R"(\prescript{}{}{X})");
@@ -227,6 +265,11 @@ int main() {
     render(R"(\prescript{a}{}{X})", options);
     render(R"(\prescript{}{b}{X})", options);
     render(R"(\prescript{\frac{1}{2}}{n}{X}_i^j)", options);
+    render(R"(\int_{-\infty}^{\infty}\frac{1}{1+x^2}\,dx=\pi)", options);
+    render(R"(\int_0^1 x\,dx)", options);
+    render(R"({\int}_0^1 x\,dx)", options);
+    render(R"(\int x\,dx)", options);
+    render(R"(\infty)", options);
   }
 
   auto fraction = subject::prepareFormula(R"(\frac{1}{2})", *font, *budget);
@@ -263,12 +306,19 @@ int main() {
   check(ownedCorners.has_value(), "owned prescript scene");
   ownedSource.clear();
   ownedSource.shrink_to_fit();
+  std::string integralSource = R"(\int_{-\infty}^{\infty}\frac{1}{1+x^2}\,dx=\pi)";
+  auto ownedIntegral = subject::prepareFormula(integralSource, *font, *budget);
+  check(ownedIntegral.has_value(), "owned integral scene");
+  integralSource.clear();
+  integralSource.shrink_to_fit();
   source.clear();
   font = std::unexpected(portals::drawing::Error::INVALID_ARGUMENT);
   auto image = prepared->scene.render(*raster, prepared->extent, {0, 0, 0});
   check(image.has_value(), "scene retains font and source");
   check(ownedCorners->scene.render(*raster, ownedCorners->extent, {0, 0, 0}).has_value(),
         "prescript scene retains dynamic source and font");
+  check(ownedIntegral->scene.render(*raster, ownedIntegral->extent, {0, 0, 0}).has_value(),
+        "integral scene retains source and font after release");
   std::stop_source cancelled;
   cancelled.request_stop();
   check(!prepared->scene.render(*raster, prepared->extent, {0, 0, 0}, cancelled.get_token()), "render cancellation");

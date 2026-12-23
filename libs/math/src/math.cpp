@@ -1,8 +1,10 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <reader_math/reader_math.hpp>
 #include <vector>
 
@@ -15,6 +17,10 @@ constexpr double PADDING = 4;
 constexpr double MIN_FONT_HEIGHT = 4;
 constexpr double SCRIPT_SCALE = 0.65;
 constexpr double FRACTION_SCALE = 0.85;
+constexpr double INTEGRAL_WIDTH = 0.55, INTEGRAL_HEIGHT = 1.8;
+constexpr double INFINITY_WIDTH = 0.8, INFINITY_HEIGHT = 0.35;
+constexpr double THIN_SPACE = 1.0 / 6.0;
+constexpr std::size_t CURVE_STEPS = 16, INFINITY_STEPS = 32;
 
 Error mapSource(portals::SourceError error) {
   if (error == portals::SourceError::WOULD_BLOCK)
@@ -50,6 +56,9 @@ Error mapDrawing(portals::drawing::Error error) {
 enum class Kind {
   ROW,
   TEXT,
+  SPACE,
+  INTEGRAL,
+  INFINITY_SIGN,
   FRACTION,
   SCRIPTS,
   PRESCRIPTS
@@ -184,6 +193,12 @@ private:
     if (character == '\\') {
       ++position_;
 
+      if (position_ < input_.size() && input_[position_] == ',') {
+        ++position_;
+
+        return add(Kind::SPACE);
+      }
+
       while (position_ < input_.size() && ((input_[position_] >= 'a' && input_[position_] <= 'z') ||
                                            (input_[position_] >= 'A' && input_[position_] <= 'Z')))
         ++position_;
@@ -194,7 +209,10 @@ private:
         return add(Kind::TEXT, "\xCF\x80");
 
       if (command == "infty")
-        return add(Kind::TEXT, "\xE2\x88\x9E");
+        return add(Kind::INFINITY_SIGN);
+
+      if (command == "int")
+        return add(Kind::INTEGRAL);
 
       if (command == "prescript")
         return prescript(depth);
@@ -353,6 +371,14 @@ public:
 
       return {};
     }
+    case Kind::SPACE:
+      node.box.advance = size * THIN_SPACE;
+      node.box.right = node.box.advance;
+
+      return {};
+    case Kind::INTEGRAL:
+    case Kind::INFINITY_SIGN:
+      return symbol(node, size);
     case Kind::ROW:
       return row(node, size);
     case Kind::FRACTION:
@@ -374,6 +400,12 @@ public:
     const auto &node = nodes_[index];
     origin.x += node.x;
     origin.y += node.y;
+
+    if (node.kind == Kind::SPACE)
+      return {};
+
+    if (node.kind == Kind::INTEGRAL || node.kind == Kind::INFINITY_SIGN)
+      return drawSymbol(node, builder, origin, foreground);
 
     if (node.kind == Kind::TEXT) {
       auto text = builder.text(font_, node.text, origin, node.fontHeight, foreground);
@@ -413,15 +445,112 @@ public:
   }
 
 private:
+  std::expected<void, Error> symbol(Node &node, double size) {
+    auto reference = font_.measure("=", size);
+
+    if (!reference)
+      return std::unexpected(mapDrawing(reference.error()));
+
+    const bool integral = node.kind == Kind::INTEGRAL;
+    const double width = size * (integral ? INTEGRAL_WIDTH : INFINITY_WIDTH);
+    const double height = size * (integral ? INTEGRAL_HEIGHT : INFINITY_HEIGHT);
+    node.axis = (reference->inkTop + reference->inkBottom) / 2;
+    node.stroke = std::max(1.0, size * 0.06);
+    const double allowance = node.stroke / 2 + 1;
+    node.box = {width, -allowance, node.axis - height / 2 - allowance, width + allowance,
+                node.axis + height / 2 + allowance};
+
+    return {};
+  }
+
+  std::expected<void, Error> drawSymbol(const Node &node, portals::drawing::Builder &builder,
+                                        portals::drawing::Point origin, portals::drawing::Color color) const {
+    using Point = portals::drawing::Point;
+    const bool integral = node.kind == Kind::INTEGRAL;
+    const double width = node.fontHeight * (integral ? INTEGRAL_WIDTH : INFINITY_WIDTH);
+    const double height = node.fontHeight * (integral ? INTEGRAL_HEIGHT : INFINITY_HEIGHT);
+    auto point = [&](Point p) {
+      return Point{origin.x + p.x * width, origin.y + node.axis + (p.y - 0.5) * height};
+    };
+    auto line = [&](Point from, Point to) -> std::expected<void, Error> {
+      if (stop_.stop_requested())
+        return std::unexpected(Error::CANCELLED);
+
+      auto drawn = builder.line(point(from), point(to), node.stroke, color);
+
+      if (!drawn)
+        return std::unexpected(mapDrawing(drawn.error()));
+
+      return {};
+    };
+
+    // Authored normalized contours keep these two missing serif glyphs inside
+    // the native math component. Sampling and scene commands have fixed bounds;
+    // control points stay in the unit square used by the conservative ink box.
+    if (integral) {
+      constexpr std::array<std::array<Point, 4>, 3> CURVES{
+        {{{{0.90, 0.08}, {0.76, 0.00}, {0.60, 0.00}, {0.56, 0.20}}},
+         {{{0.56, 0.20}, {0.51, 0.40}, {0.49, 0.60}, {0.44, 0.80}}},
+         {{{0.44, 0.80}, {0.40, 1.00}, {0.24, 1.00}, {0.10, 0.92}}}}};
+
+      for (const auto &curve : CURVES) {
+        auto previous = curve[0];
+
+        for (std::size_t step = 1; step <= CURVE_STEPS; ++step) {
+          const double t = static_cast<double>(step) / CURVE_STEPS;
+          const double u = 1 - t;
+          const Point next{
+            u * u * u * curve[0].x + 3 * u * u * t * curve[1].x + 3 * u * t * t * curve[2].x + t * t * t * curve[3].x,
+            u * u * u * curve[0].y + 3 * u * u * t * curve[1].y + 3 * u * t * t * curve[2].y + t * t * t * curve[3].y};
+          auto drawn = line(previous, next);
+
+          if (!drawn)
+            return drawn;
+
+          previous = next;
+        }
+      }
+    } else {
+      Point previous{0.5, 0.5};
+
+      for (std::size_t step = 1; step <= INFINITY_STEPS; ++step) {
+        const double angle = 2 * std::numbers::pi * static_cast<double>(step) / INFINITY_STEPS;
+        const Point next{0.5 + 0.5 * std::sin(angle), 0.5 + 0.5 * std::sin(2 * angle)};
+        auto drawn = line(previous, next);
+
+        if (!drawn)
+          return drawn;
+
+        previous = next;
+      }
+    }
+
+    return {};
+  }
+
+  bool isIntegral(const Node &node) const {
+    if (node.kind == Kind::INTEGRAL)
+      return true;
+
+    if (node.kind == Kind::SCRIPTS || (node.kind == Kind::ROW && node.first != NONE && nodes_[node.first].next == NONE))
+      return isIntegral(nodes_[node.first]);
+
+    return false;
+  }
+
   enum class Spacing {
     ORDINARY,
     BINARY,
     RELATION,
+    OPERATOR,
     OPEN,
     CLOSE
   };
 
   Spacing spacing(const Node &node) const {
+    if (isIntegral(node))
+      return Spacing::OPERATOR;
+
     if (node.kind != Kind::TEXT)
       return Spacing::ORDINARY;
 
@@ -444,9 +573,12 @@ private:
     std::size_t previous = NONE;
     Spacing previousClass = Spacing::OPEN;
     bool operandExpected = true;
-    constexpr double BINARY_SPACE = 0.22, RELATION_SPACE = 0.28;
+    constexpr double BINARY_SPACE = 0.22, RELATION_SPACE = 0.28, OPERATOR_SPACE = THIN_SPACE;
     auto space = [](Spacing value) {
-      return value == Spacing::RELATION ? RELATION_SPACE : value == Spacing::BINARY ? BINARY_SPACE : 0.0;
+      return value == Spacing::RELATION   ? RELATION_SPACE
+             : value == Spacing::BINARY   ? BINARY_SPACE
+             : value == Spacing::OPERATOR ? OPERATOR_SPACE
+                                          : 0.0;
     };
 
     for (auto child = node.first; child != NONE; child = nodes_[child].next) {
@@ -477,7 +609,9 @@ private:
       node.box.advance = item.x + item.box.advance;
       previous = child;
       previousClass = currentClass;
-      operandExpected = rawClass == Spacing::OPEN || rawClass == Spacing::BINARY || rawClass == Spacing::RELATION;
+      if (item.kind != Kind::SPACE)
+        operandExpected = rawClass == Spacing::OPEN || rawClass == Spacing::BINARY || rawClass == Spacing::RELATION ||
+                          rawClass == Spacing::OPERATOR;
     }
 
     node.box.right = std::max(node.box.right, node.box.advance);
@@ -617,6 +751,12 @@ private:
       script.x = scriptX;
       script.y = child == node.upper ? std::min(-xHeight * UPPER_SHIFT, -xHeight * UPPER_BOTTOM - script.box.bottom)
                                      : std::max(size * LOWER_SHIFT, -xHeight * LOWER_TOP - script.box.top);
+
+      if (!prepend && isIntegral(base)) {
+        constexpr double LIMIT_OVERLAP = 0.10;
+        script.y = child == node.upper ? base.box.top + size * LIMIT_OVERLAP - script.box.bottom
+                                       : base.box.bottom - size * LIMIT_OVERLAP - script.box.top;
+      }
     }
 
     if (node.upper != NONE && node.lower != NONE) {

@@ -590,3 +590,11 @@ left index rows. Empty left arguments use an absent-child index, not an empty
 text glyph. Left/right pairs share the same measured vertical-placement logic;
 the left column is right-aligned by ink bounds and shifts the base once. Ordinary
 right indices wrap the complete prescript atom, retaining the same baseline.
+
+Integral operators use an axis-centered native contour and side limits positioned
+at the sign's upper/lower ends. Infinity uses a separate native contour; both
+use conservative stroke-expanded bounds, fixed sampling and the existing scene
+command budget. These are math-extension shapes, not glyph substitution through
+a different font. Explicit thin spaces are zero-ink nodes with a measured advance.
+Their presence does not end unary-operand intent. All shapes enter the same
+owned scene and existing SIXEL raster path as measured text and fraction bars.
