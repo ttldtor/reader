@@ -51,7 +51,7 @@ jobs:
           if [[ -n "$changed" ]]; then
             while IFS= read -r path; do
             case "$path" in
-              .github/workflows/release.yml|tests/comic_smoke.py|tests/comic_palette_contract_tests.py|tests/release_harness_contract_tests.py|tools/release/package.py|tools/ci/test_release_helpers.py|docs/releasing.md|docs/releasing.ru.md) ;;
+              .github/workflows/release.yml|.github/workflows/release-ui-continuation.yml|tests/comic_smoke.py|tests/comic_palette_contract_tests.py|tests/release_harness_contract_tests.py|tools/release/package.py|tools/ci/test_release_helpers.py|docs/releasing.md|docs/releasing.ru.md) ;;
               *) echo "Not a harness-only change: $path" >&2; exit 1 ;;
             esac
             done <<< "$changed"

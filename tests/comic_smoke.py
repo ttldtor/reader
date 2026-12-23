@@ -78,6 +78,52 @@ def painted_colors(frame):
     return colors
 
 
+def green_bottom_ready(text, frames, before, page_marker):
+    """Check the completed page and its most recent fully emitted raster."""
+    if page_marker not in text or 'Loading' in text or len(frames) <= before:
+        return False
+    colors = painted_colors(frames[-1])
+    return (0, 100, 0) in colors and (100, 0, 0) not in colors
+
+
+def wait_green_bottom(session, before, evidence, label, description, page_marker):
+    """Wait using the existing session timeout and retain output even on failure."""
+    try:
+        session.wait(lambda text: green_bottom_ready(text, sixel_frames(session.session), before, page_marker), description)
+        frames = sixel_frames(session.session)
+        colors = painted_colors(frames[-1])
+        require(green_bottom_ready(session.text(), frames, before, page_marker),
+                f'{description}: final colors {sorted(colors)}')
+    finally:
+        (evidence / (label + '.vt')).write_bytes(session.raw())
+        frames = sixel_frames(session.session)
+        if frames:
+            (evidence / (label + '.sixel')).write_bytes(frames[-1])
+
+
+def red_top_ready(text, frames, before, page_marker):
+    """Check a fresh fit-width raster at the red top of the fixture."""
+    if page_marker not in text or 'Loading' in text or 'fit-width 100%' not in text or len(frames) <= before:
+        return False
+    colors = painted_colors(frames[-1])
+    return (100, 0, 0) in colors and (0, 100, 0) not in colors
+
+
+def wait_red_top(session, before, evidence, label):
+    """Wait for fit-width pixels with the normal timeout and retain diagnostics."""
+    try:
+        session.wait(lambda text: red_top_ready(text, sixel_frames(session.session), before, 'page 1/3'),
+                     'Fit-width first page top')
+        frames = sixel_frames(session.session)
+        require(red_top_ready(session.text(), frames, before, 'page 1/3'),
+                f'Fit-width top changed, colors: {sorted(painted_colors(frames[-1]))}')
+    finally:
+        (evidence / (label + '.vt')).write_bytes(session.raw())
+        frames = sixel_frames(session.session)
+        if frames:
+            (evidence / (label + '.sixel')).write_bytes(frames[-1])
+
+
 class Session:
 
     def __init__(self, command, dll, columns=90, rows=30):
@@ -143,19 +189,14 @@ def scroll_checks(exe, evidence, dll):
     command = [exe.resolve(), '--state-dir', boundary_state, '--cell-size', '10x20', comic]
     with Session(command, dll) as s:
         s.wait(lambda t: 'page 1/3' in t and s.rasters() > 0, 'Scroll fixture initial')
+        before = s.rasters()
         s.send(b'\x1b[19~')
-        s.wait(lambda t: 'fit-width 100%' in t, 'Tall page fit width')
+        wait_red_top(s, before, evidence, 'main-fit-top')
         s.send(b'\x1b[F')
         s.wait(lambda t: 'page 3/3' in t and 'Loading' not in t, 'Last page at its top')
         before = s.rasters()
         s.send(b'\x1b[A')
-        s.wait(lambda t: 'page 2/3' in t and 'Loading' not in t and s.rasters() > before, 'Up crosses to previous page')
-        payload = sixel_frames(s.session)[-1]
-        (evidence / 'previous-bottom.vt').write_bytes(s.raw())
-        (evidence / 'previous-bottom.sixel').write_bytes(payload)
-        colors = painted_colors(payload)
-        require((0, 100, 0) in colors and (100, 0, 0) not in colors,
-                f'Backward scrolling must enter the green bottom, colors: {sorted(colors)}')
+        wait_green_bottom(s, before, evidence, 'previous-bottom', 'Up crosses to previous page', 'page 2/3')
         before = s.rasters()
         s.send(b'\x1b[A')
         s.wait(lambda t: 'page 2/3' in t and s.rasters() > before, 'Further Up stays inside previous tall page')
@@ -166,7 +207,7 @@ def scroll_checks(exe, evidence, dll):
         s.wait(lambda t: 'page 2/3' in t and 'Loading' not in t, 'Explicit page down enters top')
         before = s.rasters()
         s.send(b'\x1b[A')
-        s.wait(lambda t: 'page 1/3' in t and s.rasters() > before, 'Previous first page bottom')
+        wait_green_bottom(s, before, evidence, 'first-page-bottom', 'Previous first page bottom', 'page 1/3')
         s.send(b'\x1b[B' * 10 + b'\x1bOS')
         s.wait(lambda t: contents_visible(t), 'Forward queued scroll barrier')
         require(saved_position(boundary_state)['page'] == '02.bmp', 'Queued Down events skipped the next tall page')
@@ -192,13 +233,7 @@ def scroll_checks(exe, evidence, dll):
         s.wait(lambda t: 'page 1/3' in t and '| comic' in t, 'Contents opens first page')
         before = s.rasters()
         s.send(b'\x1b[1;3D')
-        s.wait(lambda t: 'page 2/3' in t and 'Loading' not in t and s.rasters() > before, 'History restores backward-crossing position')
-        payload = sixel_frames(s.session)[-1]
-        (evidence / 'history-bottom.vt').write_bytes(s.raw())
-        (evidence / 'history-bottom.sixel').write_bytes(payload)
-        colors = painted_colors(payload)
-        require((0, 100, 0) in colors and (100, 0, 0) not in colors,
-                f'Contents history lost the green bottom anchor, colors: {sorted(colors)}')
+        wait_green_bottom(s, before, evidence, 'history-bottom', 'History restores backward-crossing position', 'page 2/3')
         checks.append('contents history preserves the deferred previous-page bottom')
 
         (evidence / 'scroll-boundaries.txt').write_text(s.text(), encoding='utf-8')
@@ -218,8 +253,9 @@ def scroll_checks(exe, evidence, dll):
         command.append(comic)
         with Session(command, dll) as s:
             s.wait(lambda t: 'page 1/3' in t and s.rasters() > 0, 'Wheel fixture initial')
+            before = s.rasters()
             s.send(b'\x1b[19~')
-            s.wait(lambda t: 'fit-width 100%' in t, 'Wheel fit width')
+            wait_red_top(s, before, evidence, 'wheel-fit-top-' + ('default' if lines is None else 'custom'))
             before = s.rasters()
             s.send(b'\x1b[<65;10;10M')
             s.wait(lambda t: 'page 1/3' in t and s.rasters() > before, 'One wheel notch pans')

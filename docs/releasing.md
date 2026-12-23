@@ -92,7 +92,7 @@ terminal check. A local diagnostic pass alone cannot replace a server gate.
 The release tag identifies product source. The dispatch commit identifies the
 qualification workflow and test harness. When they differ, admission requires
 both commits to be on `main`, the product commit to precede the harness, and all
-differences to be limited to `release.yml`, the comic palette smoke and its two
+differences to be limited to the release/continuation workflows, the comic palette smoke and its two
 contract-test files, the reviewed packaging helper and its focused tests, and this
 release guide in English/Russian. CMake, dependency pins and product changes are
 rejected before compilation. The allowlisted workflow/test/packaging files are
@@ -126,3 +126,22 @@ after verifying the complete SDK receipt/inventory and the same-prefix automatic
 export relationship. An explicitly mismatched drawing package remains an error.
 Comic scroll assertions inspect painted page colors rather than the first color
 plane, so background/padding cannot masquerade as a page-position failure.
+
+### Reader 0.5.0 retained Windows Debug continuation
+
+`release-ui-continuation.yml` is a fixed continuation of qualification run
+`51210862231`: it requires the three other native profiles to have succeeded,
+checks the exact retained Windows Debug executable and every snapshot file hash,
+verifies 75 prior CTest passes and the completed settings/keymaps/themes/UX/PDF/DjVu
+summaries, and runs only the missing comic/two-page/native-graphics scenarios.
+It has no build or packaging step. The product tag stays `v0.5.0`; the producer
+and continuation harness identities are recorded separately. The original run
+remains failed. A release draft may be assembled from the retained Release
+archives only after this continuation succeeds and the separate physical terminal
+check passes; include both evidence runs with the release.
+
+Comic raster predicates wait for the committed visual endpoint within the same
+8-second wait: a page caption and any new raster can precede deferred bottom
+placement. Normal fit-width setup observes its red top before distance checks;
+intentional input bursts during preparation remain unchanged. VT/SIXEL traces
+are retained on wait failure too.
