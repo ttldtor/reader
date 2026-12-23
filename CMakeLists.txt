@@ -537,6 +537,7 @@ if(READER_BUILD_TESTS)
   add_test(NAME reader.images COMMAND reader_image_tests)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
+    add_test(NAME reader.ui_observer_contract COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_observer_contract_tests.py")
     add_test(NAME reader.cli COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/cli_tests.py"
       "$<TARGET_FILE:reader>" "${PROJECT_SOURCE_DIR}/samples")
     set_tests_properties(reader.cli PROPERTIES TIMEOUT ${READER_CLI_TEST_TIMEOUT})

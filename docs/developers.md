@@ -548,3 +548,10 @@ and evaluator. `reader_expression_tests` covers grammar, numeric
 results, domain and interval-continuity rejection. The plot tests separately
 check that `breakBefore` suppresses both line and fill. The focused `plot-math`
 transport scenario also includes the checked-in expression/pole example.
+
+`python tests/ui_observer_contract_tests.py` checks color observation across
+resize, synchronized-frame completion, single-click coordinates, strict palette
+failures and input trace persistence without an executable, network or UI child.
+`--help` uses unittest help without running checks. The UI harness retains
+`input-trace.jsonl` beside its owned VT and snapshots; text/color captures share
+one immutable observation, and palette waits retain their matched frame.

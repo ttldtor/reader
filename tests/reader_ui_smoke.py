@@ -3,7 +3,7 @@
 
 """Hidden Reader chrome checks for Windows ConPTY or Linux PTY.
 Run: python tests/reader_ui_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY.
-Creates original fixtures and VT/text/color/JSON evidence in a new directory;
+Creates original fixtures and VT/text/color/JSON/input-trace evidence in a new directory;
 starts and closes only owned hidden children, without user reading state or GUI.
 --scenario selects commands, contents, themes, keymaps, library, opds, details, ux, settings, chooser, source or all (default). --conpty-dll optionally
 selects an existing Windows runtime. Python3 and a built Reader are required.
@@ -136,19 +136,39 @@ class Session:
         self.checks = []
         self.quit_keys = b'\x1b[21~'
 
-    def capture(self, label):
+    def observe(self):
+        """Reconstruct one immutable output snapshot with its complete resize history."""
         raw = bytes(self.child.raw)
-        screen = ColorScreen.make(self.sizes[0][1], self.sizes[0][2])
+        sizes = tuple(self.sizes)
+        # A terminal displays synchronized output only after its closing marker.
+        # Never derive click coordinates or accept palette colors from a torn frame.
+        begin = raw.rfind(b'\x1b[?2026h')
+        end = raw.rfind(b'\x1b[?2026l')
+        if begin > end:
+            raw = raw[:begin]
+        screen = ColorScreen.make(sizes[0][1], sizes[0][2])
         position = 0
-        for offset, columns, rows in self.sizes[1:]:
+        for offset, columns, rows in sizes[1:]:
             screen.feed(raw[position:offset])
             screen.resize(columns, rows)
             position = offset
         screen.feed(raw[position:])
-        (self.folder / (label + '.txt')).write_text(self.text(), encoding='utf-8')
+        return screen
+
+    def capture(self, label, *, screen=None):
+        screen = self.observe() if screen is None else screen
+        text = '\n'.join(''.join(row).rstrip() for row in screen.grid)
+        (self.folder / (label + '.txt')).write_text(text, encoding='utf-8')
         (self.folder / (label + '.json')).write_text(json.dumps(screen.snapshot(), ensure_ascii=False), encoding='utf-8')
         self.checks.append(label)
         return screen
+
+    def record_input(self, kind, **details):
+        """Record attempted fixture input, geometry and pre-send output offsets."""
+        row = {'time': time.monotonic(), 'kind': kind, 'raw_offset': len(self.child.raw),
+               'columns': self.sizes[-1][1], 'rows': self.sizes[-1][2], **details}
+        with (self.folder / 'input-trace.jsonl').open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(row) + '\n')
 
     def wait(self, predicate, label):
         self.child.wait(predicate, label)
@@ -157,6 +177,7 @@ class Session:
         return self.text()
 
     def send(self, keys):
+        self.record_input('send', hex=keys.hex())
         self.child.send(keys)
 
     def idle(self):
@@ -165,6 +186,7 @@ class Session:
         self.child.settle()
 
     def resize(self, columns, rows):
+        self.record_input('resize', next_columns=columns, next_rows=rows)
         self.sizes.append((len(self.child.raw), columns, rows))
         self.child.resize(columns, rows)
 
@@ -874,8 +896,7 @@ def appearanceBounds(rows):
 def clickAppearanceChoice(session, caption, initial_mode):
     """Validate one modal snapshot and click its unique choice once."""
     session.idle()
-    screen = ColorScreen.make(session.sizes[0][1], session.sizes[0][2])
-    screen.feed(bytes(session.child.raw))
+    screen = session.observe()
     rows = [''.join(row) for row in screen.grid]
     start, end, left, right = appearanceBounds(rows)
     anchor = 'Preview dialog colors.'
@@ -902,8 +923,7 @@ def waitPreviewPalette(session, mode, label):
     while time.monotonic() < deadline:
         if hasattr(session.child, 'pump'):
             session.child.pump(0)
-        screen = ColorScreen.make(session.sizes[0][1], session.sizes[0][2])
-        screen.feed(bytes(session.child.raw))
+        screen = session.observe()
         rows = [''.join(row) for row in screen.grid]
         try:
             start, end, left, right = appearanceBounds(rows)
@@ -912,7 +932,7 @@ def waitPreviewPalette(session, mode, label):
         for y in range(start + 1, end):
             anchor = 'Preview dialog colors.'
             if anchor in rows[y][left:right] and screen.colors[y][rows[y].index(anchor, left, right)][:2] == expected:
-                session.capture(label)
+                session.capture(label, screen=screen)
                 return
         time.sleep(0.05)
     raise AssertionError('Timed out waiting for preview palette ' + mode + '; screen:\n' + session.text())
