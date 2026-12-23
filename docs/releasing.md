@@ -86,3 +86,30 @@ Its test overlay is restricted to reviewed workflow, release-guide and smoke-tes
 paths. Publication requires independent review of complete successful coverage
 for all four configurations and verified packages, plus the separate physical
 terminal check. A local diagnostic pass alone cannot replace a server gate.
+
+## Harness-only qualification corrections
+
+The release tag identifies product source. The dispatch commit identifies the
+qualification workflow and test harness. When they differ, admission requires
+both commits to be on `main`, the product commit to precede the harness, and all
+differences to be limited to `release.yml`, the comic palette smoke and its two
+contract-test files, and this release guide in English/Russian. CMake, dependency
+pins, packagers and product changes are rejected before compilation. Four
+allowlisted workflow/test files are restored from the exact dispatch commit and
+checked against their Git blob identities; source/harness identities are retained
+with each configuration. This uses the immutable dispatch commit described in
+[GitHub's workflow_dispatch reference](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch).
+
+Run `python tests/comic_palette_contract_tests.py` and
+`python tests/release_harness_contract_tests.py` for the focused offline contracts.
+The latter executes the actual admission block in disposable Git repositories;
+it requires Bash (Git for Windows on Windows), and performs no build or network
+request. The full comic smoke must then pass on an existing Reader binary.
+
+Release archives are packaged and uploaded immediately after successful build and
+CTest, before subsequent UI checks. The draft still waits for every native job,
+including all UI/native graphics checks. Early upload does not qualify a release;
+it preserves the exact archives for a reviewed harness-only continuation. Identity,
+gate outcomes and available UI evidence are uploaded even on failure. If a prior
+failed job retained no executable/archive, a fresh build is necessary; it cannot
+be reconstructed from a log or represented as reuse.

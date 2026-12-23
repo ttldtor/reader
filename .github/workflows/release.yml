@@ -14,6 +14,7 @@ jobs:
     outputs:
       commit: ${{ steps.tag.outputs.commit }}
       version: ${{ steps.tag.outputs.version }}
+      harness: ${{ steps.harness.outputs.harness }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,6 +33,34 @@ jobs:
           git show "$commit:CMakeLists.txt" | grep -Fx "project(Reader VERSION $version LANGUAGES C CXX)"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Admit only a pinned harness-only continuation
+        id: harness
+        shell: bash
+        env:
+          RELEASE_SOURCE: ${{ steps.tag.outputs.commit }}
+          RELEASE_HARNESS: ${{ github.sha }}
+        run: |
+          # BEGIN release harness admission
+          set -euo pipefail
+          source="$RELEASE_SOURCE"
+          harness="$RELEASE_HARNESS"
+          [[ "$source" =~ ^[0-9a-f]{40}$ && "$harness" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$source" "$harness"
+          git merge-base --is-ancestor "$harness" origin/main
+          changed=$(git diff --name-only "$source" "$harness")
+          if [[ -n "$changed" ]]; then
+            while IFS= read -r path; do
+            case "$path" in
+              .github/workflows/release.yml|tests/comic_smoke.py|tests/comic_palette_contract_tests.py|tests/release_harness_contract_tests.py|docs/releasing.md|docs/releasing.ru.md) ;;
+              *) echo "Not a harness-only change: $path" >&2; exit 1 ;;
+            esac
+            done <<< "$changed"
+          fi
+          for path in .github/workflows/release.yml tests/comic_smoke.py tests/comic_palette_contract_tests.py tests/release_harness_contract_tests.py; do
+            git cat-file -e "$harness:$path"
+          done
+          printf 'harness=%s\n' "$harness" >> "$GITHUB_OUTPUT"
+          # END release harness admission
   native:
     needs: validate
     strategy:
@@ -55,6 +84,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate.outputs.commit }}
+          fetch-depth: 0
+      - name: Apply and identify the admitted test harness
+        shell: pwsh
+        env:
+          RELEASE_SOURCE: ${{ needs.validate.outputs.commit }}
+          RELEASE_HARNESS: ${{ needs.validate.outputs.harness }}
+        run: |
+          $paths = @('.github/workflows/release.yml', 'tests/comic_smoke.py', 'tests/comic_palette_contract_tests.py', 'tests/release_harness_contract_tests.py')
+          git restore --source=$env:RELEASE_HARNESS --worktree -- $paths
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $blobs = @{}
+          foreach ($path in $paths) {
+            $actual = git hash-object -- $path
+            $expected = git rev-parse "$($env:RELEASE_HARNESS):$path"
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw "Harness overlay differs: $path" }
+            $blobs[$path] = $actual
+          }
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/qualification-evidence" | Out-Null
+          @{ source_commit = $env:RELEASE_SOURCE; harness_commit = $env:RELEASE_HARNESS; overlay_blobs = $blobs } |
+            ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/qualification-evidence/identity.json"
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
         with:
@@ -65,6 +114,10 @@ jobs:
           python tools/ci/test_release_helpers.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/ci/test_fetch_conpty.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/comic_palette_contract_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/release_harness_contract_tests.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Fetch matching Portals
         shell: pwsh
@@ -90,35 +143,12 @@ jobs:
           cmake @configureArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and full CTest
+        id: build_test
         shell: pwsh
         run: |
           cmake --build "$env:RUNNER_TEMP/reader-build" --parallel 2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir "$env:RUNNER_TEMP/reader-build" --output-on-failure --parallel 2
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: UI and paged-reader smoke
-        shell: pwsh
-        run: |
-          $exe = if ($IsWindows) { 'reader.exe' } else { 'reader' }
-          $terminalArgs = @()
-          if ($IsWindows) { $terminalArgs = @('--conpty-dll', "$env:RUNNER_TEMP/conpty/conpty.dll") }
-          foreach ($scenario in @('settings', 'keymaps', 'themes', 'ux')) {
-            python tests/reader_ui_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/ui-$scenario" --scenario $scenario @terminalArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          foreach ($scenario in @('pdf', 'djvu', 'comic')) {
-            python "tests/${scenario}_smoke.py" --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/$scenario-smoke" @terminalArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          python tests/two_page_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/two-page-smoke" @terminalArgs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Native Markdown graphics smoke
-        shell: pwsh
-        run: |
-          $exe = if ($IsWindows) { 'reader.exe' } else { 'reader' }
-          $terminalArgs = @()
-          if ($IsWindows) { $terminalArgs = @('--conpty-dll', "$env:RUNNER_TEMP/conpty/conpty.dll") }
-          python tests/native_graphics_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/native-graphics-smoke" @terminalArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package Release
         if: matrix.config == 'Release'
@@ -135,6 +165,55 @@ jobs:
             ${{ runner.temp }}/package/*.tar.gz
             ${{ runner.temp }}/package/SHA256SUMS
           if-no-files-found: error
+      - name: UI and paged-reader smoke
+        id: ui
+        shell: pwsh
+        run: |
+          $exe = if ($IsWindows) { 'reader.exe' } else { 'reader' }
+          $terminalArgs = @()
+          if ($IsWindows) { $terminalArgs = @('--conpty-dll', "$env:RUNNER_TEMP/conpty/conpty.dll") }
+          foreach ($scenario in @('settings', 'keymaps', 'themes', 'ux')) {
+            python tests/reader_ui_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/ui-$scenario" --scenario $scenario @terminalArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($scenario in @('pdf', 'djvu', 'comic')) {
+            python "tests/${scenario}_smoke.py" --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/$scenario-smoke" @terminalArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python tests/two_page_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/two-page-smoke" @terminalArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native Markdown graphics smoke
+        id: graphics
+        shell: pwsh
+        run: |
+          $exe = if ($IsWindows) { 'reader.exe' } else { 'reader' }
+          $terminalArgs = @()
+          if ($IsWindows) { $terminalArgs = @('--conpty-dll', "$env:RUNNER_TEMP/conpty/conpty.dll") }
+          python tests/native_graphics_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/native-graphics-smoke" @terminalArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Record completed qualification gates
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/qualification-evidence" -Force | Out-Null
+          @{ build_ctest = '${{ steps.build_test.outcome }}'; ui = '${{ steps.ui.outcome }}'; native_graphics = '${{ steps.graphics.outcome }}' } |
+            ConvertTo-Json | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/qualification-evidence/gates.json"
+      - name: Preserve qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualification-${{ matrix.sdk }}-${{ matrix.config }}
+          path: |
+            ${{ runner.temp }}/qualification-evidence
+            ${{ runner.temp }}/reader-build/Testing/Temporary/LastTest.log
+            ${{ runner.temp }}/ui-*
+            ${{ runner.temp }}/pdf-smoke
+            ${{ runner.temp }}/djvu-smoke
+            ${{ runner.temp }}/comic-smoke
+            ${{ runner.temp }}/two-page-smoke
+            ${{ runner.temp }}/native-graphics-smoke
+          if-no-files-found: error
+          retention-days: 14
   draft:
     needs: [validate, native]
     runs-on: ubuntu-24.04

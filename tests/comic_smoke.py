@@ -26,6 +26,55 @@ if os.name == 'nt':
 else:
     from posix_smoke import PtyReader, require
 
+def first_draw_color(frame):
+    """Resolve the first painted SIXEL run through the frame's RGB palette."""
+    header = re.match(rb'\x1bP[0-9;]*q', frame)
+    if not header or not frame.endswith(b'\x1b\\'):
+        raise ValueError('Invalid SIXEL frame')
+    payload = frame[header.end():-2]
+    palette = {}
+    selected = 0
+    index = 0
+    while index < len(payload):
+        char = payload[index]
+        if char == 35:
+            match = re.match(rb'#(\d+)(?:;2;(\d+);(\d+);(\d+))?', payload[index:])
+            if not match:
+                raise ValueError('Invalid SIXEL color command')
+            selected = int(match[1])
+            if match[2] is not None:
+                rgb = tuple(int(match[n]) for n in (2, 3, 4))
+                if any(value > 100 for value in rgb):
+                    raise ValueError('Invalid SIXEL RGB value')
+                palette[selected] = rgb
+            index += len(match[0])
+        elif char == 34:
+            match = re.match(rb'"\d+;\d+;\d+;\d+', payload[index:])
+            if not match:
+                raise ValueError('Invalid SIXEL raster attributes')
+            index += len(match[0])
+        elif char == 33:
+            match = re.match(rb'!(\d+)([?-~])', payload[index:])
+            if not match or int(match[1]) == 0:
+                raise ValueError('Invalid SIXEL repeat')
+            if match[2] != b'?':
+                if selected not in palette:
+                    raise ValueError('Undefined SIXEL color')
+                return palette[selected]
+            index += len(match[0])
+        elif 63 <= char <= 126:
+            if char != 63:
+                if selected not in palette:
+                    raise ValueError('Undefined SIXEL color')
+                return palette[selected]
+            index += 1
+        elif char in (10, 13, 36, 45):
+            index += 1
+        else:
+            raise ValueError('Invalid SIXEL command')
+    raise ValueError('SIXEL frame contains no painted pixels')
+
+
 class Session:
 
     def __init__(self, command, dll, columns=90, rows=30):
@@ -99,9 +148,7 @@ def scroll_checks(exe, evidence, dll):
         s.send(b'\x1b[A')
         s.wait(lambda t: 'page 2/3' in t and s.rasters() > before, 'Up crosses to previous page')
         payload = sixel_frames(s.session)[-1]
-        data = payload.split(b'#255;2;100;100;100', 1)[1]
-        color = re.search(rb'#(\d+)', data)
-        require(color is not None and int(color[1]) == 28, 'Backward scrolling must enter the bottom (green) of the previous page')
+        require(first_draw_color(payload) == (0, 100, 0), 'Backward scrolling must enter the bottom (green) of the previous page')
         before = s.rasters()
         s.send(b'\x1b[A')
         s.wait(lambda t: 'page 2/3' in t and s.rasters() > before, 'Further Up stays inside previous tall page')
@@ -140,8 +187,7 @@ def scroll_checks(exe, evidence, dll):
         s.send(b'\x1b[1;3D')
         s.wait(lambda t: 'page 2/3' in t and s.rasters() > before, 'History restores backward-crossing position')
         payload = sixel_frames(s.session)[-1]
-        color = re.search(rb'#(\d+)', payload.split(b'#255;2;100;100;100', 1)[1])
-        require(color is not None and int(color[1]) == 28, 'Contents history lost the previous-page bottom anchor')
+        require(first_draw_color(payload) == (0, 100, 0), 'Contents history lost the previous-page bottom anchor')
         checks.append('contents history preserves the deferred previous-page bottom')
 
         (evidence / 'scroll-boundaries.txt').write_text(s.text(), encoding='utf-8')
