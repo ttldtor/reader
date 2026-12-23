@@ -131,6 +131,37 @@ int main() {
   auto boundedIntegral = subject::prepareFormula(R"(\int_0^1)", *font, *budget);
   check(integralOnly && boundedIntegral && boundedIntegral->extent.height > integralOnly->extent.height,
         "bounds extend above and below the integral");
+  subject::Options limitGeometry;
+  limitGeometry.fontHeight = 64;
+  auto bareSign = subject::prepareFormula(R"(\int)", *font, *budget, limitGeometry);
+  auto equalLimits = subject::prepareFormula(R"(\int_0^0)", *font, *budget, limitGeometry);
+  check(bareSign && equalLimits, "integral hook geometry");
+  auto limitImage = equalLimits->scene.render(*raster, equalLimits->extent, {0, 0, 0});
+  check(limitImage.has_value(), "integral hook raster");
+  const double upperCut = equalLimits->baseline - bareSign->baseline;
+  const double lowerCut = equalLimits->baseline + bareSign->extent.height - bareSign->baseline;
+  int upperLeft = equalLimits->extent.width, lowerLeft = equalLimits->extent.width;
+  const auto limitPixels = limitImage->pixels();
+
+  for (int y = 0; y < equalLimits->extent.height; ++y) {
+    for (int x = 0; x < equalLimits->extent.width; ++x) {
+      const auto offset = static_cast<std::size_t>(y * equalLimits->extent.width + x) * 3;
+
+      if (!(limitPixels[offset] || limitPixels[offset + 1] || limitPixels[offset + 2]))
+        continue;
+
+      if (y < upperCut)
+        upperLeft = std::min(upperLeft, x);
+
+      if (y > lowerCut)
+        lowerLeft = std::min(lowerLeft, x);
+    }
+  }
+
+  check(upperLeft < equalLimits->extent.width && lowerLeft < equalLimits->extent.width,
+        "both limits extend beyond the bare sign envelope");
+  check(lowerLeft + 2 < upperLeft, "lower bound follows the leftward hook instead of the upper bound column");
+
   auto naturalSpace = subject::prepareFormula("xdx", *font, *budget);
   auto thinSpace = subject::prepareFormula(R"(x\,dx)", *font, *budget);
   check(naturalSpace && thinSpace && thinSpace->extent.width - naturalSpace->extent.width >= 3 &&

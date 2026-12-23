@@ -18,6 +18,7 @@ constexpr double MIN_FONT_HEIGHT = 4;
 constexpr double SCRIPT_SCALE = 0.65;
 constexpr double FRACTION_SCALE = 0.85;
 constexpr double INTEGRAL_WIDTH = 0.55, INTEGRAL_HEIGHT = 1.8;
+constexpr double INTEGRAL_UPPER_END_X = 0.90, INTEGRAL_LOWER_END_X = 0.10;
 constexpr double INFINITY_WIDTH = 0.8, INFINITY_HEIGHT = 0.35;
 constexpr double THIN_SPACE = 1.0 / 6.0;
 constexpr std::size_t CURVE_STEPS = 16, INFINITY_STEPS = 32;
@@ -489,9 +490,9 @@ private:
     // control points stay in the unit square used by the conservative ink box.
     if (integral) {
       constexpr std::array<std::array<Point, 4>, 3> CURVES{
-        {{{{0.90, 0.08}, {0.76, 0.00}, {0.60, 0.00}, {0.56, 0.20}}},
+        {{{{INTEGRAL_UPPER_END_X, 0.08}, {0.76, 0.00}, {0.60, 0.00}, {0.56, 0.20}}},
          {{{0.56, 0.20}, {0.51, 0.40}, {0.49, 0.60}, {0.44, 0.80}}},
-         {{{0.44, 0.80}, {0.40, 1.00}, {0.24, 1.00}, {0.10, 0.92}}}}};
+         {{{0.44, 0.80}, {0.40, 1.00}, {0.24, 1.00}, {INTEGRAL_LOWER_END_X, 0.92}}}}};
 
       for (const auto &curve : CURVES) {
         auto previous = curve[0];
@@ -794,10 +795,17 @@ private:
 
       auto &script = nodes_[child];
       script.x = prepend ? columnWidth - script.box.right : scriptX;
+
+      if (!prepend && child == node.lower && isIntegral(base)) {
+        // The lower hook is left of the upper hook. Follow the same contour
+        // displacement instead of forcing both limits into a right-hand column.
+        script.x -= (INTEGRAL_UPPER_END_X - INTEGRAL_LOWER_END_X) * size * INTEGRAL_WIDTH;
+      }
+
       include(node.box, script);
 
       if (!prepend)
-        node.box.advance = std::max(node.box.advance, scriptX + script.box.advance);
+        node.box.advance = std::max(node.box.advance, script.x + script.box.advance);
     }
 
     return {};
