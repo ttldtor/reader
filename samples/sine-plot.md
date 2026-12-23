@@ -14,7 +14,7 @@ x = -6,6
 Both signs are shaded relative to y=0. On [-6,6] the signed area is zero; positive and negative regions cancel.
 
 ```plot
-y=cos(x)
+y=unknown(x)
 ```
 
 End of sine example. Shift+F4 shows the original source.

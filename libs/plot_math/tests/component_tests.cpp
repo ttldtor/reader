@@ -76,6 +76,14 @@ int main() {
             "composition rejects a different extent");
     }
   }
+  for (auto source : {"y=cos(x)", "y=tan(x)\nx=-3,3", "y=sqrt(x)\nx=-1,4", "y=abs(x)", "y=exp(x)\nx=-2,2",
+                      "y=log(x)\nx=-1,4", "y=1/(x-0.125)\nx=-2,2"}) {
+    auto spec = reader_plots::parsePlot(source);
+    check(spec.has_value(), "expression title parsed");
+    auto prepared = subject::prepareFunctionPlot(*spec, *font, *budget, options);
+    check(prepared.has_value(), "expression title prepared at narrow width and live font24");
+    check(prepared->scene.render(*raster, prepared->extent, background).has_value(), "expression title raster");
+  }
   std::string caption = "Owned footer";
   options.caption = caption;
   auto owned = subject::prepareFunctionPlot({-6, 6, reader_plots::Function::SINE}, *font, *budget, options);

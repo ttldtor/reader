@@ -618,3 +618,9 @@ The optional `reader_plot_math` adapter combines owning math and sampled-plot
 scenes only when both features are enabled. The generic `reader_plots` target
 remains independent. Raster composition uses one caller-supplied RasterContext
 and root budget for both source rasters and the final sealed RGB24 image.
+
+Native function plots use the independent fixed-capacity `reader_expression`
+compiler/evaluator. Conservative interval checks produce explicit sampled-data
+segment breaks, so the plot renderer does not connect lines or area fill through
+unproven domain intervals. The frontend owns expressions; there are no runtime
+script callbacks, user-defined functions or external engines.

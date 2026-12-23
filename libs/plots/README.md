@@ -16,20 +16,25 @@ and each supplied label to 512 bytes. Labels and a drawable plot area must fit.
 Sampling, tick buffers and derived command capacity are admitted on the shared
 budget. A failure never publishes a partial scene. Cancellation is cooperative.
 
-`parsePlot` and `prepareFunctionPlot` provide a deliberately limited frontend
-for `y=1/(1+x^2)` and `y=sin(x)` with optional `x=min,max`. Input is at most 4096 bytes and
-endpoints are bounded to [-1000,1000]. The function is evaluated into a finite
-point buffer; it is not a general expression evaluator. The finite-area caption
-uses atan(max)-atan(min), while the full real-line area is pi. The curve itself
-is a sampled visual approximation. Sine uses signed area cos(min)-cos(max),
-with fill above and below zero. At least eight samples per radian are required;
-a domain exceeding the fixed 513-point admission remains readable source.
-`showTitle` and `headerHeight` allow an independent caller to supply a title.
+`parsePlot` compiles `y=expression` with optional `x=min,max` through the
+independent `reader_expression` target. The expression is owned and bounded;
+see its [grammar and limits](../expression/README.md). The two original function
+forms retain their existing analytic area annotations. Other expressions use
+a bounded sample buffer with an approximate signed area over finite pieces.
+Undefined samples and intervals whose continuity cannot be established create
+explicit segment breaks. `Point::breakBefore` also lets direct sampled-data
+callers retain such gaps: neither line nor fill connects across one.
+
+The sample cap remains 513. Sine's original frontend still requires at least
+eight samples per radian; general expressions are sampled visual approximations
+and cannot promise faithful arbitrary high-frequency capture. The y axis for
+general expressions encloses sampled finite values and zero. `showTitle` and
+`headerHeight` allow an independent caller to supply a mathematical title.
 
 Build Reader with `READER_ENABLE_NATIVE_PLOTS=ON` to enable its experimental
 `plot` fence. Source builds default to OFF. An independent consumer can find
 `PortalsDrawing`, add this directory with `add_subdirectory`, and link
-`reader_plots`; no other Reader component is required.
+`reader_plots`; the expression directory must be added first; no Reader UI component is required.
 
 [The mixed Markdown example](../../samples/integral-area.md) combines the graph
 with native integral notation. [The developer guide](../../docs/developers.md#optional-native-markdown-graphics)

@@ -1714,8 +1714,13 @@ void nativePlotBlocksPreserveKindAndSource() {
   constexpr bool enabled = READER_ENABLE_NATIVE_PLOTS != 0;
   constexpr std::string_view SUPPORTED = "y=1/(1+x^2)\nx=-6,6";
 
-  for (const auto &[content, width, expectedImage] : std::array<std::tuple<std::string_view, int, bool>, 4>{
-         {{SUPPORTED, 300, enabled}, {"y=sin(x)", 300, enabled}, {"y=cos(x)", 300, false}, {SUPPORTED, 100, false}}}) {
+  for (const auto &[content, width, expectedImage] :
+       std::array<std::tuple<std::string_view, int, bool>, 6>{{{SUPPORTED, 300, enabled},
+                                                               {"y=sin(x)", 300, enabled},
+                                                               {"y=cos(x)", 300, enabled},
+                                                               {"y=1/(x-0.125)\nx=-2,2", 300, enabled},
+                                                               {"y=unknown(x)", 300, false},
+                                                               {SUPPORTED, 100, false}}}) {
     Resources resources;
     auto book = std::make_unique<Document>();
     book->format = BookFormat::MARKDOWN;

@@ -4,6 +4,7 @@
 #include <expected>
 #include <memory>
 #include <portals/drawing.hpp>
+#include <reader_expression/reader_expression.hpp>
 #include <span>
 #include <stop_token>
 #include <string_view>
@@ -23,8 +24,9 @@ enum class Error {
 
 /** @brief One finite point in mathematical coordinates. */
 struct Point {
-  double x{}; ///< Horizontal data coordinate.
-  double y{}; ///< Vertical data coordinate.
+  double x{};         ///< Horizontal data coordinate.
+  double y{};         ///< Vertical data coordinate.
+  bool breakBefore{}; ///< Start a new curve segment; no line/fill connects to the preceding point.
 };
 
 /** @brief Finite increasing axes; differences must also be finite. */
@@ -38,7 +40,8 @@ struct Bounds {
 /** @brief Supported bounded function frontend. */
 enum class Function {
   RECIPROCAL_QUADRATIC, ///< y=1/(1+x^2).
-  SINE                  ///< y=sin(x), with signed values and signed finite area.
+  SINE,                 ///< y=sin(x), with signed values and signed finite area.
+  EXPRESSION            ///< Compiled bounded expression; domain gaps break the curve.
 };
 
 /** @brief One supported function on a finite interval. */
@@ -46,7 +49,8 @@ struct FunctionPlot {
   double xMin{-6}; ///< Lower endpoint within [-1000,1000].
   double xMax{6};  ///< Strictly greater upper endpoint within [-1000,1000].
   Function function{
-    Function::RECIPROCAL_QUADRATIC}; ///< Function to evaluate; appended to preserve endpoint aggregates.
+    Function::RECIPROCAL_QUADRATIC};        ///< Function to evaluate; appended to preserve endpoint aggregates.
+  reader_expression::Expression expression; ///< Owning expression, required only for EXPRESSION.
 };
 
 /** @brief Output, admission and appearance settings. */
@@ -74,7 +78,7 @@ struct Prepared {
 };
 
 /** @brief Parse the bounded experimental plot fence without allocating.
- * @param input Borrowed ASCII source: y=1/(1+x^2) or y=sin(x), optional x=min,max; spaces are ignored.
+ * @param input Borrowed ASCII source: y=expression, optional x=min,max; spaces are ignored.
  * @param maxInputBytes Positive byte bound, at most 4096.
  * @return Supported finite function interval or a typed error.
  */

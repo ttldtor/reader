@@ -14,7 +14,7 @@ x = -6,6
 Visible window: [-6,6]. Its shaded area is about 2.8113; the full real-line area equals pi, including the tails outside the graph.
 
 ```plot
-y=cos(x)
+y=unknown(x)
 ```
 
 End of shaded-area example. Shift+F4 shows the source.

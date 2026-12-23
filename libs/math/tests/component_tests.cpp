@@ -177,6 +177,7 @@ int main() {
 
   render(R"(y=\sin(x))");
   render(R"(\sin x)");
+  render(R"(\cos(x)+\tan(x)+\exp(x)+\log(x))");
 
   auto bareBase = render("X");
   auto emptyLeft = render(R"(\prescript{}{}{X})");

@@ -209,8 +209,8 @@ private:
       if (command == "pi")
         return add(Kind::TEXT, "\xCF\x80");
 
-      if (command == "sin")
-        return add(Kind::TEXT, "sin");
+      if (command == "sin" || command == "cos" || command == "tan" || command == "exp" || command == "log")
+        return add(Kind::TEXT, command);
 
       if (command == "infty")
         return add(Kind::INFINITY_SIGN);
@@ -551,8 +551,14 @@ private:
     CLOSE
   };
 
+  bool namedFunction(const Node &node) const {
+    if (node.kind != Kind::TEXT)
+      return false;
+    return node.text == "sin" || node.text == "cos" || node.text == "tan" || node.text == "exp" || node.text == "log";
+  }
+
   Spacing spacing(const Node &node) const {
-    if (isIntegral(node) || (node.kind == Kind::TEXT && node.text == "sin"))
+    if (isIntegral(node) || namedFunction(node))
       return Spacing::OPERATOR;
 
     if (node.kind != Kind::TEXT)
@@ -600,8 +606,8 @@ private:
       if (currentClass == Spacing::BINARY && (unary || trailing))
         currentClass = Spacing::ORDINARY;
 
-      const bool functionParenthesis = currentClass == Spacing::OPEN && previous != NONE &&
-                                       nodes_[previous].kind == Kind::TEXT && nodes_[previous].text == "sin";
+      const bool functionParenthesis =
+        currentClass == Spacing::OPEN && previous != NONE && namedFunction(nodes_[previous]);
       const double gap = functionParenthesis ? 0 : size * std::max(space(previousClass), space(currentClass));
       item.x = node.box.advance;
 

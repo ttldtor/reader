@@ -38,10 +38,11 @@ Error mapDrawing(portals::drawing::Error error) {
   return Error::DRAWING_FAILURE;
 }
 
-bool validFunction(FunctionPlot p) {
+bool validFunction(const FunctionPlot &p) {
   return std::isfinite(p.xMin) && std::isfinite(p.xMax) && p.xMin < p.xMax && std::abs(p.xMin) <= DOMAIN_LIMIT &&
          std::abs(p.xMax) <= DOMAIN_LIMIT &&
-         (p.function == Function::RECIPROCAL_QUADRATIC || p.function == Function::SINE);
+         (p.function == Function::RECIPROCAL_QUADRATIC || p.function == Function::SINE ||
+          (p.function == Function::EXPRESSION && p.expression.valid()));
 }
 
 bool validOptions(const Options &o) {
@@ -131,12 +132,32 @@ std::expected<FunctionPlot, Error> parsePlot(std::string_view input, std::size_t
     const std::string_view value(compact.data(), size);
 
     if (!value.empty()) {
-      if (value == "y=1/(1+x^2)" || value == "y=sin(x)") {
+      if (value.starts_with("y=")) {
         if (function)
           return std::unexpected(Error::INVALID_INPUT);
 
         function = true;
-        plot.function = value == "y=sin(x)" ? Function::SINE : Function::RECIPROCAL_QUADRATIC;
+        auto expression = reader_expression::compile(line.substr(line.find('=') + 1));
+
+        if (!expression) {
+          switch (expression.error()) {
+          case reader_expression::Error::LIMIT:
+            return std::unexpected(Error::LIMIT);
+          case reader_expression::Error::UNSUPPORTED:
+            return std::unexpected(Error::UNSUPPORTED);
+          case reader_expression::Error::INVALID_INPUT:
+            return std::unexpected(Error::INVALID_INPUT);
+          }
+        }
+
+        if (value == "y=sin(x)") {
+          plot.function = Function::SINE;
+        } else if (value == "y=1/(1+x^2)") {
+          plot.function = Function::RECIPROCAL_QUADRATIC;
+        } else {
+          plot.function = Function::EXPRESSION;
+          plot.expression = std::move(*expression);
+        }
       } else if (value.starts_with("x=")) {
         if (domain)
           return std::unexpected(Error::INVALID_INPUT);
@@ -151,7 +172,8 @@ std::expected<FunctionPlot, Error> parsePlot(std::string_view input, std::size_t
         auto right = std::from_chars(value.data() + comma + 1, value.data() + value.size(), plot.xMax);
 
         if (left.ec != std::errc{} || right.ec != std::errc{} || left.ptr != value.data() + comma ||
-            right.ptr != value.data() + value.size() || !validFunction(plot))
+            right.ptr != value.data() + value.size() || !std::isfinite(plot.xMin) || !std::isfinite(plot.xMax) ||
+            plot.xMin >= plot.xMax || std::abs(plot.xMin) > DOMAIN_LIMIT || std::abs(plot.xMax) > DOMAIN_LIMIT)
           return std::unexpected(Error::INVALID_INPUT);
       } else {
         return std::unexpected(Error::UNSUPPORTED);
@@ -299,6 +321,10 @@ std::expected<Prepared, Error> preparePlot(std::span<const Point> points, Bounds
         ++segment;
 
       const auto a = points[segment - 1], b = points[segment];
+
+      if (b.breakBefore)
+        continue;
+
       const double t = (x - a.x) / (b.x - a.x);
       const double y = std::lerp(a.y, b.y, t);
       const double screenY = project({x, y}).y;
@@ -349,6 +375,9 @@ std::expected<Prepared, Error> preparePlot(std::span<const Point> points, Bounds
   for (std::size_t i = 1; i < points.size(); ++i) {
     if (stop.stop_requested())
       return std::unexpected(Error::CANCELLED);
+
+    if (points[i].breakBefore)
+      continue;
 
     auto result = line(project(points[i - 1]), project(points[i]), std::max(1.5, o.fontHeight * 0.12), o.curve);
 
@@ -415,20 +444,60 @@ std::expected<Prepared, Error> prepareFunctionPlot(FunctionPlot plot, const port
     count = std::max(count, required);
   }
 
+  std::size_t written = 0;
+  bool gap = true;
+  double yMin = 0, yMax = 0, sampledArea = 0;
+  bool hadGap = false;
+
   for (std::size_t i = 0; i < count; ++i) {
     if (stop.stop_requested())
       return std::unexpected(Error::CANCELLED);
 
     const double x =
       i + 1 == count ? plot.xMax : plot.xMin + (plot.xMax - plot.xMin) * static_cast<double>(i) / (count - 1);
-    samples[i] = {x, plot.function == Function::SINE ? std::sin(x) : 1 / (1 + x * x)};
+    const auto y = plot.function == Function::EXPRESSION
+                     ? plot.expression.evaluate(x)
+                     : std::optional<double>{plot.function == Function::SINE ? std::sin(x) : 1 / (1 + x * x)};
+
+    if (!y) {
+      gap = true;
+      hadGap = true;
+      continue;
+    }
+
+    const bool connected =
+      written != 0 && !gap &&
+      (plot.function != Function::EXPRESSION || plot.expression.continuous(samples[written - 1].x, x));
+
+    if (written != 0 && !connected)
+      hadGap = true;
+
+    if (connected) {
+      const auto previous = samples[written - 1];
+      sampledArea += (previous.y * 0.5 + *y * 0.5) * (x - previous.x);
+
+      if (!std::isfinite(sampledArea))
+        return std::unexpected(Error::LIMIT);
+    }
+
+    samples[written++] = {x, *y, !connected};
+    yMin = std::min(yMin, *y);
+    yMax = std::max(yMax, *y);
+    gap = false;
   }
 
+  if (written < 2)
+    return std::unexpected(Error::UNSUPPORTED);
+
   std::array<char, 64> caption{};
-  const std::string_view prefix = plot.function == Function::SINE ? "Signed area ~ " : "Visible area ~ ";
+  const std::string_view prefix = plot.function == Function::EXPRESSION
+                                    ? (hadGap ? "Pieces area ~ " : "Sampled area ~ ")
+                                  : plot.function == Function::SINE ? "Signed area ~ "
+                                                                    : "Visible area ~ ";
   std::copy(prefix.begin(), prefix.end(), caption.begin());
-  const double area = plot.function == Function::SINE ? std::cos(plot.xMin) - std::cos(plot.xMax)
-                                                      : std::atan(plot.xMax) - std::atan(plot.xMin);
+  const double area = plot.function == Function::EXPRESSION ? sampledArea
+                      : plot.function == Function::SINE     ? std::cos(plot.xMin) - std::cos(plot.xMax)
+                                                            : std::atan(plot.xMax) - std::atan(plot.xMin);
   auto number =
     std::to_chars(caption.data() + prefix.size(), caption.data() + caption.size(), area, std::chars_format::general, 5);
 
@@ -436,16 +505,25 @@ std::expected<Prepared, Error> prepareFunctionPlot(FunctionPlot plot, const port
     return std::unexpected(Error::LIMIT);
 
   if (o.title.empty() && o.showTitle)
-    o.title = plot.function == Function::SINE ? "y = sin(x)" : "y = 1 / (1 + x^2)";
+    o.title = plot.function == Function::EXPRESSION ? plot.expression.source()
+              : plot.function == Function::SINE     ? "y = sin(x)"
+                                                    : "y = 1 / (1 + x^2)";
 
   if (o.caption.empty())
     o.caption = {caption.data(), static_cast<std::size_t>(number.ptr - caption.data())};
 
   if (o.annotation.empty())
-    o.annotation = plot.function == Function::SINE ? "Fill relative to y=0" : "Whole real line: \xCF\x80";
+    o.annotation = plot.function == Function::RECIPROCAL_QUADRATIC ? "Whole real line: \xCF\x80"
+                   : hadGap                                        ? "Unproven spans omitted"
+                                                                   : "Fill relative to y=0";
 
-  return preparePlot(std::span<const Point>{samples.data(), count},
-                     {plot.xMin, plot.xMax, plot.function == Function::SINE ? -1.1 : 0, 1.1}, font, std::move(budget),
-                     o, stop);
+  Bounds bounds{plot.xMin, plot.xMax, plot.function == Function::SINE ? -1.1 : 0, 1.1};
+  if (plot.function == Function::EXPRESSION) {
+    const double span = yMax - yMin;
+    const double padding = span > 0 ? span * 0.05 : 1;
+    bounds.yMin = yMin - padding;
+    bounds.yMax = yMax + padding;
+  }
+  return preparePlot(std::span<const Point>{samples.data(), written}, bounds, font, std::move(budget), o, stop);
 }
 } // namespace reader_plots

@@ -154,6 +154,7 @@ std::expected<Prepared, Error> prepareFunctionPlot(reader_plots::FunctionPlot pl
   math.maxHeight = options.maxHeight - INSET * 2;
   math.foreground = options.foreground;
   std::string_view source;
+  reader_expression::MathText expressionTitle;
 
   switch (plot.function) {
   case reader_plots::Function::RECIPROCAL_QUADRATIC:
@@ -162,6 +163,20 @@ std::expected<Prepared, Error> prepareFunctionPlot(reader_plots::FunctionPlot pl
   case reader_plots::Function::SINE:
     source = R"(y=\sin(x))";
     break;
+  case reader_plots::Function::EXPRESSION: {
+    auto title = plot.expression.math();
+    if (!title)
+      return std::unexpected(title.error() == reader_expression::Error::LIMIT ? Error::LIMIT : Error::INVALID_INPUT);
+    // The serialized title is bounded and owned until preparation copies it.
+    if (title->size + 2 > title->bytes.size())
+      return std::unexpected(Error::LIMIT);
+    expressionTitle.bytes[0] = 'y';
+    expressionTitle.bytes[1] = '=';
+    std::copy_n(title->bytes.begin(), title->size, expressionTitle.bytes.begin() + 2);
+    expressionTitle.size = title->size + 2;
+    source = expressionTitle.view();
+    break;
+  }
   default:
     return std::unexpected(Error::INVALID_INPUT);
   }

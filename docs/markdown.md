@@ -177,32 +177,42 @@ larger values remain in the original source, available with Shift+F4.
 
 ## Optional sampled plots (experimental)
 
-`READER_ENABLE_NATIVE_PLOTS=ON` enables a separate native C++ extension; it
-defaults to OFF in source builds. The first `plot` fence is a Reader-specific
-bounded frontend, not a standard Markdown feature or general expression language:
+`READER_ENABLE_NATIVE_PLOTS=ON` enables a separate native C++ extension, OFF
+by default in source builds. The `plot` fence is a Reader-specific bounded
+expression language, not a standard Markdown feature:
 
 ```plot
-y=1/(1+x^2)
-x = -6,6
+y=sin(x)+cos(x)/2
+x=-6,6
 ```
 
-`y=sin(x)` is also accepted. The optional increasing x interval defaults to
-[-6,6], with endpoints within [-1000,1000]; spaces and blank lines are ignored.
-The extension evaluates finite sample points, draws a piecewise-linear curve,
-axes and labels, and fills to the zero baseline. It creates an owning Drawing
-scene through the existing SIXEL path, without JS or external renderers.
-Unknown expressions remain readable source, and fitting/admission follows the
-existing native-block fallback and retry rules.
+Expressions support `x`, finite decimal/scientific numbers, constants `pi` and
+`e`, parentheses, `+ - * / ^`, and `sin`, `cos`, `tan`, `sqrt`, `abs`, `exp`,
+`log` (natural logarithm). Angles are radians. Exponentiation associates right;
+`-x^2` means `-(x^2)`. Multiplication must be explicit. There are no variables,
+assignments, scripts, arbitrary calls or JavaScript. The optional increasing
+x interval defaults to [-6,6], bounded by [-1000,1000].
 
-The visible finite area is distinguished from the full real-line integral: at
-[-6,6], the former is approximately 2.8113 and the latter is pi. Sampling is a
-visual approximation, not a numerical proof. The graph follows the reading
-column and palette; source switching preserves the original Markdown.
-[Integral and shaded area](../samples/integral-area.md) is a runnable example.
+The expression component owns at most 128 nodes, accepts at most 512 input
+bytes and limits parser depth to 24. Plots retain the existing 513-sample cap.
+Undefined or overflowing samples are omitted. Conservative interval checks
+break both lines and fill at potential poles or undefined regions, including
+between samples. Some safe intervals can also be omitted when continuity
+cannot be established conservatively. This is sampled visualization, not a
+proof of continuity, integration or faithful capture of arbitrarily rapid
+oscillation. An entirely undefined domain stays readable source.
 
-With both math and plots enabled, the optional `reader_plot_math` adapter draws
-plot titles through the existing math component: a real stacked fraction or
-`y=\sin(x)`, rather than literal caret notation. Sine shades both signs relative
-to zero and labels signed area; it has no full-real-line area claim. The fixed
-513-point cap rejects intervals too wide to sample at eight points per radian.
-[The sine example](../samples/sine-plot.md) also shows unsupported cosine fallback.
+The y axis scales to finite sampled values and zero. Very large values may
+compress nearby detail. General-expression area captions approximate only the
+connected finite sampled pieces; with domain gaps they do not claim an integral
+across singularities. The reciprocal-quadratic example retains its exact
+finite-area annotation and distinguishes it from the full-real-line value pi.
+
+With math enabled too, `reader_plot_math` draws titles through the existing
+math renderer, including stacked fractions and indices. Square root and
+absolute value titles currently use function notation `sqrt(...)` and `abs(...)`.
+The generic sampled-data component remains independent of math. Theme colors,
+source switching and existing native-block fallback/retry behavior are retained.
+
+Runnable examples: [integral and area](../samples/integral-area.md),
+[sine](../samples/sine-plot.md), and [expressions and domain gaps](../samples/plot-expressions.md).

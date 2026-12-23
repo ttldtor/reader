@@ -25,7 +25,7 @@ int main() {
         "y=1/(1+x^2)\nx=0,1,2", "y=1/(1+x^2)\nx=-6,6\nx=-4,4", "y=1/(1+x^2)\ny=1/(1+x^2)"})
     check(!subject::parsePlot(source), "invalid/duplicate/missing plot input");
 
-  auto unsupported = subject::parsePlot("y=cos(x)");
+  auto unsupported = subject::parsePlot("y=unknown(x)");
   check(!unsupported && unsupported.error() == subject::Error::UNSUPPORTED, "unsupported expression stays source");
   const auto sine = subject::parsePlot("y=sin(x)\nx=-6,6");
   check(sine && sine->function == subject::Function::SINE, "sine frontend kind");
@@ -101,6 +101,28 @@ int main() {
   }
 
   check(above > 100 && below > 100, "sine fill occupies both sides of the zero axis");
+  for (auto source : {"y=cos(x)", "y=tan(x)\nx=-3,3", "y=sqrt(x)\nx=-1,4", "y=abs(x)", "y=exp(x)\nx=-2,2",
+                      "y=log(x)\nx=-1,4", "y=sin(x)+cos(x)/2", "y=1/(x-0.125)\nx=-2,2"}) {
+    auto expression = subject::parsePlot(source);
+    check(expression && expression->function == subject::Function::EXPRESSION, "compiled expression plot");
+    auto rendered = subject::prepareFunctionPlot(*expression, *font, *budget, options);
+    check(rendered.has_value(), "expression domains and discontinuities render");
+    image(*rendered);
+  }
+  check(!subject::parsePlot("y=s in(x)"), "function token boundary preserved");
+  check(!subject::parsePlot("y=1 2"), "number token boundary preserved");
+  auto overflowArea = subject::parsePlot("y=1e308");
+  check(overflowArea.has_value(), "finite high-magnitude expression");
+  const auto rejectedArea = subject::prepareFunctionPlot(*overflowArea, *font, *budget, options);
+  check(!rejectedArea && rejectedArea.error() == subject::Error::LIMIT, "area overflow never publishes inf caption");
+  auto emptyDomain = subject::parsePlot("y=sqrt(-1)");
+  check(emptyDomain && !subject::prepareFunctionPlot(*emptyDomain, *font, *budget, options), "empty domain fallback");
+  std::array<subject::Point, 2> separated{{{-1, -1, false}, {1, 1, true}}};
+  auto separatedPlot = subject::preparePlot(separated, {-1, 1, -1.1, 1.1}, *font, *budget, options);
+  check(separatedPlot.has_value(), "separated points retain owning plot");
+  auto separatedImage = image(*separatedPlot);
+  check(countColor(separatedImage, options.curve) == 0 && countColor(separatedImage, options.fill) == 0,
+        "domain gaps have neither connecting line nor extrapolated fill");
   auto invalidFunction = *sine;
   invalidFunction.function = static_cast<subject::Function>(99);
   const auto invalidKind = subject::prepareFunctionPlot(invalidFunction, *font, *budget, options);

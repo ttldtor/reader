@@ -3,7 +3,7 @@
 add_library(reader_plots STATIC src/plots.cpp)
 target_compile_features(reader_plots PUBLIC cxx_std_23)
 target_include_directories(reader_plots PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(reader_plots PUBLIC portals::drawing)
+target_link_libraries(reader_plots PUBLIC portals::drawing reader_expression)
 if(READER_BUILD_TESTS)
   add_executable(reader_plots_component_tests tests/component_tests.cpp)
   target_link_libraries(reader_plots_component_tests PRIVATE reader_plots)

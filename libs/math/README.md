@@ -6,5 +6,5 @@ This first slice supports only ASCII formula tokens with single or grouped super
 
 Build through the parent project with the relevant feature and test options enabled. No source data, generated code or filesystem access is required at runtime. The API is experimental.
 
-`\sin` renders an upright function name with measured argument spacing, including
+`\sin`, `\cos`, `\tan`, `\exp` and `\log` render upright function names with measured argument spacing, including
 parenthesized arguments. Plot-title integration is optional in `reader_plot_math`.

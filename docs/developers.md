@@ -471,7 +471,7 @@ and large-image work-budget regression, without the unrelated host checks.
 0 for success/help, 1 for a failed check, and 2 for invalid arguments. The focused
 mode uses in-memory fixtures and does not start UI processes or write files.
 
-`native_graphics_smoke.py --scenario rendering|navigation|palette|fractions|prescripts|integrals|plots|sine|plot-math|all` selects
+`native_graphics_smoke.py --scenario rendering|navigation|palette|fractions|prescripts|integrals|plots|sine|expressions|plot-math|all` selects
 transport checks (default: all); `--theme both|dark|light` scopes the rendering
 cases. The palette case cycles all built-in themes and resolved AUTO in one
 session, checks decoded backgrounds against actual text cells and verifies that
@@ -542,3 +542,9 @@ titles without adding math dependencies to the generic plot target. Build
 `reader_plot_math_component_tests` for composition, ownership and pressure checks.
 `native_graphics_smoke.py --scenario plot-math` selects just the reciprocal and
 sine examples, with both themes, 32/112-column resize, source and scroll checks.
+
+`reader_expression` is a fixed-capacity, UI-independent C++ expression compiler
+and evaluator. `reader_expression_tests` covers grammar, numeric
+results, domain and interval-continuity rejection. The plot tests separately
+check that `breakBefore` suppresses both line and fill. The focused `plot-math`
+transport scenario also includes the checked-in expression/pole example.
