@@ -170,7 +170,11 @@ prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookForm
                     static_cast<unsigned char>((fg.green + bg.green * 3) / 4),
                     static_cast<unsigned char>((fg.blue + bg.blue * 3) / 4)};
 
+#    if READER_ENABLE_NATIVE_MATH
+    return prepare(reader_plot_math::prepareFunctionPlot(*plotSpec, font, budget, options, stop));
+#    else
     return prepare(reader_plots::prepareFunctionPlot(*plotSpec, font, budget, options, stop));
+#    endif
   }
 #  endif
 #else
@@ -188,12 +192,29 @@ std::expected<portals::RasterImage, SourceError>
 rasterNativeGraphic(const NativePrepared &prepared, const PortalsDocumentPresentation &presentation,
                     const std::shared_ptr<portals::RasterContext> &raster, std::stop_token stop) {
   auto bg = presentation.palette.background;
-  auto image = prepared.scene.render(*raster, prepared.extent, {bg.red, bg.green, bg.blue}, stop);
-  if (!image) {
-    if (auto error = drawingError(image.error()))
-      return std::unexpected(*error);
-    return std::unexpected(SourceError::WOULD_BLOCK);
-  }
-  return std::move(*image);
+  auto render = [&](const auto &scene) -> std::expected<portals::RasterImage, SourceError> {
+    auto image = scene.render(*raster, prepared.extent, {bg.red, bg.green, bg.blue}, stop);
+
+    if (!image) {
+      using Error = std::remove_cvref_t<decltype(image.error())>;
+
+      if constexpr (std::is_same_v<Error, portals::drawing::Error>) {
+        if (auto error = drawingError(image.error()))
+          return std::unexpected(*error);
+      } else {
+        if (auto error = retryError(image.error()))
+          return std::unexpected(*error);
+      }
+
+      return std::unexpected(SourceError::WOULD_BLOCK);
+    }
+
+    return std::move(*image);
+  };
+#if READER_ENABLE_NATIVE_PLOTS && READER_ENABLE_NATIVE_MATH
+  return std::visit(render, prepared.scene);
+#else
+  return render(prepared.scene);
+#endif
 }
 } // namespace reader::detail

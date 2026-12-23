@@ -186,7 +186,7 @@ y=1/(1+x^2)
 x = -6,6
 ```
 
-Only this function is accepted. The optional increasing x interval defaults to
+`y=sin(x)` is also accepted. The optional increasing x interval defaults to
 [-6,6], with endpoints within [-1000,1000]; spaces and blank lines are ignored.
 The extension evaluates finite sample points, draws a piecewise-linear curve,
 axes and labels, and fills to the zero baseline. It creates an owning Drawing
@@ -199,3 +199,10 @@ The visible finite area is distinguished from the full real-line integral: at
 visual approximation, not a numerical proof. The graph follows the reading
 column and palette; source switching preserves the original Markdown.
 [Integral and shaded area](../samples/integral-area.md) is a runnable example.
+
+With both math and plots enabled, the optional `reader_plot_math` adapter draws
+plot titles through the existing math component: a real stacked fraction or
+`y=\sin(x)`, rather than literal caret notation. Sine shades both signs relative
+to zero and labels signed area; it has no full-real-line area claim. The fixed
+513-point cap rejects intervals too wide to sample at eight points per radian.
+[The sine example](../samples/sine-plot.md) also shows unsupported cosine fallback.

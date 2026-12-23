@@ -209,6 +209,9 @@ private:
       if (command == "pi")
         return add(Kind::TEXT, "\xCF\x80");
 
+      if (command == "sin")
+        return add(Kind::TEXT, "sin");
+
       if (command == "infty")
         return add(Kind::INFINITY_SIGN);
 
@@ -549,7 +552,7 @@ private:
   };
 
   Spacing spacing(const Node &node) const {
-    if (isIntegral(node))
+    if (isIntegral(node) || (node.kind == Kind::TEXT && node.text == "sin"))
       return Spacing::OPERATOR;
 
     if (node.kind != Kind::TEXT)
@@ -597,7 +600,9 @@ private:
       if (currentClass == Spacing::BINARY && (unary || trailing))
         currentClass = Spacing::ORDINARY;
 
-      const double gap = size * std::max(space(previousClass), space(currentClass));
+      const bool functionParenthesis = currentClass == Spacing::OPEN && previous != NONE &&
+                                       nodes_[previous].kind == Kind::TEXT && nodes_[previous].text == "sin";
+      const double gap = functionParenthesis ? 0 : size * std::max(space(previousClass), space(currentClass));
       item.x = node.box.advance;
 
       if (previous != NONE && gap > 0) {

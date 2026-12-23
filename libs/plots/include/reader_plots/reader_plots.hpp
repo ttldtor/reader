@@ -35,10 +35,18 @@ struct Bounds {
   double yMax{1.1}; ///< Inclusive vertical upper bound.
 };
 
-/** @brief The first supported function, y=1/(1+x^2), on a finite interval. */
+/** @brief Supported bounded function frontend. */
+enum class Function {
+  RECIPROCAL_QUADRATIC, ///< y=1/(1+x^2).
+  SINE                  ///< y=sin(x), with signed values and signed finite area.
+};
+
+/** @brief One supported function on a finite interval. */
 struct FunctionPlot {
   double xMin{-6}; ///< Lower endpoint within [-1000,1000].
   double xMax{6};  ///< Strictly greater upper endpoint within [-1000,1000].
+  Function function{
+    Function::RECIPROCAL_QUADRATIC}; ///< Function to evaluate; appended to preserve endpoint aggregates.
 };
 
 /** @brief Output, admission and appearance settings. */
@@ -55,6 +63,8 @@ struct Options {
   std::string_view title;                            ///< Optional copied title; at most 512 bytes and must fit.
   std::string_view caption;                          ///< Optional copied footer line; same bounds as title.
   std::string_view annotation;                       ///< Optional second copied footer line; same bounds as title.
+  bool showTitle{true}; ///< Paint a plain title; false permits an independently composed formula header.
+  int headerHeight{};   ///< Minimum reserved top band in pixels; zero uses the default, at most maxHeight.
 };
 
 /** @brief Owned display list retaining copied labels, font leases and credits. */
@@ -64,7 +74,7 @@ struct Prepared {
 };
 
 /** @brief Parse the bounded experimental plot fence without allocating.
- * @param input Borrowed ASCII source: y=1/(1+x^2), optional x=min,max; spaces are ignored.
+ * @param input Borrowed ASCII source: y=1/(1+x^2) or y=sin(x), optional x=min,max; spaces are ignored.
  * @param maxInputBytes Positive byte bound, at most 4096.
  * @return Supported finite function interval or a typed error.
  */
@@ -82,11 +92,11 @@ std::expected<Prepared, Error> preparePlot(std::span<const Point> points, Bounds
                                            const portals::drawing::Font &font,
                                            std::shared_ptr<portals::SourceBudget> budget, Options options = {},
                                            std::stop_token stop = {});
-/** @brief Sample y=1/(1+x^2), then use the generic sampled-data renderer.
+/** @brief Sample the selected function, then use the generic sampled-data renderer.
  * @param plot Finite function interval within [-1000,1000].
  * @param font Owning trusted font lease on the shared root.
  * @param budget Root charging sample scratch, preparation and scene storage.
- * @param options Output/appearance settings; empty labels receive function/finite-area/full-area defaults.
+ * @param options Output/appearance settings; empty labels receive function-specific area and baseline defaults.
  * @param stop Cooperative cancellation.
  * @return Owning plot scene or typed error, without retaining sample storage.
  */

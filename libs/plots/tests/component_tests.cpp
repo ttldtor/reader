@@ -25,8 +25,11 @@ int main() {
         "y=1/(1+x^2)\nx=0,1,2", "y=1/(1+x^2)\nx=-6,6\nx=-4,4", "y=1/(1+x^2)\ny=1/(1+x^2)"})
     check(!subject::parsePlot(source), "invalid/duplicate/missing plot input");
 
-  auto unsupported = subject::parsePlot("y=sin(x)");
+  auto unsupported = subject::parsePlot("y=cos(x)");
   check(!unsupported && unsupported.error() == subject::Error::UNSUPPORTED, "unsupported expression stays source");
+  const auto sine = subject::parsePlot("y=sin(x)\nx=-6,6");
+  check(sine && sine->function == subject::Function::SINE, "sine frontend kind");
+  check(!subject::parsePlot("y=sin(x)\ny=1/(1+x^2)"), "mixed duplicate functions");
   check(!subject::parsePlot("y=1/(1+x^2)", 4), "input cap");
   check(!subject::parsePlot("y=1/(1+x^2)", 0), "zero input cap");
 
@@ -77,6 +80,38 @@ int main() {
       }
     }
   }
+
+  options.maxWidth = 300;
+  const auto sinePlot = subject::prepareFunctionPlot(*sine, *font, *budget, options);
+  check(sinePlot.has_value(), "sine with positive and negative values");
+  auto sineImage = image(*sinePlot);
+  const auto sinePixels = sineImage.pixels();
+  const int zeroY =
+    static_cast<int>((8 + options.fontHeight * 2.5 + sineImage.extent().height - 8 - options.fontHeight * 4) / 2);
+  std::size_t above = 0, below = 0;
+
+  for (int y = 0; y < sineImage.extent().height; ++y) {
+    for (int x = 0; x < sineImage.extent().width; ++x) {
+      const auto at = static_cast<std::size_t>(y * sineImage.extent().width + x) * 3;
+      const bool fill = sinePixels[at] == options.fill.red && sinePixels[at + 1] == options.fill.green &&
+                        sinePixels[at + 2] == options.fill.blue;
+      above += fill && y < zeroY;
+      below += fill && y > zeroY;
+    }
+  }
+
+  check(above > 100 && below > 100, "sine fill occupies both sides of the zero axis");
+  auto invalidFunction = *sine;
+  invalidFunction.function = static_cast<subject::Function>(99);
+  const auto invalidKind = subject::prepareFunctionPlot(invalidFunction, *font, *budget, options);
+  check(!invalidKind && invalidKind.error() == subject::Error::INVALID_INPUT, "unknown function enum rejected");
+  auto invalidHeader = options;
+  invalidHeader.headerHeight = -1;
+  check(!subject::prepareFunctionPlot(*sine, *font, *budget, invalidHeader), "negative header band rejected");
+  invalidHeader.headerHeight = options.maxHeight + 1;
+  check(!subject::prepareFunctionPlot(*sine, *font, *budget, invalidHeader), "oversized header band rejected");
+  const auto sparseSine = subject::prepareFunctionPlot({-1000, 1000, subject::Function::SINE}, *font, *budget, options);
+  check(!sparseSine && sparseSine.error() == subject::Error::LIMIT, "periodic aliasing rejected at fixed sample cap");
 
   options.maxWidth = 300;
   options.shade = false;

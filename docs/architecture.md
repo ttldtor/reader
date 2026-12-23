@@ -613,3 +613,8 @@ finite. Source builds omit this library and its tests when the feature is OFF.
 Reader recognizes an experimental `plot` fence only when enabled, supplies
 theme colors/viewport and reuses native-block preparation, revision, anchors,
 image fractions and transport. Portals needs no plot-specific changes.
+
+The optional `reader_plot_math` adapter combines owning math and sampled-plot
+scenes only when both features are enabled. The generic `reader_plots` target
+remains independent. Raster composition uses one caller-supplied RasterContext
+and root budget for both source rasters and the final sealed RGB24 image.

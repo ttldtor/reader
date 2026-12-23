@@ -175,6 +175,9 @@ int main() {
   const auto integralTooTall = subject::prepareFormula(R"(\int_0^1)", *font, *budget, integralHeightLimit);
   check(!integralTooTall && integralTooTall.error() == subject::Error::LIMIT, "integral height limit");
 
+  render(R"(y=\sin(x))");
+  render(R"(\sin x)");
+
   auto bareBase = render("X");
   auto emptyLeft = render(R"(\prescript{}{}{X})");
   check(bareBase.extent().width == emptyLeft.extent().width && bareBase.extent().height == emptyLeft.extent().height &&

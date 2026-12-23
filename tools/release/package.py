@@ -37,7 +37,7 @@ SAMPLE_FILES = (
     "math-fractions.md",
     "math-prescripts.md",
     "math-integrals.md",
-    "integral-area.md",
+    "integral-area.md", "sine-plot.md",
 )
 SDK_INFO = {
     "windows": "8a0f3e12a8c605c60533ea609bf8e133e692d09810973c59cfcbf4b66c5d6e92",

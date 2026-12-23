@@ -471,7 +471,7 @@ and large-image work-budget regression, without the unrelated host checks.
 0 for success/help, 1 for a failed check, and 2 for invalid arguments. The focused
 mode uses in-memory fixtures and does not start UI processes or write files.
 
-`native_graphics_smoke.py --scenario rendering|navigation|palette|fractions|prescripts|integrals|plots|all` selects
+`native_graphics_smoke.py --scenario rendering|navigation|palette|fractions|prescripts|integrals|plots|sine|plot-math|all` selects
 transport checks (default: all); `--theme both|dark|light` scopes the rendering
 cases. The palette case cycles all built-in themes and resolved AUTO in one
 session, checks decoded backgrounds against actual text cells and verifies that
@@ -523,7 +523,7 @@ exhaustion, limits, font sizes, source ownership and bound-order equivalence.
 The optional `reader_plots` library exposes `preparePlot(span<Point>, Bounds,
 Font, SourceBudget, Options)` for reusable sampled-data scenes. Its function
 frontend is independent of the generic renderer; `parsePlot` accepts the
-reciprocal quadratic and finite interval, and `prepareFunctionPlot` samples it.
+reciprocal quadratic or sine and finite interval, and `prepareFunctionPlot` samples it.
 
 Enable it with `-DREADER_ENABLE_NATIVE_PLOTS=ON`; build
 `reader_plots_component_tests` for point/geometry/admission/lifetime checks.
@@ -536,3 +536,9 @@ The scenario requires both native math and native plots in the supplied exe.
 A plot derives finite command capacity from admitted pixel width, point count
 and bounded ticks. The temporary sample/tick buffers and immutable scene share
 the document budget. This does not change the math renderer's command limit.
+
+When math and plots are enabled together, `reader_plot_math` composes mathematical
+titles without adding math dependencies to the generic plot target. Build
+`reader_plot_math_component_tests` for composition, ownership and pressure checks.
+`native_graphics_smoke.py --scenario plot-math` selects just the reciprocal and
+sine examples, with both themes, 32/112-column resize, source and scroll checks.

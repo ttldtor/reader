@@ -373,6 +373,10 @@ if(READER_ENABLE_NATIVE_PLOTS)
   add_subdirectory(libs/plots)
   target_link_libraries(reader_portals PRIVATE reader_plots)
 endif()
+if(READER_ENABLE_NATIVE_PLOTS AND READER_ENABLE_NATIVE_MATH)
+  add_subdirectory(libs/plot_math)
+  target_link_libraries(reader_portals PRIVATE reader_plot_math)
+endif()
 target_compile_definitions(reader_portals PUBLIC
   READER_ENABLE_NATIVE_MATH=$<BOOL:${READER_ENABLE_NATIVE_MATH}>
   READER_ENABLE_NATIVE_DIAGRAMS=$<BOOL:${READER_ENABLE_NATIVE_DIAGRAMS}>

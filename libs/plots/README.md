@@ -17,11 +17,14 @@ Sampling, tick buffers and derived command capacity are admitted on the shared
 budget. A failure never publishes a partial scene. Cancellation is cooperative.
 
 `parsePlot` and `prepareFunctionPlot` provide a deliberately limited frontend
-for `y=1/(1+x^2)` with optional `x=min,max`. Input is at most 4096 bytes and
+for `y=1/(1+x^2)` and `y=sin(x)` with optional `x=min,max`. Input is at most 4096 bytes and
 endpoints are bounded to [-1000,1000]. The function is evaluated into a finite
 point buffer; it is not a general expression evaluator. The finite-area caption
 uses atan(max)-atan(min), while the full real-line area is pi. The curve itself
-is a sampled visual approximation.
+is a sampled visual approximation. Sine uses signed area cos(min)-cos(max),
+with fill above and below zero. At least eight samples per radian are required;
+a domain exceeding the fixed 513-point admission remains readable source.
+`showTitle` and `headerHeight` allow an independent caller to supply a title.
 
 Build Reader with `READER_ENABLE_NATIVE_PLOTS=ON` to enable its experimental
 `plot` fence. Source builds default to OFF. An independent consumer can find

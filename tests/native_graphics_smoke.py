@@ -4,7 +4,7 @@
 
 Run: python tests/native_graphics_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY
 Requires both native graphics features and Python 3. --scenario selects all
-(default), rendering, navigation, palette, fractions, prescripts, integrals or plots; --theme selects both palettes (default), dark
+(default), rendering, navigation, palette, fractions, prescripts, integrals or plots/sine/plot-math; --theme selects both palettes (default), dark
 or light for rendering. Fractions, prescripts, integrals and plots check the checked-in examples.
 Checks wide/narrow light/dark,
 resize and source round trips. --conpty-dll selects an existing Windows runtime.
@@ -221,7 +221,7 @@ def run(args, evidence, checks):
 
 
 def run_math_sample(args, evidence, checks, case):
-    expected_rasters = 2 if case == 'plots' else 3
+    expected_rasters = 2 if case in ('plots', 'sine') else 3
     if case == 'fractions':
         filename, prefix = 'math-fractions.md', 'fraction'
         marker, ready_marker = 'The first step', 'Fractions can also'
@@ -237,10 +237,15 @@ def run_math_sample(args, evidence, checks, case):
         marker, ready_marker = 'The area under', 'A finite interval'
         source_marker, fallback = r'\int_{-\infty}', r'\unknown{x}'
         end_tokens = ('integral', 'example.')
+    elif case == 'sine':
+        filename, prefix = 'sine-plot.md', 'sine'
+        marker, ready_marker = 'The sine', 'Both signs'
+        source_marker, fallback = 'x = -6,6', 'y=cos(x)'
+        end_tokens = ('sine', 'example.')
     else:
         filename, prefix = 'integral-area.md', 'plot'
         marker, ready_marker = 'The curve', 'Visible window'
-        source_marker, fallback = 'x = -6,6', 'y=sin(x)'
+        source_marker, fallback = 'x = -6,6', 'y=cos(x)'
         end_tokens = ('shaded-area', 'example.')
     sample = Path(__file__).resolve().parents[1] / 'samples' / filename
     book = evidence / sample.name
@@ -279,8 +284,8 @@ def main():
     parser.add_argument('--exe', type=Path, required=True, help='Reader with both native graphics features.')
     parser.add_argument('--evidence-dir', type=Path, required=True, help='New directory for owned captures.')
     parser.add_argument('--conpty-dll', type=Path, help='Optional existing Windows ConPTY runtime.')
-    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation', 'palette', 'fractions', 'prescripts', 'integrals', 'plots'), default='all',
-                        help='Check both paths (default), rendered output, graphic navigation, stable palette/theme switching or fraction/index/prescript/integral/plot samples.')
+    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation', 'palette', 'fractions', 'prescripts', 'integrals', 'plots', 'sine', 'plot-math'), default='all',
+                        help='Check both paths (default), rendered output, graphic navigation, stable palette/theme switching or fraction/index/prescript/integral/plot samples; plot-math selects both plot examples.')
     parser.add_argument('--theme', choices=('both', 'dark', 'light'), default='both',
                         help='Palettes for the rendering scenario; default both.')
     args = parser.parse_args()
@@ -288,10 +293,10 @@ def main():
     checks = []
     result = {'host_capabilities': synthetic_graphics_profile(), 'physical_pixels_verified': False, 'checks': checks}
     try:
-        for case in ('fractions', 'prescripts', 'integrals', 'plots'):
-            if args.scenario in ('all', case):
+        for case in ('fractions', 'prescripts', 'integrals', 'plots', 'sine'):
+            if args.scenario in ('all', case) or (args.scenario == 'plot-math' and case in ('plots', 'sine')):
                 run_math_sample(args, args.evidence_dir, checks, case)
-        if args.scenario not in ('fractions', 'prescripts', 'integrals', 'plots'):
+        if args.scenario not in ('fractions', 'prescripts', 'integrals', 'plots', 'sine', 'plot-math'):
             run(args, args.evidence_dir, checks)
         if args.scenario in ('all', 'palette'):
             palette_book = args.evidence_dir / 'palette.md'

@@ -40,14 +40,15 @@ Error mapDrawing(portals::drawing::Error error) {
 
 bool validFunction(FunctionPlot p) {
   return std::isfinite(p.xMin) && std::isfinite(p.xMax) && p.xMin < p.xMax && std::abs(p.xMin) <= DOMAIN_LIMIT &&
-         std::abs(p.xMax) <= DOMAIN_LIMIT;
+         std::abs(p.xMax) <= DOMAIN_LIMIT &&
+         (p.function == Function::RECIPROCAL_QUADRATIC || p.function == Function::SINE);
 }
 
 bool validOptions(const Options &o) {
   return o.maxPoints >= 2 && o.maxPoints <= MAX_POINTS && o.maxWidth >= 160 && o.maxWidth <= 1200 &&
          o.maxHeight >= 180 && o.maxHeight <= 800 && std::isfinite(o.fontHeight) && o.fontHeight >= 8 &&
          o.fontHeight <= 48 && o.title.size() <= MAX_LABEL && o.caption.size() <= MAX_LABEL &&
-         o.annotation.size() <= MAX_LABEL;
+         o.annotation.size() <= MAX_LABEL && o.headerHeight >= 0 && o.headerHeight <= o.maxHeight;
 }
 
 struct Tick {
@@ -130,11 +131,12 @@ std::expected<FunctionPlot, Error> parsePlot(std::string_view input, std::size_t
     const std::string_view value(compact.data(), size);
 
     if (!value.empty()) {
-      if (value == "y=1/(1+x^2)") {
+      if (value == "y=1/(1+x^2)" || value == "y=sin(x)") {
         if (function)
           return std::unexpected(Error::INVALID_INPUT);
 
         function = true;
+        plot.function = value == "y=sin(x)" ? Function::SINE : Function::RECIPROCAL_QUADRATIC;
       } else if (value.starts_with("x=")) {
         if (domain)
           return std::unexpected(Error::INVALID_INPUT);
@@ -219,9 +221,13 @@ std::expected<Prepared, Error> preparePlot(std::span<const Point> points, Bounds
   }
 
   const int width = o.maxWidth;
-  const int height = std::min(o.maxHeight, static_cast<int>(std::lround(width * 0.42 + 120)));
+  // A composed title may be taller than the plain-label band. Preserve the
+  // drawable area while staying inside the caller's existing height limit.
+  const int extraHeader = std::max(0, o.headerHeight - static_cast<int>(std::ceil(o.fontHeight * 2.5)));
+  const int height = std::min(o.maxHeight, static_cast<int>(std::lround(width * 0.42 + 120)) + extraHeader);
   const double left = PADDING + widest + o.fontHeight * 0.5, right = width - PADDING - o.fontHeight * 1.1;
-  const double top = PADDING + o.fontHeight * 2.5, bottom = height - PADDING - o.fontHeight * 4;
+  const double top = PADDING + std::max(o.fontHeight * 2.5, static_cast<double>(o.headerHeight));
+  const double bottom = height - PADDING - o.fontHeight * 4;
 
   if (right - left < o.fontHeight * 4 || bottom - top < o.fontHeight * 3)
     return std::unexpected(Error::LIMIT);
@@ -358,7 +364,7 @@ std::expected<Prepared, Error> preparePlot(std::span<const Point> points, Bounds
       return std::unexpected(result.error());
   }
 
-  for (auto result : {text(o.title, PADDING, PADDING + o.fontHeight),
+  for (auto result : {text(o.showTitle ? o.title : std::string_view{}, PADDING, PADDING + o.fontHeight),
                       text("x", right + o.fontHeight * 0.35, zero - o.fontHeight * 0.25),
                       text("y", vertical + o.fontHeight * 0.35, top - o.fontHeight * 0.25),
                       text(o.caption, PADDING, bottom + o.fontHeight * 2.6),
@@ -396,7 +402,18 @@ std::expected<Prepared, Error> prepareFunctionPlot(FunctionPlot plot, const port
     return std::unexpected(mapSource(credit.error()));
 
   std::array<Point, FUNCTION_SAMPLES> samples{};
-  const auto count = std::min({FUNCTION_SAMPLES, o.maxPoints, static_cast<std::size_t>(o.maxWidth / 2 + 1)});
+  const auto capacity = std::min(FUNCTION_SAMPLES, o.maxPoints);
+  auto count = std::min(capacity, static_cast<std::size_t>(o.maxWidth / 2 + 1));
+
+  if (plot.function == Function::SINE) {
+    constexpr double SAMPLES_PER_RADIAN = 8;
+    const auto required = static_cast<std::size_t>(std::ceil((plot.xMax - plot.xMin) * SAMPLES_PER_RADIAN)) + 1;
+
+    if (required > capacity)
+      return std::unexpected(Error::LIMIT);
+
+    count = std::max(count, required);
+  }
 
   for (std::size_t i = 0; i < count; ++i) {
     if (stop.stop_requested())
@@ -404,28 +421,31 @@ std::expected<Prepared, Error> prepareFunctionPlot(FunctionPlot plot, const port
 
     const double x =
       i + 1 == count ? plot.xMax : plot.xMin + (plot.xMax - plot.xMin) * static_cast<double>(i) / (count - 1);
-    samples[i] = {x, 1 / (1 + x * x)};
+    samples[i] = {x, plot.function == Function::SINE ? std::sin(x) : 1 / (1 + x * x)};
   }
 
   std::array<char, 64> caption{};
-  constexpr std::string_view PREFIX = "Visible area ~ ";
-  std::copy(PREFIX.begin(), PREFIX.end(), caption.begin());
-  auto number = std::to_chars(caption.data() + PREFIX.size(), caption.data() + caption.size(),
-                              std::atan(plot.xMax) - std::atan(plot.xMin), std::chars_format::general, 5);
+  const std::string_view prefix = plot.function == Function::SINE ? "Signed area ~ " : "Visible area ~ ";
+  std::copy(prefix.begin(), prefix.end(), caption.begin());
+  const double area = plot.function == Function::SINE ? std::cos(plot.xMin) - std::cos(plot.xMax)
+                                                      : std::atan(plot.xMax) - std::atan(plot.xMin);
+  auto number =
+    std::to_chars(caption.data() + prefix.size(), caption.data() + caption.size(), area, std::chars_format::general, 5);
 
   if (number.ec != std::errc{})
     return std::unexpected(Error::LIMIT);
 
-  if (o.title.empty())
-    o.title = "y = 1 / (1 + x^2)";
+  if (o.title.empty() && o.showTitle)
+    o.title = plot.function == Function::SINE ? "y = sin(x)" : "y = 1 / (1 + x^2)";
 
   if (o.caption.empty())
     o.caption = {caption.data(), static_cast<std::size_t>(number.ptr - caption.data())};
 
   if (o.annotation.empty())
-    o.annotation = "Whole real line: \xCF\x80";
+    o.annotation = plot.function == Function::SINE ? "Fill relative to y=0" : "Whole real line: \xCF\x80";
 
-  return preparePlot(std::span<const Point>{samples.data(), count}, {plot.xMin, plot.xMax, 0, 1.1}, font,
-                     std::move(budget), o, stop);
+  return preparePlot(std::span<const Point>{samples.data(), count},
+                     {plot.xMin, plot.xMax, plot.function == Function::SINE ? -1.1 : 0, 1.1}, font, std::move(budget),
+                     o, stop);
 }
 } // namespace reader_plots
