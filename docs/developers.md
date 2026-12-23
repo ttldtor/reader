@@ -421,7 +421,8 @@ An enabled engine requires the optional `portals::drawing` target. Supply an
 installed Portals SDK with drawing enabled, or a matching `PortalsDrawing`
 package through `CMAKE_PREFIX_PATH`. A development SOURCE provider builds the
 component when Portals is configured with `PORTALS_ENABLE_DRAWING=ON`. The
-Portals 0.12.0 release SDK includes this target and its required notices.
+Portals 0.13.0 is the target SDK for Reader 0.6.2. It includes this drawing
+target and its required notices.
 
 ```powershell
 cmake --preset windows-release -DPortals_DIR=C:/sdk/portals/lib/cmake/Portals -DPortalsDrawing_DIR=C:/sdk/drawing/lib/cmake/PortalsDrawing -DREADER_ENABLE_NATIVE_MATH=ON -DREADER_ENABLE_NATIVE_DIAGRAMS=ON -DREADER_ENABLE_NATIVE_PLOTS=ON
@@ -456,8 +457,10 @@ not an embedded Mermaid runtime.
 
 This integration requires a coherent Portals SDK with the SIXEL palette API and
 per-command `RasterCommand::transparent_color` support, including its propagation
-through mixed image blocks. Published Portals 0.12.0 does not include the latter;
-use the matching updated SDK for this source revision.
+through mixed image blocks. Reader 0.6.2 targets Portals 0.13.0, which includes
+this API. This source-compatible API addition still requires rebuilding the SDK
+and its consumers together; do not configure this revision against the older
+0.12.0 package.
 
 The renderer owns one fixed palette for all Reader themes, including resolved
 terminal colors. Reserved theme anchors avoid the blue background introduced by
@@ -572,3 +575,12 @@ for opaque background rectangles. Its synthetic 10x20 cell geometry, color repli
 and transport observations do not constitute physical terminal qualification.
 `python tests/native_graphics_contract_tests.py` checks the decoder's transparent
 holes and the sample's End/Home position predicates without launching Reader.
+
+
+### Reference-terminal framebuffer verification
+
+`python tests/virtual_terminal_pixels.py --help` describes replay of retained Release
+VT in real xterm/Xvfb, without rebuilding or launching Reader. See the
+[English](virtual-terminal.md) and [Russian](virtual-terminal.ru.md) instructions
+for prerequisites, identity checks, outputs, exit codes and host limitations.
+`python tests/test_virtual_terminal_pixels.py` checks the harness offline.

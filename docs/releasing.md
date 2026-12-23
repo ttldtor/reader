@@ -3,7 +3,7 @@
 Reader uses the `Documentation` workflow for Markdown/documentation-only changes;
 it checks local file links without compiling C++. PRs affecting other inputs run
 `Reader native CI`: Windows x64 (MSVC) and Linux x64 (Ubuntu 24.04, GCC 14),
-Release builds against the SHA-256-pinned Portals 0.12.0 release SDK and the
+Release builds against the SHA-256-pinned Portals 0.13.0 release SDK and the
 settings/keymaps/themes UI smokes. Known keymap/preferences-only changes build
 Reader and five focused test targets; all other code/build changes, including
 shared UI and page viewport changes, run the full CTest suite. Two build threads are used per job. A merge to `main` repeats
@@ -12,7 +12,7 @@ the applicable selected workflow. No WASM build is part of Reader CI.
 A manually dispatched `Release qualification` workflow performs four independent
 Windows/Linux Debug/Release builds and CTest at an existing tag that is already an
 ancestor of `origin/main`. The tag version must equal `project(Reader VERSION ...)`.
-Release builds use the installed package SDK. Debug builds use the verified 0.12.0
+Release builds use the installed package SDK. Debug builds use the verified 0.13.0
 source archive in SOURCE mode, so Debug never links the Release SDK/CRT. Portals'
 tests, examples, docs and tools remain disabled. The release job also runs the
 existing settings/keymaps/UX, PDF/DjVu/comic and native Markdown graphics UI
@@ -26,22 +26,24 @@ jobs. Record the superseded run and replacement qualification together.
 Release packages retain the drawing component
 notices and record the enabled features. Windows graphical
 smokes require a modern SIXEL-capable ConPTY; an inbox runtime that filters SIXEL
-is not an equivalent pass. Physical terminal presentation requires a separate
-visual check. Windows binaries use the static MSVC runtime (`/MT`); Linux packages
+is not an equivalent pass. A separate reference-terminal pixel gate replays the
+retained Windows Release output in real xterm on Xvfb. It checks light/dark/AUTO
+backgrounds through narrow, scroll and resize frames; it does not qualify
+Windows Terminal-specific behavior. Windows binaries use the static MSVC runtime (`/MT`); Linux packages
 are built on Ubuntu 24.04 and require a compatible x64 runtime environment.
 
-For the 0.6.1 release, after all requested changes have merged and the
+For the 0.6.2 release, after all requested changes have merged and the
 release notes are reviewed, create a matching immutable tag on that commit. Then:
 
 ```powershell
-git tag -a v0.6.1 -m "Reader v0.6.1"
-git push origin v0.6.1
-gh workflow run release.yml --ref main -f tag=v0.6.1
+git tag -a v0.6.2 -m "Reader v0.6.2"
+git push origin v0.6.2
+gh workflow run release.yml --ref main -f tag=v0.6.2
 gh run list --workflow release.yml --limit 5
 ```
 
-After all four configurations pass, the workflow verifies the downloaded
-artifact hashes and creates a GitHub Release draft; it does not publish the draft.
+After all four configurations and the reference-terminal pixel gate pass, the
+workflow verifies the downloaded artifact hashes and creates a GitHub Release draft; it does not publish the draft.
 For the normal path, wait for the particular run to succeed. If a harness-only
 failure occurs, use the strict retained-artifact recovery procedure below.
 Download the successful Release jobs' `reader-windows` and
@@ -54,8 +56,13 @@ the actual archive against `required-notices.json`. The complete pinned miniz C
 sources are included under `licenses/miniz-source` to preserve their per-file
 notices, including the additional miniz_zip copyright.
 The workflow tests `--help` and `--inspect` from a freshly unpacked archive with
-an isolated state directory. Test the Windows portable package on a physical
-SIXEL terminal and validate the Linux binary on the intended Linux environment.
+an isolated state directory. The pixel gate verifies that the captured executable,
+retained Release executable and packaged Windows executable have the same SHA-256;
+then it checks actual xterm framebuffer pixels rather than reconstructed text.
+See [virtual-terminal verification](virtual-terminal.md) for scope and limitations.
+Windows Terminal-specific compatibility checks remain separate when that host
+changes; this release does not require a second manual replay of the same fixture.
+Validate the Linux binary on the intended Linux environment.
 Do not treat a workflow configuration or uploaded artifact as a successful run.
 
 Edit the draft to add reviewed release notes. The workflow attaches both verified
@@ -84,8 +91,8 @@ executable hash, source tag, prior full CTest and completed UI summaries before
 running the missing UX/PDF/DjVu/comic/two-page scenarios on that same executable.
 Its test overlay is restricted to reviewed workflow, release-guide and smoke-test
 paths. Publication requires independent review of complete successful coverage
-for all four configurations and verified packages, plus the separate physical
-terminal check. A local diagnostic pass alone cannot replace a server gate.
+for all four configurations and verified packages, plus the same reference-terminal
+pixel gate on the retained Release output. A local diagnostic pass alone cannot replace a server gate.
 
 ## Harness-only qualification corrections
 
