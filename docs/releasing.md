@@ -168,3 +168,7 @@ repackaging. Publication requires a reviewed combined ledger of those three
 profiles, this recovery and the physical Release-package check. A duplicate
 non-required main-push native CI may be cancelled before compilation after this
 bounded recovery has been dispatched; documentation checks remain active.
+
+The ordinary release workflow uses this same sequential CTest schedule for
+Windows Debug; other profiles retain two test jobs, and all configurations
+retain two build jobs. Per-test deadlines and the catalogue workload are unchanged.

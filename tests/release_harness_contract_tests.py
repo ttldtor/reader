@@ -246,6 +246,12 @@ class Debug061PolicyTests(unittest.TestCase):
         for path in ('CMakeLists.txt', 'src/library.cpp', 'tools/ci/fetch_portals.py'):
             with self.assertRaises(ValueError): self.policy.validate_harness_paths(allowed+[path])
 
+    def test_ordinary_release_uses_same_windows_debug_isolation(self):
+        workflow = WORKFLOW.read_text()
+        self.assertIn("$testParallel = if ($IsWindows -and '${{ matrix.config }}' -eq 'Debug') { 1 } else { 2 }", workflow)
+        self.assertIn('--parallel $testParallel', workflow)
+        self.assertIn('cmake --build "$env:RUNNER_TEMP/reader-build" --parallel 2', workflow)
+
     def test_workflow_has_only_debug_and_retains_before_serial_ctest(self):
         workflow = (WORKFLOW.parent / 'release-061-debug-recovery.yml').read_text()
         self.assertIn('-DCMAKE_BUILD_TYPE=Debug', workflow)
