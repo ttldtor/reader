@@ -584,3 +584,9 @@ Fraction arguments and scripts use smaller measured glyphs, with a minimum
 no partially prepared scene is published. Unsupported or invalid notation keeps
 the existing readable-source fallback. Portals provides font metrics and drawing
 primitives; it does not interpret mathematical syntax.
+
+A prescript is an owning-tree wrapper around a required base and two optional
+left index rows. Empty left arguments use an absent-child index, not an empty
+text glyph. Left/right pairs share the same measured vertical-placement logic;
+the left column is right-aligned by ink bounds and shifts the base once. Ordinary
+right indices wrap the complete prescript atom, retaining the same baseline.

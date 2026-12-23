@@ -470,7 +470,7 @@ and large-image work-budget regression, without the unrelated host checks.
 0 for success/help, 1 for a failed check, and 2 for invalid arguments. The focused
 mode uses in-memory fixtures and does not start UI processes or write files.
 
-`native_graphics_smoke.py --scenario rendering|navigation|palette|fractions|all` selects
+`native_graphics_smoke.py --scenario rendering|navigation|palette|fractions|prescripts|all` selects
 transport checks (default: all); `--theme both|dark|light` scopes the rendering
 cases. The palette case cycles all built-in themes and resolved AUTO in one
 session, checks decoded backgrounds against actual text cells and verifies that
@@ -506,3 +506,8 @@ output in light/dark themes at 112 and 32 columns. It includes source round trip
 Home/End navigation, resize restoration and unsupported integral fallback.
 Use the existing `--exe`, `--evidence-dir` and optional `--conpty-dll` arguments.
 No renderer process or JavaScript runtime is involved.
+
+The `prescripts` scenario uses `samples/math-prescripts.md` through the same
+math-sample harness: four labeled corners, carbon-14 and omitted left indices.
+It verifies the three generated rasters, both themes, 32/112-column resize,
+source round trips, Home/End, unsupported-command fallback and unchanged source.

@@ -51,7 +51,8 @@ enum class Kind {
   ROW,
   TEXT,
   FRACTION,
-  SCRIPTS
+  SCRIPTS,
+  PRESCRIPTS
 };
 
 // Every node has exactly one parent. Child offsets and ink bounds are relative
@@ -106,13 +107,21 @@ private:
     return count_++;
   }
 
-  std::expected<std::size_t, Error> group(std::size_t depth) {
+  std::expected<std::size_t, Error> group(std::size_t depth, bool allowEmpty = false) {
     whitespace();
 
     if (position_ == input_.size() || input_[position_] != '{')
       return std::unexpected(Error::INVALID_INPUT);
 
     ++position_;
+    whitespace();
+
+    if (allowEmpty && position_ < input_.size() && input_[position_] == '}') {
+      ++position_;
+
+      return NONE;
+    }
+
     auto row = sequence(depth + 1);
 
     if (!row)
@@ -124,6 +133,37 @@ private:
     ++position_;
 
     return row;
+  }
+
+  std::expected<std::size_t, Error> prescript(std::size_t depth) {
+    auto node = add(Kind::PRESCRIPTS);
+
+    if (!node)
+      return node;
+
+    auto upper = group(depth, true);
+
+    if (!upper)
+      return upper;
+
+    auto lower = group(depth, true);
+
+    if (!lower)
+      return lower;
+
+    auto base = group(depth);
+
+    if (!base)
+      return base;
+
+    if (nodes_) {
+      auto &value = (*nodes_)[*node];
+      value.first = *base;
+      value.upper = *upper;
+      value.lower = *lower;
+    }
+
+    return node;
   }
 
   std::expected<std::size_t, Error> primary(std::size_t depth) {
@@ -155,6 +195,9 @@ private:
 
       if (command == "infty")
         return add(Kind::TEXT, "\xE2\x88\x9E");
+
+      if (command == "prescript")
+        return prescript(depth);
 
       if (command != "frac")
         return std::unexpected(Error::UNSUPPORTED);
@@ -316,6 +359,8 @@ public:
       return fraction(node, size);
     case Kind::SCRIPTS:
       return scripts(node, size);
+    case Kind::PRESCRIPTS:
+      return scripts(node, size, true);
     }
 
     return std::unexpected(Error::INVALID_INPUT);
@@ -482,13 +527,13 @@ private:
     return {};
   }
 
-  std::expected<void, Error> scripts(Node &node, double size) {
+  std::expected<void, Error> scripts(Node &node, double size, bool prepend = false) {
     auto result = measure(node.first, size);
 
     if (!result)
       return result;
 
-    const auto &base = nodes_[node.first];
+    auto &base = nodes_[node.first];
     node.box = base.box;
     const double scriptX = std::max(base.box.advance, base.box.right) + size * 0.04;
     const double scriptSize = std::max(MIN_FONT_HEIGHT, size * SCRIPT_SCALE);
@@ -528,13 +573,33 @@ private:
       lower.y += correction;
     }
 
+    double columnWidth = 0;
+
+    if (prepend) {
+      for (auto child : {node.upper, node.lower}) {
+        if (child != NONE)
+          columnWidth = std::max(columnWidth, nodes_[child].box.right - nodes_[child].box.left);
+      }
+
+      // Right-align the left column by visible ink. Empty prescripts introduce
+      // no horizontal offset; a nonempty column leaves a gap before base ink.
+      const bool hasIndices = node.upper != NONE || node.lower != NONE;
+      base.x = hasIndices ? columnWidth + size * 0.04 - std::min(0.0, base.box.left) : 0;
+      node.box = {};
+      include(node.box, base);
+      node.box.advance = base.x + base.box.advance;
+    }
+
     for (auto child : {node.upper, node.lower}) {
       if (child == NONE)
         continue;
 
-      const auto &script = nodes_[child];
+      auto &script = nodes_[child];
+      script.x = prepend ? columnWidth - script.box.right : scriptX;
       include(node.box, script);
-      node.box.advance = std::max(node.box.advance, scriptX + script.box.advance);
+
+      if (!prepend)
+        node.box.advance = std::max(node.box.advance, scriptX + script.box.advance);
     }
 
     return {};

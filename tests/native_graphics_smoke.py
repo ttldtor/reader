@@ -4,8 +4,8 @@
 
 Run: python tests/native_graphics_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY
 Requires both native graphics features and Python 3. --scenario selects all
-(default), rendering, navigation, palette or fractions; --theme selects both palettes (default), dark
-or light for rendering. The fractions scenario checks the checked-in math example.
+(default), rendering, navigation, palette, fractions or prescripts; --theme selects both palettes (default), dark
+or light for rendering. Fractions and prescripts check the checked-in math examples.
 Checks wide/narrow light/dark,
 resize and source round trips. --conpty-dll selects an existing Windows runtime.
 Writes original fixtures, VT, reconstructed cells, decoded actual SIXEL PNGs and
@@ -220,39 +220,47 @@ def run(args, evidence, checks):
 
 
 
-def run_fractions(args, evidence, checks):
-    sample = Path(__file__).resolve().parents[1] / 'samples' / 'math-fractions.md'
+def run_math_sample(args, evidence, checks, case):
+    if case == 'fractions':
+        filename, prefix = 'math-fractions.md', 'fraction'
+        marker, ready_marker = 'The first step', 'Fractions can also'
+        source_marker, fallback = r'\frac{\pi}{2}', r'\int_'
+        end_tokens = ('layout.', 'Both')
+    else:
+        filename, prefix = 'math-prescripts.md', 'prescript'
+        marker, ready_marker = 'Each corner', 'Empty left indices'
+        source_marker, fallback = r'\prescript{a}{b}{X}', r'\unknown{x}'
+        end_tokens = ('four-corner', 'example.')
+    sample = Path(__file__).resolve().parents[1] / 'samples' / filename
     book = evidence / sample.name
     book.write_bytes(sample.read_bytes())
     original = hashlib.sha256(book.read_bytes()).hexdigest()
     themes = ('dark', 'light') if args.theme == 'both' else (args.theme,)
     for theme in themes:
-        with Session(args, evidence, 'fractions-' + theme, book, columns=112, rows=40, theme=theme) as session:
-            session.wait(lambda t: ready(t, False) and 'Fractions can also' in t, 'fraction-wide-ready')
-            require(r'\frac{\pi}{2}' not in session.text(), 'Fraction stayed source')
-            require(r'\int_' in session.text(), 'Unsupported integral lost source fallback')
-            wide = capture_graphics(session, 'fraction-wide', 'The first step')
+        with Session(args, evidence, case + '-' + theme, book, columns=112, rows=40, theme=theme) as session:
+            session.wait(lambda t: ready(t, False) and ready_marker in t, prefix + '-wide-ready')
+            require(source_marker not in session.text(), 'Supported formula stayed source')
+            require(fallback in session.text(), 'Unsupported formula lost source fallback')
+            wide = capture_graphics(session, prefix + '-wide', marker)
             require(len(wide) == 3, 'All three sample formulas must render')
             session.resize(32, 40)
-            session.wait(lambda t: ready(t, False) and 'Fractions can also' in t, 'fraction-narrow-ready')
-            narrow = capture_graphics(session, 'fraction-narrow', 'The first step')
+            session.wait(lambda t: ready(t, False) and ready_marker in t, prefix + '-narrow-ready')
+            narrow = capture_graphics(session, prefix + '-narrow', marker)
             require(len(narrow) == 3, 'Narrow sample lost a formula')
-            require(all(row['content_width'] <= 300 for row in narrow), 'Fraction exceeds narrow column')
+            require(all(row['content_width'] <= 300 for row in narrow), 'Formula exceeds narrow column')
             session.send(TOGGLE)
-            session.wait(lambda t: ready(t, True) and r'\frac{\pi}{2}' in t, 'fraction-source')
+            session.wait(lambda t: ready(t, True) and source_marker in t, prefix + '-source')
             session.send(TOGGLE)
-            session.wait(lambda t: ready(t, False) and 'Fractions can also' in t, 'fraction-reading')
+            session.wait(lambda t: ready(t, False) and ready_marker in t, prefix + '-reading')
             session.send(b'\x1b[F')
-            session.wait(lambda t: 'Loading' not in t and 'layout.' in t and 'Both' in t,
-                         'fraction-end')
+            session.wait(lambda t: 'Loading' not in t and all(token in t for token in end_tokens), prefix + '-end')
             session.send(b'\x1b[H')
-            session.wait(lambda t: ready(t, False) and 'The first step' in t, 'fraction-home')
+            session.wait(lambda t: ready(t, False) and marker in t, prefix + '-home')
             session.resize(112, 40)
-            session.wait(lambda t: ready(t, False) and 'Fractions can also' in t, 'fraction-wide-restored')
-            capture_graphics(session, 'fraction-restored', 'The first step')
-            checks.append({'case': 'fractions', 'theme': theme, 'checks': session.checks,
-                           'wide': wide, 'narrow': narrow})
-    require(hashlib.sha256(book.read_bytes()).hexdigest() == original, 'Fraction source mutated')
+            session.wait(lambda t: ready(t, False) and ready_marker in t, prefix + '-wide-restored')
+            capture_graphics(session, prefix + '-restored', marker)
+            checks.append({'case': case, 'theme': theme, 'checks': session.checks, 'wide': wide, 'narrow': narrow})
+    require(hashlib.sha256(book.read_bytes()).hexdigest() == original, 'Math source mutated')
 
 
 def main():
@@ -260,8 +268,8 @@ def main():
     parser.add_argument('--exe', type=Path, required=True, help='Reader with both native graphics features.')
     parser.add_argument('--evidence-dir', type=Path, required=True, help='New directory for owned captures.')
     parser.add_argument('--conpty-dll', type=Path, help='Optional existing Windows ConPTY runtime.')
-    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation', 'palette', 'fractions'), default='all',
-                        help='Check both paths (default), rendered output, graphic navigation, stable palette/theme switching or fraction/index sample.')
+    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation', 'palette', 'fractions', 'prescripts'), default='all',
+                        help='Check both paths (default), rendered output, graphic navigation, stable palette/theme switching or fraction/index/prescript samples.')
     parser.add_argument('--theme', choices=('both', 'dark', 'light'), default='both',
                         help='Palettes for the rendering scenario; default both.')
     args = parser.parse_args()
@@ -269,9 +277,10 @@ def main():
     checks = []
     result = {'host_capabilities': synthetic_graphics_profile(), 'physical_pixels_verified': False, 'checks': checks}
     try:
-        if args.scenario in ('all', 'fractions'):
-            run_fractions(args, args.evidence_dir, checks)
-        if args.scenario != 'fractions':
+        for case in ('fractions', 'prescripts'):
+            if args.scenario in ('all', case):
+                run_math_sample(args, args.evidence_dir, checks, case)
+        if args.scenario not in ('fractions', 'prescripts'):
             run(args, args.evidence_dir, checks)
         if args.scenario in ('all', 'palette'):
             palette_book = args.evidence_dir / 'palette.md'

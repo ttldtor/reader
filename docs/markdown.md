@@ -87,21 +87,28 @@ A `math` fence accepts a bounded formula grammar with ASCII atoms and these cons
 | Upper and lower indices | `x^2`, `I_1`, `x_1^2`, `x^{n+1}_{12}` |
 | Grouped or nested expressions | `{ab}_{12}`, `a^{b^2}` |
 | Fractions, including nested fractions | `\frac{1}{2}`, `\frac{1}{1+\frac{1}{x^2}}` |
+| Left and four-corner indices | `\prescript{a}{b}{X}_c^d`, `\prescript{}{b}{X}` |
 | Named symbols | `\pi`, `\infty` |
 
 The braces around both fraction arguments are required. Whitespace is ignored;
 indices without braces consume one atom. Both indices share the same horizontal
-position, in either source order. Empty groups and duplicate upper/lower indices
-are invalid. Input remains bounded to 4096 bytes, 128 syntax nodes (including
+position, in either source order. Except for optional left index arguments,
+empty groups and duplicate upper/lower indices are invalid. Input remains bounded to 4096 bytes, 128 syntax nodes (including
 rows and script containers), and nesting depth 32; output must fit the viewport.
 Binary operators (`+`, `-`, `*`) and relations (`=`, `<`, `>`) receive automatic
 spacing; unary signs remain close to their operand. Indices use measured glyph
 height and keep a minimum separation between upper and lower contents.
 
-Left indices are not implemented yet. In LaTeX, the `mathtools` package offers
-`\prescript{a}{b}{X}_c^d` for four corner indices; see its
-[manual, section 4.2](https://tug.ctan.org/macros/latex/contrib/mathtools/mathtools.pdf#page=33).
-That notation currently stays readable source in Reader.
+`\prescript{upper-left}{lower-left}{base}` attaches left indices. Append `_c^d`
+for lower-right and upper-right indices. Either left argument may be empty;
+the base is required and nonempty. With both left arguments empty, the result
+matches the base exactly. Other empty groups remain invalid. Right indices
+keep their existing order-independent layout and duplicate checks.
+
+See [Four corner indices](../samples/math-prescripts.md) for labeled corners,
+carbon-14 and omitted-left-index examples. The spelling follows the `mathtools`
+[manual, section 4.2](https://tug.ctan.org/macros/latex/contrib/mathtools/mathtools.pdf#page=33);
+Reader implements this bounded subset directly in C++ and does not load LaTeX.
 
 This is not a full LaTeX implementation. Integrals are not supported yet.
 

@@ -6,6 +6,7 @@
 #include <reader_math/reader_math.hpp>
 #include <stop_token>
 #include <string>
+#include <vector>
 namespace subject = reader_math;
 
 void check(bool condition, const char *message) {
@@ -39,6 +40,28 @@ int main() {
     const auto result = subject::validateFormula(invalid, 4096, 128);
     check(!result && result.error() == subject::Error::INVALID_INPUT, invalid);
   }
+
+  for (const auto *valid :
+       {R"(\prescript{a}{b}{X}_c^d)", R"(\prescript{a}{}{X})", R"(\prescript{}{b}{X})", R"(\prescript{}{}{X})",
+        R"(\prescript{ }{ }{X})", R"(\prescript{\frac{1}{2}}{n}{X}_i^j)", R"(\prescript{a}{b}{\prescript{c}{d}{X}})"}) {
+    check(subject::validateFormula(valid, 4096, 128).has_value(), valid);
+  }
+
+  for (const auto *invalid : {R"(\prescript{a}{b}{})", R"(\prescript{a}{b})", R"(\prescript{a}{}{)",
+                              R"(\prescript a b X)", R"(\prescript{a}{b}{X}_c_e)", R"(\prescript{{}}{}{X})"}) {
+    const auto result = subject::validateFormula(invalid, 4096, 128);
+    check(!result && result.error() == subject::Error::INVALID_INPUT, invalid);
+  }
+
+  std::string nestedPrescripts = "X";
+
+  for (int depth = 0; depth < 32; ++depth)
+    nestedPrescripts = R"(\prescript{}{}{)" + nestedPrescripts + "}";
+
+  check(subject::validateFormula(nestedPrescripts, 4096, 128).has_value(), "prescript depth boundary");
+  nestedPrescripts = R"(\prescript{}{}{)" + nestedPrescripts + "}";
+  const auto nestedLimit = subject::validateFormula(nestedPrescripts, 4096, 128);
+  check(!nestedLimit && nestedLimit.error() == subject::Error::LIMIT, "prescript depth limit");
 
   const auto unknown = subject::validateFormula(R"(\unknown{x})", 4096, 128);
   check(!unknown && unknown.error() == subject::Error::UNSUPPORTED, "typed unsupported command");
@@ -83,6 +106,78 @@ int main() {
           std::equal(combined.pixels().begin(), combined.pixels().end(), reversed.pixels().begin()),
         "script source order preserves exact raster");
 
+  auto bareBase = render("X");
+  auto emptyLeft = render(R"(\prescript{}{}{X})");
+  check(bareBase.extent().width == emptyLeft.extent().width && bareBase.extent().height == emptyLeft.extent().height &&
+          std::equal(bareBase.pixels().begin(), bareBase.pixels().end(), emptyLeft.pixels().begin()),
+        "empty prescripts do not displace or resize the base");
+  auto emptyWithRight = render(R"(\prescript{}{}{X}_c^d)");
+  auto justRight = render("X_c^d");
+  check(emptyWithRight.extent().width == justRight.extent().width &&
+          emptyWithRight.extent().height == justRight.extent().height &&
+          std::equal(emptyWithRight.pixels().begin(), emptyWithRight.pixels().end(), justRight.pixels().begin()),
+        "empty prescripts preserve ordinary right indices");
+  auto cornerOrder = render(R"(\prescript{a}{b}{X}_c^d)");
+  auto reversedCorners = render(R"(\prescript{a}{b}{X}^d_c)");
+  check(cornerOrder.extent().width == reversedCorners.extent().width &&
+          cornerOrder.extent().height == reversedCorners.extent().height &&
+          std::equal(cornerOrder.pixels().begin(), cornerOrder.pixels().end(), reversedCorners.pixels().begin()),
+        "four-corner right index order preserves pixels");
+
+  subject::Options cornerOptions;
+  cornerOptions.fontHeight = 64;
+  auto corners = subject::prepareFormula(R"(\prescript{a}{b}{X}_c^d)", *font, *budget, cornerOptions);
+  check(corners.has_value(), "four corner layout");
+  auto cornerImage = corners->scene.render(*raster, corners->extent, {0, 0, 0});
+  check(cornerImage.has_value(), "four corner raster");
+  const auto inkAt = [&](int x, int y) {
+    const auto offset = static_cast<std::size_t>(y * corners->extent.width + x) * 3;
+    const auto pixels = cornerImage->pixels();
+
+    return pixels[offset] || pixels[offset + 1] || pixels[offset + 2];
+  };
+  std::vector<std::pair<int, int>> columns;
+  bool inBand = false;
+
+  for (int x = 0; x < corners->extent.width; ++x) {
+    bool ink = false;
+
+    for (int y = 0; y < corners->extent.height; ++y)
+      ink = ink || inkAt(x, y);
+
+    if (ink && !inBand)
+      columns.emplace_back(x, x + 1);
+    else if (ink)
+      columns.back().second = x + 1;
+
+    inBand = ink;
+  }
+
+  check(columns.size() == 3, "left indices, base and right indices occupy three separated columns");
+
+  for (const auto column : {columns.front(), columns.back()}) {
+    std::vector<std::pair<int, int>> rows;
+    inBand = false;
+
+    for (int y = 0; y < corners->extent.height; ++y) {
+      bool ink = false;
+
+      for (int x = column.first; x < column.second; ++x)
+        ink = ink || inkAt(x, y);
+
+      if (ink && !inBand)
+        rows.emplace_back(y, y + 1);
+      else if (ink)
+        rows.back().second = y + 1;
+
+      inBand = ink;
+    }
+
+    check(rows.size() == 2, "upper and lower ink are separated on each side");
+    check(rows.front().second < corners->baseline && rows.back().second > corners->baseline,
+          "each side has ink above and below the base baseline");
+  }
+
   auto plainX = subject::prepareFormula("x", *font, *budget);
   auto compactIndices = subject::prepareFormula("x_1^2", *font, *budget);
   auto indexMetrics = font->measure("1", subject::Options{}.fontHeight * 0.65);
@@ -111,6 +206,10 @@ int main() {
     render(R"(I_1=\frac{\pi}{2})", options);
     render(R"(\frac{1}{1+\frac{1}{x_2^2}})", options);
     render(R"(x_{\frac{1}{2}}^{\frac{3}{4}})", options);
+    render(R"(\prescript{a}{b}{X}_c^d)", options);
+    render(R"(\prescript{a}{}{X})", options);
+    render(R"(\prescript{}{b}{X})", options);
+    render(R"(\prescript{\frac{1}{2}}{n}{X}_i^j)", options);
   }
 
   auto fraction = subject::prepareFormula(R"(\frac{1}{2})", *font, *budget);
@@ -142,10 +241,17 @@ int main() {
   auto limited = portals::SourceBudget::create(limitedOptions);
   check(limited.has_value(), "small budget");
   check(!subject::prepareFormula("E=mc^2", *font, *limited), "budget rejection");
+  std::string ownedSource = R"(\prescript{a}{b}{X}_c^d)";
+  auto ownedCorners = subject::prepareFormula(ownedSource, *font, *budget);
+  check(ownedCorners.has_value(), "owned prescript scene");
+  ownedSource.clear();
+  ownedSource.shrink_to_fit();
   source.clear();
   font = std::unexpected(portals::drawing::Error::INVALID_ARGUMENT);
   auto image = prepared->scene.render(*raster, prepared->extent, {0, 0, 0});
   check(image.has_value(), "scene retains font and source");
+  check(ownedCorners->scene.render(*raster, ownedCorners->extent, {0, 0, 0}).has_value(),
+        "prescript scene retains dynamic source and font");
   std::stop_source cancelled;
   cancelled.request_stop();
   check(!prepared->scene.render(*raster, prepared->extent, {0, 0, 0}, cancelled.get_token()), "render cancellation");

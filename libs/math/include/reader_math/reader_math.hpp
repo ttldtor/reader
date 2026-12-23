@@ -39,8 +39,9 @@ struct Prepared {
 };
 
 /** @brief Validate the bounded formula grammar without allocating or checking glyphs or geometry.
- * Supports ASCII atoms, groups, fractions, upper/lower indices, pi and infinity commands.
- * Whitespace is ignored. Nesting is capped at 32; empty groups and duplicate indices are invalid.
+ * Supports ASCII atoms, groups, fractions, right indices, prescript left indices, pi and infinity commands.
+ * Whitespace is ignored. Nesting is capped at 32. Only prescript index arguments may be empty;
+ * bases, other groups and duplicate right indices are invalid.
  * @param input Borrowed source, used only during the call.
  * @param maxInputBytes Maximum accepted source length in bytes.
  * @param maxItems Maximum syntax nodes, including row and script containers; at most 4096.
