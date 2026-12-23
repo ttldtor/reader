@@ -80,9 +80,23 @@ Both source-build options default to OFF; portable release packages enable both.
 Noto Serif font and the existing SIXEL transport; no JavaScript or external
 rendering process is used. See the [build guide](developers.md#optional-native-markdown-graphics).
 
-A `math` fence accepts the first bounded ASCII formula grammar, including
-`E=mc^2` and grouped superscripts such as `x^{12}`. This is not a full LaTeX
-implementation.
+A `math` fence accepts a bounded formula grammar with ASCII atoms and these constructs:
+
+| Construct | Example |
+| --- | --- |
+| Upper and lower indices | `x^2`, `I_1`, `x_1^2`, `x^{n+1}_{12}` |
+| Grouped or nested expressions | `{ab}_{12}`, `a^{b^2}` |
+| Fractions, including nested fractions | `\frac{1}{2}`, `\frac{1}{1+\frac{1}{x^2}}` |
+| Named symbols | `\pi`, `\infty` |
+
+The braces around both fraction arguments are required. Whitespace is ignored;
+indices without braces consume one atom. Both indices share the same horizontal
+position, in either source order. Empty groups and duplicate upper/lower indices
+are invalid. Input remains bounded to 4096 bytes, 128 syntax nodes (including
+rows and script containers), and nesting depth 32; output must fit the viewport.
+This is not a full LaTeX implementation. Integrals are not supported yet.
+
+[Fractions and indices](../samples/math-fractions.md) is a complete Markdown example.
 
 A `mermaid` fence accepts a deliberately limited flowchart subset: a single
 linear chain with unique ASCII IDs, rectangular nodes and `-->` links.

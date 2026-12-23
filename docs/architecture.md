@@ -574,3 +574,13 @@ state versions 1–4 remain readable. A source view stores original-file bytes
 and cannot simultaneously carry that graphic mark. Worker resolution proves the
 current visual kind; unsupported layouts remain text. Unknown off-screen kinds
 never appear as proven navigation context.
+
+The optional `reader_math` library parses a bounded tree of rows, glyphs, fractions
+and script pairs. The validator uses the same grammar without allocating a tree.
+Preparation admits node storage before allocation, measures child ink relative to
+its baseline, and emits copied glyphs and fraction bars into one owning scene.
+Fraction arguments and scripts use smaller measured glyphs, with a minimum
+4-pixel font height. Limits bound input bytes, nodes, nesting and output geometry;
+no partially prepared scene is published. Unsupported or invalid notation keeps
+the existing readable-source fallback. Portals provides font metrics and drawing
+primitives; it does not interpret mathematical syntax.

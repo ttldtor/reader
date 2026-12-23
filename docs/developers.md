@@ -470,7 +470,7 @@ and large-image work-budget regression, without the unrelated host checks.
 0 for success/help, 1 for a failed check, and 2 for invalid arguments. The focused
 mode uses in-memory fixtures and does not start UI processes or write files.
 
-`native_graphics_smoke.py --scenario rendering|navigation|palette|all` selects
+`native_graphics_smoke.py --scenario rendering|navigation|palette|fractions|all` selects
 transport checks (default: all); `--theme both|dark|light` scopes the rendering
 cases. The palette case cycles all built-in themes and resolved AUTO in one
 session, checks decoded backgrounds against actual text cells and verifies that
@@ -499,3 +499,10 @@ addresses, readonly navigation, Escape and position preservation with owned
 fixtures. It opens no browser, writes no clipboard data and creates no persistent
 reading state. Exit codes are 0 for success/help and 1 for setup or assertion
 failure; `--help` requires no fixture and performs no checks.
+
+The `fractions` scenario reads the checked-in `samples/math-fractions.md`, copies
+it unchanged into the owned evidence directory, and checks fraction/index SIXEL
+output in light/dark themes at 112 and 32 columns. It includes source round trips,
+Home/End navigation, resize restoration and unsupported integral fallback.
+Use the existing `--exe`, `--evidence-dir` and optional `--conpty-dll` arguments.
+No renderer process or JavaScript runtime is involved.

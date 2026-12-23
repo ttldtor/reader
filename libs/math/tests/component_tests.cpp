@@ -1,5 +1,6 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <reader_math/reader_math.hpp>
@@ -27,7 +28,82 @@ int main() {
   check(!subject::validateFormula("E=mc^{", 128, 32), "unterminated group");
   check(!subject::validateFormula("E=mc^", 128, 32), "missing exponent");
   check(!subject::validateFormula("E=mc^\\frac", 128, 32), "unsupported command");
-  check(!subject::validateFormula("E=mc^{x^2}", 128, 32), "nested script rejected");
+  check(subject::validateFormula("E=mc^{x^2}", 128, 32).has_value(), "nested script");
+  for (const auto *valid : {R"(I_1 = \frac{\pi}{2})", R"(x_1^2)", R"(x^2_1)", R"(\frac{1}{1+\frac{1}{x_2^2}})",
+                            R"({ab}_{12}^{n+1})", R"(x_{\frac{1}{2}})", R"(a^{b^{c}})", R"(\infty)", "x\n +\t y"}) {
+    check(subject::validateFormula(valid, 4096, 128).has_value(), valid);
+  }
+
+  for (const auto *invalid : {"", " ", "^2", "_2", "x_", "x^{}", "x_{", "x_1_2", "x^1^2", "x}", "{}", R"(\frac{1})",
+                              R"(\frac{}{2})", R"(\frac{1}{})", R"(\frac{1}{2)", R"(\frac12)"}) {
+    const auto result = subject::validateFormula(invalid, 4096, 128);
+    check(!result && result.error() == subject::Error::INVALID_INPUT, invalid);
+  }
+
+  const auto unknown = subject::validateFormula(R"(\unknown{x})", 4096, 128);
+  check(!unknown && unknown.error() == subject::Error::UNSUPPORTED, "typed unsupported command");
+  check(subject::validateFormula("x", 1, 2).has_value(), "exact input and node limits");
+  const auto nodeLimit = subject::validateFormula("x", 1, 1);
+  check(!nodeLimit && nodeLimit.error() == subject::Error::LIMIT, "row counts toward node limit");
+  std::string deep(32, '{');
+  deep += "x";
+  deep.append(32, '}');
+  check(subject::validateFormula(deep, 4096, 128).has_value(), "depth boundary");
+  deep = "{" + deep + "}";
+  const auto depthLimit = subject::validateFormula(deep, 4096, 128);
+  check(!depthLimit && depthLimit.error() == subject::Error::LIMIT, "depth limit before stack exhaustion");
+
+  auto render = [&](std::string_view text, subject::Options options = {}) {
+    auto formula = subject::prepareFormula(text, *font, *budget, options);
+    check(formula.has_value(), "fraction/index preparation");
+    check(formula->baseline > 0 && formula->baseline < formula->extent.height, "baseline inside output");
+    auto rendered = formula->scene.render(*raster, formula->extent, {0, 0, 0});
+    check(rendered.has_value(), "fraction/index raster");
+    const auto pixels = rendered->pixels();
+    const int width = formula->extent.width, height = formula->extent.height;
+    bool painted = false;
+
+    for (int y = 0; y < height; ++y) {
+      for (int x = 0; x < width; ++x) {
+        const auto offset = static_cast<std::size_t>(y * width + x) * 3;
+        const bool ink = pixels[offset] || pixels[offset + 1] || pixels[offset + 2];
+        painted = painted || ink;
+        check(!ink || (x > 0 && y > 0 && x + 1 < width && y + 1 < height), "no ink clipped at output edge");
+      }
+    }
+
+    check(painted, "nonempty formula");
+
+    return *rendered;
+  };
+
+  auto combined = render("x_1^2");
+  auto reversed = render("x^2_1");
+  check(combined.extent().width == reversed.extent().width && combined.extent().height == reversed.extent().height &&
+          std::equal(combined.pixels().begin(), combined.pixels().end(), reversed.pixels().begin()),
+        "script source order preserves exact raster");
+
+  for (double size : {4.0, 24.0, 128.0}) {
+    subject::Options options;
+    options.fontHeight = size;
+    render(R"(I_1=\frac{\pi}{2})", options);
+    render(R"(\frac{1}{1+\frac{1}{x_2^2}})", options);
+    render(R"(x_{\frac{1}{2}}^{\frac{3}{4}})", options);
+  }
+
+  auto fraction = subject::prepareFormula(R"(\frac{1}{2})", *font, *budget);
+  auto single = subject::prepareFormula("1", *font, *budget);
+  check(fraction && single && fraction->extent.height > single->extent.height,
+        "fraction has numerator and denominator");
+  subject::Options heightLimit;
+  heightLimit.maxHeight = single->extent.height;
+  const auto tooTall = subject::prepareFormula(R"(\frac{1}{2})", *font, *budget, heightLimit);
+  check(!tooTall && tooTall.error() == subject::Error::LIMIT, "fraction height limit");
+  subject::Options widthLimit;
+  widthLimit.maxWidth = 1;
+  const auto tooWide = subject::prepareFormula(R"(\frac{1}{2})", *font, *budget, widthLimit);
+  check(!tooWide && tooWide.error() == subject::Error::LIMIT, "fraction width limit");
+
   std::string source = "E=mc^2";
   auto prepared = subject::prepareFormula(source, *font, *budget);
   check(prepared.has_value() && prepared->baseline > 0, "formula layout");

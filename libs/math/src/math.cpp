@@ -2,93 +2,481 @@
 // SPDX-License-Identifier: BSL-1.0
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <reader_math/reader_math.hpp>
 #include <vector>
 
 namespace reader_math {
 namespace {
+constexpr std::size_t MAX_ITEMS = 4096;
+constexpr std::size_t MAX_DEPTH = 32;
+constexpr std::size_t NONE = std::numeric_limits<std::size_t>::max();
+constexpr double PADDING = 4;
+constexpr double MIN_FONT_HEIGHT = 4;
+constexpr double SCRIPT_SCALE = 0.65;
+constexpr double FRACTION_SCALE = 0.85;
+
 Error mapSource(portals::SourceError error) {
   if (error == portals::SourceError::WOULD_BLOCK)
     return Error::WOULD_BLOCK;
+
   if (error == portals::SourceError::NO_MEMORY)
     return Error::NO_MEMORY;
+
   return Error::LIMIT;
 }
 
 Error mapDrawing(portals::drawing::Error error) {
   using E = portals::drawing::Error;
+
   if (error == E::WOULD_BLOCK)
     return Error::WOULD_BLOCK;
+
   if (error == E::ALLOCATION_FAILURE)
     return Error::NO_MEMORY;
+
   if (error == E::CANCELLED)
     return Error::CANCELLED;
+
   if (error == E::RESOURCE_LIMIT)
     return Error::LIMIT;
+
   if (error == E::UNSUPPORTED_GLYPH)
     return Error::UNSUPPORTED;
+
   return Error::DRAWING_FAILURE;
 }
 
-struct Token {
-  std::string_view value;
-  bool script;
+enum class Kind {
+  ROW,
+  TEXT,
+  FRACTION,
+  SCRIPTS
 };
 
-template <class Emit> std::expected<void, Error> scan(std::string_view input, std::size_t maxItems, Emit emit) {
-  std::size_t count = 0;
-  for (std::size_t i = 0; i < input.size();) {
-    if (count == maxItems)
-      return std::unexpected(Error::LIMIT);
-    const bool script = input[i] == '^';
-    if (script && (count == 0 || ++i == input.size()))
-      return std::unexpected(Error::INVALID_INPUT);
-    auto begin = i;
-    if (script && input[i] == '{') {
-      begin = ++i;
-      while (i < input.size() && input[i] != '}') {
-        const auto c = static_cast<unsigned char>(input[i++]);
-        if (c == 92)
-          return std::unexpected(Error::UNSUPPORTED);
-        if (c < 32 || c > 126 || c == '{' || c == '^')
-          return std::unexpected(Error::INVALID_INPUT);
-      }
-      if (i == input.size() || i == begin)
-        return std::unexpected(Error::INVALID_INPUT);
-      emit(Token{input.substr(begin, i - begin), true});
-      ++i;
-    } else {
-      const auto c = static_cast<unsigned char>(input[i++]);
-      if (c == 92)
-        return std::unexpected(Error::UNSUPPORTED);
-      if (c < 32 || c > 126 || c == '{' || c == '}' || c == '^')
-        return std::unexpected(Error::INVALID_INPUT);
-      emit(Token{input.substr(begin, 1), script});
-    }
-    ++count;
+// Every node has exactly one parent. Child offsets and ink bounds are relative
+// to that parent's baseline; only the finished drawing scene escapes preparation.
+struct Box {
+  double advance{}, left{}, top{}, right{}, bottom{};
+};
+
+struct Node {
+  Kind kind{};
+  std::string_view text;
+  std::size_t first{NONE}, next{NONE}, upper{NONE}, lower{NONE};
+  Box box;
+  double x{}, y{}, fontHeight{}, axis{}, stroke{};
+};
+
+class Parser {
+public:
+  Parser(std::string_view input, std::size_t maxItems, std::vector<Node> *nodes = nullptr, std::stop_token stop = {})
+      : input_(input), maxItems_(maxItems), nodes_(nodes), stop_(stop) {
   }
-  if (count == 0)
-    return std::unexpected(Error::INVALID_INPUT);
-  return {};
+
+  std::expected<std::size_t, Error> parse() {
+    auto row = sequence(0);
+
+    if (!row)
+      return row;
+
+    if (position_ != input_.size())
+      return std::unexpected(Error::INVALID_INPUT);
+
+    return row;
+  }
+
+private:
+  void whitespace() {
+    while (position_ < input_.size() && (input_[position_] == ' ' || input_[position_] == '\t' ||
+                                         input_[position_] == '\n' || input_[position_] == '\r'))
+      ++position_;
+  }
+
+  std::expected<std::size_t, Error> add(Kind kind, std::string_view text = {}) {
+    if (stop_.stop_requested())
+      return std::unexpected(Error::CANCELLED);
+
+    if (count_ == maxItems_)
+      return std::unexpected(Error::LIMIT);
+
+    if (nodes_)
+      nodes_->push_back(Node{.kind = kind, .text = text});
+
+    return count_++;
+  }
+
+  std::expected<std::size_t, Error> group(std::size_t depth) {
+    whitespace();
+
+    if (position_ == input_.size() || input_[position_] != '{')
+      return std::unexpected(Error::INVALID_INPUT);
+
+    ++position_;
+    auto row = sequence(depth + 1);
+
+    if (!row)
+      return row;
+
+    if (position_ == input_.size() || input_[position_] != '}')
+      return std::unexpected(Error::INVALID_INPUT);
+
+    ++position_;
+
+    return row;
+  }
+
+  std::expected<std::size_t, Error> primary(std::size_t depth) {
+    whitespace();
+
+    if (depth > MAX_DEPTH)
+      return std::unexpected(Error::LIMIT);
+
+    if (position_ == input_.size())
+      return std::unexpected(Error::INVALID_INPUT);
+
+    const auto start = position_;
+    const auto character = static_cast<unsigned char>(input_[position_]);
+
+    if (character == '{')
+      return group(depth);
+
+    if (character == '\\') {
+      ++position_;
+
+      while (position_ < input_.size() && ((input_[position_] >= 'a' && input_[position_] <= 'z') ||
+                                           (input_[position_] >= 'A' && input_[position_] <= 'Z')))
+        ++position_;
+
+      const auto command = input_.substr(start + 1, position_ - start - 1);
+
+      if (command == "pi")
+        return add(Kind::TEXT, "\xCF\x80");
+
+      if (command == "infty")
+        return add(Kind::TEXT, "\xE2\x88\x9E");
+
+      if (command != "frac")
+        return std::unexpected(Error::UNSUPPORTED);
+
+      auto fraction = add(Kind::FRACTION);
+
+      if (!fraction)
+        return fraction;
+
+      auto numerator = group(depth);
+
+      if (!numerator)
+        return numerator;
+
+      auto denominator = group(depth);
+
+      if (!denominator)
+        return denominator;
+
+      if (nodes_) {
+        (*nodes_)[*fraction].upper = *numerator;
+        (*nodes_)[*fraction].lower = *denominator;
+      }
+
+      return fraction;
+    }
+
+    if (character < 33 || character > 126 || character == '}' || character == '^' || character == '_')
+      return std::unexpected(Error::INVALID_INPUT);
+
+    ++position_;
+
+    return add(Kind::TEXT, input_.substr(start, 1));
+  }
+
+  std::expected<std::size_t, Error> atom(std::size_t depth) {
+    auto base = primary(depth);
+
+    if (!base)
+      return base;
+
+    std::size_t scripts = NONE;
+    bool hasUpper = false, hasLower = false;
+
+    while (true) {
+      whitespace();
+
+      if (position_ == input_.size() || (input_[position_] != '^' && input_[position_] != '_'))
+        return scripts == NONE ? base : std::expected<std::size_t, Error>{scripts};
+
+      const bool upper = input_[position_++] == '^';
+
+      if (upper ? hasUpper : hasLower)
+        return std::unexpected(Error::INVALID_INPUT);
+
+      if (scripts == NONE) {
+        auto node = add(Kind::SCRIPTS);
+
+        if (!node)
+          return node;
+
+        scripts = *node;
+
+        if (nodes_)
+          (*nodes_)[scripts].first = *base;
+      }
+
+      auto script = primary(depth + 1);
+
+      if (!script)
+        return script;
+
+      if (upper)
+        hasUpper = true;
+      else
+        hasLower = true;
+
+      if (nodes_) {
+        auto &node = (*nodes_)[scripts];
+        (upper ? node.upper : node.lower) = *script;
+      }
+    }
+  }
+
+  std::expected<std::size_t, Error> sequence(std::size_t depth) {
+    if (depth > MAX_DEPTH)
+      return std::unexpected(Error::LIMIT);
+
+    auto row = add(Kind::ROW);
+
+    if (!row)
+      return row;
+
+    std::size_t previous = NONE;
+    whitespace();
+
+    while (position_ < input_.size() && input_[position_] != '}') {
+      auto child = atom(depth);
+
+      if (!child)
+        return child;
+
+      if (nodes_) {
+        if (previous == NONE)
+          (*nodes_)[*row].first = *child;
+        else
+          (*nodes_)[previous].next = *child;
+      }
+
+      previous = *child;
+    }
+
+    if (previous == NONE)
+      return std::unexpected(Error::INVALID_INPUT);
+
+    return row;
+  }
+
+  std::string_view input_;
+  std::size_t maxItems_, position_{}, count_{};
+  std::vector<Node> *nodes_;
+  std::stop_token stop_;
+};
+
+void include(Box &parent, const Node &child) {
+  parent.left = std::min(parent.left, child.x + child.box.left);
+  parent.right = std::max(parent.right, child.x + child.box.right);
+  parent.top = std::min(parent.top, child.y + child.box.top);
+  parent.bottom = std::max(parent.bottom, child.y + child.box.bottom);
 }
 
-std::expected<std::vector<Token>, Error> parse(std::string_view input, std::size_t maxItems) {
-  std::vector<Token> result;
-  result.reserve(maxItems);
-  auto scanned = scan(input, maxItems, [&](Token token) {
-    result.push_back(token);
-  });
-  if (!scanned)
-    return std::unexpected(scanned.error());
-  return result;
-}
+class Layout {
+public:
+  Layout(std::vector<Node> &nodes, const portals::drawing::Font &font, std::stop_token stop)
+      : nodes_(nodes), font_(font), stop_(stop) {
+  }
+
+  std::expected<void, Error> measure(std::size_t index, double size) {
+    if (stop_.stop_requested())
+      return std::unexpected(Error::CANCELLED);
+
+    auto &node = nodes_[index];
+    node.fontHeight = size;
+
+    switch (node.kind) {
+    case Kind::TEXT: {
+      auto metrics = font_.measure(node.text, size);
+
+      if (!metrics)
+        return std::unexpected(mapDrawing(metrics.error()));
+
+      node.box = {metrics->advance, metrics->inkLeft, metrics->inkTop, metrics->inkRight, metrics->inkBottom};
+
+      return {};
+    }
+    case Kind::ROW:
+      return row(node, size);
+    case Kind::FRACTION:
+      return fraction(node, size);
+    case Kind::SCRIPTS:
+      return scripts(node, size);
+    }
+
+    return std::unexpected(Error::INVALID_INPUT);
+  }
+
+  std::expected<void, Error> draw(std::size_t index, portals::drawing::Builder &builder, portals::drawing::Point origin,
+                                  portals::drawing::Color foreground) const {
+    if (stop_.stop_requested())
+      return std::unexpected(Error::CANCELLED);
+
+    const auto &node = nodes_[index];
+    origin.x += node.x;
+    origin.y += node.y;
+
+    if (node.kind == Kind::TEXT) {
+      auto text = builder.text(font_, node.text, origin, node.fontHeight, foreground);
+
+      if (!text)
+        return std::unexpected(mapDrawing(text.error()));
+
+      return {};
+    }
+
+    if (node.kind == Kind::FRACTION) {
+      auto line = builder.line({origin.x, origin.y + node.axis}, {origin.x + node.box.advance, origin.y + node.axis},
+                               node.stroke, foreground);
+
+      if (!line)
+        return std::unexpected(mapDrawing(line.error()));
+    }
+
+    for (auto child = node.first; child != NONE; child = nodes_[child].next) {
+      auto result = draw(child, builder, origin, foreground);
+
+      if (!result)
+        return result;
+    }
+
+    for (auto child : {node.upper, node.lower}) {
+      if (child == NONE)
+        continue;
+
+      auto result = draw(child, builder, origin, foreground);
+
+      if (!result)
+        return result;
+    }
+
+    return {};
+  }
+
+private:
+  std::expected<void, Error> row(Node &node, double size) {
+    for (auto child = node.first; child != NONE; child = nodes_[child].next) {
+      auto result = measure(child, size);
+
+      if (!result)
+        return result;
+
+      auto &item = nodes_[child];
+      item.x = node.box.advance;
+      include(node.box, item);
+      node.box.advance += item.box.advance;
+    }
+
+    node.box.right = std::max(node.box.right, node.box.advance);
+
+    return {};
+  }
+
+  std::expected<void, Error> fraction(Node &node, double size) {
+    const double childSize = std::max(MIN_FONT_HEIGHT, size * FRACTION_SCALE);
+
+    for (auto child : {node.upper, node.lower}) {
+      auto result = measure(child, childSize);
+
+      if (!result)
+        return result;
+    }
+
+    auto axis = font_.measure("=", size);
+
+    if (!axis)
+      return std::unexpected(mapDrawing(axis.error()));
+
+    auto &numerator = nodes_[node.upper];
+    auto &denominator = nodes_[node.lower];
+    const double innerWidth =
+      std::max(numerator.box.right - numerator.box.left, denominator.box.right - denominator.box.left);
+    const double sidePadding = std::max(2.0, size * 0.12);
+    const double gap = std::max(2.0, size * 0.10);
+    node.axis = (axis->inkTop + axis->inkBottom) / 2;
+    node.stroke = std::max(1.0, size * 0.045);
+    node.box.advance = innerWidth + sidePadding * 2;
+    numerator.x = sidePadding + (innerWidth - (numerator.box.right - numerator.box.left)) / 2 - numerator.box.left;
+    denominator.x =
+      sidePadding + (innerWidth - (denominator.box.right - denominator.box.left)) / 2 - denominator.box.left;
+    numerator.y = node.axis - node.stroke / 2 - gap - numerator.box.bottom;
+    denominator.y = node.axis + node.stroke / 2 + gap - denominator.box.top;
+
+    // Include the stroke caps and a raster rounding allowance, not just glyphs.
+    const double allowance = node.stroke / 2 + 1;
+    node.box.left = -allowance;
+    node.box.right = node.box.advance + allowance;
+    node.box.top = node.axis - allowance;
+    node.box.bottom = node.axis + allowance;
+    include(node.box, numerator);
+    include(node.box, denominator);
+
+    return {};
+  }
+
+  std::expected<void, Error> scripts(Node &node, double size) {
+    auto result = measure(node.first, size);
+
+    if (!result)
+      return result;
+
+    const auto &base = nodes_[node.first];
+    node.box = base.box;
+    const double scriptX = std::max(base.box.advance, base.box.right) + size * 0.04;
+    const double scriptSize = std::max(MIN_FONT_HEIGHT, size * SCRIPT_SCALE);
+
+    // Both scripts start at the same x, regardless of source order. Place their
+    // ink above/below a gap around the baseline, including nested fractions.
+    for (auto child : {node.upper, node.lower}) {
+      if (child == NONE)
+        continue;
+
+      result = measure(child, scriptSize);
+
+      if (!result)
+        return result;
+
+      auto &script = nodes_[child];
+      script.x = scriptX;
+      script.y = child == node.upper ? std::min(-size * 0.48, -size * 0.18 - script.box.bottom)
+                                     : std::max(size * 0.25, size * 0.08 - script.box.top);
+      include(node.box, script);
+      node.box.advance = std::max(node.box.advance, scriptX + script.box.advance);
+    }
+
+    return {};
+  }
+
+  std::vector<Node> &nodes_;
+  const portals::drawing::Font &font_;
+  std::stop_token stop_;
+};
 } // namespace
 
 std::expected<void, Error> validateFormula(std::string_view input, std::size_t maxInputBytes, std::size_t maxItems) {
-  if (maxInputBytes == 0 || maxItems == 0 || maxItems > 4096 || input.size() > maxInputBytes)
+  if (maxInputBytes == 0 || maxItems == 0 || maxItems > MAX_ITEMS || input.size() > maxInputBytes)
     return std::unexpected(Error::LIMIT);
-  return scan(input, maxItems, [](Token) {
-  });
+
+  auto parsed = Parser(input, maxItems).parse();
+
+  if (!parsed)
+    return std::unexpected(parsed.error());
+
+  return {};
 }
 
 std::expected<Prepared, Error> prepareFormula(std::string_view input, const portals::drawing::Font &font,
@@ -96,59 +484,54 @@ std::expected<Prepared, Error> prepareFormula(std::string_view input, const port
                                               std::stop_token stop) {
   if (stop.stop_requested())
     return std::unexpected(Error::CANCELLED);
-  if (!budget || !font.valid() || o.maxItems == 0 || o.maxItems > 4096 || o.maxInputBytes == 0 ||
+
+  if (!budget || !font.valid() || o.maxItems == 0 || o.maxItems > MAX_ITEMS || o.maxInputBytes == 0 ||
       input.size() > o.maxInputBytes || o.maxWidth <= 0 || o.maxHeight <= 0 || !std::isfinite(o.fontHeight) ||
-      o.fontHeight < 4 || o.fontHeight > 128)
+      o.fontHeight < MIN_FONT_HEIGHT || o.fontHeight > 128)
     return std::unexpected(Error::LIMIT);
-  auto credit = budget->reserve({.bytes = o.maxItems * (sizeof(Token) + sizeof(portals::drawing::TextMetrics))});
+
+  auto credit = budget->reserve({.bytes = o.maxItems * sizeof(Node)});
+
   if (!credit)
     return std::unexpected(mapSource(credit.error()));
+
   try {
-    auto tokens = parse(input, o.maxItems);
-    if (!tokens)
-      return std::unexpected(tokens.error());
-    auto builder = portals::drawing::Builder::create(budget);
-    if (!builder)
-      return std::unexpected(mapDrawing(builder.error()));
-    constexpr double PADDING = 4, SCRIPT_SCALE = 0.65, SCRIPT_RISE = 0.48;
-    std::vector<portals::drawing::TextMetrics> metrics;
-    metrics.reserve(tokens->size());
-    double x = 0, left = 0, top = 0, right = 0, bottom = 0;
-    for (const auto &token : *tokens) {
-      if (stop.stop_requested())
-        return std::unexpected(Error::CANCELLED);
-      const double size = o.fontHeight * (token.script ? SCRIPT_SCALE : 1.0);
-      const double y = token.script ? -o.fontHeight * SCRIPT_RISE : 0.0;
-      auto m = font.measure(token.value, size);
-      if (!m)
-        return std::unexpected(mapDrawing(m.error()));
-      metrics.push_back(*m);
-      left = std::min(left, x + m->inkLeft);
-      right = std::max(right, x + m->inkRight);
-      top = std::min(top, y + m->inkTop);
-      bottom = std::max(bottom, y + m->inkBottom);
-      x += m->advance;
-    }
-    right = std::max(right, x);
-    const double width = std::ceil(right - left + PADDING * 2);
-    const double height = std::ceil(bottom - top + PADDING * 2);
+    std::vector<Node> nodes;
+    nodes.reserve(o.maxItems);
+    auto parsed = Parser(input, o.maxItems, &nodes, stop).parse();
+
+    if (!parsed)
+      return std::unexpected(parsed.error());
+
+    Layout layout(nodes, font, stop);
+    auto measured = layout.measure(*parsed, o.fontHeight);
+
+    if (!measured)
+      return std::unexpected(measured.error());
+
+    const auto &box = nodes[*parsed].box;
+    const double width = std::ceil(box.right - box.left + PADDING * 2);
+    const double height = std::ceil(box.bottom - box.top + PADDING * 2);
+
     if (width > o.maxWidth || height > o.maxHeight)
       return std::unexpected(Error::LIMIT);
-    const double baseline = PADDING - top;
-    x = PADDING - left;
-    for (std::size_t i = 0; i < tokens->size(); ++i) {
-      if (stop.stop_requested())
-        return std::unexpected(Error::CANCELLED);
-      const auto &token = (*tokens)[i];
-      const double size = o.fontHeight * (token.script ? SCRIPT_SCALE : 1.0);
-      const double y = baseline - (token.script ? o.fontHeight * SCRIPT_RISE : 0.0);
-      if (token.value != " " && !builder->text(font, token.value, {x, y}, size, o.foreground))
-        return std::unexpected(Error::DRAWING_FAILURE);
-      x += metrics[i].advance;
-    }
+
+    auto builder = portals::drawing::Builder::create(budget);
+
+    if (!builder)
+      return std::unexpected(mapDrawing(builder.error()));
+
+    const double baseline = PADDING - box.top;
+    auto drawn = layout.draw(*parsed, *builder, {PADDING - box.left, baseline}, o.foreground);
+
+    if (!drawn)
+      return std::unexpected(drawn.error());
+
     auto scene = std::move(*builder).finish();
+
     if (!scene)
       return std::unexpected(mapDrawing(scene.error()));
+
     return Prepared{std::move(*scene), {static_cast<int>(width), static_cast<int>(height)}, baseline};
   } catch (const std::bad_alloc &) {
     return std::unexpected(Error::NO_MEMORY);

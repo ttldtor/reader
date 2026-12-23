@@ -7,6 +7,7 @@
 #include <stop_token>
 #include <string_view>
 
+/** @brief Bounded native formula parsing and baseline-aware mathematical layout. */
 namespace reader_math {
 /** @brief Preparation failed without publishing a partial scene. */
 enum class Error {
@@ -22,7 +23,7 @@ enum class Error {
 /** @brief Layout and admission limits for a single block. */
 struct Options {
   std::size_t maxInputBytes{4096};                   ///< Maximum source bytes.
-  std::size_t maxItems{128};                         ///< Maximum tokens or nodes.
+  std::size_t maxItems{128};                         ///< Maximum syntax nodes, including rows and script containers.
   int maxWidth{1200};                                ///< Maximum output width in pixels.
   int maxHeight{4096};                               ///< Maximum output height in pixels.
   double fontHeight{24};                             ///< Main text ascent-to-descent height in pixels.
@@ -37,10 +38,12 @@ struct Prepared {
   double baseline{};             ///< Main baseline from the top in pixels, zero for diagrams.
 };
 
-/** @brief Validate syntax without allocating or checking glyphs or output geometry.
+/** @brief Validate the bounded formula grammar without allocating or checking glyphs or geometry.
+ * Supports ASCII atoms, groups, fractions, upper/lower indices, pi and infinity commands.
+ * Whitespace is ignored. Nesting is capped at 32; empty groups and duplicate indices are invalid.
  * @param input Borrowed source, used only during the call.
  * @param maxInputBytes Maximum accepted source length in bytes.
- * @param maxItems Maximum token or node count.
+ * @param maxItems Maximum syntax nodes, including row and script containers; at most 4096.
  * @return Success or a syntax or configured-limit error.
  */
 std::expected<void, Error> validateFormula(std::string_view input, std::size_t maxInputBytes, std::size_t maxItems);
@@ -48,7 +51,7 @@ std::expected<void, Error> validateFormula(std::string_view input, std::size_t m
  * @param input Borrowed UTF-8 source, retained only until this call returns.
  * @param font Owning font lease on the supplied budget root.
  * @param budget Root charged for transient layout and the returned scene.
- * @param options Positive bounds, font size and opaque colors.
+ * @param options Positive bounds, font size and opaque colors; the syntax depth is capped at 32.
  * @param stop Cooperative cancellation token.
  * @return Owned scene and extent, or a typed error with no partial result.
  */
