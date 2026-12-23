@@ -7,6 +7,9 @@ removed automatically. Exit 0: pass/help; 1: failure. unittest --help runs no te
 """
 from pathlib import Path
 import os
+import json
+import sys
+import hashlib
 import shutil
 import subprocess
 import tempfile
@@ -15,7 +18,8 @@ import unittest
 
 WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/release.yml'
 OVERLAY = ('.github/workflows/release.yml', 'tests/comic_smoke.py',
-           'tests/comic_palette_contract_tests.py', 'tests/release_harness_contract_tests.py')
+           'tests/comic_palette_contract_tests.py', 'tests/release_harness_contract_tests.py',
+           'tools/release/package.py', 'tools/ci/test_release_helpers.py')
 
 
 class HarnessAdmissionTests(unittest.TestCase):
@@ -79,6 +83,10 @@ class HarnessAdmissionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Not a harness-only change', result.stderr)
 
+    def test_packaging_tooling_correction_is_admitted(self):
+        result = self.admit('tools/release/package.py')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_sdk_pin_change_is_rejected(self):
         result = self.admit('tools/ci/fetch_portals.py')
         self.assertNotEqual(result.returncode, 0)
@@ -95,9 +103,65 @@ class HarnessAdmissionTests(unittest.TestCase):
 
     def test_packages_are_retained_before_ui_but_draft_waits_for_all_gates(self):
         workflow = WORKFLOW.read_text(encoding='utf-8')
-        self.assertLess(workflow.index('name: Build and full CTest'), workflow.index('name: Package Release'))
+        self.assertLess(workflow.index('name: Build and full CTest'), workflow.index('name: Preserve raw inputs after successful CTest'))
+        self.assertLess(workflow.index('name: Retain raw build and packaging inputs'), workflow.index('name: Package Release'))
         self.assertLess(workflow.index('name: reader-${{ matrix.sdk }}'), workflow.index('name: UI and paged-reader smoke'))
         self.assertIn('needs: [validate, native]', workflow)
+
+
+class RawSnapshotTests(unittest.TestCase):
+    def snapshot(self, result='success', config='Release'):
+        temporary = tempfile.TemporaryDirectory(prefix='reader-snapshot-contract-')
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        files = {'reader-build/reader.exe': b'qualified executable', 'reader-build/pdfium.dll': b'runtime',
+                 'reader-build/CMakeCache.txt': b'original cache',
+                 'reader-build/Testing/Temporary/LastTest.log': b'CTest passed',
+                 'reader-build/licenses/pdfium-8179/NOTICE': b'notice',
+                 'reader-build/_deps/probe-src/LICENSE': b'license',
+                 'reader-build/_deps/probe-src/.git/config': b'must not copy',
+                 'reader-build/CMakeFiles/unused.obj': b'must not copy',
+                 'portals/include/.notice': b'public hidden SDK notice',
+                 'tools/release/package.py': b"EXTERNAL_NOTICES = {'probe': {'LICENSE': ('target', 'hash')}}"}
+        for name, data in files.items():
+            target = root / name; target.parent.mkdir(parents=True, exist_ok=True); target.write_bytes(data)
+        (root / 'portals/reader-portals-receipt.json').write_text(json.dumps({'files': {'include/.notice': hashlib.sha256(files['portals/include/.notice']).hexdigest()}}))
+        workflow = WORKFLOW.read_text(encoding='utf-8')
+        block = workflow.split('          # BEGIN raw qualification snapshot\n', 1)[1]
+        block = block.split('          # END raw qualification snapshot', 1)[0]
+        env = os.environ | {'RUNNER_TEMP': str(root), 'CTEST_RESULT': result, 'SNAPSHOT_PLATFORM': 'windows',
+                            'SNAPSHOT_CONFIG': config, 'RELEASE_SOURCE': 'a' * 40, 'RELEASE_HARNESS': 'b' * 40}
+        child = subprocess.run([sys.executable, '-c', textwrap.dedent(block)], cwd=root, env=env, capture_output=True, text=True)
+        return root, child
+
+    def test_release_preserves_exact_hidden_sdk_and_minimal_packager_inputs(self):
+        root, result = self.snapshot()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot = root / 'retained-inputs'
+        identity = json.loads((snapshot / 'identity.json').read_text())
+        actual = {path.relative_to(snapshot).as_posix() for path in snapshot.rglob('*') if path.is_file()} - {'identity.json'}
+        self.assertEqual(actual, set(identity['files']))
+        self.assertIn('sdk/include/.notice', actual)
+        self.assertIn('build/_deps/probe-src/LICENSE', actual)
+        self.assertFalse(any('.git' in name or name.endswith('.obj') for name in actual))
+        for name, digest in identity['files'].items():
+            self.assertEqual(hashlib.sha256((snapshot / name).read_bytes()).hexdigest(), digest)
+        workflow = WORKFLOW.read_text(encoding='utf-8')
+        raw_upload = workflow.split('name: Retain raw build and packaging inputs', 1)[1].split('name: Package Release', 1)[0]
+        self.assertIn('include-hidden-files: true', raw_upload)
+
+    def test_failed_ctest_cannot_create_a_qualified_snapshot(self):
+        root, result = self.snapshot(result='failure')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((root / 'retained-inputs').exists())
+
+    def test_debug_retains_binary_and_original_cache_without_sdk_copies(self):
+        root, result = self.snapshot(config='Debug')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        identity = json.loads((root / 'retained-inputs/identity.json').read_text())
+        self.assertIn('build/reader.exe', identity['files'])
+        self.assertIn('build/CMakeCache.txt', identity['files'])
+        self.assertFalse(any(name.startswith('sdk/') or '/_deps/' in name for name in identity['files']))
 
 
 if __name__ == '__main__':

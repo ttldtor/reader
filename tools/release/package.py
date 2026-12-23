@@ -120,8 +120,21 @@ def verify_sdk(sdk: Path, platform: str, cache: dict[str, str]) -> dict:
         if digest(sdk / name) != expected:
             raise ValueError(f"Portals SDK changed after verified fetch: {name}")
     if any(cmake_enabled(cache.get(key, "")) for key in ("READER_ENABLE_NATIVE_MATH", "READER_ENABLE_NATIVE_DIAGRAMS")):
-        if Path(cache.get("PortalsDrawing_DIR", "")).resolve() != (sdk / "lib/cmake/PortalsDrawing").resolve():
-            raise ValueError("CMake PortalsDrawing_DIR does not identify the supplied SDK")
+        drawing_dir = cache.get("PortalsDrawing_DIR", "")
+        if drawing_dir:
+            if Path(drawing_dir).resolve() != (sdk / "lib/cmake/PortalsDrawing").resolve():
+                raise ValueError("CMake PortalsDrawing_DIR does not identify the supplied SDK")
+        else:
+            # The pinned Portals package automatically imports its sibling drawing export.
+            config = sdk / "lib/cmake/Portals/PortalsConfig.cmake"
+            export = "lib/cmake/PortalsDrawing/PortalsDrawingTargets.cmake"
+            provenance = "share/PortalsDrawing/licenses/provenance.json"
+            text = config.read_text(encoding="utf-8")
+            auto_import = ('set(Portals_drawing_FOUND ON)' in text and
+                           'if(Portals_drawing_FOUND AND NOT TARGET portals::drawing)' in text and
+                           'include("${CMAKE_CURRENT_LIST_DIR}/../PortalsDrawing/PortalsDrawingTargets.cmake")' in text)
+            if not auto_import or export not in files or provenance not in files:
+                raise ValueError("Pinned Portals SDK does not provide the automatic drawing import")
     return receipt
 
 

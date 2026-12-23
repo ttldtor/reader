@@ -93,10 +93,10 @@ The release tag identifies product source. The dispatch commit identifies the
 qualification workflow and test harness. When they differ, admission requires
 both commits to be on `main`, the product commit to precede the harness, and all
 differences to be limited to `release.yml`, the comic palette smoke and its two
-contract-test files, and this release guide in English/Russian. CMake, dependency
-pins, packagers and product changes are rejected before compilation. Four
-allowlisted workflow/test files are restored from the exact dispatch commit and
-checked against their Git blob identities; source/harness identities are retained
+contract-test files, the reviewed packaging helper and its focused tests, and this
+release guide in English/Russian. CMake, dependency pins and product changes are
+rejected before compilation. The allowlisted workflow/test/packaging files are
+restored from the exact dispatch commit and checked against their Git blob identities; source/harness identities are retained
 with each configuration. This uses the immutable dispatch commit described in
 [GitHub's workflow_dispatch reference](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch).
 
@@ -109,7 +109,20 @@ request. The full comic smoke must then pass on an existing Reader binary.
 Release archives are packaged and uploaded immediately after successful build and
 CTest, before subsequent UI checks. The draft still waits for every native job,
 including all UI/native graphics checks. Early upload does not qualify a release;
-it preserves the exact archives for a reviewed harness-only continuation. Identity,
-gate outcomes and available UI evidence are uploaded even on failure. If a prior
-failed job retained no executable/archive, a fresh build is necessary; it cannot
+it preserves the exact archives for a reviewed harness-only continuation.
+Before packaging, raw executables, DLLs, the unchanged CMake cache and CTest log
+are also retained with source/harness identities and per-file hashes. Release
+snapshots additionally contain the verified SDK and only the notice/source files
+read by the packager from its four dependencies, without Git metadata or object files. These inputs are not qualified UI
+results. Identity, gate outcomes and available UI evidence are uploaded even on
+failure. The original cache retains absolute paths; a recovery must verify those
+paths rather than assume that the snapshot relocates a build. If a prior failed
+job retained no executable/archive, a fresh build is necessary; it cannot
 be reconstructed from a log or represented as reuse.
+
+The pinned Portals SDK may import `portals::drawing` through its main package
+without a separate `PortalsDrawing_DIR` cache entry. Packaging accepts this only
+after verifying the complete SDK receipt/inventory and the same-prefix automatic
+export relationship. An explicitly mismatched drawing package remains an error.
+Comic scroll assertions inspect painted page colors rather than the first color
+plane, so background/padding cannot masquerade as a page-position failure.

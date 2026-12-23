@@ -51,12 +51,12 @@ jobs:
           if [[ -n "$changed" ]]; then
             while IFS= read -r path; do
             case "$path" in
-              .github/workflows/release.yml|tests/comic_smoke.py|tests/comic_palette_contract_tests.py|tests/release_harness_contract_tests.py|docs/releasing.md|docs/releasing.ru.md) ;;
+              .github/workflows/release.yml|tests/comic_smoke.py|tests/comic_palette_contract_tests.py|tests/release_harness_contract_tests.py|tools/release/package.py|tools/ci/test_release_helpers.py|docs/releasing.md|docs/releasing.ru.md) ;;
               *) echo "Not a harness-only change: $path" >&2; exit 1 ;;
             esac
             done <<< "$changed"
           fi
-          for path in .github/workflows/release.yml tests/comic_smoke.py tests/comic_palette_contract_tests.py tests/release_harness_contract_tests.py; do
+          for path in .github/workflows/release.yml tests/comic_smoke.py tests/comic_palette_contract_tests.py tests/release_harness_contract_tests.py tools/release/package.py tools/ci/test_release_helpers.py; do
             git cat-file -e "$harness:$path"
           done
           printf 'harness=%s\n' "$harness" >> "$GITHUB_OUTPUT"
@@ -91,7 +91,7 @@ jobs:
           RELEASE_SOURCE: ${{ needs.validate.outputs.commit }}
           RELEASE_HARNESS: ${{ needs.validate.outputs.harness }}
         run: |
-          $paths = @('.github/workflows/release.yml', 'tests/comic_smoke.py', 'tests/comic_palette_contract_tests.py', 'tests/release_harness_contract_tests.py')
+          $paths = @('.github/workflows/release.yml', 'tests/comic_smoke.py', 'tests/comic_palette_contract_tests.py', 'tests/release_harness_contract_tests.py', 'tools/release/package.py', 'tools/ci/test_release_helpers.py')
           git restore --source=$env:RELEASE_HARNESS --worktree -- $paths
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $blobs = @{}
@@ -150,6 +150,66 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir "$env:RUNNER_TEMP/reader-build" --output-on-failure --parallel 2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve raw inputs after successful CTest
+        shell: python
+        env:
+          CTEST_RESULT: ${{ steps.build_test.outcome }}
+          SNAPSHOT_PLATFORM: ${{ matrix.sdk }}
+          SNAPSHOT_CONFIG: ${{ matrix.config }}
+          RELEASE_SOURCE: ${{ needs.validate.outputs.commit }}
+          RELEASE_HARNESS: ${{ needs.validate.outputs.harness }}
+        run: |
+          # BEGIN raw qualification snapshot
+          import hashlib, importlib.util, json, os, shutil
+          from pathlib import Path
+          if os.environ['CTEST_RESULT'] != 'success':
+              raise ValueError('Raw qualification snapshot requires successful CTest')
+          root = Path(os.environ['RUNNER_TEMP'])
+          build = root / 'reader-build'
+          snapshot = root / 'retained-inputs'
+          (snapshot / 'build').mkdir(parents=True)
+          platform, config = os.environ['SNAPSHOT_PLATFORM'], os.environ['SNAPSHOT_CONFIG']
+          exe, library = ('reader.exe', 'pdfium.dll') if platform == 'windows' else ('reader', 'libpdfium.so')
+          for name in (exe, library, 'CMakeCache.txt'):
+              shutil.copy2(build / name, snapshot / 'build' / name)
+          shutil.copy2(build / 'Testing/Temporary/LastTest.log', snapshot / 'LastTest.log')
+          if config == 'Release':
+              sdk = root / 'portals'
+              receipt = json.loads((sdk / 'reader-portals-receipt.json').read_text())
+              for name in [*receipt['files'], 'reader-portals-receipt.json']:
+                  relative = Path(name)
+                  if relative.is_absolute() or '..' in relative.parts or '.git' in relative.parts:
+                      raise ValueError('Unexpected SDK snapshot path')
+                  target = snapshot / 'sdk' / relative
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copy2(sdk / relative, target)
+              shutil.copytree(build / 'licenses/pdfium-8179', snapshot / 'build/licenses/pdfium-8179')
+              spec = importlib.util.spec_from_file_location('packager', Path('tools/release/package.py').resolve())
+              packager = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(packager)
+              for dependency, files in packager.EXTERNAL_NOTICES.items():
+                  for name in files:
+                      relative = Path('_deps') / (dependency + '-src') / name
+                      target = snapshot / 'build' / relative
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      shutil.copy2(build / relative, target)
+          def file_digest(path):
+              with path.open('rb') as stream:
+                  return hashlib.file_digest(stream, 'sha256').hexdigest()
+          files = {path.relative_to(snapshot).as_posix(): file_digest(path)
+                   for path in sorted(snapshot.rglob('*')) if path.is_file()}
+          identity = {'source_commit': os.environ['RELEASE_SOURCE'], 'harness_commit': os.environ['RELEASE_HARNESS'],
+                      'platform': platform, 'configuration': config, 'ctest': 'success', 'files': files}
+          (snapshot / 'identity.json').write_text(json.dumps(identity, indent=2) + '\n')
+          # END raw qualification snapshot
+      - name: Retain raw build and packaging inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: inputs-${{ matrix.sdk }}-${{ matrix.config }}
+          path: ${{ runner.temp }}/retained-inputs
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
       - name: Package Release
         if: matrix.config == 'Release'
         shell: pwsh

@@ -215,6 +215,55 @@ class ReleaseHelperTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 package.verify_sdk(sdk, "windows", cache)
 
+    def test_sdk_accepts_only_verified_automatic_drawing_import(self):
+        import json
+        with tempfile.TemporaryDirectory() as temporary:
+            sdk = Path(temporary) / "sdk"
+            config = sdk / "lib/cmake/Portals/PortalsConfig.cmake"
+            export = sdk / "lib/cmake/PortalsDrawing/PortalsDrawingTargets.cmake"
+            provenance = sdk / "share/PortalsDrawing/licenses/provenance.json"
+            for path in (config, export, provenance):
+                path.parent.mkdir(parents=True, exist_ok=True)
+            config.write_text('''include("${CMAKE_CURRENT_LIST_DIR}/PortalsTargets.cmake")
+set(Portals_drawing_FOUND ON)
+if(Portals_drawing_FOUND AND NOT TARGET portals::drawing)
+  include("${CMAKE_CURRENT_LIST_DIR}/../PortalsDrawing/PortalsDrawingTargets.cmake")
+endif()
+''')
+            export.write_text("# imported drawing targets")
+            provenance.write_text("{}")
+            def write_receipt(paths):
+                files = {path.relative_to(sdk).as_posix(): package.digest(path) for path in paths}
+                receipt = {"kind": "windows", "version": package.SDK_VERSION,
+                           "source_commit": package.SDK_COMMIT, "archive_sha256": package.SDK_INFO["windows"],
+                           "files": files}
+                (sdk / "reader-portals-receipt.json").write_text(json.dumps(receipt))
+            paths = (config, export, provenance)
+            write_receipt(paths)
+            cache = {"Portals_DIR": str(config.parent), "READER_ENABLE_NATIVE_DIAGRAMS": "ON"}
+            package.verify_sdk(sdk, "windows", cache)
+            with self.assertRaises(ValueError):
+                package.verify_sdk(sdk, "windows", cache | {"PortalsDrawing_DIR": str(sdk / "other")})
+            original = config.read_text()
+            config.write_text(original.replace('set(Portals_drawing_FOUND ON)', 'set(Portals_drawing_FOUND OFF)'))
+            write_receipt(paths)
+            with self.assertRaises(ValueError):
+                package.verify_sdk(sdk, "windows", cache)
+            config.write_text(original.replace('include("${CMAKE_CURRENT_LIST_DIR}/../PortalsDrawing/PortalsDrawingTargets.cmake")', ''))
+            write_receipt(paths)
+            with self.assertRaises(ValueError):
+                package.verify_sdk(sdk, "windows", cache)
+            config.write_text(original)
+            export.unlink()
+            write_receipt((config, provenance))
+            with self.assertRaises(ValueError):
+                package.verify_sdk(sdk, "windows", cache)
+            provenance.unlink()
+            export.write_text("# imported drawing targets")
+            write_receipt((config, export))
+            with self.assertRaises(ValueError):
+                package.verify_sdk(sdk, "windows", cache)
+
     def test_workflow_configure_passes_constructed_arguments_to_cmake(self):
         import json
         import re
