@@ -137,8 +137,8 @@ summaries, and runs only the missing comic/two-page/native-graphics scenarios.
 It has no build or packaging step. The product tag stays `v0.5.0`; the producer
 and continuation harness identities are recorded separately. The original run
 remains failed. A release draft may be assembled from the retained Release
-archives only after this continuation succeeds and the separate physical terminal
-check passes; include both evidence runs with the release.
+archives after this continuation succeeds. Publication still requires the separate
+physical terminal check; include both evidence runs with the release.
 
 Comic raster predicates wait for the committed visual endpoint within the same
 8-second wait: a page caption and any new raster can precede deferred bottom
