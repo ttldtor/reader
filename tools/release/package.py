@@ -42,11 +42,11 @@ SAMPLE_FILES = (
     "plot-expressions.md",
 )
 SDK_INFO = {
-    "windows": "f5ae7b6d5ce2bbd9e5085e4f1e990e3293db9573902f04ca33e814fbd9753983",
-    "linux": "4296fc689f16ebca988d4298b39f467690a39ffd695000b69ad214c08f1b6b48",
+    "windows": "8c197abe3555d8f3c300e6bc3dbef728cdd1b7e853a8b93e7b8aff68214df1bf",
+    "linux": "c0f51fdb6162d3d204d8f75dddc7093db6892735e6a08fdc1c34f7153e9eb225",
 }
-SDK_VERSION = "0.13.0"
-SDK_COMMIT = "618dde75f4ac52259d21a64d637328669fbd5dc4"
+SDK_VERSION = "0.14.0"
+SDK_COMMIT = "70d1e3600cb8d037a68fcee56967c19f646b4c9f"
 # Exact upstream notice bytes from the revisions pinned in cmake/Dependencies.cmake.
 EXTERNAL_NOTICES = {
     "pugixml": {"LICENSE.md": ("licenses/pugixml-LICENSE.md", "0d0b3772af2fa45628a548a3b34583707ebcc68bb6f83ec48ca273aab4a510f1")},

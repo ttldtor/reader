@@ -12,6 +12,10 @@
 
 Built with **[Portals](https://github.com/ttldtor/portals)**, the native C++ library behind Reader’s terminal interface.
 
+## What Reader does
+
+Read illustrated books and comics, search text, and resume at a saved position. The **F2** menu brings together library, appearance and reading settings. The local library works offline; OPDS provides browsing and acquisition from public catalogues.
+
 ## Supported formats
 
 | Type | Supported files |
@@ -24,7 +28,7 @@ Built with **[Portals](https://github.com/ttldtor/portals)**, the native C++ lib
 | Fixed-page books | Unencrypted `.pdf`, `.djvu` and `.djv` |
 | Comics and image books | `.cbz` / `.zip`, `.cbr` / `.rar`, `.cb7` / `.7z` and folders of PNG, JPEG, GIF or BMP images |
 
-See [format support and limits](docs/formats.md) for details such as encoding, navigation and image support.
+EPUB and Office documents use a limited formatting subset; encrypted books are unsupported. PDF and DjVu are rendered as fixed pages without text search or reflow; GIF comic pages are static. Bounded viewing is available for large text and CSV/TSV files. See [format support and limits](docs/formats.md) for encoding, navigation and image details.
 
 ## Browse your libraries
 
@@ -59,9 +63,15 @@ its separate table view.
 images render captured Reader terminal cells and SIXEL output; they are not
 desktop screenshots.*
 
+### Views and Markdown graphics
+
+In Markdown, **Shift+F4** switches between reading and highlighted source while preserving position. Reading and source widths are configured separately; line numbers and the reading focus marker are optional. Formula and diagram-label fonts can be selected independently from the bundled Serif, Sans and Mono faces.
+
+[Formulas and linear Mermaid diagrams](docs/markdown.md#optional-native-graphics-experimental) and [plots](docs/markdown.md#optional-sampled-plots-experimental) are limited experimental Markdown extensions. Enable them separately when building from source; unsupported constructs remain readable as source.
+
 ## Build and open a sample
 
-Reader runs on **Windows x64** or **Linux x64 in WSL2**. You need a C++23 compiler, CMake 3.25 or newer, Ninja, a compatible **[Portals SDK 0.13.0 or newer](https://github.com/ttldtor/portals/releases/tag/v0.13.0)** with SIXEL support, and a terminal that supports SIXEL graphics. The first CMake configure downloads pinned dependencies and needs network access.
+Reader runs on **Windows x64** or **Linux x64 in WSL2**. You need a C++23 compiler, CMake 3.25 or newer, Ninja, a compatible **[Portals SDK 0.14.0 or newer](https://github.com/ttldtor/portals/releases/tag/v0.14.0)** with SIXEL support, and a terminal that supports SIXEL graphics. The first CMake configure downloads pinned dependencies and needs network access.
 
 In a Visual Studio Developer PowerShell, with the Portals SDK installed:
 
@@ -85,6 +95,7 @@ Replace `C:/SDK/Portals/lib/cmake/Portals` with the directory containing `Portal
 | `F4` | Open the table of contents. |
 | `Ctrl+F` | Find text in the current book. |
 | `F12` | Cycle automatic appearance and the four palettes. |
+| `Shift+F4` | Switch Markdown reading/source views, or CSV/TSV table/source views. |
 | `F10` | Quit Reader. |
 
 See the [detailed usage guide](docs/usage.md) for navigation, keymaps, libraries, OPDS, formats and their limits.
