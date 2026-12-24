@@ -592,3 +592,9 @@ Use `--exe` and a new `--evidence-dir` to verify independent formula/label faces
 light/dark themes and narrow resize in owned terminals. It retains VT/SIXEL observations,
 not physical terminal pixel proof. See [graphic fonts](graphic-fonts.md)
 and the [Russian guide](graphic-fonts.ru.md).
+
+## Native graphics qualification
+
+The [qualification matrix](native-graphics-testing.md) and its
+[Russian version](native-graphics-testing.ru.md) describe the existing
+component targets, mixed Reader fixture, evidence and coverage limits.

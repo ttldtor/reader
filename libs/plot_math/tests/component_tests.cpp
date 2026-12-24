@@ -1,6 +1,9 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include <algorithm>
+#include <array>
+#include <string_view>
+#include <utility>
 #include <cstdlib>
 #include <iostream>
 #include <reader_math/reader_math.hpp>
@@ -108,6 +111,73 @@ int main() {
       }
     }
   }
+
+  // Compare generated expression titles with an independently prepared math scene.
+  auto expressionLabels = portals::drawing::Font::builtinMono(*budget);
+  auto expressionFont = portals::drawing::Font::builtinSans(*budget);
+
+  check(expressionLabels.has_value() && expressionFont.has_value(), "expression fonts");
+
+  constexpr std::array<std::pair<std::string_view, std::string_view>, 3> expressionTitles{{
+    {"y=sin(x)+cos(x)/2", R"(y=\sin(x)+\frac{\cos(x)}{2})"},
+    {"y=1/(2+x^2)\nx=-3,3", R"(y=\frac{1}{2+x^{2}})"},
+    {"y=abs(x)+sqrt(x)\nx=0,4", "y=abs(x)+sqrt(x)"}
+  }};
+
+  for (const auto &[source, formula] : expressionTitles) {
+    auto expression = reader_plots::parsePlot(source);
+
+    check(expression.has_value() && expression->function == reader_plots::Function::EXPRESSION,
+          "expression title fixture");
+
+    auto serialized = expression->expression.math();
+
+    check(serialized.has_value() && serialized->view() == formula.substr(2),
+          "generated expression title retains independently specified mathematical meaning");
+    reader_math::Options mathOptions;
+
+    mathOptions.fontHeight = options.fontHeight;
+    mathOptions.maxWidth = options.maxWidth - 16;
+    mathOptions.maxHeight = options.maxHeight - 16;
+    mathOptions.foreground = options.foreground;
+
+    auto expected = reader_math::prepareFormula(formula, *expressionFont, *budget, mathOptions);
+    auto actual = subject::prepareFunctionPlot(*expression, *expressionLabels, *expressionFont, *budget, options);
+
+    check(expected.has_value() && actual.has_value(), "independent expression title preparation");
+
+    auto titleRaster = expected->scene.render(*raster, expected->extent, background);
+    auto plotRaster = actual->scene.render(*raster, actual->extent, background);
+
+    check(titleRaster.has_value() && plotRaster.has_value(), "expression title raster");
+    check(expected->extent.width + 16 <= plotRaster->extent().width &&
+              expected->extent.height + 16 <= plotRaster->extent().height,
+          "composed raster contains the expected title before pixel comparison");
+
+    for (int y = 0; y < expected->extent.height; ++y) {
+      const auto sourceRow = static_cast<std::size_t>(y) * titleRaster->stride();
+      const auto targetRow = static_cast<std::size_t>(y + 8) * plotRaster->stride() + 8 * 3;
+
+      check(std::equal(titleRaster->pixels().begin() + sourceRow,
+                       titleRaster->pixels().begin() + sourceRow + titleRaster->stride(),
+                       plotRaster->pixels().begin() + targetRow),
+            "expression title uses selected math font pixels");
+    }
+  }
+
+  std::string deepTitle = "x";
+
+  for (int depth = 0; depth < 12; ++depth)
+    deepTitle = "sin(" + deepTitle + ")";
+
+  auto longSpec = reader_plots::parsePlot("y=" + deepTitle);
+
+  check(longSpec.has_value(), "valid nested expression before title geometry limit");
+
+  auto longTitle = subject::prepareFunctionPlot(*longSpec, *expressionLabels, *expressionFont, *budget, options);
+
+  check(!longTitle && longTitle.error() == subject::Error::LIMIT,
+        "oversized generated title is explicit fallback, never an axes-only success");
 
   auto labels = portals::drawing::Font::builtinMono(*budget);
   auto formulas = portals::drawing::Font::builtinSans(*budget);

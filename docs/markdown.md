@@ -227,3 +227,6 @@ Runnable examples: [integral and area](../samples/integral-area.md),
 
 The [graphic font settings](graphic-fonts.md) independently select trusted bundled
 faces for mathematical blocks/titles and ordinary diagram/plot labels.
+
+For the component matrix, mixed fixture and transport commands, see
+[native graphics qualification](native-graphics-testing.md).

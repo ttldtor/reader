@@ -1,6 +1,8 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <reader_math/reader_math.hpp>
@@ -16,6 +18,113 @@ void check(bool condition, const char *message) {
   }
 }
 
+// These cases compose documented constructs; syntax validation alone is not their oracle.
+void complexityMatrix(const std::shared_ptr<portals::SourceBudget> &budget, const portals::RasterContext &raster) {
+  struct Case {
+    const char *name;
+    const char *source;
+  };
+
+  constexpr std::array cases{Case{"atom", "x"},
+                             Case{"operators", "a+b=c"},
+                             Case{"paired-indices", "x_1^2"},
+                             Case{"four-corners", R"(\prescript{14}{6}{C}_i^{n+1})"},
+                             Case{"nested-fraction", R"(\frac{1}{1+\frac{1}{x_2^2}})"},
+                             Case{"fraction-in-indices", R"(x_{\frac{1}{2}}^{\frac{3}{4}})"},
+                             Case{"composed-corners-and-fraction", R"(\prescript{a}{b}{X}_c^d+\frac{1}{1+x^2})"},
+                             Case{"bounded-integral", R"(\int_0^{\frac{1}{2}} x^2\,dx)"},
+                             Case{"whole-line-integral", R"(\int_{-\infty}^{\infty}\frac{1}{1+x^2}\,dx=\pi)"},
+                             Case{"function-in-fraction", R"(\frac{\sin(x)}{1+x^2})"}};
+  std::size_t combinations{};
+  const auto initial = budget->usage().bytes;
+
+  for (const auto factory : {portals::drawing::Font::builtinSerif, portals::drawing::Font::builtinSans,
+                             portals::drawing::Font::builtinMono}) {
+    auto font = factory(budget);
+
+    check(font.has_value(), "matrix face admission");
+
+    for (const double size : {12.0, 24.0, 48.0}) {
+      for (const bool dark : {false, true}) {
+        const auto surface = dark ? portals::drawing::Color{46, 52, 64} : portals::drawing::Color{239, 241, 245};
+        subject::Options options;
+
+        options.fontHeight = size;
+        options.maxWidth = 1200;
+        options.foreground = dark ? portals::drawing::Color{216, 222, 233} : portals::drawing::Color{76, 79, 105};
+
+        for (const auto &sample : cases) {
+          const std::string context = std::string(sample.name) + " at " + std::to_string(size);
+          auto wide = subject::prepareFormula(sample.source, *font, budget, options);
+
+          check(wide.has_value(), context.c_str());
+          check(wide->baseline > 0 && wide->baseline < wide->extent.height, "matrix baseline stays inside output");
+
+          auto output = wide->scene.render(raster, wide->extent, surface);
+
+          check(output.has_value(), "matrix raster");
+
+          const auto pixels = output->pixels();
+          std::size_t ink{};
+
+          for (int y = 0; y < wide->extent.height; ++y) {
+            for (int x = 0; x < wide->extent.width; ++x) {
+              const auto offset = (static_cast<std::size_t>(y) * wide->extent.width + x) * 3;
+              const bool painted = pixels[offset] != surface.red || pixels[offset + 1] != surface.green ||
+                                   pixels[offset + 2] != surface.blue;
+
+              ink += painted;
+              check(!painted || (x > 0 && y > 0 && x + 1 < wide->extent.width && y + 1 < wide->extent.height),
+                    "composed formula ink must not be clipped by its raster edge");
+            }
+          }
+
+          check(ink > 0, "composed formula has visible glyphs");
+
+          // A formula is indivisible: a narrower viewport either retains the exact
+          // measured scene or reports LIMIT, never a successful truncated image.
+          for (const int width : {160, 300, 720}) {
+            auto narrowOptions = options;
+
+            narrowOptions.maxWidth = width;
+
+            auto narrow = subject::prepareFormula(sample.source, *font, budget, narrowOptions);
+
+            if (wide->extent.width > width) {
+              check(!narrow && narrow.error() == subject::Error::LIMIT, "oversized formula remains explicit fallback");
+            } else {
+              check(narrow.has_value() && narrow->extent == wide->extent,
+                    "fitting formula geometry is width invariant");
+
+              auto actual = narrow->scene.render(raster, narrow->extent, surface);
+
+              check(actual.has_value() && std::equal(pixels.begin(), pixels.end(), actual->pixels().begin()),
+                    "fitting formula retains exact pixels when viewport narrows");
+            }
+          }
+
+          ++combinations;
+        }
+
+        const auto first = subject::prepareFormula(R"(\prescript{a}{b}{X}_c^d)", *font, budget, options);
+        const auto second = subject::prepareFormula(R"(\prescript{a}{b}{X}^d_c)", *font, budget, options);
+
+        check(first.has_value() && second.has_value() && first->extent == second->extent,
+              "four-corner source order preserves measured geometry in every face");
+
+        const auto a = first->scene.render(raster, first->extent, surface);
+        const auto b = second->scene.render(raster, second->extent, surface);
+
+        check(a.has_value() && b.has_value() && std::equal(a->pixels().begin(), a->pixels().end(), b->pixels().begin()),
+              "four-corner source order preserves pixels in every face");
+      }
+    }
+  }
+
+  check(budget->usage().bytes == initial, "formula matrix releases scenes, fonts and raster credits");
+  std::cout << "formula complexity matrix: " << combinations << " face/size/palette/case combinations\n";
+}
+
 int main() {
   auto budget = portals::SourceBudget::create();
   check(budget.has_value(), "budget");
@@ -25,6 +134,7 @@ int main() {
   rasterOptions.budget = *budget;
   auto raster = portals::RasterContext::create(rasterOptions);
   check(raster.has_value(), "raster context");
+  complexityMatrix(*budget, *raster);
   check(subject::validateFormula("E=mc^{2}", 128, 32).has_value(), "valid grouped script");
   check(!subject::validateFormula("E=mc^{", 128, 32), "unterminated group");
   check(!subject::validateFormula("E=mc^", 128, 32), "missing exponent");

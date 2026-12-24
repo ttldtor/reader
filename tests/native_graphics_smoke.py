@@ -7,6 +7,7 @@ Requires the native math, diagram and plot features and Python 3. --scenario sel
 (default), rendering, navigation, palette, fractions, prescripts, integrals or plots/sine/plot-math; --theme selects both palettes (default), dark
 or light for rendering. Background also checks resolved AUTO; it uses the checked-in integral example.
 Fractions, prescripts, integrals and plots check the checked-in examples.
+Matrix pages the checked-in mixed complexity corpus at 112x40 and 32x24 in both themes.
 Checks wide/narrow light/dark,
 resize and source round trips. --conpty-dll selects an existing Windows runtime.
 Writes original fixtures, VT, reconstructed cells, decoded actual SIXEL PNGs and
@@ -349,13 +350,105 @@ def run_background(args, evidence, checks):
                            'cell_background_rgb': background})
 
 
+def matrix_case_ids(text):
+    """Read complete fixture annotations independently of LF/CRLF transport."""
+    return {match[1] for line in text.splitlines()
+            if (match := re.fullmatch(r'CASE ([A-Z]+-[0-9]+)', line))}
+
+
+def matrix_cases(text):
+    """Parse one complete fenced source per annotated case, independent of newlines."""
+    pattern = re.compile(r'^CASE ([A-Z]+-[0-9]+)\s*\n\s*~~~(math|mermaid|plot)\s*\n(.*?)^~~~\s*$', re.M | re.S)
+    cases = [(m.group(1), m.group(2), m.group(3).rstrip('\n')) for m in pattern.finditer(text.replace('\r\n', '\n'))]
+    ids = [case[0] for case in cases]
+    require(len(ids) == len(set(ids)) and set(ids) == matrix_case_ids(text), 'Malformed or duplicate matrix case')
+    for case_id, language, source in cases:
+        kind = case_id.split('-', 1)[0]
+        require(kind == 'SOURCE' or {'MATH': 'math', 'DIAGRAM': 'mermaid', 'PLOT': 'plot'}.get(kind) == language,
+                'Mismatched matrix language for ' + case_id)
+        require(source.strip(), 'Empty matrix source')
+    return cases
+
+
+def run_matrix_case(args, evidence, theme, case):
+    case_id, language, source = case
+    marker = 'CASE_START_' + case_id
+    end = 'CASE_END_' + case_id
+    book = evidence / ('matrix-' + theme + '-' + case_id + '.md')
+    book.write_text(marker + '\n\n~~~' + language + '\n' + source + '\n~~~\n\n' + end + '\n', encoding='utf-8')
+    with Session(args, evidence, 'matrix-' + theme + '-' + case_id, book, columns=112, rows=40, theme=theme) as session:
+        session.wait(lambda t: ready(t, False) and marker in t and end in t, 'case-ready')
+        if case_id.startswith('SOURCE-'):
+            for line in source.splitlines():
+                require(line.strip() in session.text(), case_id + ' lost source line ' + line)
+            require(not re.search(rb'\x1bP[0-9;]*q.*?\x1b\\', bytes(session.child.raw), re.S),
+                    case_id + ' unexpectedly rendered')
+            session.capture('source-fallback')
+            return {'id': case_id, 'language': language, 'result': 'source'}
+        session.wait(lambda t: re.search(rb'\x1bP[0-9;]*q.*?\x1b\\', bytes(session.child.raw), re.S), 'case-sixel')
+        rasters = capture_graphics(session, 'case-rendered', marker=marker, minimum=1)
+        require(len(rasters) == 1, case_id + ' did not render exactly one graphic')
+        return {'id': case_id, 'language': language, 'result': 'rendered', 'raster': rasters[0]}
+
+
+def run_matrix(args, evidence, checks):
+    """Exercise a mixed corpus; component tests own the numerical/layout oracles."""
+    fixture = Path(__file__).parent / 'fixtures/native-graphics/complexity.md'
+    book = evidence / 'complexity.md'
+    original = fixture.read_bytes()
+    book.write_bytes(original)
+    expected = matrix_case_ids(original.decode('utf-8'))
+    require(expected, 'Mixed corpus has no complete case annotations')
+    cases = matrix_cases(original.decode('utf-8'))
+    themes = ('dark', 'light') if args.theme == 'both' else (args.theme,)
+    for theme in themes:
+        case_results = [run_matrix_case(args, evidence, theme, case) for case in cases]
+        with Session(args, evidence, 'matrix-' + theme, book, columns=112, rows=40, theme=theme) as session:
+            session.wait(lambda t: ready(t, False) and 'MATRIX_TOP' in t and
+                                  re.search(rb'\x1bP[0-9;]*q.*?\x1b\\', bytes(session.child.raw), re.S), 'matrix-wide')
+            wide = capture_graphics(session, 'matrix-wide', marker='MATRIX_TOP', minimum=1)
+            narrow_offset = len(session.child.raw)
+            session.resize(32, 24)
+            session.wait(lambda t: ready(t, False) and 'MATRIX_TOP' in t and
+                                  re.search(rb'\x1bP[0-9;]*q.*?\x1b\\', bytes(session.child.raw[narrow_offset:]), re.S), 'matrix-narrow')
+            narrow = capture_graphics(session, 'matrix-narrow', marker='MATRIX_TOP', minimum=1)
+            seen = set()
+            for page in range(64):
+                text = session.text()
+                seen.update(re.findall(r'CASE ([A-Z]+-[0-9]+)', text))
+                session.capture('matrix-page-' + str(page))
+                if 'MATRIX_BOTTOM' in text:
+                    break
+                before = reading_mark(text)
+                require(before is not None, 'Mixed corpus lost canonical position')
+                session.send(b'\x1b[6~')
+                session.wait(lambda t: ready(t, False) and reading_mark(t) is not None and
+                                      (reading_mark(t) != before or 'MATRIX_BOTTOM' in t),
+                             'matrix-page-ready-' + str(page))
+            else:
+                raise AssertionError('Mixed corpus did not reach the footer within 64 pages')
+            require(seen == expected, 'Mixed corpus case mismatch: missing=' + repr(expected - seen) + ' extra=' + repr(seen - expected))
+            require('unknown' in session.text(), 'Unsupported tail did not retain readable source')
+            session.send(b'\x1b[H')
+            session.wait(lambda t: ready(t, False) and reading_mark(t) == (1, 0) and 'MATRIX_TOP' in t, 'matrix-home')
+            session.send(TOGGLE)
+            session.wait(lambda t: ready(t, True) and 'MATRIX_TOP' in t, 'matrix-source')
+            session.send(TOGGLE)
+            session.wait(lambda t: ready(t, False) and 'MATRIX_TOP' in t, 'matrix-reading')
+            session.resize(112, 40)
+            session.wait(lambda t: ready(t, False) and 'MATRIX_TOP' in t, 'matrix-restored')
+            checks.append({'case': 'matrix', 'theme': theme, 'seen_cases': sorted(seen),
+                           'pages': page + 1, 'wide': wide, 'narrow': narrow, 'case_results': case_results, 'checks': session.checks})
+    require(book.read_bytes() == original and fixture.read_bytes() == original, 'Mixed corpus source changed')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--exe', type=Path, required=True, help='Reader with native math, diagram and plot features.')
     parser.add_argument('--evidence-dir', type=Path, required=True, help='New directory for owned captures.')
     parser.add_argument('--conpty-dll', type=Path, help='Optional existing Windows ConPTY runtime.')
-    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation', 'palette', 'fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions', 'plot-math', 'background'), default='all',
-                        help='Check both paths (default), rendered output, graphic navigation, stable palette/theme switching or fraction/index/prescript/integral/plot samples; plot-math selects plot examples; background checks scroll/resize and exact transparent backgrounds.')
+    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation', 'palette', 'fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions', 'plot-math', 'background', 'matrix'), default='all',
+                        help='Check both paths (default), rendered output, graphic navigation, stable palette/theme switching or fraction/index/prescript/integral/plot samples; plot-math selects plot examples; background checks scroll/resize and exact transparent backgrounds; matrix pages a mixed complexity corpus in both themes.')
     parser.add_argument('--theme', choices=('both', 'dark', 'light'), default='both',
                         help='Palettes for the rendering scenario; default both.')
     args = parser.parse_args()
@@ -364,12 +457,14 @@ def main():
     checks = []
     result = {'host_capabilities': synthetic_graphics_profile(), 'physical_pixels_verified': False, 'checks': checks}
     try:
+        if args.scenario in ('all', 'matrix'):
+            run_matrix(args, args.evidence_dir, checks)
         if args.scenario in ('all', 'background'):
             run_background(args, args.evidence_dir, checks)
         for case in ('fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions'):
             if args.scenario in ('all', case) or (args.scenario == 'plot-math' and case in ('plots', 'sine', 'expressions')):
                 run_math_sample(args, args.evidence_dir, checks, case)
-        if args.scenario not in ('fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions', 'plot-math', 'background'):
+        if args.scenario not in ('fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions', 'plot-math', 'background', 'matrix'):
             run(args, args.evidence_dir, checks)
         if args.scenario in ('all', 'palette'):
             palette_book = args.evidence_dir / 'palette.md'
