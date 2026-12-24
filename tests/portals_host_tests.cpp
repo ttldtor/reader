@@ -2644,6 +2644,51 @@ void documentInfoEscape(const std::filesystem::path &fixture) {
         "Escape must dismiss document information from its readonly path");
 }
 
+void optionalGraphicFontControls(const std::filesystem::path &fixture) {
+  {
+    ModelFixture book(fixture);
+    SceneFixture scene(book);
+    scene.afterDispatch();
+  }
+
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+  const auto checkControls = [&](bool formula, bool labels) {
+    ModelFixture book(fixture);
+    SceneFixture scene(book, nullptr, {}, false, false, true);
+    if (formula)
+      scene.chrome->settingsFormulaFont = scene.settingsFirst;
+    if (labels)
+      scene.chrome->settingsLabelFont = scene.settingsSecond;
+    book.model->viewOptions.formulaFont = GraphicFont::SANS;
+    book.model->viewOptions.labelFont = GraphicFont::MONO;
+    scene.afterDispatch();
+#if READER_ENABLE_NATIVE_MATH
+    if (formula)
+      check(scene.settingsFirst.text().get().value_or("") == "Formula: Noto Sans", "Formula font caption must update");
+#endif
+#if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+    if (labels)
+      check(scene.settingsSecond.text().get().value_or("") == "Labels: Noto Sans Mono", "Label font caption must update");
+#endif
+    book.model->viewOptions.formulaFont = GraphicFont::MONO;
+    book.model->viewOptions.labelFont = GraphicFont::SANS;
+    scene.afterDispatch();
+#if READER_ENABLE_NATIVE_MATH
+    if (formula)
+      check(scene.settingsFirst.text().get().value_or("") == "Formula: Noto Sans Mono", "Formula font caption must refresh");
+#endif
+#if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+    if (labels)
+      check(scene.settingsSecond.text().get().value_or("") == "Labels: Noto Sans", "Label font caption must refresh");
+#endif
+  };
+  checkControls(false, false);
+  checkControls(true, false);
+  checkControls(false, true);
+  checkControls(true, true);
+#endif
+}
+
 void settingsArrowFocus(const std::filesystem::path &fixture) {
   ModelFixture book(fixture);
   SceneFixture scene(book, nullptr, {}, false, false, true);
@@ -3596,6 +3641,7 @@ int main(int argc, char **argv) {
     chooserBatchIntents(argv[1]);
     documentInfoEscape(argv[1]);
     documentLinkAddresses();
+    optionalGraphicFontControls(argv[1]);
     settingsArrowFocus(argv[1]);
     widthModeKeyboard(argv[1]);
     markdownSwitchConsumerPressure(argv[1]);

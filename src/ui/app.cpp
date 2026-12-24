@@ -4027,16 +4027,20 @@ public:
     }
 
 #if READER_ENABLE_NATIVE_MATH
-    require(chrome_->settingsFormulaFont.text()
-              .set("Formula: " + std::string(graphicFontName(model_->viewOptions.formulaFont)))
-              .result(),
-            "Could not update formula font setting.");
+    if (chrome_->settingsFormulaFont.node() != Node<Button>{}) {
+      require(chrome_->settingsFormulaFont.text()
+                .set("Formula: " + std::string(graphicFontName(model_->viewOptions.formulaFont)))
+                .result(),
+              "Could not update formula font setting.");
+    }
 #endif
 #if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
-    require(chrome_->settingsLabelFont.text()
-              .set("Labels: " + std::string(graphicFontName(model_->viewOptions.labelFont)))
-              .result(),
-            "Could not update graphical label font setting.");
+    if (chrome_->settingsLabelFont.node() != Node<Button>{}) {
+      require(chrome_->settingsLabelFont.text()
+                .set("Labels: " + std::string(graphicFontName(model_->viewOptions.labelFont)))
+                .result(),
+              "Could not update graphical label font setting.");
+    }
 #endif
 
     if (model_->cardVisible) {

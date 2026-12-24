@@ -421,7 +421,7 @@ An enabled engine requires the optional `portals::drawing` target. Supply an
 installed Portals SDK with drawing enabled, or a matching `PortalsDrawing`
 package through `CMAKE_PREFIX_PATH`. A development SOURCE provider builds the
 component when Portals is configured with `PORTALS_ENABLE_DRAWING=ON`. The
-Portals 0.14.0 is the target SDK for Reader 0.7.1. It includes this drawing
+Portals 0.14.0 is the target SDK for Reader 0.7.2. It includes this drawing
 target and its required notices.
 
 ```powershell
@@ -457,7 +457,7 @@ not an embedded Mermaid runtime.
 
 This integration requires a coherent Portals SDK with the SIXEL palette API and
 per-command `RasterCommand::transparent_color` support, including its propagation
-through mixed image blocks. Reader 0.7.1 targets Portals 0.14.0, which includes
+through mixed image blocks. Reader 0.7.2 targets Portals 0.14.0, which includes
 this API. This source-compatible API addition still requires rebuilding the SDK
 and its consumers together; do not configure this revision against the older
 0.12.0 package.
