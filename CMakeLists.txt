@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSL-1.0
 
 cmake_minimum_required(VERSION 3.25)
-project(Reader VERSION 0.7.0 LANGUAGES C CXX)
+project(Reader VERSION 0.7.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -359,17 +359,19 @@ if(READER_ENABLE_NATIVE_MATH OR READER_ENABLE_NATIVE_DIAGRAMS OR READER_ENABLE_N
   if(NOT TARGET portals::drawing)
     find_package(PortalsDrawing CONFIG REQUIRED)
   endif()
-  include(CheckCXXSourceCompiles)
-  set(CMAKE_REQUIRED_LIBRARIES portals::drawing)
-  unset(READER_PORTALS_GRAPHIC_FONTS_API CACHE)
-  check_cxx_source_compiles("#include <portals/drawing.hpp>
+  if(READER_PORTALS_PROVIDER STREQUAL "PACKAGE")
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_REQUIRED_LIBRARIES portals::drawing)
+    unset(READER_PORTALS_GRAPHIC_FONTS_API CACHE)
+    check_cxx_source_compiles("#include <portals/drawing.hpp>
 int main() {
   using Font = portals::drawing::Font;
   static_assert(requires { &Font::builtinSans; &Font::builtinMono; });
 }" READER_PORTALS_GRAPHIC_FONTS_API)
-  unset(CMAKE_REQUIRED_LIBRARIES)
-  if(NOT READER_PORTALS_GRAPHIC_FONTS_API)
-    message(FATAL_ERROR "Native graphics require a PortalsDrawing SDK with bundled Serif, Sans and Mono faces")
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    if(NOT READER_PORTALS_GRAPHIC_FONTS_API)
+      message(FATAL_ERROR "Native graphics require a PortalsDrawing SDK with bundled Serif, Sans and Mono faces")
+    endif()
   endif()
   target_sources(reader_portals PRIVATE src/render/native_graphics.cpp)
 endif()
