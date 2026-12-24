@@ -52,6 +52,7 @@ std::expected<void, Error> validateChain(std::string_view input, std::size_t max
  */
 std::expected<void, Error> validateMermaid(std::string_view input, std::size_t maxInputBytes, std::size_t maxItems);
 /** @brief Lay out a supported Mermaid flowchart chain with owned output.
+ * Visible glyph bounds are centered in both axes inside each padded rectangle.
  * @param input Borrowed Mermaid source, used only during the call.
  * @param font Owning font lease on the supplied budget root.
  * @param budget Root charged for transient layout and the returned scene.
@@ -63,6 +64,7 @@ std::expected<Prepared, Error> prepareMermaid(std::string_view input, const port
                                               std::shared_ptr<portals::SourceBudget> budget, Options options = {},
                                               std::stop_token stop = {});
 /** @brief Parse and lay out one supported block without performing I/O.
+ * Visible glyph bounds use the same two-axis centering as Mermaid nodes.
  * @param input Borrowed UTF-8 source, retained only until this call returns.
  * @param font Owning font lease on the supplied budget root.
  * @param budget Root charged for transient layout and the returned scene.

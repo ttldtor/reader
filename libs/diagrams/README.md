@@ -14,3 +14,5 @@ flowchart LR
 The legacy C++ chain API also accepts single-line UTF-8 labels separated by `->`. Both APIs enforce configured input, item and layout limits; their syntax validators do not check font coverage or available memory. Unsupported input and exceeded limits return typed errors so the caller can retain the source as a fallback.
 
 Build through the parent project with the relevant feature and test options enabled. No source data, generated code or filesystem access is required at runtime. The API is experimental.
+
+Labels are centered horizontally and vertically by their measured visible glyph bounds. Node sizing still uses advances and the existing padding; leading spaces, side bearings and descenders do not displace visible text from the center. Labels remain single-line and are not wrapped.

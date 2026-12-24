@@ -278,10 +278,18 @@ std::expected<Prepared, Error> prepare(std::string_view input, const portals::dr
         return std::unexpected(Error::CANCELLED);
       const auto &item = items[i];
       const double w = vertical ? widest : item.width;
+      const auto &metrics = item.metrics;
+      const double inkWidth = metrics.inkRight - metrics.inkLeft;
+      const double inkHeight = metrics.inkBottom - metrics.inkTop;
+
+      // Advances still size the node. Center visible ink so side bearings,
+      // padded labels and different ascenders/descenders cannot bias placement.
+      const portals::drawing::Point textOrigin{x + (w - inkWidth) / 2 - metrics.inkLeft,
+                                               y + (nodeHeight - inkHeight) / 2 - metrics.inkTop};
+
       if (!builder->rectangle({x, y}, w, nodeHeight, o.foreground) ||
           !builder->rectangle({x + BORDER, y + BORDER}, w - BORDER * 2, nodeHeight - BORDER * 2, o.fill) ||
-          !builder->text(font, item.label, {x + PAD - std::min(0.0, item.metrics.inkLeft), y + PAD + maxAbove},
-                         o.fontHeight, o.foreground))
+          !builder->text(font, item.label, textOrigin, o.fontHeight, o.foreground))
         return std::unexpected(Error::DRAWING_FAILURE);
       if (i + 1 < items.size()) {
         if (vertical) {

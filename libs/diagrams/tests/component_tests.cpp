@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include "centering_cases.hpp"
 #include <iostream>
 #include <reader_diagrams/reader_diagrams.hpp>
 #include <stop_token>
@@ -171,6 +172,7 @@ int main() {
   rasterOptions.budget = *budget;
   auto raster = portals::RasterContext::create(rasterOptions);
   check(raster.has_value(), "raster context");
+  centering_tests::matrix(*budget, *raster);
   complexityMatrix(*budget, *raster);
   check(subject::validateChain("Документ -> Разбор -> Чтение", 256, 8).has_value(), "valid chain");
   check(!subject::validateChain("A -> -> B", 256, 8), "empty node");

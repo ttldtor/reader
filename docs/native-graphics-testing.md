@@ -52,6 +52,11 @@ Synthetic transport captures do not establish physical Windows Terminal pixels.
 Diagrams support linear rectangular chains in LR/TB/TD. Branches, cycles and
 other shapes fall back to source. Matrices, chemistry, multiple curves and full
 LaTeX/Mermaid are outside this qualification. Fallback does not implement them.
-RDR-176 centering remains pending. Visibility and spacing checks do not prove
-centering. Existing pre-cancel checks do not prove deterministic cancellation
+Existing pre-cancel checks do not prove deterministic cancellation
 during an operation. Limits remain unchanged.
+
+## Diagram label centering
+
+The component oracle checks visible ink centers independently of layout origins: three bundled faces, three font sizes, both palettes, three label families (short/long, ascenders/descenders, leading spaces and Cyrillic), three widths and LR/TB directions. Width limits are checked explicitly. A retained pre-fix library must fail the same centering oracle.
+
+The [centering fixture](../tests/fixtures/native-graphics/centering.md) is exercised with `--scenario diagram-centering`: three label faces in both themes, wide horizontal and 32-column vertical layouts, scrolling, Home, source switching and resize. Decoded SIXEL borders and glyph ink are checked with a two-pixel transport tolerance. Component checks use a 1.5-pixel tolerance and exclude only the connector fringe within the unchanged padding.

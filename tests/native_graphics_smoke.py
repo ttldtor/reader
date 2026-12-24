@@ -442,12 +442,92 @@ def run_matrix(args, evidence, checks):
     require(book.read_bytes() == original and fixture.read_bytes() == original, 'Mixed corpus source changed')
 
 
+def centered_boxes(width, height, pixels, tolerance=2):
+    """Identify complete rectangular outlines and compare interior ink centres."""
+    def on(x, y):
+        return pixels[(y * width + x) * 4 + 3] != 0
+    runs = []
+    for y in range(height):
+        start = None
+        for x in range(width + 1):
+            filled = x < width and on(x, y)
+            if filled and start is None:
+                start = x
+            elif not filled and start is not None:
+                if x - start >= 20:
+                    runs.append((y, start, x - 1))
+                start = None
+    boxes = []
+    for i, (top, left, right) in enumerate(runs):
+        for bottom, l2, r2 in runs[i + 1:]:
+            if bottom - top < 15 or abs(left - l2) > 1 or abs(right - r2) > 1:
+                continue
+            if all(on(left, y) and on(right, y) for y in range(top + 1, bottom)):
+                boxes.append((left, top, right, bottom))
+                break
+    require(len(boxes) == 3, 'Expected three complete diagram node outlines')
+    for left, top, right, bottom in boxes:
+        # Ignore the border-adjacent pixels where connector strokes may overlap.
+        # Node padding keeps label ink outside this two-pixel guard band.
+        ink = [(x, y) for y in range(top + 3, bottom - 2)
+               for x in range(left + 3, right - 2) if on(x, y)]
+        require(ink, 'Diagram node has no visible label')
+        xs, ys = zip(*ink)
+        require(abs((min(xs) + max(xs)) / 2 - (left + right) / 2) <= tolerance,
+                'Diagram label is not horizontally centered')
+        require(abs((min(ys) + max(ys)) / 2 - (top + bottom) / 2) <= tolerance,
+                'Diagram label is not vertically centered')
+    return boxes
+
+
+def run_diagram_centering(args, evidence, checks):
+    from virtual_terminal_pixels import png
+    fixture = Path(__file__).parent / 'fixtures/native-graphics/centering.md'
+    original = fixture.read_bytes()
+    book = evidence / 'centering.md'
+    book.write_bytes(original)
+    for theme in (('dark', 'light') if args.theme == 'both' else (args.theme,)):
+        for face in ('serif', 'sans', 'mono'):
+            state = evidence / ('center-state-' + theme + '-' + face)
+            state.mkdir()
+            (state / 'view-options.xml').write_text('<document-view version="3" source-line-numbers="false" reading-focus-marker="false" reading-width="full-width" source-width="full-width" formula-font="serif" label-font="' + face + '"/>', encoding='utf-8')
+            with Session(args, evidence, 'center-' + theme + '-' + face, book, columns=112, rows=40, theme=theme, state=state) as session:
+                session.wait(lambda t: ready(t, False) and 'CENTER_END' in t, 'center-wide')
+                def check_frame(label, offset):
+                    session.wait(lambda t: re.search(rb'\x1bP[0-9;]*q.*?\x1b\\', bytes(session.child.raw[offset:]), re.S), label + '-sixel')
+                    captures = capture_graphics(session, label, marker='CENTER_BEGIN', since=offset, minimum=1)
+                    require(len(captures) == 1, 'Expected one diagram raster')
+                    w, h, rgba = png((session.folder / captures[0]['file']).read_bytes())
+                    return centered_boxes(w, h, rgba)
+                wide = check_frame('center-wide', 0)
+                offset = len(session.child.raw)
+                session.resize(32, 40)
+                session.wait(lambda t: ready(t, False) and 'CENTER_END' in t, 'center-narrow')
+                narrow = check_frame('center-narrow', offset)
+                initial = reading_mark(session.text())
+                require(initial is not None, 'Initial reading position missing')
+                session.send(b'\x1b[F')
+                session.wait(lambda t: 'SCROLL_BOTTOM' in t and reading_mark(t) != initial, 'center-end')
+                offset = len(session.child.raw)
+                session.send(b'\x1b[H')
+                session.wait(lambda t: 'CENTER_BEGIN' in t and reading_mark(t) == initial, 'center-home')
+                restored_narrow = check_frame('center-home-narrow', offset)
+                session.send(TOGGLE)
+                session.wait(lambda t: ready(t, True) and 'Wide caption' in t, 'center-source')
+                session.send(TOGGLE)
+                session.wait(lambda t: ready(t, False) and 'CENTER_END' in t, 'center-reading')
+                session.resize(112, 40)
+                session.wait(lambda t: ready(t, False) and 'CENTER_END' in t, 'center-restored')
+                checks.append({'case': 'diagram-centering', 'theme': theme, 'face': face, 'wide_boxes': wide, 'narrow_boxes': narrow, 'home_boxes': restored_narrow})
+    require(book.read_bytes() == original, 'Centering fixture changed')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--exe', type=Path, required=True, help='Reader with native math, diagram and plot features.')
     parser.add_argument('--evidence-dir', type=Path, required=True, help='New directory for owned captures.')
     parser.add_argument('--conpty-dll', type=Path, help='Optional existing Windows ConPTY runtime.')
-    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation', 'palette', 'fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions', 'plot-math', 'background', 'matrix'), default='all',
+    parser.add_argument('--scenario', choices=('all', 'rendering', 'navigation', 'palette', 'fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions', 'plot-math', 'background', 'matrix', 'diagram-centering'), default='all',
                         help='Check both paths (default), rendered output, graphic navigation, stable palette/theme switching or fraction/index/prescript/integral/plot samples; plot-math selects plot examples; background checks scroll/resize and exact transparent backgrounds; matrix pages a mixed complexity corpus in both themes.')
     parser.add_argument('--theme', choices=('both', 'dark', 'light'), default='both',
                         help='Palettes for the rendering scenario; default both.')
@@ -457,6 +537,8 @@ def main():
     checks = []
     result = {'host_capabilities': synthetic_graphics_profile(), 'physical_pixels_verified': False, 'checks': checks}
     try:
+        if args.scenario in ('all', 'diagram-centering'):
+            run_diagram_centering(args, args.evidence_dir, checks)
         if args.scenario in ('all', 'matrix'):
             run_matrix(args, args.evidence_dir, checks)
         if args.scenario in ('all', 'background'):
@@ -464,7 +546,7 @@ def main():
         for case in ('fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions'):
             if args.scenario in ('all', case) or (args.scenario == 'plot-math' and case in ('plots', 'sine', 'expressions')):
                 run_math_sample(args, args.evidence_dir, checks, case)
-        if args.scenario not in ('fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions', 'plot-math', 'background', 'matrix'):
+        if args.scenario not in ('fractions', 'prescripts', 'integrals', 'plots', 'sine', 'expressions', 'plot-math', 'background', 'matrix', 'diagram-centering'):
             run(args, args.evidence_dir, checks)
         if args.scenario in ('all', 'palette'):
             palette_book = args.evidence_dir / 'palette.md'
