@@ -167,6 +167,32 @@ namespace {
   throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid document view preference");
 }
 
+GraphicFont parseGraphicFont(std::string_view value) {
+  if (value == "serif")
+    return GraphicFont::SERIF;
+
+  if (value == "sans")
+    return GraphicFont::SANS;
+
+  if (value == "mono")
+    return GraphicFont::MONO;
+
+  invalidDocumentView();
+}
+
+std::string_view graphicFontKey(GraphicFont font) {
+  switch (font) {
+  case GraphicFont::SERIF:
+    return "serif";
+  case GraphicFont::SANS:
+    return "sans";
+  case GraphicFont::MONO:
+    return "mono";
+  }
+
+  invalidDocumentView();
+}
+
 bool documentViewWhitespace(std::string_view text) {
   return text.find_first_not_of(" \t\r\n") == std::string_view::npos;
 }
@@ -239,7 +265,7 @@ std::optional<DocumentViewPreferences> DocumentViewPreferenceStore::load() const
   }
 
   const std::string_view version = root.attribute("version").value();
-  if (version != "1" && version != "2") {
+  if (version != "1" && version != "2" && version != "3") {
     invalidDocumentView();
   }
 
@@ -249,7 +275,7 @@ std::optional<DocumentViewPreferences> DocumentViewPreferenceStore::load() const
     }
   }
 
-  unsigned versions{}, lineNumbers{}, focusMarkers{}, readingWidths{}, sourceWidths{};
+  unsigned versions{}, lineNumbers{}, focusMarkers{}, readingWidths{}, sourceWidths{}, formulaFonts{}, labelFonts{};
 
   for (const auto attribute : root.attributes()) {
     const std::string_view name = attribute.name();
@@ -264,6 +290,10 @@ std::optional<DocumentViewPreferences> DocumentViewPreferenceStore::load() const
       ++readingWidths;
     } else if (name == "source-width") {
       ++sourceWidths;
+    } else if (name == "formula-font") {
+      ++formulaFonts;
+    } else if (name == "label-font") {
+      ++labelFonts;
     } else {
       invalidDocumentView();
     }
@@ -277,12 +307,13 @@ std::optional<DocumentViewPreferences> DocumentViewPreferenceStore::load() const
 
   if (versions != 1 || lineNumbers != 1 || focusMarkers != 1 || !validBool(lines) || !validBool(marker) ||
       (version == "1" && (readingWidths != 0 || sourceWidths != 0)) ||
-      (version == "2" && (readingWidths != 1 || sourceWidths != 1))) {
+      (version != "1" && (readingWidths != 1 || sourceWidths != 1)) ||
+      (version == "3" ? (formulaFonts != 1 || labelFonts != 1) : (formulaFonts != 0 || labelFonts != 0))) {
     invalidDocumentView();
   }
 
   DocumentViewPreferences preferences{lines == "true", marker == "true"};
-  if (version == "2") {
+  if (version != "1") {
     const std::string_view reading = root.attribute("reading-width").value();
     const std::string_view source = root.attribute("source-width").value();
     if (reading == "column") {
@@ -304,6 +335,11 @@ std::optional<DocumentViewPreferences> DocumentViewPreferenceStore::load() const
     }
   }
 
+  if (version == "3") {
+    preferences.formulaFont = parseGraphicFont(root.attribute("formula-font").value());
+    preferences.labelFont = parseGraphicFont(root.attribute("label-font").value());
+  }
+
   return preferences;
 }
 
@@ -323,10 +359,12 @@ void DocumentViewPreferenceStore::save(DocumentViewPreferences preferences) cons
   default: invalidDocumentView();
   }
 
-  const auto data = std::string("<document-view version=\"2\" source-line-numbers=\"") +
+  const auto data = std::string("<document-view version=\"3\" source-line-numbers=\"") +
                     (preferences.sourceLineNumbers ? "true" : "false") + "\" reading-focus-marker=\"" +
-                    (preferences.readingFocusMarker ? "true" : "false") + "\" reading-width=\"" +
-                    std::string(reading) + "\" source-width=\"" + std::string(source) + "\"/>";
+                    (preferences.readingFocusMarker ? "true" : "false") + "\" reading-width=\"" + std::string(reading) +
+                    "\" source-width=\"" + std::string(source) + "\" formula-font=\"" +
+                    std::string(graphicFontKey(preferences.formulaFont)) + "\" label-font=\"" +
+                    std::string(graphicFontKey(preferences.labelFont)) + "\"/>";
   std::error_code error;
 
   std::filesystem::create_directories(directory_, error);

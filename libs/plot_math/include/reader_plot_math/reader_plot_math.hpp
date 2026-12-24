@@ -55,4 +55,18 @@ struct Prepared {
 std::expected<Prepared, Error> prepareFunctionPlot(reader_plots::FunctionPlot plot, const portals::drawing::Font &font,
                                                    std::shared_ptr<portals::SourceBudget> budget,
                                                    reader_plots::Options options = {}, std::stop_token stop = {});
+/** @brief Prepare a plot with independently measured ordinary and mathematical labels.
+ * @param plot Supported finite function interval.
+ * @param labelFont Trusted face for axes, ticks and plain captions.
+ * @param formulaFont Trusted face for the generated mathematical title.
+ * @param budget Root charging both scenes and preparation scratch.
+ * @param options Plot geometry/colors/footer; its plain title is replaced by the formula.
+ * @param stop Cooperative cancellation.
+ * @return Owning composition or a typed failure; no font borrow escapes.
+ */
+std::expected<Prepared, Error> prepareFunctionPlot(reader_plots::FunctionPlot plot,
+                                                   const portals::drawing::Font &labelFont,
+                                                   const portals::drawing::Font &formulaFont,
+                                                   std::shared_ptr<portals::SourceBudget> budget,
+                                                   reader_plots::Options options = {}, std::stop_token stop = {});
 } // namespace reader_plot_math

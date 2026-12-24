@@ -359,6 +359,18 @@ if(READER_ENABLE_NATIVE_MATH OR READER_ENABLE_NATIVE_DIAGRAMS OR READER_ENABLE_N
   if(NOT TARGET portals::drawing)
     find_package(PortalsDrawing CONFIG REQUIRED)
   endif()
+  include(CheckCXXSourceCompiles)
+  set(CMAKE_REQUIRED_LIBRARIES portals::drawing)
+  unset(READER_PORTALS_GRAPHIC_FONTS_API CACHE)
+  check_cxx_source_compiles("#include <portals/drawing.hpp>
+int main() {
+  using Font = portals::drawing::Font;
+  static_assert(requires { &Font::builtinSans; &Font::builtinMono; });
+}" READER_PORTALS_GRAPHIC_FONTS_API)
+  unset(CMAKE_REQUIRED_LIBRARIES)
+  if(NOT READER_PORTALS_GRAPHIC_FONTS_API)
+    message(FATAL_ERROR "Native graphics require a PortalsDrawing SDK with bundled Serif, Sans and Mono faces")
+  endif()
   target_sources(reader_portals PRIVATE src/render/native_graphics.cpp)
 endif()
 if(READER_ENABLE_NATIVE_MATH)
@@ -560,6 +572,9 @@ if(READER_BUILD_TESTS)
     add_test(NAME reader.native_graphics_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/native_graphics_smoke.py" --help)
     set_tests_properties(reader.native_graphics_smoke_help PROPERTIES TIMEOUT 10)
+    add_test(NAME reader.graphic_fonts_smoke_help COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/graphic_fonts_smoke.py" --help)
+    set_tests_properties(reader.graphic_fonts_smoke_help PROPERTIES TIMEOUT 10)
     add_test(NAME reader.csv_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/csv_smoke.py" --help)
     set_tests_properties(reader.csv_smoke_help PROPERTIES TIMEOUT 10)

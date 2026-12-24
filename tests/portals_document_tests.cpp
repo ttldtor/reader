@@ -217,6 +217,96 @@ void nativeRootPressureRetainsImageKind() {
   check(adapter->revision() == *revision);
 }
 
+void nativeFontRevisionsAreIndependent() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+
+  book->format = BookFormat::MARKDOWN;
+
+  for (const auto &[language, text] :
+       {std::pair{"math", "E=mc^2"}, std::pair{"mermaid", "flowchart LR\nA[Input] --> B[Process] --> C[Output]"}}) {
+    Paragraph paragraph;
+
+    paragraph.preformatted = true;
+    paragraph.codeLanguage = language;
+    paragraph.spans = {{text}};
+    book->blocks.emplace_back(std::move(paragraph));
+  }
+
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+
+  check(adapter.has_value());
+
+  auto source = adapter->source();
+  auto presentation = adapter->presentation();
+
+  presentation.graphicViewportWidth = 300;
+  presentation.graphicFontHeight = 24;
+
+  const auto pixels = [&](std::size_t block) {
+    const auto anchor = adapter->anchor(block);
+
+    check(anchor.has_value());
+
+    const auto request = source->begin(adapter->revision(), {}, *anchor);
+
+    check(request.has_value());
+
+    const auto slice = worker([source, command = *request] {
+      return source->load(command);
+    });
+
+    check(slice.has_value() && !slice->fragments().empty());
+    check(std::holds_alternative<MixedImageFragment>(slice->fragments().front()));
+
+    const auto bytes = std::get<MixedImageFragment>(slice->fragments().front()).image.pixels();
+
+    return std::vector<unsigned char>(bytes.begin(), bytes.end());
+  };
+
+  for (const auto theme : {ThemeMode::DARK, ThemeMode::LIGHT}) {
+    presentation.palette = resolveReaderTheme(theme);
+    presentation.formulaFont = GraphicFont::SERIF;
+    presentation.labelFont = GraphicFont::SERIF;
+    check(adapter->setPresentation(presentation).has_value());
+
+    const auto originalFormula = pixels(0);
+    const auto originalDiagram = pixels(1);
+    const auto stale = source->begin(adapter->revision());
+
+    check(stale.has_value());
+    presentation.formulaFont = GraphicFont::SANS;
+    check(adapter->setPresentation(presentation).has_value());
+
+    const auto rejected = worker([source, command = *stale] {
+      return source->load(command);
+    });
+
+    check(!rejected && rejected.error() == SourceError::REVISION_CHANGED);
+
+    const auto sansFormula = pixels(0);
+
+    check(sansFormula != originalFormula && pixels(1) == originalDiagram);
+    presentation.labelFont = GraphicFont::MONO;
+    check(adapter->setPresentation(presentation).has_value());
+    check(pixels(0) == sansFormula && pixels(1) != originalDiagram);
+    presentation.formulaFont = GraphicFont::MONO;
+    check(adapter->setPresentation(presentation).has_value());
+    check(pixels(0) != originalFormula && pixels(0) != sansFormula);
+    presentation.labelFont = GraphicFont::SANS;
+    check(adapter->setPresentation(presentation).has_value());
+    check(pixels(1) != originalDiagram);
+
+    const auto accepted = adapter->revision();
+
+    presentation.formulaFont = static_cast<GraphicFont>(99);
+    check(!adapter->setPresentation(presentation) && adapter->revision() == accepted);
+    presentation.formulaFont = GraphicFont::SERIF;
+    presentation.labelFont = static_cast<GraphicFont>(99);
+    check(!adapter->setPresentation(presentation) && adapter->revision() == accepted);
+  }
+}
+
 void nativeGraphicBlocksPreserveCanonicalDocument() {
   Resources resources;
   auto book = std::make_unique<Document>();
@@ -1820,6 +1910,7 @@ int main(int argc, char **argv) {
     nativeRootPressureRetainsImageKind();
     unsupportedNativeDiagramsRemainSource();
     nativeGraphicBlocksPreserveCanonicalDocument();
+    nativeFontRevisionsAreIndependent();
 #endif
     if (graphicsOnly) {
       std::cout << "Reader native graphic document checks passed\n";

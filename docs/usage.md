@@ -661,3 +661,7 @@ in the focused source viewport to pan horizontally without moving the byte
 anchor. Source remains one column regardless of the reading page choice. Syntax
 colors and position are preserved; choices persist when state is enabled.
 These settings affect reflowable text; fixed-page fit/zoom controls are unchanged.
+
+## Graphical fonts
+
+See [formula and graphical label fonts](graphic-fonts.md) for independent font choices in Settings.

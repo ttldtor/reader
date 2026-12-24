@@ -140,12 +140,20 @@ std::expected<portals::RasterImage, Error> Scene::render(const portals::RasterCo
 std::expected<Prepared, Error> prepareFunctionPlot(reader_plots::FunctionPlot plot, const portals::drawing::Font &font,
                                                    std::shared_ptr<portals::SourceBudget> budget,
                                                    reader_plots::Options options, std::stop_token stop) {
+  return prepareFunctionPlot(plot, font, font, std::move(budget), options, stop);
+}
+
+std::expected<Prepared, Error> prepareFunctionPlot(reader_plots::FunctionPlot plot,
+                                                   const portals::drawing::Font &labelFont,
+                                                   const portals::drawing::Font &formulaFont,
+                                                   std::shared_ptr<portals::SourceBudget> budget,
+                                                   reader_plots::Options options, std::stop_token stop) {
   if (stop.stop_requested())
     return std::unexpected(Error::CANCELLED);
 
-  if (!budget || !font.valid() || options.maxWidth < 160 || options.maxWidth > 1200 || options.maxHeight < 180 ||
-      options.maxHeight > 800 || !std::isfinite(options.fontHeight) || options.fontHeight < 8 ||
-      options.fontHeight > 48)
+  if (!budget || !labelFont.valid() || !formulaFont.valid() || options.maxWidth < 160 || options.maxWidth > 1200 ||
+      options.maxHeight < 180 || options.maxHeight > 800 || !std::isfinite(options.fontHeight) ||
+      options.fontHeight < 8 || options.fontHeight > 48)
     return std::unexpected(Error::LIMIT);
 
   reader_math::Options math;
@@ -181,7 +189,7 @@ std::expected<Prepared, Error> prepareFunctionPlot(reader_plots::FunctionPlot pl
     return std::unexpected(Error::INVALID_INPUT);
   }
 
-  auto formula = reader_math::prepareFormula(source, font, budget, math, stop);
+  auto formula = reader_math::prepareFormula(source, formulaFont, budget, math, stop);
 
   if (!formula)
     return std::unexpected(mapMath(formula.error()));
@@ -192,7 +200,7 @@ std::expected<Prepared, Error> prepareFunctionPlot(reader_plots::FunctionPlot pl
   // prevents a narrow viewport from making the title overlap that axis label.
   options.headerHeight =
     std::max(options.headerHeight, formula->extent.height + static_cast<int>(std::ceil(options.fontHeight)) + 4);
-  auto graph = reader_plots::prepareFunctionPlot(plot, font, std::move(budget), options, stop);
+  auto graph = reader_plots::prepareFunctionPlot(plot, labelFont, std::move(budget), options, stop);
 
   if (!graph)
     return std::unexpected(graph.error());

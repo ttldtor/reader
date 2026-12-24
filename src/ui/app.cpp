@@ -1020,6 +1020,13 @@ public:
     saveViewOptions();
   }
 
+  void selectGraphicFont(bool formula) {
+    auto &choice = formula ? viewOptions.formulaFont : viewOptions.labelFont;
+
+    choice = nextGraphicFont(choice);
+    saveViewOptions();
+  }
+
   void saveViewOptions() {
     dirty = true;
 
@@ -2205,6 +2212,7 @@ public:
   ui::Ref<Label> settingsTheme;              ///< Observes the committed-mode label in Settings.
   ui::Ref<Label> settingsLayout;             ///< Observes the requested one/two-page arrangement.
   ui::Ref<Label> settingsSourceNumbers, settingsFocusMarker, settingsReadingWidth, settingsSourceWidth;
+  ui::Ref<Button> settingsFormulaFont, settingsLabelFont; ///< Independent, scene-owned raster font choices.
   ui::Ref<Label> settingsKeymap;  ///< Observes the effective keymap profile in Settings.
   bool appearanceRequested{};     ///< Defers native opening until layout and gates input in the meantime.
   bool appearanceClosedPending{}; ///< Queues preview cleanup and Settings reopening after dismissal.
@@ -4018,6 +4026,19 @@ public:
               "Could not update focus marker setting.");
     }
 
+#if READER_ENABLE_NATIVE_MATH
+    require(chrome_->settingsFormulaFont.text()
+              .set("Formula: " + std::string(graphicFontName(model_->viewOptions.formulaFont)))
+              .result(),
+            "Could not update formula font setting.");
+#endif
+#if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+    require(chrome_->settingsLabelFont.text()
+              .set("Labels: " + std::string(graphicFontName(model_->viewOptions.labelFont)))
+              .result(),
+            "Could not update graphical label font setting.");
+#endif
+
     if (model_->cardVisible) {
       const auto &state = *model_->cardState;
       std::string status = state.busy             ? "Loading optional details..."
@@ -4261,6 +4282,9 @@ private:
     if (model_->searchMatch)
       desired.selection = PortalsTextSelection{static_cast<std::size_t>(model_->searchMatch.rowId().value - 1),
                                                model_->searchMatch.begin(), model_->searchMatch.end()};
+    desired.formulaFont = model_->viewOptions.formulaFont;
+    desired.labelFont = model_->viewOptions.labelFont;
+
     const auto previous = model_->sdk->presentation();
     const auto width = std::max(2, readingBounds_.size().width - DOCUMENT_FOCUS_GUTTER);
     const bool spread = model_->pageLayout == PageLayout::TWO_PAGES &&
@@ -6623,6 +6647,23 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                            model->viewOptions.readingFocusMarker = !model->viewOptions.readingFocusMarker;
                            model->saveViewOptions();
                          }),
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+              ui::label("Graphics fonts"),
+#endif
+#if READER_ENABLE_NATIVE_MATH
+              ui::button(chrome->settingsFormulaFont,
+                         "Formula: " + std::string(graphicFontName(model->viewOptions.formulaFont)),
+                         [model] {
+                           model->selectGraphicFont(true);
+                         }),
+#endif
+#if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+              ui::button(chrome->settingsLabelFont,
+                         "Labels: " + std::string(graphicFontName(model->viewOptions.labelFont)),
+                         [model] {
+                           model->selectGraphicFont(false);
+                         }),
+#endif
               ui::label("Source"), ui::label(chrome->settingsSourceWidth, "Source width"),
               ui::button("Source column",
                          [model] {

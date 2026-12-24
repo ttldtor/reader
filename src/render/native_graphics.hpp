@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #pragma once
+#include <array>
 #include <expected>
 #include <memory>
 #include <mutex>
@@ -19,11 +20,11 @@
 #endif
 
 namespace reader::detail {
-/** @brief Worker-safe holder of the optional embedded face, charged to the document root. */
+/** @brief Worker-safe holder of the bounded lazy bundled faces, charged to the document root. */
 struct NativeGraphics {
 #if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
   std::mutex mutex;
-  std::optional<portals::drawing::Font> font;
+  std::array<std::optional<portals::drawing::Font>, 3> fonts;
 #endif
 };
 

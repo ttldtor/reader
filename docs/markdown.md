@@ -224,3 +224,6 @@ source switching and existing native-block fallback/retry behavior are retained.
 
 Runnable examples: [integral and area](../samples/integral-area.md),
 [sine](../samples/sine-plot.md), and [expressions and domain gaps](../samples/plot-expressions.md).
+
+The [graphic font settings](graphic-fonts.md) independently select trusted bundled
+faces for mathematical blocks/titles and ordinary diagram/plot labels.

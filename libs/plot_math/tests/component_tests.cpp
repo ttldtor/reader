@@ -84,6 +84,71 @@ int main() {
     check(prepared.has_value(), "expression title prepared at narrow width and live font24");
     check(prepared->scene.render(*raster, prepared->extent, background).has_value(), "expression title raster");
   }
+  for (const auto factory : {portals::drawing::Font::builtinSerif, portals::drawing::Font::builtinSans,
+                              portals::drawing::Font::builtinMono}) {
+    auto selected = factory(*budget);
+
+    check(selected.has_value(), "selected math face");
+
+    for (const bool dark : {false, true}) {
+      reader_math::Options math;
+
+      math.maxWidth = 300;
+      math.fontHeight = 24;
+      math.foreground = dark ? portals::drawing::Color{216, 222, 233} : portals::drawing::Color{76, 79, 105};
+
+      const auto surface = dark ? portals::drawing::Color{46, 52, 64} : portals::drawing::Color{239, 241, 245};
+
+      for (const auto input : {R"(\frac{1}{1+x^2})", R"(\prescript{a}{b}{X}_c^d)",
+                                R"(\int_{-\infty}^{\infty}\frac{1}{1+x^2}\,dx=\pi)"}) {
+        auto prepared = reader_math::prepareFormula(input, *selected, *budget, math);
+
+        check(prepared.has_value() && prepared->extent.width <= 300, "narrow fractions, corners and integral with every face");
+        check(prepared->scene.render(*raster, prepared->extent, surface).has_value(), "both palettes with every math face");
+      }
+    }
+  }
+
+  auto labels = portals::drawing::Font::builtinMono(*budget);
+  auto formulas = portals::drawing::Font::builtinSans(*budget);
+
+  check(labels.has_value() && formulas.has_value(), "independent plot faces");
+
+  auto split = subject::prepareFunctionPlot({-6, 6, reader_plots::Function::RECIPROCAL_QUADRATIC}, *labels, *formulas,
+                                            *budget, options);
+
+  check(split.has_value(), "split-font mathematical plot");
+
+  reader_math::Options math;
+
+  math.fontHeight = options.fontHeight;
+  math.maxWidth = options.maxWidth - 16;
+  math.maxHeight = options.maxHeight - 16;
+  math.foreground = options.foreground;
+
+  auto title = reader_math::prepareFormula(R"(y=\frac{1}{1+x^2})", *formulas, *budget, math);
+
+  check(title.has_value(), "independent Sans mathematical title");
+
+  auto expectedTitle = title->scene.render(*raster, title->extent, background);
+  auto composed = split->scene.render(*raster, split->extent, background);
+
+  check(expectedTitle.has_value() && composed.has_value(), "split-font pixels");
+
+  for (int y = 0; y < title->extent.height; ++y) {
+    const auto row = static_cast<std::size_t>(y) * expectedTitle->stride();
+    const auto target = static_cast<std::size_t>(y + 8) * composed->stride() + 8 * 3;
+
+    check(std::equal(expectedTitle->pixels().begin() + row,
+                     expectedTitle->pixels().begin() + row + expectedTitle->stride(),
+                     composed->pixels().begin() + target),
+          "mathematical title uses formula font rather than ordinary label font");
+  }
+
+  labels = std::unexpected(portals::drawing::Error::INVALID_ARGUMENT);
+  formulas = std::unexpected(portals::drawing::Error::INVALID_ARGUMENT);
+  check(split->scene.render(*raster, split->extent, background).has_value(), "split scene retains both face leases");
+
   std::string caption = "Owned footer";
   options.caption = caption;
   auto owned = subject::prepareFunctionPlot({-6, 6, reader_plots::Function::SINE}, *font, *budget, options);

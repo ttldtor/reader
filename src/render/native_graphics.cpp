@@ -105,20 +105,36 @@ prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookForm
     plotSpec = *parsed;
   }
 #  endif
-  portals::drawing::Font font;
-  {
+  // Only immutable font leases cross the lock; every scene retains its own lease.
+  auto loadFont = [&](GraphicFont choice) -> std::expected<portals::drawing::Font, SourceError> {
+    if (!validGraphicFont(choice))
+      return std::unexpected(SourceError::INVALID_ARGUMENT);
+
     std::lock_guard lock(state.mutex);
-    if (!state.font) {
-      auto face = portals::drawing::Font::builtinSerif(budget);
+    auto &slot = state.fonts[static_cast<std::size_t>(choice)];
+
+    if (!slot) {
+      using Font = portals::drawing::Font;
+      auto face = choice == GraphicFont::SANS   ? Font::builtinSans(budget)
+                  : choice == GraphicFont::MONO ? Font::builtinMono(budget)
+                                                : Font::builtinSerif(budget);
+
       if (!face) {
         if (auto error = drawingError(face.error()))
           return std::unexpected(*error);
+
         return std::unexpected(SourceError::CALLBACK_FAILED);
       }
-      state.font = std::move(*face);
+
+      slot = std::move(*face);
     }
-    font = *state.font;
-  }
+
+    return *slot;
+  };
+  auto font = loadFont(math ? presentation.formulaFont : presentation.labelFont);
+
+  if (!font)
+    return std::unexpected(font.error());
   auto fg = presentation.palette.foreground;
   portals::drawing::Color foreground{fg.red, fg.green, fg.blue};
   auto bg = presentation.palette.background;
@@ -140,7 +156,7 @@ prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookForm
     options.fontHeight = presentation.graphicFontHeight;
     options.maxWidth = presentation.graphicViewportWidth;
     options.foreground = foreground;
-    return prepare(reader_math::prepareFormula(text, font, budget, options, stop));
+    return prepare(reader_math::prepareFormula(text, *font, budget, options, stop));
   }
 #  endif
 #  if READER_ENABLE_NATIVE_DIAGRAMS
@@ -150,7 +166,7 @@ prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookForm
     options.maxWidth = presentation.graphicViewportWidth;
     options.foreground = foreground;
     options.fill = background;
-    return prepare(reader_diagrams::prepareMermaid(text, font, budget, options, stop));
+    return prepare(reader_diagrams::prepareMermaid(text, *font, budget, options, stop));
   }
 #  endif
 #  if READER_ENABLE_NATIVE_PLOTS
@@ -171,9 +187,14 @@ prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookForm
                     static_cast<unsigned char>((fg.blue + bg.blue * 3) / 4)};
 
 #    if READER_ENABLE_NATIVE_MATH
-    return prepare(reader_plot_math::prepareFunctionPlot(*plotSpec, font, budget, options, stop));
+    auto formulaFont = loadFont(presentation.formulaFont);
+
+    if (!formulaFont)
+      return std::unexpected(formulaFont.error());
+
+    return prepare(reader_plot_math::prepareFunctionPlot(*plotSpec, *font, *formulaFont, budget, options, stop));
 #    else
-    return prepare(reader_plots::prepareFunctionPlot(*plotSpec, font, budget, options, stop));
+    return prepare(reader_plots::prepareFunctionPlot(*plotSpec, *font, budget, options, stop));
 #    endif
   }
 #  endif

@@ -584,3 +584,11 @@ VT in real xterm/Xvfb, without rebuilding or launching Reader. See the
 [English](virtual-terminal.md) and [Russian](virtual-terminal.ru.md) instructions
 for prerequisites, identity checks, outputs, exit codes and host limitations.
 `python tests/test_virtual_terminal_pixels.py` checks the harness offline.
+
+## Graphic font checks
+
+`python tests/graphic_fonts_smoke.py --help` describes the focused persistent-font UI check.
+Use `--exe` and a new `--evidence-dir` to verify independent formula/label faces, restart,
+light/dark themes and narrow resize in owned terminals. It retains VT/SIXEL observations,
+not physical terminal pixel proof. See [graphic fonts](graphic-fonts.md)
+and the [Russian guide](graphic-fonts.ru.md).

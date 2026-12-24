@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #pragma once
 
+#include "graphic_font.hpp"
 #include "theme.hpp"
 #include <filesystem>
 #include <optional>
@@ -50,6 +51,9 @@ struct DocumentViewPreferences {
   ReadingWidthMode readingWidth{ReadingWidthMode::COLUMN}; ///< Reading pane width policy.
   SourceWidthMode sourceWidth{SourceWidthMode::FULL_WIDTH}; ///< Source pane width and wrapping policy.
 
+  GraphicFont formulaFont{GraphicFont::SERIF}; ///< Face for math blocks and mathematical plot titles.
+  GraphicFont labelFont{GraphicFont::SERIF};   ///< Face for diagram labels, plot axes and ordinary captions.
+
   /** @param other Choices to compare.
    * @return True when all display choices match.
    */
@@ -70,7 +74,7 @@ public:
   [[nodiscard]] std::optional<DocumentViewPreferences> load() const;
 
   /** @param preferences Choices to persist atomically.
-   * @throws ReaderError If a width mode is invalid or atomic replacement fails; the previous file is preserved.
+   * @throws ReaderError If a width/font choice is invalid or atomic replacement fails; the previous file is preserved.
    */
   void save(DocumentViewPreferences preferences) const;
 

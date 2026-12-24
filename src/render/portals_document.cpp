@@ -1194,7 +1194,8 @@ std::expected<void, SourceError> PortalsDocument::cancelCode() noexcept {
 
 std::expected<std::uint64_t, SourceError> PortalsDocument::setPresentation(PortalsDocumentPresentation value) {
   if (value.alignment < Alignment::LEFT || value.alignment > Alignment::JUSTIFY || value.tableViewportColumns <= 0 ||
-      value.graphicViewportWidth < 0 || value.graphicFontHeight < 0 ||
+      value.graphicViewportWidth < 0 || value.graphicFontHeight < 0 || !validGraphicFont(value.formulaFont) ||
+      !validGraphicFont(value.labelFont) ||
       (value.selection &&
        (value.selection->block >= state_->document->blocks.size() || value.selection->begin >= value.selection->end))) {
     return std::unexpected(SourceError::INVALID_ARGUMENT);

@@ -205,7 +205,30 @@ void documentViewPreferences(const fs::path &root) {
     }
   }
 
+  for (const auto formula : {GraphicFont::SERIF, GraphicFont::SANS, GraphicFont::MONO}) {
+    for (const auto labels : {GraphicFont::SERIF, GraphicFont::SANS, GraphicFont::MONO}) {
+      DocumentViewPreferences expected{true, false, ReadingWidthMode::FULL_WIDTH, SourceWidthMode::NO_WRAP};
+
+      expected.formulaFont = formula;
+      expected.labelFont = labels;
+      store.save(expected);
+      check(DocumentViewPreferenceStore(state).load() == expected, "Independent font choices did not round-trip");
+    }
+  }
+
   const auto valid = read(path);
+  for (const bool formula : {true, false}) {
+    auto invalid = *store.load();
+
+    (formula ? invalid.formulaFont : invalid.labelFont) = static_cast<GraphicFont>(99);
+    rejects(
+      [&] {
+        store.save(invalid);
+      },
+      ErrorCode::INVALID_DOCUMENT);
+    check(read(path) == valid, "Invalid font changed the existing preference");
+  }
+
   rejects([&] { store.save({false, false, static_cast<ReadingWidthMode>(99), SourceWidthMode::COLUMN}); },
           ErrorCode::INVALID_DOCUMENT);
   rejects([&] { store.save({false, false, ReadingWidthMode::COLUMN, static_cast<SourceWidthMode>(99)}); },
@@ -216,9 +239,31 @@ void documentViewPreferences(const fs::path &root) {
               "reading-focus-marker=\"false\"> \n </document-view>\n");
   check(store.load() == DocumentViewPreferences{true, false}, "Valid view preference XML was rejected");
   store.save(*store.load());
-  check(read(path).find("version=\"2\"") != std::string::npos &&
-        store.load() == DocumentViewPreferences{true, false, ReadingWidthMode::COLUMN, SourceWidthMode::FULL_WIDTH},
+  check(read(path).find("version=\"3\"") != std::string::npos &&
+          store.load() == DocumentViewPreferences{true, false, ReadingWidthMode::COLUMN, SourceWidthMode::FULL_WIDTH},
         "Version 1 migration did not preserve flags and default widths");
+  write(path, "<document-view version=\"2\" source-line-numbers=\"false\" reading-focus-marker=\"true\" "
+              "reading-width=\"full-width\" source-width=\"no-wrap\"/>");
+  const DocumentViewPreferences old{false, true, ReadingWidthMode::FULL_WIDTH, SourceWidthMode::NO_WRAP};
+  check(store.load() == old, "Version 2 migration did not preserve choices and original Serif defaults");
+  store.save(*store.load());
+  check(store.load() == old, "Version 2 migration did not round-trip through version 3");
+
+  const std::string fontXml =
+    "<document-view version=\"3\" source-line-numbers=\"false\" reading-focus-marker=\"true\" "
+    "reading-width=\"full-width\" source-width=\"no-wrap\" ";
+  for (const auto attributes :
+       {"formula-font=\"other\" label-font=\"serif\"", "formula-font=\"serif\" label-font=\"other\"",
+        "formula-font=\"serif\"", "formula-font=\"serif\" formula-font=\"mono\" label-font=\"sans\"",
+        "formula-font=\"mono\" label-font=\"sans\" label-font=\"serif\""}) {
+    write(path, fontXml + attributes + "/>");
+    rejects(
+      [&] {
+        static_cast<void>(store.load());
+      },
+      ErrorCode::INVALID_DOCUMENT);
+  }
+
   for (const auto xml :
        {"", "<document-view",
         "<document-view version=\"2\" source-line-numbers=\"true\" reading-focus-marker=\"false\"/>",

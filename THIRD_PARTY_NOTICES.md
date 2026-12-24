@@ -206,6 +206,6 @@ or detector DLL is required.
 ## Optional native drawing font
 
 Native Markdown math and diagrams can link Portals Drawing with the embedded
-Noto Serif Regular font, distributed under the SIL Open Font License 1.1.
+Noto Serif Regular, Noto Sans Regular and Noto Sans Mono Regular fonts, distributed under the SIL Open Font License 1.1.
 The complete copyright and license text is in [licenses/NotoSerif-OFL.txt](licenses/NotoSerif-OFL.txt).
-The font is not linked when both native graphics features are disabled.
+The fonts are not linked when all native graphics features are disabled.

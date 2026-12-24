@@ -3,6 +3,7 @@
 #pragma once
 
 #include "document.hpp"
+#include "graphic_font.hpp"
 #include "theme.hpp"
 #include <cstddef>
 #include <expected>
@@ -52,6 +53,9 @@ struct PortalsDocumentPresentation {
   bool renderedBlocks{true};      ///< Enable optional rendered Markdown blocks independently of book images.
   int graphicViewportWidth{};     ///< Available graphic width in pixels; zero disables graphic preparation.
   int graphicFontHeight{};        ///< Graphic font height in pixels; zero disables graphic preparation.
+
+  GraphicFont formulaFont{GraphicFont::SERIF}; ///< Immutable formula face for this revision.
+  GraphicFont labelFont{GraphicFont::SERIF};   ///< Immutable diagram/plot label face for this revision.
 
   /** @param other Presentation inputs for the same immutable document.
    * @return True when all presentation inputs, including graphic geometry, match.
