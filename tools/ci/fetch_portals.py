@@ -1,4 +1,4 @@
-"""Fetch one SHA-256-pinned Portals 0.12.0 release archive for Reader CI.
+"""Fetch one SHA-256-pinned Portals 0.13.0 release archive for Reader CI.
 
 Usage: python tools/ci/fetch_portals.py KIND OUTPUT [--archive FILE]
 KIND is windows, linux or source. OUTPUT must not exist. Source installs the
@@ -7,7 +7,7 @@ bundled generated documentation/examples. Requires network unless --archive is
 provided. Exit 0 on success/help, 1 for I/O, hash or unsafe archive errors,
 2 for invalid arguments. Writes only the requested output and a temporary file.
 
-RU: загружает проверенный SHA-256 архив SDK или исходников Portals 0.12.0.
+RU: загружает проверенный SHA-256 архив SDK или исходников Portals 0.13.0.
 Результат — новый каталог OUTPUT; --archive использует локальный архив.
 Коды: 0 — успех/справка; 1 — ошибка ввода, хеша или архива; 2 — аргументы.
 """
@@ -25,11 +25,11 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 ASSETS = {
-    "windows": ("portals-v0.12.0-windows-x64-release.zip", "8a0f3e12a8c605c60533ea609bf8e133e692d09810973c59cfcbf4b66c5d6e92", "portals-mvp-windows-x64-release/install"),
-    "linux": ("portals-v0.12.0-linux-x64-release.tar.gz", "c5dd08077d028d5dc745efd3ca69a51c772fef55536ba281c3f563d6a7a22dbf", "portals-mvp-linux-x64-release/install"),
-    "source": ("portals-v0.12.0-source.tar.gz", "a0e1308db4c49d3e43815e1d3ac8c9c7013a3e0e0bf1b096cc5121804259154c", "portals-v0.12.0"),
+    "windows": ("portals-v0.13.0-windows-x64-release.zip", "f5ae7b6d5ce2bbd9e5085e4f1e990e3293db9573902f04ca33e814fbd9753983", "portals-mvp-windows-x64-release/install"),
+    "linux": ("portals-v0.13.0-linux-x64-release.tar.gz", "4296fc689f16ebca988d4298b39f467690a39ffd695000b69ad214c08f1b6b48", "portals-mvp-linux-x64-release/install"),
+    "source": ("portals-v0.13.0-source.tar.gz", "f730c429d74ea5c677f3ffbc6d8f0ee218b750c830219d9c4cdb7cb5242b4064", "portals-v0.13.0"),
 }
-BASE = "https://github.com/ttldtor/portals/releases/download/v0.12.0/"
+BASE = "https://github.com/ttldtor/portals/releases/download/v0.13.0/"
 
 
 def select(name: str, prefix: str) -> Path | None:
@@ -104,10 +104,10 @@ def main() -> int:
                     if path.is_file():
                         with path.open("rb") as stream:
                             files[path.relative_to(staging).as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
-                receipt = {"kind": args.kind, "version": "0.12.0", "source_commit": "3ae88c6e6e85431665bc60091160a9c193f7be18", "archive_sha256": digest, "files": files}
+                receipt = {"kind": args.kind, "version": "0.13.0", "source_commit": "618dde75f4ac52259d21a64d637328669fbd5dc4", "archive_sha256": digest, "files": files}
                 (Path(staging) / "reader-portals-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
             Path(staging).rename(args.output)
-    print(f"Portals 0.12.0 {args.kind}: {digest}")
+    print(f"Portals 0.13.0 {args.kind}: {digest}")
     return 0
 
 
