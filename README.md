@@ -71,7 +71,7 @@ In Markdown, **Shift+F4** switches between reading and highlighted source while 
 
 ## Build and open a sample
 
-Reader runs on **Windows x64** or **Linux x64 in WSL2**. You need a C++23 compiler, CMake 3.25 or newer, Ninja, a compatible **[Portals SDK 0.14.0 or newer](https://github.com/ttldtor/portals/releases/tag/v0.14.0)** with SIXEL support, and a terminal that supports SIXEL graphics. The first CMake configure downloads pinned dependencies and needs network access.
+Reader runs on **Windows x64** or **Linux x64 in WSL2**. You need a C++23 compiler, CMake 3.25 or newer, Ninja, a compatible **[Portals SDK 0.14.1 or newer](https://github.com/ttldtor/portals/releases/tag/v0.14.1)** with SIXEL support, and a terminal that supports SIXEL graphics. The first CMake configure downloads pinned dependencies and needs network access.
 
 In a Visual Studio Developer PowerShell, with the Portals SDK installed:
 

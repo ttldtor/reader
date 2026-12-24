@@ -21,7 +21,7 @@ set(READER_PORTALS_SOURCE_DIR "" CACHE PATH "Portals development checkout for th
 
 if(READER_PORTALS_PROVIDER STREQUAL "PACKAGE")
   # The shipping host is qualified against exported SDK targets, not private source headers.
-  find_package(Portals 0.14.0 CONFIG REQUIRED COMPONENTS sixel)
+  find_package(Portals 0.14.1 CONFIG REQUIRED COMPONENTS sixel)
   # Package versions alone do not describe the optional document API surface.
   include(CheckCXXSourceCompiles)
   function(reader_check_portals_sdk)
