@@ -14,6 +14,7 @@ struct LibraryState {
   std::shared_ptr<const LibraryPage> page{std::make_shared<LibraryPage>()}; ///< Bounded query result.
   std::vector<LibraryRoot> roots;                                           ///< Explicitly registered directories.
   LibraryScanProgress progress;                                             ///< Latest durable scan progress.
+  bool downloadedOnly{}; ///< Scope of the retained page; unchanged while a replacement query is pending.
   std::uint64_t queryGeneration{};                                          ///< Query whose page is retained.
   bool busy{true};   ///< Initialization, query or scan in progress.
   bool scanning{};   ///< A root is being visited.

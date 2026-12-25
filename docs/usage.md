@@ -546,6 +546,16 @@ being written into the library. Missing, malformed or over-budget covers keep
 the textual card available. Admission failure of the card itself returns to the
 list with a diagnostic and preserves the current reading book.
 
+### Downloaded books
+
+Choose **Menu → Downloads**, or **Downloads** in the local library, to see registered OPDS acquisitions. Ordinary scanned books stay in **Local books**. The list works without contacting the provider, including after its saved catalogue bookmark is removed; copying a file into the download directory does not register an acquisition.
+
+Search, Sort, Previous and Next use the existing bounded catalogue pages. Switching between Local books and Downloads resets the search and page; returning from a card or reading retains the current downloaded list. **Refresh** checks availability for the displayed page on the background worker, without scanning folders or downloading books.
+
+Use **Open** or Enter to read the local copy, **Details** for the existing book card, and **Full path** to inspect its filename and absolute path without opening it. Full path is also available from the downloaded-book card. In compact terminals, **Local books**, **Full path** and the card's **Back to list** are shortened to **Library**, **Path** and **Back**. The read-only inspector scrolls with Left/Right and Home/End; **Copy path** copies the inspected selection, not the previously read book.
+
+An unavailable copy stays marked **[missing]**; its indexed card and full path remain accessible. Open does not reacquire it. Restore the file and use Refresh to update availability. This surface has no deletion or automatic cleanup actions and never evicts downloads.
+
 ## OPDS catalogues
 
 Press Alt+O to open your saved catalogue list. Choose New, enter a Name and

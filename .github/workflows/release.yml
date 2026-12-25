@@ -119,6 +119,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/release_harness_contract_tests.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/downloaded_books_smoke.py --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Fetch matching Portals
         shell: pwsh
         run: |
@@ -243,6 +245,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/document_heading_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/document-heading-smoke" @terminalArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/downloaded_books_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/downloaded-books-smoke" @terminalArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($scenario in @('pdf', 'djvu', 'comic')) {
             python "tests/${scenario}_smoke.py" --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/$scenario-smoke" @terminalArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -281,6 +285,7 @@ jobs:
             ${{ runner.temp }}/comic-smoke
             ${{ runner.temp }}/two-page-smoke
             ${{ runner.temp }}/document-heading-smoke
+            ${{ runner.temp }}/downloaded-books-smoke
             ${{ runner.temp }}/native-graphics-smoke
           if-no-files-found: error
           retention-days: 14

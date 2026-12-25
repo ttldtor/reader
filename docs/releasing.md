@@ -1,5 +1,7 @@
 # Reader continuous integration and release
 
+The downloaded-book UI smoke uses each existing binary and retains its own report; it does not add a build.
+
 The release UI gate also checks document headings, filename/path scrolling and the VT wide-cell observer on each built configuration.
 
 

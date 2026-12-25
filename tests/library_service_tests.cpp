@@ -175,10 +175,47 @@ void rescanIncludesEverySavedRoot() {
   });
   check(service.snapshot()->roots.size() == 64, "Rescan changed registered root identity");
 }
+
+void downloadedAvailability() {
+  Fixture fixture;
+  const auto database = fixture.path / "downloads.sqlite";
+  const auto file = fixture.path / "books" / "one.fb2";
+  std::ofstream(file) << "fixture";
+  {
+    LibraryStore store(database);
+    BookMetadata metadata;
+    metadata.title = "Downloaded";
+    metadata.format = "FB2";
+    store.importAcquisition(file, metadata, {"opds", "entry", "https://example.test/opds"});
+  }
+  LibraryService service(database);
+  service.start();
+  LibraryQuery query;
+  query.downloadedOnly = true;
+  const auto refresh = [&] {
+    const auto generation = service.requestQuery(query);
+    wait([&] {
+      const auto state = service.snapshot();
+      return !state->busy && state->queryGeneration == generation;
+    });
+    return service.snapshot();
+  };
+  const auto initial = refresh();
+  check(initial->page->total == 1 && initial->page->books[0].locations[0].available, "Downloaded file not available");
+  std::filesystem::remove(file);
+  const auto missing = refresh();
+  check(missing->page->total == 1 && !missing->page->books[0].locations[0].available,
+        "Removed download not marked missing");
+  check(initial->page->books[0].locations[0].available, "Published snapshot mutated after refresh");
+  std::ofstream(file) << "fixture";
+  check(refresh()->page->books[0].locations[0].available, "Restored download not detected");
+}
+
 } // namespace
 
 int main() {
   try {
+    downloadedAvailability();
     std::cout << "Service lifecycle" << std::endl;
     lifecycle();
     std::cout << "Service setup failure" << std::endl;

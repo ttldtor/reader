@@ -1,5 +1,8 @@
 # Developer guide
 
+`python tests/downloaded_books_smoke.py --help` describes the focused downloaded-book UI check. It uses a built Reader, an original loopback acquisition and bounded original SQLite fixtures to cover both palettes, narrow/wide resize, paging/search, missing/restored copies, card/path/local open and offline restart. It preserves the clipboard and records actual terminal-cell evidence; it does not compile or access user libraries.
+
+
 `python tests/document_heading_smoke.py --help` describes focused document-heading checks: light/dark, narrow/wide/resize, Unicode, Markdown reading/source modes and read-only filename/path scrolling. It uses an existing executable and records actual terminal-cell captures without rebuilding.
 
 ## Native build

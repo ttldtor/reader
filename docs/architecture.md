@@ -357,6 +357,8 @@ query is limited to 100 results, with at most 200 and 4 MiB returned text, and
 512 bytes of search input. The metadata reader applies bounded reads and falls
 back on filename/format where extraction is unavailable; it does not validate
 the complete archive CRC or treat bibliographic fields as trusted identity.
+The Downloads surface uses `LibraryQuery::downloadedOnly`: the same literal-search/count/page SQL is restricted by `EXISTS` in the acquisition table, independently of saved catalogue bookmarks. The library worker observes regular-file availability only for locations in the returned bounded page before publishing a new immutable snapshot. `LibraryState::downloadedOnly` identifies that retained page's scope, so a pending scope change cannot paint ordinary library rows as downloads. These observations do not update stored scan results, initiate network operations or remove records. The UI reuses local opening and the on-demand card; its shared path inspector owns the selected path independently of the currently read document.
+
 ## OPDS 1.2 sources
 
 The reader follows [OPDS Catalog 1.2](https://specs.opds.io/opds-1.2) and

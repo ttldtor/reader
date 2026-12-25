@@ -1450,6 +1450,7 @@ public:
   std::optional<PortalsDocument> cardTextSdk, cardCoverSdk, emptyCardSdk;
   std::uint64_t cardRequest{}, cardOriginLocal{};
   std::size_t cardOriginIndex{};
+  std::filesystem::path cardSourcePath; ///< Retained selected location, including unavailable downloaded files.
   std::string cardTextKey, cardCoverError;
   bool cardVisible{}, cardFocusPending{}, cardDirty{}, cardTextRebind{}, cardCoverRebind{};
 
@@ -1465,6 +1466,7 @@ public:
     cardFocusPending = false;
     cardOriginRemote.reset();
     cardOriginLocal = 0;
+    cardSourcePath.clear();
   }
 
   void rebuildCard() {
@@ -2056,8 +2058,11 @@ public:
     }
     if (library_ && !model_->opdsVisible && total == 0) {
       add(origin,
-          model_->libraryQuery.text.empty() ? "No books. Use Folders to add a folder."
-                                            : "No matches. Change Search or choose Folders.",
+          model_->libraryState->downloadedOnly != model_->libraryQuery.downloadedOnly ? "Loading library..."
+          : model_->libraryQuery.downloadedOnly
+            ? (model_->libraryQuery.text.empty() ? "No downloads yet. Browse OPDS." : "No matches. Change Search.")
+          : model_->libraryQuery.text.empty() ? "No books. Use Folders to add a folder."
+                                              : "No matches. Change Search or choose Folders.",
           background_, size.width);
     }
 
@@ -2066,8 +2071,12 @@ public:
       const auto position = !total                ? 0
                             : model_->opdsVisible ? selection() + 1
                                                   : model_->libraryQuery.offset + selection() + 1;
-      const auto count = model_->opdsVisible ? total : model_->libraryState->page->total;
-      libraryFooter = std::format("{} {}/{}", model_->opdsVisible ? "OPDS" : "Library", position, count);
+      const auto count = model_->opdsVisible ? total
+                         : model_->libraryState->downloadedOnly != model_->libraryQuery.downloadedOnly
+                           ? 0
+                           : model_->libraryState->page->total;
+      const auto name = model_->opdsVisible ? "OPDS" : model_->libraryQuery.downloadedOnly ? "Downloads" : "Library";
+      libraryFooter = std::format("{} {}/{}", name, position, count);
       if (total) {
         const auto verb = !model_->opdsVisible         ? "open"
                           : model_->opdsState->manager ? "open catalogue"
@@ -2310,9 +2319,10 @@ private:
 
   std::size_t count() const {
     return library_ && model_->opdsVisible ? model_->opdsState->rows.size()
-           : library_                      ? model_->libraryState->page->books.size()
-           : recent_                       ? model_->recentBooks.size()
-                                           : model_->contentsCount();
+           : library_ && model_->libraryState->downloadedOnly != model_->libraryQuery.downloadedOnly ? 0
+           : library_ ? model_->libraryState->page->books.size()
+           : recent_  ? model_->recentBooks.size()
+                      : model_->contentsCount();
   }
 
   void move(long long amount) {
@@ -2449,7 +2459,8 @@ public:
   ui::Ref<ContentsPane> libraryPane;
   ui::Ref<LineEdit> libraryFilter, libraryRoot;
   ui::Ref<Label> libraryStatus;
-  ui::Ref<Column> localLibraryControls, opdsControls, opdsManagerControls, opdsBrowseControls;
+  ui::Ref<Column> localLibraryControls, downloadControls, opdsControls, opdsManagerControls, opdsBrowseControls;
+  ui::Ref<portals::Row> localFolderActions;
   ui::Ref<LineEdit> opdsUrl, opdsName, opdsSearch;
   ui::Ref<Column> opdsErrorPanel;
   ui::Ref<OpdsMessage> opdsErrorMessage;
@@ -2521,6 +2532,7 @@ public:
   ui::Ref<Dialog> documentInfo;
   ui::Ref<Label> documentInfoTitle;
   ui::Ref<LineEdit> documentInfoFile, documentInfoPath;
+  std::filesystem::path documentInfoSource;              ///< Owning path currently shown by the shared inspector.
   ui::Ref<Dialog> documentLinks;                         ///< Scene-owned, display-only document address inspector.
   ui::Ref<Label> documentLinkTitle, documentLinkCounter; ///< Selected label preview and ordinal.
   ui::Ref<LineEdit> documentLinkAddress;                 ///< Read-only, horizontally scrollable retained URI/key.
@@ -2751,6 +2763,8 @@ public:
       check(app.tree().setVisible(libraryContainer.node(), model_->libraryVisible && !model_->cardVisible));
       check(app.tree().setVisible(cardContainer.node(), model_->cardVisible));
       check(app.tree().setVisible(localLibraryControls.node(), !model_->opdsVisible));
+      check(app.tree().setVisible(localFolderActions.node(), !model_->libraryQuery.downloadedOnly));
+      check(app.tree().setVisible(downloadControls.node(), model_->libraryQuery.downloadedOnly));
       check(app.tree().setVisible(opdsControls.node(), model_->opdsVisible));
       check(app.tree().setVisible(opdsManagerControls.node(), model_->opdsState->manager));
       check(app.tree().setVisible(opdsBrowseControls.node(), !model_->opdsState->manager));
@@ -3050,6 +3064,38 @@ public:
     checkFocus(libraryPane.focus());
   }
 
+  /** @brief Inspect the current selected local publication without retaining a borrow.
+   * @return Current page element, or null while a different query/frame is pending; valid only in this dispatch.
+   */
+  const LibraryBook *selectedLocalBook() const {
+    const auto &state = *model_->libraryState;
+
+    if (!model_->libraryVisible || model_->opdsVisible || model_->cardVisible || state.busy ||
+        !model_->libraryFilterValid || state.queryGeneration != model_->libraryQueryGeneration ||
+        model_->libraryIndex >= state.page->books.size() ||
+        !model_->libraryFrame.acceptsSelection(model_->bookGeneration, false, model_->opdsState->revision,
+                                               model_->opdsState->busy, state.page, model_->libraryIndex)) {
+      return nullptr;
+    }
+
+    return &state.page->books[model_->libraryIndex];
+  }
+
+  /** @brief Open the shared read-only identity inspector for a book or a selected library record.
+   * @param title Owning caller's title, copied into the label during this call.
+   * @param source Selected local path, copied for inspection and Copy path without opening the book.
+   */
+  void showDocumentInfo(const std::string &title, const std::filesystem::path &source) {
+    documentInfoSource = source.is_absolute() ? source : std::filesystem::absolute(source);
+    ReadingModel::require(documentInfoTitle.text().set("Title: " + sanitizeText(title)).result(),
+                          "Could not set document title.");
+    ReadingModel::require(documentInfoFile.text().set(sanitizeText(pathText(documentInfoSource.filename()))).result(),
+                          "Could not set document filename.");
+    ReadingModel::require(documentInfoPath.text().set(pathText(documentInfoSource)).result(),
+                          "Could not set document path.");
+    ReadingModel::require(documentInfo.open().result(), "Could not open document information.");
+  }
+
   void queryLibrary() {
     if (!model_->libraryFilterValid) {
       model_->notice = "Library search is limited to 512 UTF-8 bytes.";
@@ -3093,6 +3139,12 @@ public:
     }
 
     const auto available = std::ranges::find_if(book.locations, &LibraryLocation::available);
+
+    if (model_->libraryQuery.downloadedOnly && available == book.locations.end()) {
+      model_->notice = "Downloaded copy is unavailable. Full path is still available.";
+
+      return;
+    }
 
     pendingOpen = available == book.locations.end() ? book.locations.front().path : available->path;
   }
@@ -4296,8 +4348,10 @@ public:
     model_->saveThemePreference();
     model_->save();
     if (chrome_->bookHeading.node() != Node<Label>{}) {
-      std::string heading =
-        model_->libraryVisible ? (model_->opdsVisible ? "OPDS" : "Library") : model_->document->title;
+      std::string heading = model_->libraryVisible ? (model_->opdsVisible                   ? "OPDS"
+                                                      : model_->libraryQuery.downloadedOnly ? "Downloaded books"
+                                                                                            : "Library")
+                                                   : model_->document->title;
       if (!model_->libraryVisible && !model_->document->source.empty()) {
         const auto filename = pathText(model_->document->source.filename());
         heading = heading.empty() || heading == filename ? filename : filename + " — " + heading;
@@ -4465,6 +4519,20 @@ public:
       if (model_->notice.empty() && state.error.empty() && !state.busy && !state.progress.complete &&
           !state.progress.message.empty()) {
         status += " | " + state.progress.message;
+      }
+
+      if (!model_->opdsVisible && model_->notice.empty() && state.error.empty()) {
+        const bool pending = state.busy || state.downloadedOnly != model_->libraryQuery.downloadedOnly ||
+                             state.queryGeneration != model_->libraryQueryGeneration;
+
+        if (model_->libraryQuery.downloadedOnly) {
+          const auto total = state.downloadedOnly == model_->libraryQuery.downloadedOnly ? state.page->total : 0;
+
+          status = std::format("Downloads | {} | {} books | sort {}", pending ? "Loading" : "Ready", total,
+                               librarySortName(model_->libraryQuery.sort));
+        } else if (state.downloadedOnly != model_->libraryQuery.downloadedOnly) {
+          status = "Library | Loading...";
+        }
       }
 
       if (model_->opdsVisible && model_->notice.empty()) {
@@ -5966,16 +6034,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     ui::Action{
       {.caption = commandCaption("Document info")}, [&] {
         chrome->closeSettings();
-        ReadingModel::require(
-          chrome->documentInfoTitle.text().set("Title: " + sanitizeText(model->document->title)).result(),
-          "Could not set document title.");
-        ReadingModel::require(
-          chrome->documentInfoFile.text().set(sanitizeText(pathText(model->document->source.filename()))).result(),
-          "Could not set document filename.");
-        ReadingModel::require(
-          chrome->documentInfoPath.text().set(pathText(std::filesystem::absolute(model->document->source))).result(),
-          "Could not set document path.");
-        ReadingModel::require(chrome->documentInfo.open().result(), "Could not open document information.");
+        chrome->showDocumentInfo(model->document->title, model->document->source);
       }});
 
   auto documentLinks = actions.action("document-links", ui::Action{{.caption = commandCaption("Link addresses")}, [&] {
@@ -6145,16 +6204,63 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     refresh();
   };
   auto opds = actions.action("opds", ui::Action{{.caption = "OPDS"}, showOpds});
+  const auto showLocalBooks = [&](bool downloadsOnly) {
+    model->closeCard();
+    model->opdsVisible = false;
+    model->libraryVisible = true;
+    model->folderControls = false;
+    model->notice.clear();
+
+    if (model->libraryQuery.downloadedOnly != downloadsOnly) {
+      model->libraryQuery.downloadedOnly = downloadsOnly;
+      model->libraryQuery.includeMissing = true;
+      model->libraryQuery.text.clear();
+      model->libraryQuery.offset = 0;
+      model->libraryIndex = 0;
+      model->libraryFilterValid = true;
+      ReadingModel::require(chrome->libraryFilter.text().set("").result(), "Could not reset library search.");
+      chrome->libraryFilterChanged = false;
+    }
+
+    model->libraryQueryGeneration = model->library->requestQuery(model->libraryQuery);
+    model->library->start();
+    chrome->layout(*application, terminal->size().value());
+    ReadingModel::require(chrome->libraryPane.focus(), "Could not focus local library.");
+    refresh();
+  };
   auto opdsLocal = actions.action("opds-local", ui::Action{{.caption = "Local books"}, [&] {
-                                                             model->opdsVisible = false;
-                                                             model->libraryIndex = 0;
-                                                             model->notice.clear();
-                                                             model->library->start();
-                                                             chrome->layout(*application, terminal->size().value());
-                                                             ReadingModel::require(chrome->libraryPane.focus(),
-                                                                                   "Could not focus local library.");
-                                                             refresh();
+                                                             showLocalBooks(false);
                                                            }});
+  auto downloads = actions.action("downloads", ui::Action{{.caption = "Downloads"}, [&] {
+                                                            showLocalBooks(true);
+                                                          }});
+  auto downloadsRefresh =
+    actions.action("downloads-refresh", ui::Action{{.caption = "Refresh"}, [&] {
+                                                     model->notice.clear();
+                                                     model->libraryQueryGeneration =
+                                                       model->library->requestQuery(model->libraryQuery);
+                                                     model->library->start();
+                                                     refresh();
+                                                   }});
+  auto downloadsOpen = actions.action("downloads-open", ui::Action{{.caption = "Open"}, [&] {
+                                                                     if (chrome->selectedLocalBook())
+                                                                       chrome->activateLibrary();
+                                                                     refresh();
+                                                                   }});
+  auto downloadsPath = actions.action(
+    "downloads-path",
+    ui::Action{{.caption = "Full path"}, [&] {
+                 if (model->cardVisible && !model->cardOriginRemote && !model->cardSourcePath.empty()) {
+                   chrome->showDocumentInfo(model->cardState->details.metadata.title, model->cardSourcePath);
+                 } else if (const auto *book = chrome->selectedLocalBook(); book && !book->locations.empty()) {
+                   const auto available = std::ranges::find_if(book->locations, &LibraryLocation::available);
+                   const auto &path =
+                     available == book->locations.end() ? book->locations.front().path : available->path;
+
+                   chrome->showDocumentInfo(book->metadata.title, path);
+                 }
+                 refresh();
+               }});
   const auto connectOpds = [&](std::string text) {
     model->notice.clear();
     model->opds->connect(std::move(text));
@@ -6375,6 +6481,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     auto initial = std::make_shared<BookCardState>();
     initial->busy = true;
     model->cardOriginIndex = model->libraryIndex;
+    model->cardSourcePath.clear();
     if (model->opdsVisible) {
       if (remote.manager || model->libraryIndex >= remote.rows.size() || !remote.feed)
         return;
@@ -6396,9 +6503,13 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
         return;
       const auto &book = state.page->books[model->libraryIndex];
       initial->details.metadata = book.metadata;
+      if (!book.locations.empty())
+        model->cardSourcePath = book.locations.front().path;
+
       for (const auto &location : book.locations)
         if (location.available) {
           initial->local = location.path;
+          model->cardSourcePath = location.path;
           break;
         }
       model->cardRequest = model->cards->local(book, model->preference.images);
@@ -6592,11 +6703,12 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     }
   };
 
-  chrome->menuActions = {
-    read,          settings,  open,         library, recent, contents,     find,          findNext,
-    findPrevious,  align,     widthMode,    images,  theme,  textEncoding, delimitedView, documentInfo,
-    documentLinks, nextLink,  previousLink, follow,  back,   up,           down,          previousPage,
-    nextPage,      beginning, ending,       fit,     zoomIn, zoomOut,      reloadKeys,    quit};
+  chrome->menuActions = {read,         settings,     open,         library,       downloads,    recent,
+                         contents,     find,         findNext,     findPrevious,  align,        widthMode,
+                         images,       theme,        textEncoding, delimitedView, documentInfo, documentLinks,
+                         nextLink,     previousLink, follow,       back,          up,           down,
+                         previousPage, nextPage,     beginning,    ending,        fit,          zoomIn,
+                         zoomOut,      reloadKeys,   quit};
 
   updateKeyLabels();
 
@@ -6621,6 +6733,24 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
         throw ReaderError(ErrorCode::IO_ERROR, "Could not update Reader commands.");
       }
     };
+
+    const auto setCaption = [](const ui::ActionRef &action, std::string caption) {
+      const auto snapshot = ReadingModel::require(action.snapshot(), "Could not inspect action caption.");
+
+      if (snapshot->caption == caption)
+        return;
+
+      auto metadata = *snapshot;
+
+      metadata.caption = std::move(caption);
+      ReadingModel::require(action.set(std::move(metadata)).result(), "Could not update action caption.");
+    };
+    const bool compactDownloads = model->libraryVisible && !model->opdsVisible &&
+                                  model->libraryQuery.downloadedOnly && terminal->size().value().width < 40;
+
+    setCaption(opdsLocal, compactDownloads ? "Library" : "Local books");
+    setCaption(downloadsPath, compactDownloads ? "Path" : "Full path");
+    setCaption(cardBack, compactDownloads ? "Back" : "Back to list");
 
     const bool comic = static_cast<bool>(model->comic);
     update(textEncoding, model->csv || model->document->textDecoding.has_value() || model->textFile.has_value(),
@@ -6648,7 +6778,15 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     const bool remoteVisible = model->libraryVisible && !model->cardVisible && model->opdsVisible;
     const bool manager = remoteVisible && remote.manager;
     const bool browsing = remoteVisible && !remote.manager;
-    update(opdsLocal, remoteVisible);
+    const bool downloadedList = model->libraryVisible && !model->opdsVisible && model->libraryQuery.downloadedOnly;
+    update(downloads, !downloadedList);
+    update(opdsLocal, remoteVisible || (downloadedList && !model->cardVisible));
+    update(downloadsRefresh, downloadedList && !model->cardVisible, !model->libraryState->busy);
+    const bool downloadedReady = downloadedList && !model->cardVisible && !model->libraryState->busy &&
+                                 model->libraryState->queryGeneration == model->libraryQueryGeneration &&
+                                 model->libraryIndex < model->libraryState->page->books.size();
+    update(downloadsOpen, downloadedList && !model->cardVisible, downloadedReady);
+    update(downloadsPath, downloadedList, model->cardVisible ? !model->cardSourcePath.empty() : downloadedReady);
     update(opdsNew, manager, !remote.busy);
     for (const auto &action : {opdsSave, opdsConnect, opdsCloseEditor})
       update(action, manager && model->catalogueEditor, !remote.busy);
@@ -6661,7 +6799,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     update(opdsSearch, browsing, !remote.busy && remote.canSearch);
     update(opdsCancel, remoteVisible && remote.busy);
     update(opdsRetry, remoteVisible && remote.canRetry, !remote.busy);
-    update(libraryFolders, model->libraryVisible && !model->cardVisible && !model->opdsVisible);
+    update(libraryFolders,
+           model->libraryVisible && !model->cardVisible && !model->opdsVisible && !model->libraryQuery.downloadedOnly);
     update(libraryCancel, model->libraryVisible && !model->opdsVisible && model->libraryState->scanning);
     update(libraryPrevious, model->libraryVisible && !model->opdsVisible && model->libraryQuery.offset != 0);
     update(libraryNext, model->libraryVisible && !model->opdsVisible &&
@@ -6672,7 +6811,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     update(cardBack, model->cardVisible);
     update(cardOpen, model->cardVisible, model->cardOriginRemote || !model->cardState->local.empty());
     auto cardMetadata = ReadingModel::require(cardOpen.snapshot(), "Could not inspect book details action.");
-    std::string cardCaption = model->cardOriginRemote ? "Choose format" : "Open book";
+    std::string cardCaption = model->cardOriginRemote ? "Choose format" : compactDownloads ? "Open" : "Open book";
     if (model->cardOriginRemote && model->cardOriginIndex < model->cardOriginRemote->rows.size()) {
       const auto &row = model->cardOriginRemote->rows[model->cardOriginIndex];
       if (row.kind == OpdsRow::Kind::DOWNLOAD)
@@ -6808,8 +6947,12 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
         ui::vbox(chrome->localLibraryControls,
         ui::hbox(ui::label("Search ").fitWidth(), ui::lineEdit(chrome->libraryFilter, model->libraryQuery.text).flexX(1),
                  ui::button(libraryFilter).fitWidth(), ui::button(librarySort).fitWidth()),
-        ui::hbox(ui::button(opds), ui::button(bookDetails), ui::button(libraryFolders), ui::button(libraryCancel)),
-        ui::hbox(ui::button(libraryPrevious), ui::button(libraryNext)),
+        ui::hbox(chrome->localFolderActions, ui::button(opds), ui::button(bookDetails), ui::button(libraryFolders), ui::button(libraryCancel)),
+        ui::vbox(chrome->downloadControls,
+          ui::hbox(ui::button(opdsLocal), ui::button(opds), ui::button(downloadsRefresh)),
+          ui::hbox(ui::button(downloadsOpen), ui::button(bookDetails), ui::button(downloadsPath))
+        ).visible(false),
+        ui::hbox(ui::button(libraryPrevious), ui::button(libraryNext), ui::button(downloads)),
         ui::vbox(chrome->folderPanel,
           ui::hbox(ui::label("Folder ").fitWidth(), ui::lineEdit(chrome->libraryRoot, model->libraryRootDraft).flexX(1),
                    ui::button(libraryBrowse).fitWidth(),
@@ -6862,7 +7005,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
         ui::label(chrome->libraryStatus, "Library loading...").classes("reader-status").height(1).flexX(1)
       ).flexX(1).flexY(1).visible(false),
       ui::vbox(chrome->cardContainer,
-        ui::hbox(ui::button(cardBack), ui::button(cardOpen)),
+        ui::hbox(ui::button(cardBack), ui::button(cardOpen), ui::button(downloadsPath)),
         ui::spacing(1),
         ui::label("")
           .framed(FrameOptions{.sides = {.top = true, .right = false, .bottom = false, .left = false}})
@@ -7019,9 +7162,11 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                          .options = {.limits = {131072, 131072, 131072, 262144}, .readOnly = true}})
                             .flexX(1),
                           ui::button("Copy path",
-                                     [model] {
-                                       const auto copied =
-                                         copyDocumentPath(pathText(std::filesystem::absolute(model->document->source)));
+                                     [model, weak = std::weak_ptr(chrome)] {
+                                       const auto owner = weak.lock();
+                                       if (!owner)
+                                         return;
+                                       const auto copied = copyDocumentPath(pathText(owner->documentInfoSource));
                                        model->notice =
                                          copied == PathCopyResult::COPIED ? "Path copied."
                                          : copied == PathCopyResult::UNAVAILABLE

@@ -1307,8 +1307,25 @@ void opdsAcquisitionSeparationAndRollback() {
   check(store.importAcquisition(fixture.path / "books" / "four.fb2", metadata, firstSource) == first &&
           store.findAcquisition(firstSource.uri, firstSource.id, "FB2")->metadata.title == "Updated provider title",
         "Exact acquisition refresh lost ID or provider metadata");
+  LibraryQuery downloaded;
+  downloaded.downloadedOnly = true;
+  downloaded.limit = 2;
+  check(store.query(downloaded).total == 3 && store.query(downloaded).books.size() == 2,
+        "Downloaded pagination lost acquisition records");
+  downloaded.offset = 2;
+  check(store.query(downloaded).books.size() == 1, "Downloaded pagination omitted the final record");
+  downloaded.offset = 0;
+  downloaded.text = "Updated provider title";
+  check(store.query(downloaded).total == 1, "Downloaded search did not filter acquisitions");
+  downloaded.text.clear();
+  {
+    LibraryStore reopened(database);
+    check(reopened.query(downloaded).total == 3, "Downloaded records did not survive reopening");
+  }
   check(store.roots().empty(), "Imports implicitly scanned/registered a folder");
   check(store.scan(fixture.path / "books").complete, "Cannot explicitly observe acquired files");
+
+  check(store.query(downloaded).total == 3, "Scanned non-acquisitions leaked into downloads");
 
   std::filesystem::remove(fixture.path / "books" / "four.fb2");
   check(store.scan(fixture.path / "books").complete &&

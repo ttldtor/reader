@@ -1389,12 +1389,15 @@ LibraryPage LibraryStore::query(const LibraryQuery &query) const {
   }
 
   const auto needle = fold(query.text);
-  const std::string filter = " FROM publications p WHERE instr(p.search,?)>0 AND (? OR EXISTS(SELECT 1 FROM "
-                             "local_locations l WHERE l.publication=p.id AND l.available=1))";
+  const std::string filter =
+    " FROM publications p WHERE instr(p.search,?)>0 AND (? OR EXISTS(SELECT 1 FROM "
+    "local_locations l WHERE l.publication=p.id AND l.available=1)) AND (? OR EXISTS(SELECT 1 FROM "
+    "opds_acquisitions a WHERE a.publication=p.id))";
   Statement count(impl_->db, ("SELECT count(*)" + filter).c_str());
 
   count.bind(1, needle);
   count.bind(2, static_cast<std::int64_t>(query.includeMissing));
+  count.bind(3, static_cast<std::int64_t>(!query.downloadedOnly));
   count.step();
 
   LibraryPage result;
@@ -1408,8 +1411,9 @@ LibraryPage LibraryStore::query(const LibraryQuery &query) const {
 
   books.bind(1, needle);
   books.bind(2, static_cast<std::int64_t>(query.includeMissing));
-  books.bind(3, static_cast<std::int64_t>(query.limit));
-  books.bind(4, static_cast<std::int64_t>(query.offset));
+  books.bind(3, static_cast<std::int64_t>(!query.downloadedOnly));
+  books.bind(4, static_cast<std::int64_t>(query.limit));
+  books.bind(5, static_cast<std::int64_t>(query.offset));
 
   while (books.step()) {
     result.books.push_back(impl_->readBook(books, budget));

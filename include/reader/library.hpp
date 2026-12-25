@@ -26,6 +26,7 @@ struct LibraryQuery {
   std::size_t offset{};                 ///< Zero-based offset, at most 100000.
   std::size_t limit{100};               ///< Page size, from 1 through 200.
   bool includeMissing{true};            ///< Include publications whose local file is unavailable.
+  bool downloadedOnly{false};           ///< Include only registered OPDS acquisitions; independent of saved bookmarks.
 };
 
 /** @brief A local path observation; timestamps are file-clock ticks, not Unix time. */

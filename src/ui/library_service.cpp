@@ -210,8 +210,20 @@ void LibraryService::run(std::stop_token stop) noexcept {
       }
 
       try {
-        latest->page = std::make_shared<LibraryPage>(store.query(query));
+        auto page = std::make_shared<LibraryPage>(store.query(query));
+
+        if (query.downloadedOnly) {
+          for (auto &book : page->books) {
+            for (auto &location : book.locations) {
+              std::error_code error;
+              location.available = std::filesystem::is_regular_file(location.path, error) && !error;
+            }
+          }
+        }
+
+        latest->page = std::move(page);
         latest->roots = store.roots();
+        latest->downloadedOnly = query.downloadedOnly;
         latest->queryGeneration = generation;
       } catch (const ReaderError &error) {
         latest->error = error.what();
