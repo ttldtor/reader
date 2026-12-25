@@ -518,6 +518,8 @@ is separate). The local catalogue does not access the network unless you explici
 
 ## Book details
 
+The card separates its action bar from the content with a thin themed rule and spacing. Bibliographic fields and the description have a blank interval; actions remain accessible while the description scrolls.
+
 In the local library or an OPDS book list, select a publication and choose
 Details (Alt+I by default), or right-click its row. The card shows the title,
 authors, series, language, identifiers, available formats and description, with

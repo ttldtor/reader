@@ -103,7 +103,8 @@ for invalid arguments. `--help` needs no working inputs and has no side effects.
 `python tests/opds_acquisition_smoke.py --help` documents a focused check of the
 Open/Download contract, including a fresh Reader process. Pass an existing `--exe` and a new `--evidence-dir`;
 `--theme dark|light|all` and `--columns 48|112` restrict the default four-profile
-matrix. `--conpty-dll` selects an existing modern Windows runtime; Linux uses PTY.
+matrix; `--rows 20|28` selects terminal height (default 28). Initial cards also
+check the toolbar rule and blank interval before Description. `--conpty-dll` selects an existing modern Windows runtime; Linux uses PTY.
 No build or public network request is performed. Original loopback FB2 bytes,
 database, downloads and hidden children belong only to the new evidence directory.
 

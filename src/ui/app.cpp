@@ -1481,9 +1481,10 @@ public:
     auto text = std::make_unique<Document>();
     auto cover = std::make_unique<Document>();
     std::string key;
-    const auto add = [&](std::string value, unsigned heading = 0) {
+    const auto add = [&](std::string value, unsigned heading = 0, double spaceBefore = 0) {
       Paragraph paragraph;
       paragraph.heading = heading;
+      paragraph.geometry.spaceBefore = spaceBefore;
       paragraph.spans.push_back({.text = std::move(value)});
       key += paragraph.spans.front().text;
       key += '\0';
@@ -1503,7 +1504,7 @@ public:
     add("Formats: " + (formats.empty() ? "No supported direct format advertised" : formats));
     for (const auto &identifier : metadata.identifiers)
       add((identifier.scheme.empty() ? "Identifier" : identifier.scheme) + ": " + identifier.value);
-    add("Description", 2);
+    add("Description", 2, 1);
     if (cardState->details.description.empty())
       add(cardState->busy ? "Reading book details..." : "No description available.");
     else {
@@ -6833,7 +6834,11 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
       ).flexX(1).flexY(1).visible(false),
       ui::vbox(chrome->cardContainer,
         ui::hbox(ui::button(cardBack), ui::button(cardOpen)),
-
+        ui::spacing(1),
+        ui::label("")
+          .framed(FrameOptions{.sides = {.top = true, .right = false, .bottom = false, .left = false}})
+          .height(1).flexX(1),
+        ui::spacing(1),
         ui::hbox(
           ui::mixedDocument(chrome->cardText, model->cardTextSdk->source(), model->cardTextSdk->revision(), DOCUMENT_VIEW)
             .maxWidth(BOOK_CARD_MAX_TEXT_COLUMNS).flexX(1).flexY(1),

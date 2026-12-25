@@ -997,6 +997,24 @@ def rightClickCaption(session, caption):
     session.send(f'\x1b[<2;{column + 1};{row + 1}M\x1b[<2;{column + 1};{row + 1}m'.encode())
 
 
+def checkCardSections(session, label):
+    """Check a settled initial card with visible metadata/description; read captured cells only."""
+    from native_smoke import require
+    waitSettled(session, lambda text: 'Back to list' in text and 'Description' in text and 'Formats:' in text,
+                label + '-content-ready')
+    screen = session.observe()
+    lines = [''.join(row) for row in screen.grid]
+    toolbar = next(index for index, line in enumerate(lines) if 'Back to list' in line)
+    description = next(index for index, line in enumerate(lines) if 'Description' in line)
+    fields = [index for index, line in enumerate(lines) if any(name in line for name in ('Author:', 'Formats:', 'Language:'))]
+    require(fields, 'Card metadata missing')
+    rules = [index for index, line in enumerate(lines)
+             if sum(character in '─━═-' for character in line) >= screen.columns - 2]
+    require(any(toolbar < index < min(fields) for index in rules), 'Card actions are not separated from content')
+    require(not lines[description - 1].strip(' │>'), 'Description is attached to bibliographic fields')
+    session.capture(label)
+
+
 def details(args, evidence, plain):
     from native_smoke import require
     folder = evidence / 'details-books'
@@ -1022,6 +1040,7 @@ def details(args, evidence, plain):
         s.send(b'\x1bi')
         s.wait(lambda t: 'Local Details Book' in t and 'Local annotation text' in t and 'Open book' in t,
                'details-local-card-light-80')
+        checkCardSections(s, 'details-local-sections')
         require('Author: Local Author' in s.text() and 'Formats: FB2' in s.text(), 'Local card metadata missing')
         s.send(b' ' + b'\x1b[6~' * 3)
         s.wait(lambda t: 'Local annotation text 44' in t, 'details-local-scroll')
@@ -1071,6 +1090,7 @@ def details(args, evidence, plain):
                         'Listing requested a cover or book')
             s.send(b'\x1bi')
             s.wait(lambda t: 'Card description' in t and 'Choose format' in t, 'details-opds-card')
+            checkCardSections(s, 'details-opds-sections')
             require('Card Author' in s.text() and 'Formats: FB2' in s.text(), 'Provider card metadata missing')
             with server.lock:
                 require('/book.fb2' not in server.requests, 'Opening details downloaded the book')

@@ -12,6 +12,7 @@ unchanged cached bytes/acquisition rows, missing-file recovery and late removal.
 The dark 48-column profile also temporarily renames a table in its OWN fixture database to
 verify graceful availability-query failure and worker recovery; restoration runs
 in finally. Writes VT/input traces, color/text frames, request logs and summaries.
+Initial cards also verify the toolbar rule and section gap; --rows 20|28 selects height (default 28).
 The helper does not build Reader. Exit 0 pass/help, 1 assertion/runtime/I/O failure,
 2 invalid arguments. --help needs no inputs, creates no fixtures and starts no app.
 Captures reconstruct terminal cells, not physical Windows Terminal screenshots/FPS.
@@ -28,7 +29,7 @@ import traceback
 from pathlib import Path
 sys.dont_write_bytecode = True
 from native_smoke import require
-from reader_ui_smoke import Session, waitSettled, clickCaption, book_bytes
+from reader_ui_smoke import Session, waitSettled, clickCaption, book_bytes, checkCardSections
 
 ENTER = b'\r'
 F1 = b'\x1bOP'
@@ -106,7 +107,7 @@ def open_after_restart(args, out, name, state, downloads, server, theme, columns
     rows_before = acquisitions(state)
     requests_before = server.book_requests()
     server.reject_book = True
-    with Session(args, out, name + '-restart', None, columns=columns, rows=28, theme=theme, state=state,
+    with Session(args, out, name + '-restart', None, columns=columns, rows=getattr(args, 'rows', 28), theme=theme, state=state,
                  extra_args=['--opds', server.url, '--download-dir', downloads]) as session:
         waitSettled(session, lambda text: TITLE in text and 'Ready' in text, '20-restart-book-list')
         session.send(ENTER)
@@ -115,6 +116,7 @@ def open_after_restart(args, out, name, state, downloads, server, theme, columns
         session.send(DETAILS)
         waitSettled(session, lambda text: '[ Open FB2 ]' in text and 'Back to list' in text,
                     '22-restart-open-card')
+        checkCardSections(session, '22-restart-card-sections')
         session.send(ENTER)
         waitSettled(session, lambda text: BODY in text, '23-restart-cached-reading')
         require(server.book_requests() == requests_before, 'Fresh process downloaded an available local copy')
@@ -130,10 +132,12 @@ def cached_acquisition(args, out, theme, columns, *, storage_fault=False):
     result = {'profile': name, 'passed': False, 'storage_fault': storage_fault}
     with Catalogue() as server:
         try:
-            with Session(args, out, name, None, columns=columns, rows=28, theme=theme, state=state,
+            with Session(args, out, name, None, columns=columns, rows=getattr(args, 'rows', 28), theme=theme, state=state,
                          extra_args=['--opds', server.url, '--download-dir', downloads]) as s:
                 def wait(predicate, label):
                     waitSettled(s, predicate, label)
+                    if 'card' in label:
+                        checkCardSections(s, label + '-sections')
                 def formats(label, expected):
                     wait(lambda text: 'OPDS 1/2' in text and 'Loading' not in text and TITLE in text, label)
                     require(expected in s.text() and 'Download EPUB' in s.text(),
@@ -229,6 +233,7 @@ def main():
     parser.add_argument('--conpty-dll', type=Path, help='Existing modern Windows runtime; default system runtime.')
     parser.add_argument('--theme', choices=['dark', 'light', 'all'], default='all', help='Default both themes.')
     parser.add_argument('--columns', type=int, choices=[48, 112], help='Omit to check both widths.')
+    parser.add_argument('--rows', type=int, choices=[20, 28], default=28, help='Terminal rows, default 28.')
     args = parser.parse_args()
     try:
         out = args.evidence_dir.resolve()
