@@ -1,5 +1,8 @@
 # Reader continuous integration and release
 
+The release UI gate also checks document headings, filename/path scrolling and the VT wide-cell observer on each built configuration.
+
+
 Reader uses the `Documentation` workflow for Markdown/documentation-only changes;
 it checks local file links without compiling C++. PRs affecting other inputs run
 `Reader native CI`: Windows x64 (MSVC) and Linux x64 (Ubuntu 24.04, GCC 14),
@@ -32,13 +35,13 @@ backgrounds through narrow, scroll and resize frames; it does not qualify
 Windows Terminal-specific behavior. Windows binaries use the static MSVC runtime (`/MT`); Linux packages
 are built on Ubuntu 24.04 and require a compatible x64 runtime environment.
 
-For the 0.7.4 release, after all requested changes have merged and the
+For the 0.7.5 release, after all requested changes have merged and the
 release notes are reviewed, create a matching immutable tag on that commit. Then:
 
 ```powershell
-git tag -a v0.7.4 -m "Reader v0.7.4"
-git push origin v0.7.4
-gh workflow run release.yml --ref main -f tag=v0.7.4
+git tag -a v0.7.5 -m "Reader v0.7.5"
+git push origin v0.7.5
+gh workflow run release.yml --ref main -f tag=v0.7.5
 gh run list --workflow release.yml --limit 5
 ```
 
