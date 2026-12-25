@@ -191,6 +191,30 @@ def navigation(args, out, server, theme, columns, profile):
         return s.checks
 
 
+def check_error_presentation(session):
+    """Observe grouping and theme emphasis, including a focus-within frame; no pixel claim."""
+    screen = session.observe()
+    lines = [''.join(row) for row in screen.grid]
+    row = next(i for i, line in enumerate(lines) if 'Catalogue request failed' in line)
+    column = lines[row].index('Catalogue')
+    title = screen.colors[row][column]
+    body = screen.colors[row + 1][1]
+    paper = screen.colors[0][0]
+    frame = screen.colors[row - 1][0]
+    require(title[2] and title[0] != paper[0], 'Diagnostic title has no distinct emphasis')
+    require(body[0] == paper[0] and body[1] != paper[1], 'Diagnostic lacks a readable grouped surface')
+    require(frame[:2] == (title[0], body[1]), 'Focus-within changed the diagnostic frame color or surface')
+    require(not lines[row - 2].strip(), 'Diagnostic touches the search controls')
+    retry_row = next(i for i, line in enumerate(lines[row:], row) if '[ Retry ]' in line)
+    for y in range(row, retry_row + 1):
+        retry_start = lines[y].find('[ Retry ]')
+        for x in range(1, screen.columns - 1):
+            if y == retry_row and retry_start <= x < retry_start + len('[ Retry ]'):
+                continue  # Focused action has its own intentional accent surface.
+            require(screen.colors[y][x][1] == body[1], 'Diagnostic surface breaks into separate text strips')
+
+
+
 def errors(args, out, server, theme, columns):
     token = f'{theme}-{columns}'
     book = out / f'plain-{token}.txt'
@@ -203,11 +227,13 @@ def errors(args, out, server, theme, columns):
                                      (2, 'HTML page', 'html'), (3, 'Malformed or incomplete', 'truncated')]:
             select_row(s, index)
             key(s, ENTER, '02-' + label, lambda t: 'Catalogue request failed' in t and reason in t)
+            check_error_presentation(s)
             require(f'OPDS {index + 1}/9' in s.text(), 'Failed request lost selected row')
             require('Next folder 01' in s.text(), 'Failed request discarded usable parent')
         select_row(s, 4)
         key(s, ENTER, '03-recoverable', lambda t: 'Catalogue request failed' in t and 'No OPDS catalogue document' in t)
         focus_button(s, 'Retry', '04-retry-keyboard-focus')
+        check_error_presentation(s)
         key(s, ENTER, '05-retry-recovers', lambda t: 'Recovered catalogue' in t and 'Catalogue request failed' not in t)
         clickCaption(s, 'Back')
         s.wait(lambda t: 'Next folder 01' in t and 'OPDS 5/9' in t, '06-retry-parent-retained')

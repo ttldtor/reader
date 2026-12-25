@@ -231,6 +231,37 @@ StyleSheet readerStyleSheet(const ThemePalette &palette) {
   status.declarations.background = palette.selection;
   sheet.rules.push_back(std::move(status));
 
+  StyleRule errorSurface;
+
+  errorSurface.selector.classes = {"reader-opds-error-surface"};
+  errorSurface.selector.state = StyleState::NORMAL;
+  errorSurface.declarations.foreground = palette.foreground;
+  errorSurface.declarations.background = palette.codeSurface;
+  sheet.rules.push_back(std::move(errorSurface));
+
+  const auto errorColor = palette.codeColors[static_cast<std::size_t>(CodeToken::ERROR)];
+
+  for (const auto *name : {"reader-opds-error-frame", "reader-opds-error-title"}) {
+    StyleRule emphasis;
+
+    emphasis.selector.classes = {"reader-opds-error-surface", name};
+    emphasis.selector.state = StyleState::ANY;
+    emphasis.declarations.foreground = errorColor;
+    emphasis.declarations.background = palette.codeSurface;
+    emphasis.declarations.bold = std::string_view(name) == "reader-opds-error-title";
+
+    if (std::string_view(name) == "reader-opds-error-frame") {
+      // Focus-within styles have explicit frame parts; overriding only the common
+      // colors would let a focused Retry replace the diagnostic's perimeter.
+      const StylePaintDeclarations stroke{.foreground = errorColor, .background = palette.codeSurface, .bold = false};
+
+      emphasis.declarations.frameLine = stroke;
+      emphasis.declarations.frameTitle = stroke;
+      emphasis.declarations.frameEnds = stroke;
+    }
+    sheet.rules.push_back(std::move(emphasis));
+  }
+
   return sheet;
 }
 
@@ -2231,6 +2262,11 @@ public:
   /** @param context Synchronous frame sink. @return First unchanged sink error, or success. */
   std::expected<void, TreeError> paint(PaintContext &context) override {
     const auto style = computedStyle() ? computedStyle()->normal : paperStyle(model_->palette);
+    const RenderCommand background = FillCommand{bounds_, bounds_, style};
+
+    if (auto result = context.submit(std::span(&background, 1)); !result) {
+      return result;
+    }
 
     for (std::size_t i = 0; i < rows_.size(); ++i) {
       const RenderCommand text = TextCommand{{0, static_cast<int>(i)}, rows_[i], bounds_, style};
@@ -6627,9 +6663,16 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
             ui::hbox(ui::label("Search books ").fitWidth(), ui::lineEdit(chrome->opdsSearch, model->opdsSearchDraft).flexX(1), ui::button(chrome->opdsFindButton, opdsSearch))
           ).visible(false),
           ui::vbox(chrome->opdsErrorPanel,
-            ui::label("Catalogue request failed"),
-            ui::custom<OpdsMessage>(chrome->opdsErrorMessage, model).flexX(1),
-            ui::button(chrome->opdsRetryButton, opdsRetry).fitWidth()
+            ui::spacing(1),
+            ui::border(ui::vbox(
+              ui::label("Catalogue request failed").classes("reader-opds-error-surface reader-opds-error-title").flexX(1),
+              ui::custom<OpdsMessage>(chrome->opdsErrorMessage, model).classes("reader-opds-error-surface").flexX(1),
+              ui::hbox(
+                ui::button(chrome->opdsRetryButton, opdsRetry).classes("reader-opds-error-surface").fitWidth(),
+                ui::label("").classes("reader-opds-error-surface").flexX(1)
+              ).flexX(1)
+            )).classes("reader-opds-error-surface reader-opds-error-frame").flexX(1),
+            ui::spacing(1)
           ).visible(false)
         ).visible(false),
         ui::custom<ContentsPane>(chrome->libraryPane, model, false, true)

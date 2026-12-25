@@ -574,6 +574,7 @@ with Back restores the selected parent entry. The most recent 16 parent pages
 are retained; this does not limit forward catalogue depth.
 
 A failed request leaves the last successful catalogue and selection available.
+The message is grouped in a separate frame with theme-derived error emphasis.
 The wrapped message distinguishes empty/declaration-only responses, malformed
 XML and HTML pages. Retry explicitly repeats only the failed feed request;
 it does not repeat a book download or a bookmark write. A cancelled request is
