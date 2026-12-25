@@ -107,7 +107,7 @@ not a Reader dependency, and is never invoked by Reader or its tests.
 
 ## Native PDF rendering
 
-PDFium 160.0.8179.0 is loaded from the exact Windows/Linux x64 release archives
+PDFium 160.0.8179.0 is loaded from exact Windows/Linux x64 archives and the macOS ARM64 pilot archive
 pinned in `cmake/Pdfium.cmake`; Reader does not discover a system PDF library.
 The [binary wrapper release](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F8179)
 uses PDFium revision `b1a236fed093e71dd4692bc82ab8a52052578bfe` and wrapper
@@ -119,7 +119,7 @@ Preserve the entire `licenses/pdfium-8179` directory beside binary distributions
 along with this notice and the other Reader dependency notices. It includes the
 wrapper's MIT license, PDFium's BSD notice and complete dependency notices.
 The retained bytes come from the Linux package; Windows notice contents differ
-only in line endings, with both sets of hashes recorded in the manifest.
+only in line endings. The macOS notices preserve the same text; its PDFium notice also contains source comment markers. Original hashes for all three platforms are recorded in the manifest.
 FreeType is selected under its FTL alternative, not GPL; AGG uses its permissive
 2.3 notice. The aggregate ICU notice includes GPL text for build helper
 scripts and ICU4J documentation scripts; those files are outside the selected
