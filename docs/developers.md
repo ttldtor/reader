@@ -98,6 +98,28 @@ color/text frames and summary JSON; it does not qualify physical terminal pixels
 or FPS. Exit status is 0 for pass/help, 1 for runtime/assertion/I/O failure and 2
 for invalid arguments. `--help` needs no working inputs and has no side effects.
 
+## OPDS acquisition checks
+
+`python tests/opds_acquisition_smoke.py --help` documents a focused check of the
+Open/Download contract, including a fresh Reader process. Pass an existing `--exe` and a new `--evidence-dir`;
+`--theme dark|light|all` and `--columns 48|112` restrict the default four-profile
+matrix. `--conpty-dll` selects an existing modern Windows runtime; Linux uses PTY.
+No build or public network request is performed. Original loopback FB2 bytes,
+database, downloads and hidden children belong only to the new evidence directory.
+
+The check verifies list/card captions, cached reopening with the book endpoint
+set to reject unexpected requests, unchanged cached bytes/acquisition records,
+missing files and deletion after an Open snapshot. The dark 48-column profile
+also temporarily renames an acquisition table in its own fixture database:
+optional availability hints must fall back to Download, an explicit storage error
+must retain the page, and restoring the table must allow recovery. A finally
+block restores the table. Children and listener are closed automatically.
+Retained VT/input traces, request logs, cell/color frames and summary JSON are
+reconstructed output, not physical terminal pixels or FPS. Exit codes: 0 pass/help,
+1 assertion/runtime/I/O failure, 2 invalid arguments. Help needs no working inputs
+and creates no fixtures. The existing OPDS UI group includes the narrow dark
+acquisition check; it does not add another native build.
+
 ## Checks
 
 CTest is the entry point for focused native tests. Keep checks appropriate to the changed contract:

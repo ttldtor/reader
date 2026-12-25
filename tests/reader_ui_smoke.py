@@ -1161,7 +1161,7 @@ def opds(args, evidence, plain):
             s.send(b'\r')
             s.wait(lambda t: 'OPDS ORIGINAL READING BODY' in t, 'opds-download-open')
             s.send(b'\x1bOP')
-            s.wait(lambda t: 'Download FB2' in t, 'opds-return-to-catalogue')
+            s.wait(lambda t: 'Open FB2' in t, 'opds-return-to-catalogue')
             clickCaption(s, 'Local books')
             s.wait(lambda t: 'Provider Named Book' in t and 'books |' in t and 'OPDS |' not in t, 'opds-local-metadata')
             clickCaption(s, 'Provider Named Book')
@@ -1323,7 +1323,7 @@ def opds(args, evidence, plain):
             s.send(b'\r')
             s.wait(lambda t: 'OPDS ORIGINAL READING BODY' in t, 'opds-no-state-download')
             s.send(b'\x1bOP')
-            s.wait(lambda t: 'Download FB2' in t, 'opds-no-state-return')
+            s.wait(lambda t: 'Open FB2' in t, 'opds-no-state-return')
             clickCaption(s, 'Local books')
             s.wait(lambda t: 'Provider Named Book' in t and 'books |' in t and 'OPDS |' not in t, 'opds-no-state-local-metadata')
             clickCaption(s, 'Provider Named Book')
@@ -1335,6 +1335,8 @@ def opds(args, evidence, plain):
     checks += regression(args, evidence)
     from library_rows_smoke import remote as library_rows
     checks += library_rows(args, evidence, 'dark', 48)['checks']
+    from opds_acquisition_smoke import cached_acquisition
+    checks += cached_acquisition(args, evidence, 'dark', 48, storage_fault=True)['checks']
     return checks
 
 

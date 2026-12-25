@@ -7,6 +7,7 @@
 #include <random>
 #include <reader/document.hpp>
 #include <sstream>
+#include <system_error>
 #ifdef _WIN32
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
@@ -262,6 +263,46 @@ void OpdsService::run(std::stop_token stop) noexcept {
       history.clear();
       return result;
     };
+    const auto refreshFormatLabels = [&](OpdsState &state) {
+      if (!state.formats || !state.feed) {
+        return;
+      }
+
+      // Availability is an observation of this worker snapshot, not a paint-time file lookup.
+      // Activation rechecks the path, so a copy removed after preparation can still be downloaded.
+      bool lookupAvailable = true;
+
+      for (auto &row : state.rows) {
+        if (row.kind != OpdsRow::Kind::DOWNLOAD) {
+          continue;
+        }
+
+        const auto &entry = state.feed->entries.at(row.entry);
+        const auto &link = entry.links.at(row.link);
+        const auto format = formatName(opdsFormatExtension(link.type));
+        row.title = "Download " + format;
+
+        if (!lookupAvailable) {
+          continue;
+        }
+
+        try {
+          const auto cached = store.findAcquisition(state.catalogue, entry.id, format);
+          std::error_code error;
+          const bool available = cached && !cached->locations.empty() &&
+                                 std::filesystem::is_regular_file(cached->locations.front().path, error);
+
+          if (available) {
+            row.title = "Open " + format;
+          }
+        } catch (const ReaderError &) {
+          // Optional hints must not replace a usable page or multiply SQLite busy waits.
+          // The explicit activation retains the authoritative lookup and error reporting.
+          lookupAvailable = false;
+        }
+      }
+    };
+
     while (!stop.stop_requested()) {
       Job job;
       std::stop_source active;
@@ -372,8 +413,6 @@ void OpdsService::run(std::stop_token stop) noexcept {
             } else
               remember(job.row);
           } else {
-            if (downloads_.empty())
-              fail("Downloads need --download-dir when --no-state is used.");
             const auto &entry = current->feed->entries.at(row.entry);
             const auto &link = entry.links.at(row.link);
             auto metadata = entry.metadata;
@@ -381,10 +420,16 @@ void OpdsService::run(std::stop_token stop) noexcept {
             metadata.format = formatName(extension);
             const auto cached = store.findAcquisition(current->catalogue, entry.id, metadata.format);
             std::filesystem::path file;
-            if (cached && !cached->locations.empty() &&
-                std::filesystem::is_regular_file(cached->locations.front().path))
+            const bool reused =
+              cached && !cached->locations.empty() && std::filesystem::is_regular_file(cached->locations.front().path);
+
+            if (reused)
               file = cached->locations.front().path;
             else {
+              if (downloads_.empty()) {
+                fail("Downloads need --download-dir when --no-state is used.");
+              }
+
               std::filesystem::create_directories(downloads_);
               const auto directory = std::filesystem::canonical(downloads_);
               file = directory / (nonce() + extension);
@@ -418,7 +463,7 @@ void OpdsService::run(std::stop_token stop) noexcept {
             }
             next->acquired = file;
             next->acquisition = ++acquisition;
-            next->status = "Downloaded; opening local book";
+            next->status = reused ? "Opening local book" : "Downloaded; opening local book";
           }
         } else if (job.operation == Operation::SEARCH) {
           if (job.text.empty() || job.text.size() > 512)
@@ -532,6 +577,7 @@ void OpdsService::run(std::stop_token stop) noexcept {
             next->canPrevious = next->canPrevious || relation(link, "previous") || relation(link, "prev");
           }
         }
+        refreshFormatLabels(*next);
         next->saveTicket = job.saveTicket;
         next->revision = ++revision;
         next->busy = false;
@@ -546,6 +592,7 @@ void OpdsService::run(std::stop_token stop) noexcept {
         failure->saveTicket = job.saveTicket;
         failure->status = "Ready";
         failure->busy = false;
+        refreshFormatLabels(*failure);
         current = std::move(failure);
         publish(current);
       }

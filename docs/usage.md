@@ -528,8 +528,8 @@ editions are not merged by title or ISBN.
 Up/Down, Page Up/Down and Space scroll the card; Tab/Shift+Tab move focus.
 Escape, F1 or Back to list returns to the same catalogue without opening a book.
 Open book opens a local copy. Choose format returns to the OPDS format list;
-a card opened for an already selected format offers an explicitly named Download
-action. Viewing a card alone does not download the book or change its reading
+a card opened for an already selected format offers an explicitly named Open
+or Download action according to the availability of its registered local copy. Viewing a card alone does not download the book or change its reading
 position or recent-books history.
 
 Descriptions and covers are read on demand, not during indexing, hover or paint.
@@ -560,8 +560,12 @@ only for the current process. Connect opens the URL field directly; successful
 connections also remember new URLs. `reader --opds URL` opens a feed directly.
 
 Navigate entries with Up/Down and Enter; an entry with supported direct downloads
-shows the available formats. Enter downloads the selected format and opens the
-local copy. To search, press Alt+F or Ctrl+F in an open catalogue, type an author
+shows the available formats. A registered, available local copy is labelled
+**Open FORMAT** in the list and card; other formats show **Download FORMAT**.
+Enter opens the local copy without downloading it again, or downloads a missing
+copy and opens it. Availability is refreshed when the format list is prepared;
+activation checks again, so a file removed afterwards can be downloaded anew.
+To search, press Alt+F or Ctrl+F in an open catalogue, type an author
 or title in Search books and press Enter (or Find). Search uses the catalogue's
 advertised OpenSearch or Atom link; unavailable page actions are hidden.
 Previous and Next follow page links; Back returns to the previous page.
