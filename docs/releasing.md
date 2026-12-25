@@ -4,7 +4,7 @@ Reader uses the `Documentation` workflow for Markdown/documentation-only changes
 it checks local file links without compiling C++. PRs affecting other inputs run
 `Reader native CI`: Windows x64 (MSVC) and Linux x64 (Ubuntu 24.04, GCC 14),
 Release builds against the SHA-256-pinned Portals 0.14.1 release SDK and the
-settings/keymaps/themes UI smokes. Known keymap/preferences-only changes build
+settings/keymaps/themes/OPDS UI smokes. Known keymap/preferences-only changes build
 Reader and five focused test targets; all other code/build changes, including
 shared UI and page viewport changes, run the full CTest suite. Two build threads are used per job. A merge to `main` repeats
 the applicable selected workflow. No WASM build is part of Reader CI.
@@ -15,7 +15,7 @@ ancestor of `origin/main`. The tag version must equal `project(Reader VERSION ..
 Release builds use the installed package SDK. Debug builds use the verified 0.14.1
 source archive in SOURCE mode, so Debug never links the Release SDK/CRT. Portals'
 tests, examples, docs and tools remain disabled. The release job also runs the
-existing settings/keymaps/UX, PDF/DjVu/comic and native Markdown graphics UI
+existing settings/keymaps/UX/OPDS, PDF/DjVu/comic and native Markdown graphics UI
 scenarios. Native math and diagrams are enabled in both CI and release profiles;
 source-build defaults remain OFF. Release qualification also runs the native CI
 helper checks and the themes UI scenario. For an unprotected release merge at the
@@ -32,13 +32,13 @@ backgrounds through narrow, scroll and resize frames; it does not qualify
 Windows Terminal-specific behavior. Windows binaries use the static MSVC runtime (`/MT`); Linux packages
 are built on Ubuntu 24.04 and require a compatible x64 runtime environment.
 
-For the 0.7.3 release, after all requested changes have merged and the
+For the 0.7.4 release, after all requested changes have merged and the
 release notes are reviewed, create a matching immutable tag on that commit. Then:
 
 ```powershell
-git tag -a v0.7.3 -m "Reader v0.7.3"
-git push origin v0.7.3
-gh workflow run release.yml --ref main -f tag=v0.7.3
+git tag -a v0.7.4 -m "Reader v0.7.4"
+git push origin v0.7.4
+gh workflow run release.yml --ref main -f tag=v0.7.4
 gh run list --workflow release.yml --limit 5
 ```
 

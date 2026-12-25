@@ -89,5 +89,23 @@ class SettingsSmokeContractTests(unittest.TestCase):
                 ui.waitPreviewPalette(s, 'light', 'preview')
         self.assertEqual(s.captures, [])
 
+class SessionLivenessContracts(unittest.TestCase):
+    def test_windows_observes_the_owned_console_child(self):
+        from types import SimpleNamespace
+        session = object.__new__(ui.Session)
+        for live in (True, False):
+            session.child = SimpleNamespace(alive=lambda: live)
+            with patch.object(ui.os, 'name', 'nt'):
+                self.assertEqual(session.alive(), live)
+
+    def test_posix_observes_the_owned_pty_process(self):
+        from types import SimpleNamespace
+        session = object.__new__(ui.Session)
+        for status in (None, 0, 1):
+            session.child = SimpleNamespace(process=SimpleNamespace(poll=lambda: status))
+            with patch.object(ui.os, 'name', 'posix'):
+                self.assertEqual(session.alive(), status is None)
+
+
 if __name__ == '__main__':
     unittest.main()

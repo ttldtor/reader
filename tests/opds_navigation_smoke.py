@@ -249,7 +249,7 @@ def errors(args, out, server, theme, columns):
         require(server.slow_started.wait(2), 'Did not start the owned slow HTTP request')
         s.send(b'\x06\x1bf')
         s.idle()
-        require(s.child.alive() and 'Loading' in s.text(), 'Busy Ctrl+F focused a disabled editor or lost the session')
+        require(s.alive() and 'Loading' in s.text(), 'Busy Ctrl+F focused a disabled editor or lost the session')
         s.capture('09-busy-find-safe')
         key(s, TAB, '10-busy-home-focus', lambda _: focused_button(s, 'Catalogues'))
         key(s, RIGHT, '10-busy-skip-disabled-back', lambda _: focused_button(s, 'Local books'))

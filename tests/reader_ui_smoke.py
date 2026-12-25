@@ -136,6 +136,10 @@ class Session:
         self.checks = []
         self.quit_keys = b'\x1b[21~'
 
+    def alive(self):
+        """Inspect the owned child through the host-specific process API, without I/O."""
+        return self.child.alive() if os.name == 'nt' else self.child.process.poll() is None
+
     def observe(self):
         """Reconstruct one immutable output snapshot with its complete resize history."""
         raw = bytes(self.child.raw)

@@ -93,7 +93,7 @@ jobs:
           $exe = if ($IsWindows) { 'reader.exe' } else { 'reader' }
           $terminalArgs = @()
           if ($IsWindows) { $terminalArgs = @('--conpty-dll', "$env:RUNNER_TEMP/conpty/conpty.dll") }
-          foreach ($scenario in @('settings', 'keymaps', 'themes')) {
+          foreach ($scenario in @('settings', 'keymaps', 'themes', 'opds')) {
             python tests/reader_ui_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/ui-$scenario" --scenario $scenario @terminalArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
