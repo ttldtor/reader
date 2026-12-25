@@ -77,6 +77,27 @@ mutation tests under an available address/undefined-behavior sanitizer. Keep rea
 book corpora private unless redistribution terms have been checked. Fixture
 provenance is documented beside the committed original test books.
 
+## Library row interaction checks
+
+`python tests/library_rows_smoke.py --help` documents the focused native row
+check. Supply an existing `--exe` and a new `--evidence-dir`; the helper never
+builds Reader. The default matrix covers dark/light, 48/112 columns and 28 rows.
+`--scope local|opds|all`, `--theme dark|light|all`, `--columns 48|112` and
+`--rows 20|28` restrict the check. Windows can select an existing modern
+ConPTY with `--conpty-dll`; Linux uses its PTY backend.
+
+The local scenario creates 138 original files, including two formats of one
+publication, crosses the 100-result database boundary, and verifies two-line
+selection, PageUp/PageDown, wheel, resize and title/metadata mouse activation.
+The loopback OPDS scenario mixes single-line folders with two-line publications
+and verifies that a metadata click chooses the correct publication without
+following a folder or downloading a book. All state belongs to the new evidence
+directory; children and listener are closed automatically. No public catalogue or
+user library is accessed. Output retains VT bytes, input traces, reconstructed
+color/text frames and summary JSON; it does not qualify physical terminal pixels
+or FPS. Exit status is 0 for pass/help, 1 for runtime/assertion/I/O failure and 2
+for invalid arguments. `--help` needs no working inputs and has no side effects.
+
 ## Checks
 
 CTest is the entry point for focused native tests. Keep checks appropriate to the changed contract:

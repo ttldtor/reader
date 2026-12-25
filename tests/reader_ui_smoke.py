@@ -1333,6 +1333,8 @@ def opds(args, evidence, plain):
     # The standalone driver expands the matrix; this compact subset avoids repeating it here.
     from opds_navigation_smoke import regression
     checks += regression(args, evidence)
+    from library_rows_smoke import remote as library_rows
+    checks += library_rows(args, evidence, 'dark', 48)['checks']
     return checks
 
 

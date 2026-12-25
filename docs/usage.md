@@ -498,6 +498,8 @@ Alt+P and Alt+N move through pages of 100 results. Searches can wait for an
 ongoing scan to finish. Matching folds ASCII, Latin-1 and Cyrillic case, but
 does not perform full Unicode normalization.
 
+Publication lists show the title on its own line, followed by the author and format on a second line. Long titles and authors end with an ellipsis; format space is reserved. Both lines belong to the same selected publication: clicking either opens it, and a right-click shows its details. Page keys and the wheel move by publications. OPDS navigation folders and format choices remain single-line entries.
+
 The catalogue is `library.sqlite` in the state directory. `--no-state` uses an
 in-memory catalogue and does not persist catalogue, positions, recent books or
 preferences; explicitly supplied folders are still read. FB2, FB2.ZIP, EPUB,

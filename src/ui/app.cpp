@@ -1860,6 +1860,7 @@ public:
 
   void prepare(const NodeGeometry &geometry, WidthPolicy policy) {
     runs_.clear();
+    preparedRows_.clear();
     catalogueFrame_.prepare(model_->bookGeneration, model_->opdsVisible, model_->opdsState->revision,
                             model_->libraryState->page);
     selected_ = {};
@@ -1883,7 +1884,7 @@ public:
     const auto total = count();
     const CellPoint origin{visible_.origin().x - geometry.surface.origin().x,
                            visible_.origin().y - geometry.surface.origin().y};
-    const auto add = [&](CellPoint point, std::string_view bytes, CellStyle style, int columns) {
+    const auto add = [&](CellPoint point, std::string_view bytes, CellStyle style, int columns, bool ellipsis = false) {
       if (columns <= 0) {
         return;
       }
@@ -1894,8 +1895,23 @@ public:
         throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid contents text.");
       }
 
-      const auto prefix = text->clipPrefix(columns);
-      auto clipped = GraphemeText::from(text->bytes().substr(0, prefix.byte_end), policy);
+      auto prefix = text->clipPrefix(columns);
+      std::string clippedBytes(text->bytes().substr(0, prefix.byte_end));
+
+      if (ellipsis && prefix.byte_end < text->bytes().size()) {
+        const auto marker = GraphemeText::from("…", policy);
+
+        if (!marker) {
+          throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid clipping marker.");
+        }
+
+        if (marker->measure() <= columns) {
+          prefix = text->clipPrefix(columns - marker->measure());
+          clippedBytes = std::string(text->bytes().substr(0, prefix.byte_end)) + "…";
+        }
+      }
+
+      auto clipped = GraphemeText::from(clippedBytes, policy);
 
       if (!clipped) {
         throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid clipped contents text.");
@@ -1904,18 +1920,31 @@ public:
       runs_.push_back({point, std::move(*clipped), style});
     };
 
-    rows_ = static_cast<std::size_t>(std::max(0, size.height - 1));
+    const int contentLines = std::max(0, size.height - 1);
+    const auto itemHeight = [&](std::size_t index) {
+      return std::min(publication(index) ? PUBLICATION_LINES : 1, contentLines);
+    };
 
     if (total != 0) {
       selection() = std::min(selection(), total - 1);
+      first_ = std::min(first_, selection());
 
-      if (selection() < first_) {
-        first_ = selection();
-      } else if (rows_ != 0 && selection() - first_ >= rows_) {
-        first_ = selection() - rows_ + 1;
+      // Walk only the rows needed for one viewport, including mixed OPDS folders/books.
+      // Selection and page movement count publications; drawing and mouse input count cells.
+      int occupied = 0;
+
+      for (auto index = selection(); contentLines > 0; --index) {
+        occupied += itemHeight(index);
+
+        if (occupied > contentLines) {
+          first_ = index + 1;
+          break;
+        }
+
+        if (index == first_) {
+          break;
+        }
       }
-
-      first_ = std::min(first_, total > rows_ ? total - rows_ : 0);
     } else {
       first_ = 0;
     }
@@ -1924,58 +1953,95 @@ public:
       model_->libraryFrame.prepare(model_->bookGeneration, model_->opdsVisible, model_->opdsState->revision,
                                    model_->libraryState->page, selection());
 
-    for (std::size_t row = 0; row < rows_ && first_ + row < total; ++row) {
-      const auto index = first_ + row;
-      std::string comicTitle;
+    int line = 0;
+
+    for (auto index = first_; index < total && line < contentLines; ++index) {
+      const auto height = itemHeight(index);
+
+      if (height > contentLines - line) {
+        break;
+      }
+
+      preparedRows_.push_back({index, line, height});
+      const auto *metadata = publication(index);
+      std::string compositeTitle;
       std::string_view title;
       unsigned depth{};
 
-      if (library_ && model_->opdsVisible) {
+      if (metadata) {
+        if (!model_->opdsVisible) {
+          const auto &book = model_->libraryState->page->books[index];
+          const bool available = std::ranges::any_of(book.locations, &LibraryLocation::available);
+          compositeTitle = available ? "" : "[missing] ";
+        }
+
+        compositeTitle += metadata->title;
+        title = compositeTitle;
+      } else if (library_ && model_->opdsVisible) {
         const auto &remote = model_->opdsState->rows[index];
-        comicTitle = remote.title;
+        compositeTitle = remote.title;
+
         if (remote.kind == OpdsRow::Kind::CATALOGUE)
-          comicTitle += " | " + remote.url;
-        title = comicTitle;
-      } else if (library_) {
-        const auto &book = model_->libraryState->page->books[index];
-        const bool available = std::ranges::any_of(book.locations, &LibraryLocation::available);
+          compositeTitle += " | " + remote.url;
 
-        comicTitle = available ? "" : "[missing] ";
-        comicTitle += book.metadata.title;
-
-        if (!book.metadata.authors.empty())
-          comicTitle += " — " + book.metadata.authors.front();
-
-        comicTitle += " | " + book.metadata.format;
-        title = comicTitle;
+        title = compositeTitle;
       } else if (recent_) {
         const auto &entry = model_->recentBooks[index];
         const auto bytes = entry.path.generic_u8string();
-
-        comicTitle = entry.title + " | " + std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size());
-        title = comicTitle;
+        compositeTitle = entry.title + " | " + std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+        title = compositeTitle;
       } else if (model_->comic) {
-        comicTitle = model_->pageContentsTitle(index);
+        compositeTitle = model_->pageContentsTitle(index);
         depth = model_->pageContentsDepth(index);
-        title = comicTitle;
+        title = compositeTitle;
       } else {
         const auto &entry = model_->document->contents[index];
-
         title = entry.title;
         depth = entry.depth;
       }
 
       const auto indent = std::min(static_cast<int>(std::min(depth, MAX_CONTENTS_DEPTH)) * 2, size.width / 2);
-      const CellPoint point{origin.x + indent, origin.y + static_cast<int>(row)};
+      const CellPoint point{origin.x + indent, origin.y + line};
       const bool selected = index == selection();
+      const auto style = selected ? selectedStyle_ : background_;
+      const auto textColumns = size.width - indent - 2;
 
       if (selected) {
-        selected_ = rect({origin.x, point.y}, {size.width, 1});
+        selected_ = rect({origin.x, point.y}, {size.width, height});
       }
 
-      add({origin.x, point.y}, selected ? ">" : " ", selected ? selectedStyle_ : background_, 1);
-      add({point.x + 2, point.y}, title, selected ? selectedStyle_ : background_, size.width - indent - 2);
+      add({origin.x, point.y}, selected ? ">" : " ", style, 1);
+      add({point.x + 2, point.y}, title, style, textColumns, metadata != nullptr);
+
+      if (metadata && height == PUBLICATION_LINES) {
+        const auto formats = publicationFormats(index);
+        const auto measuredFormats = GraphemeText::from(sanitizeText(formats), policy);
+
+        if (!measuredFormats) {
+          throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid publication formats.");
+        }
+
+        const auto formatColumns = std::min(std::max(0, textColumns), measuredFormats->measure());
+        const auto authorColumns = std::max(0, textColumns - formatColumns - METADATA_GAP);
+        const CellPoint details{point.x + 2, point.y + 1};
+
+        if (!metadata->authors.empty()) {
+          add(details, metadata->authors.front(), style, authorColumns, true);
+        }
+
+        auto formatStyle = style;
+
+        if (!selected) {
+          formatStyle.foreground = model_->palette.accent;
+        }
+
+        add({details.x + textColumns - formatColumns, details.y}, formats, formatStyle, formatColumns, true);
+      }
+
+      line += height;
     }
+
+    rows_ = preparedRows_.size();
 
     if (recent_ && total == 0) {
       add(origin, "No recent books. " + model_->commandsHint + " commands; Esc back.", background_, size.width);
@@ -2139,8 +2205,12 @@ public:
           (mouse->button == MouseButton::LEFT || (library_ && mouse->button == MouseButton::RIGHT))) {
         const auto row = static_cast<std::size_t>(mouse->row - visible_.origin().y);
 
-        if (row < rows_ && first_ + row < count()) {
-          selection() = first_ + row;
+        const auto hit = std::ranges::find_if(preparedRows_, [&](const PreparedRow &item) {
+          return row >= static_cast<std::size_t>(item.line) && row < static_cast<std::size_t>(item.line + item.height);
+        });
+
+        if (hit != preparedRows_.end()) {
+          selection() = hit->index;
 
           if (mouse->button == MouseButton::RIGHT)
             return ContentsInput::BOOK_DETAILS;
@@ -2166,6 +2236,73 @@ public:
   }
 
 private:
+  static constexpr int PUBLICATION_LINES = 2;
+  static constexpr int METADATA_GAP = 1;
+
+  struct PreparedRow {
+    std::size_t index{};
+    int line{}, height{};
+  };
+
+  // Borrow only from the current owning UI snapshot during synchronous preparation.
+  const BookMetadata *publication(std::size_t index) const {
+    if (!library_) {
+      return nullptr;
+    }
+
+    if (!model_->opdsVisible) {
+      return &model_->libraryState->page->books[index].metadata;
+    }
+
+    const auto &remote = *model_->opdsState;
+    const auto &row = remote.rows[index];
+
+    if (row.kind != OpdsRow::Kind::ENTRY || !remote.feed || row.entry >= remote.feed->entries.size()) {
+      return nullptr;
+    }
+
+    const auto &entry = remote.feed->entries[row.entry];
+    return std::ranges::any_of(entry.links, isOpdsAcquisition) ? &entry.metadata : nullptr;
+  }
+
+  std::string publicationFormats(std::size_t index) const {
+    if (!model_->opdsVisible) {
+      return model_->libraryState->page->books[index].metadata.format;
+    }
+
+    const auto &remote = *model_->opdsState;
+    const auto &entry = remote.feed->entries[remote.rows[index].entry];
+    std::vector<std::string> formats;
+    std::string result;
+
+    for (const auto &link : entry.links) {
+      if (!isOpdsAcquisition(link)) {
+        continue;
+      }
+
+      auto format = opdsFormatExtension(link.type);
+
+      if (!format.empty()) {
+        format.erase(0, 1);
+      }
+
+      for (auto &character : format) {
+        if (character >= 'a' && character <= 'z') {
+          character -= 'a' - 'A';
+        }
+      }
+
+      if (std::ranges::find(formats, format) != formats.end()) {
+        continue;
+      }
+
+      result += (result.empty() ? "" : ", ") + format;
+      formats.push_back(std::move(format));
+    }
+
+    return result;
+  }
+
   std::size_t &selection() {
     return library_ ? model_->libraryIndex : recent_ ? model_->recentIndex : model_->tocIndex;
   }
@@ -2191,6 +2328,7 @@ private:
   CellRect bounds_, visible_, selected_;
   CellStyle background_{}, selectedStyle_{};
   std::vector<PaintRun> runs_;
+  std::vector<PreparedRow> preparedRows_;
   std::size_t first_{}, rows_{};
   std::uint64_t generation_{};
   double wheel_{};
