@@ -1,5 +1,7 @@
 # Developer guide
 
+`python tests/document_heading_smoke.py --help` describes focused document-heading checks: light/dark, narrow/wide/resize, Unicode, Markdown reading/source modes and read-only filename/path scrolling. It uses an existing executable and records actual terminal-cell captures without rebuilding.
+
 ## Native build
 
 `python tests/csv_smoke.py --help` describes the focused native table smoke

@@ -2519,8 +2519,8 @@ public:
   ui::FileDialog bookChooser, folderChooser;
   ui::Ref<Dialog> textEncodingChooser;
   ui::Ref<Dialog> documentInfo;
-  ui::Ref<Label> documentInfoTitle, documentInfoFile;
-  ui::Ref<LineEdit> documentInfoPath;
+  ui::Ref<Label> documentInfoTitle;
+  ui::Ref<LineEdit> documentInfoFile, documentInfoPath;
   ui::Ref<Dialog> documentLinks;                         ///< Scene-owned, display-only document address inspector.
   ui::Ref<Label> documentLinkTitle, documentLinkCounter; ///< Selected label preview and ordinal.
   ui::Ref<LineEdit> documentLinkAddress;                 ///< Read-only, horizontally scrollable retained URI/key.
@@ -4309,17 +4309,47 @@ public:
         const auto measured =
           require(GraphemeText::from(sanitizeText(heading), app.widthPolicy()), "Could not measure document heading.");
         if (measured.measure() > available) {
-          auto filename = sanitizeText(pathText(model_->document->source.filename()));
-          const auto suffix = sanitizeText(pathText(model_->document->source.extension()));
-          auto base = require(GraphemeText::from(filename, app.widthPolicy()), "Could not measure document filename.");
-          const std::string mode =
-            model_->document->format == BookFormat::MARKDOWN ? model_->textFile ? " [Source]" : " [Reading]" : "";
-          const auto filenameCells = std::max(4, available - static_cast<int>(mode.size()));
-          if (base.measure() > filenameCells) {
-            const auto prefix = base.clipPrefix(std::max(1, filenameCells - static_cast<int>(suffix.size()) - 3));
-            filename = std::string(base.bytes().substr(0, prefix.byte_end)) + "..." + suffix;
+          auto identity = sanitizeText(pathText(model_->document->source.filename()));
+          std::string suffix;
+          const auto title = sanitizeText(model_->document->title);
+          const auto stem = sanitizeText(pathText(model_->document->source.stem()));
+
+          if (!title.empty() && title != identity && title != stem) {
+            identity = title;
+            const auto extension = sanitizeText(pathText(model_->document->source.extension()));
+
+            if (!extension.empty())
+              suffix = " " + extension;
+          } else {
+            suffix = sanitizeText(pathText(model_->document->source.extension()));
+
+            if (!suffix.empty())
+              identity.resize(identity.size() - suffix.size());
           }
-          heading = filename + mode;
+
+          if (model_->document->format == BookFormat::MARKDOWN)
+            suffix += model_->textFile ? " [Source]" : " [Reading]";
+
+          const auto ending =
+            require(GraphemeText::from(suffix, app.widthPolicy()), "Could not measure heading suffix.");
+          const auto base =
+            require(GraphemeText::from(identity, app.widthPolicy()), "Could not measure document identity.");
+          const auto marker = require(GraphemeText::from("…", app.widthPolicy()), "Could not measure heading marker.");
+
+          // Reserve identity cells even for unusually long extensions; complete values remain in Document info.
+          const auto endingPrefix = ending.clipPrefix(std::max(0, available - 2));
+          const auto endingCells = std::min<int>(ending.measure(), std::max(0, available - 2));
+          const auto identityCells = available - endingCells;
+
+          suffix = std::string(ending.bytes().substr(0, endingPrefix.byte_end));
+
+          if (base.measure() > identityCells) {
+            const auto prefix = base.clipPrefix(std::max(0, identityCells - static_cast<int>(marker.measure())));
+
+            identity = std::string(base.bytes().substr(0, prefix.byte_end)) + "…";
+          }
+
+          heading = identity + suffix;
         }
       }
       require(chrome_->bookHeading.text().set(sanitizeText(heading)).result(), "Could not update book heading.");
@@ -5939,10 +5969,9 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
         ReadingModel::require(
           chrome->documentInfoTitle.text().set("Title: " + sanitizeText(model->document->title)).result(),
           "Could not set document title.");
-        ReadingModel::require(chrome->documentInfoFile.text()
-                                .set("File: " + sanitizeText(pathText(model->document->source.filename())))
-                                .result(),
-                              "Could not set document filename.");
+        ReadingModel::require(
+          chrome->documentInfoFile.text().set(sanitizeText(pathText(model->document->source.filename()))).result(),
+          "Could not set document filename.");
         ReadingModel::require(
           chrome->documentInfoPath.text().set(pathText(std::filesystem::absolute(model->document->source))).result(),
           "Could not set document path.");
@@ -6979,8 +7008,12 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
         }),
       documentLinksDialog(chrome),
       ui::dialog(chrome->documentInfo, "Document info",
-                 ui::vbox(ui::label(chrome->documentInfoTitle, "").flexX(1),
-                          ui::label(chrome->documentInfoFile, "").flexX(1), ui::label("Path (Left/Right to scroll)"),
+                 ui::vbox(ui::label(chrome->documentInfoTitle, "").flexX(1), ui::label("File (Left/Right to scroll)"),
+                          ui::lineEdit(chrome->documentInfoFile, "",
+                                       ui::LineEditConfig{
+                                         .options = {.limits = {131072, 131072, 131072, 262144}, .readOnly = true}})
+                            .flexX(1),
+                          ui::label("Path (Left/Right to scroll)"),
                           ui::lineEdit(chrome->documentInfoPath, "",
                                        ui::LineEditConfig{
                                          .options = {.limits = {131072, 131072, 131072, 262144}, .readOnly = true}})

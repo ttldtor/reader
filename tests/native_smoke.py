@@ -226,6 +226,10 @@ class Screen:
                     self.grid[self.y][self.x] = char
                     self.styles[self.y][self.x] = (self.foreground, self.background)
                     width = 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+                    # A wide glyph replaces both cells, including previous narrow text.
+                    if width == 2 and self.x + 1 < self.columns:
+                        self.grid[self.y][self.x + 1] = " "
+                        self.styles[self.y][self.x + 1] = (self.foreground, self.background)
                     self.x = min(self.columns - 1, self.x + width)
             elif self.state == "escape":
                 self.sequence = ""

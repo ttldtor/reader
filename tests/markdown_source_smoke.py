@@ -78,6 +78,8 @@ def info(session, path, label):
     require(path.name in text or path.suffix in text, 'Document info lost the file extension')
     # The field scrolls horizontally; capture both ends rather than requiring
     # the complete path to fit in a narrow terminal simultaneously.
+    from document_heading_smoke import focus_field
+    focus_field(session, 'Path (')
     session.send(b'\x1b[F')
     def path_end_visible(current):
         rows = current.splitlines()

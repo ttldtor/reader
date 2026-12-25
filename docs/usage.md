@@ -99,7 +99,7 @@ Saved preferences are restored unless an explicit command-line option overrides 
 
 ## Read and navigate
 
-The top row shows the filename (including its extension), book title when space permits, and one always-visible **Menu** button with its active key binding (`F2` by default). Reading starts with the menu closed at every window size. Click **Menu** or press `F2` to reach **Open book**, **Library**, **Settings** and the other available actions: a sidebar at 100+ columns and 18+ rows, otherwise a full-width surface. `F2` or Escape closes it. `Ctrl+O` opens the common file chooser, `F1` the library, `F4` the contents and `Ctrl+F` search. Actions remain capability-aware, preserve configured keymaps, and scroll with keys or the wheel. The separated status band keeps reading progress visible. `Tab`/`Shift+Tab` move focus between visible controls.
+The top row shows the filename (including its extension) and book title when space permits. In narrow windows, a distinct book title takes priority alongside the extension; filename-derived titles keep the filename. It also provides one always-visible **Menu** button with its active key binding (`F2` by default). Reading starts with the menu closed at every window size. Click **Menu** or press `F2` to reach **Open book**, **Library**, **Settings** and the other available actions: a sidebar at 100+ columns and 18+ rows, otherwise a full-width surface. `F2` or Escape closes it. `Ctrl+O` opens the common file chooser, `F1` the library, `F4` the contents and `Ctrl+F` search. Actions remain capability-aware, preserve configured keymaps, and scroll with keys or the wheel. The separated status band keeps reading progress visible. `Tab`/`Shift+Tab` move focus between visible controls.
 
 **Settings** is near the top of Menu. `Up`/`Down` move focus between its available controls and scroll them into view; `Tab`/`Shift+Tab` also work. `Enter` activates the focused button. Arrow keys in nested dialogs keep their usual behavior. **Appearance...** opens Auto, Light, Paper, Dark and Midnight with a preview of interface colors. **Apply** updates the book palette and saves the chosen mode when state is enabled; **Cancel** or Escape discards the preview. Both return to Settings. Closing Settings returns to Menu; Escape returns to the book. Reading options invoke the same existing actions as their key bindings. Resizing an open appearance dialog restores it at the committed mode and discards its temporary preview.
 
@@ -645,9 +645,9 @@ The chooser shows all files, including recognized source names without an extens
 ### Document information and Markdown source
 
 **Menu → Document info** shows the title, filename, and absolute path for every
-local document, including books, fixed pages, and comics. Focus the read-only
-path field and use Left/Right for a long path. **Copy path** copies the complete
-path on Windows; other platforms explicitly report an unavailable clipboard.
+local document, including books, fixed pages, and comics. Focus the
+filename or path field and use Left/Right or Home/End to inspect the complete
+value. Both fields are read-only. **Copy path** copies the complete path on Windows; other platforms explicitly report an unavailable clipboard.
 
 For Markdown, **Menu → View source / Read Markdown** or **Shift+F4** toggles the
 reading presentation and bounded original text. Source mode highlights markup
