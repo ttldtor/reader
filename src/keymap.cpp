@@ -105,6 +105,7 @@ bool validCommand(std::string_view command) noexcept {
                                        "opds-next",
                                        "opds-previous",
                                        "opds-cancel",
+                                       "opds-retry",
                                        "opds-new",
                                        "opds-edit",
                                        "opds-save",

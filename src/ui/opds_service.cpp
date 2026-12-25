@@ -219,16 +219,40 @@ void OpdsService::cancel() {
   pending_.reset();
 }
 
+void OpdsService::retry() {
+  {
+    std::lock_guard lock(mutex_);
+
+    if (state_->busy || !state_->canRetry) {
+      return;
+    }
+
+    jobStop_.request_stop();
+    pending_ = Job{Operation::RETRY};
+  }
+
+  wake_.notify_all();
+}
+
 void OpdsService::run(std::stop_token stop) noexcept {
   try {
     LibraryStore store(database_);
     auto current = std::make_shared<OpdsState>();
     std::vector<std::shared_ptr<const OpdsState>> history;
     std::uint64_t revision = 0, acquisition = 0;
-    auto remember = [&] {
-      if (history.size() == MAX_HISTORY)
+    std::optional<Job> failedJob;
+    auto remember = [&](std::size_t selectedRow) {
+      auto previous = std::make_shared<OpdsState>(*current);
+
+      previous->selectedRow = selectedRow;
+      previous->error.clear();
+      previous->canRetry = false;
+
+      if (history.size() == MAX_HISTORY) {
         history.erase(history.begin());
-      history.push_back(current);
+      }
+
+      history.push_back(std::move(previous));
     };
     auto manager = [&](std::uint64_t selected) {
       auto result = std::make_shared<OpdsState>();
@@ -252,6 +276,17 @@ void OpdsService::run(std::stop_token stop) noexcept {
         jobStop_ = std::stop_source{};
         active = jobStop_;
       }
+      if (job.operation == Operation::RETRY) {
+        if (!failedJob) {
+          publish(current);
+
+          continue;
+        }
+
+        job = *failedJob;
+      }
+
+      bool retryable = false;
       std::stop_callback retire(stop, [active]() mutable {
         active.request_stop();
       });
@@ -259,11 +294,13 @@ void OpdsService::run(std::stop_token stop) noexcept {
       busy->busy = true;
       busy->saveTicket = job.saveTicket;
       busy->error.clear();
+      busy->canRetry = false;
       busy->status = "Loading";
       publish(busy);
       try {
         auto next = std::make_shared<OpdsState>(*current);
         next->error.clear();
+        next->canRetry = false;
         next->busy = false;
         next->status = "Ready";
         std::string url;
@@ -314,6 +351,7 @@ void OpdsService::run(std::stop_token stop) noexcept {
             const auto &entry = current->feed->entries.at(row.entry);
             next->rows.clear();
             next->formats = true;
+            next->selectedRow = 0;
             next->title = entry.metadata.title;
             for (std::size_t i = 0; i < entry.links.size(); ++i) {
               const auto &link = entry.links[i];
@@ -332,7 +370,7 @@ void OpdsService::run(std::stop_token stop) noexcept {
                 fail("No supported direct download or OPDS entry link.");
               url = navigation->url;
             } else
-              remember();
+              remember(job.row);
           } else {
             if (downloads_.empty())
               fail("Downloads need --download-dir when --no-state is used.");
@@ -395,12 +433,16 @@ void OpdsService::run(std::stop_token stop) noexcept {
             if (search.empty())
               for (const auto &link : current->feed->links)
                 if (relation(link, "search") && mediaType(link, "application/opensearchdescription+xml")) {
+                  retryable = true;
+
                   const auto response = fetchHttp(link.url, http_, active.get_token());
                   search = parseOpdsSearch(response.body, response.url);
                   break;
                 }
           }
           if (search.empty() && !current->searchDescription.empty()) {
+            retryable = true;
+
             const auto response = fetchHttp(current->searchDescription, http_, active.get_token());
             search = parseOpdsSearch(response.body, response.url);
           }
@@ -421,8 +463,24 @@ void OpdsService::run(std::stop_token stop) noexcept {
             fail("This feed has no requested page.");
         }
         if (!url.empty()) {
+          retryable = true;
+
           const auto response = fetchHttp(url, http_, active.get_token());
-          auto feed = std::make_shared<OpdsFeed>(parseOpdsFeed(response.body, response.url));
+
+          auto feed = std::make_shared<OpdsFeed>();
+
+          try {
+            *feed = parseOpdsFeed(response.body, response.url);
+          } catch (const ReaderError &error) {
+            // Some catalogues mislabel valid Atom. MIME only clarifies an already invalid body;
+            // limit failures and all parser admission checks keep their original semantics.
+            if (error.code == ErrorCode::INVALID_DOCUMENT &&
+                (response.mediaType == "text/html" || response.mediaType == "application/xhtml+xml")) {
+              throw ReaderError(error.code, "The server returned an HTML page instead of an OPDS catalogue.");
+            }
+
+            throw;
+          }
           if (active.stop_requested())
             fail("OPDS request cancelled.");
           if (root) {
@@ -448,7 +506,8 @@ void OpdsService::run(std::stop_token stop) noexcept {
           }
           if (ownDescription && !ownTemplate)
             next->searchTemplate.clear();
-          remember();
+          remember(job.operation == Operation::ACTIVATE ? job.row : 0);
+          next->selectedRow = 0;
           next->feed = std::move(feed);
           next->manager = false;
           next->formats = false;
@@ -477,10 +536,13 @@ void OpdsService::run(std::stop_token stop) noexcept {
         next->revision = ++revision;
         next->busy = false;
         current = std::move(next);
+        failedJob.reset();
         publish(current);
       } catch (const std::exception &error) {
         auto failure = std::make_shared<OpdsState>(*current);
         failure->error = active.stop_requested() ? "OPDS operation cancelled." : error.what();
+        failure->canRetry = retryable && !active.stop_requested();
+        failedJob = failure->canRetry ? std::optional<Job>(job) : std::nullopt;
         failure->saveTicket = job.saveTicket;
         failure->status = "Ready";
         failure->busy = false;

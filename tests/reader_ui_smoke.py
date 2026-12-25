@@ -1325,6 +1325,10 @@ def opds(args, evidence, plain):
             clickCaption(s, 'Provider Named Book')
             s.wait(lambda t: 'OPDS ORIGINAL READING BODY' in t, 'opds-no-state-local-metadata-open')
             checks += s.checks
+    # Keep the shared OPDS entry point authoritative for release/PR UI qualification.
+    # The standalone driver expands the matrix; this compact subset avoids repeating it here.
+    from opds_navigation_smoke import regression
+    checks += regression(args, evidence)
     return checks
 
 

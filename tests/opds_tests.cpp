@@ -143,6 +143,30 @@ void feedTests() {
   });
 }
 
+void diagnosticTests() {
+  const auto rejected = [](std::string_view xml, std::string_view reason) {
+    try {
+      (void)parseOpdsFeed(xml, "https://example.test/catalogue?private=not-shown");
+    } catch (const ReaderError &error) {
+      check(error.code == ErrorCode::INVALID_DOCUMENT, "Response diagnostic changed error category");
+      check(std::string_view(error.what()).find(reason) != std::string_view::npos, "Missing response explanation");
+      check(std::string_view(error.what()).find("private") == std::string_view::npos, "URL leaked into diagnostic");
+
+      return;
+    }
+
+    throw std::runtime_error("Invalid catalogue was accepted");
+  };
+
+  rejected("", "No OPDS catalogue document");
+  rejected("<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "No OPDS catalogue document");
+  rejected("  <!-- no catalogue --> ", "No OPDS catalogue document");
+  rejected("<feed xmlns=\"http://www.w3.org/2005/Atom\"><entry>", "Malformed or incomplete");
+  rejected("<html><body>Unavailable</body></html>", "HTML page");
+  rejected("<catalogue/>", "not an OPDS Atom feed");
+  rejected("<!DOCTYPE html><html/>", "DTDs are not supported");
+}
+
 void searchTests() {
   auto templ = parseOpdsSearch(
     R"(<o:OpenSearchDescription xmlns:o="http://a9.com/-/spec/opensearch/1.1/" xml:base="/catalog/"><o:Url type="application/atom+xml" template="find?q={searchTerms}&amp;x={custom?}&amp;n={count}"/></o:OpenSearchDescription>)",
@@ -233,6 +257,7 @@ void descriptionTests() {
 int main() {
   try {
     feedTests();
+    diagnosticTests();
     searchTests();
     descriptionTests();
     std::cout << "OPDS parser tests passed\n";

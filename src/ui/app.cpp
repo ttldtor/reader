@@ -2165,6 +2165,90 @@ private:
   double wheel_{};
 };
 
+/** @brief Noninteractive, width-aware OPDS diagnostic; server bodies and URLs are never rendered. */
+class OpdsMessage final : public SizedWidget {
+public:
+  /** @param model Owning UI-thread model; only its current diagnostic and palette are observed. */
+  explicit OpdsMessage(std::shared_ptr<ReadingModel> model) : model_(std::move(model)) {
+  }
+
+  /** @param available Offered terminal cells. @return Width and complete wrapped diagnostic height. */
+  std::expected<CellSize, TreeError> measure(CellSize available) override {
+    rows_.clear();
+
+    if (available.width <= 0) {
+      return CellSize{};
+    }
+
+    auto bytes = sanitizeText(model_->opdsState->error);
+    std::string_view remaining(bytes);
+
+    while (!remaining.empty()) {
+      auto text = GraphemeText::from(remaining);
+
+      if (!text) {
+        return std::unexpected(TreeError::INVALID_ARGUMENT);
+      }
+
+      auto count = text->clipPrefix(available.width).byte_end;
+      const bool placeholder = count == 0;
+
+      if (placeholder) {
+        // A two-cell cluster in a one-cell viewport must still make progress.
+        count = text->graphemes().front().byte_end;
+      } else if (count < remaining.size()) {
+        const auto space = remaining.substr(0, count).find_last_of(' ');
+
+        if (space != std::string_view::npos && space != 0) {
+          count = space;
+        }
+      }
+
+      auto row = GraphemeText::from(placeholder ? std::string_view("?") : remaining.substr(0, count));
+
+      if (!row) {
+        return std::unexpected(TreeError::INVALID_ARGUMENT);
+      }
+
+      rows_.push_back(std::move(*row));
+      remaining.remove_prefix(count);
+
+      while (!remaining.empty() && remaining.front() == ' ') {
+        remaining.remove_prefix(1);
+      }
+    }
+
+    return CellSize{available.width, static_cast<int>(rows_.size())};
+  }
+
+  /** @param area Parent allocation. @return Success after retaining local clipping geometry. */
+  std::expected<void, TreeError> arrange(CellRect area) override {
+    bounds_ = rect({}, area.size());
+
+    return {};
+  }
+
+  /** @param context Synchronous frame sink. @return First unchanged sink error, or success. */
+  std::expected<void, TreeError> paint(PaintContext &context) override {
+    const auto style = computedStyle() ? computedStyle()->normal : paperStyle(model_->palette);
+
+    for (std::size_t i = 0; i < rows_.size(); ++i) {
+      const RenderCommand text = TextCommand{{0, static_cast<int>(i)}, rows_[i], bounds_, style};
+
+      if (auto result = context.submit(std::span(&text, 1)); !result) {
+        return result;
+      }
+    }
+
+    return {};
+  }
+
+private:
+  std::shared_ptr<ReadingModel> model_;
+  std::vector<GraphemeText> rows_;
+  CellRect bounds_;
+};
+
 // One command catalog serves a desktop sidebar and a full-width compact view.
 class ReaderChrome {
 public:
@@ -2192,6 +2276,68 @@ public:
   ui::Ref<Label> libraryStatus;
   ui::Ref<Column> localLibraryControls, opdsControls, opdsManagerControls, opdsBrowseControls;
   ui::Ref<LineEdit> opdsUrl, opdsName, opdsSearch;
+  ui::Ref<Column> opdsErrorPanel;
+  ui::Ref<OpdsMessage> opdsErrorMessage;
+  ui::Ref<Button> opdsHomeButton, opdsBackButton, opdsLocalButton, opdsPreviousButton, opdsNextButton,
+    opdsDetailsButton, opdsCancelButton, opdsFindButton, opdsRetryButton;
+  ui::Ref<Button> catalogueOpenButton, catalogueNewButton, catalogueEditButton, catalogueRemoveButton,
+    catalogueLocalButton, catalogueCancelButton, catalogueSaveButton, catalogueConnectButton, catalogueCloseButton;
+  std::string opdsErrorSeen;
+
+  /** @param app Current UI application. @param reverse Walk eligible OPDS controls backward.
+   * @return Whether focus was handled, or the first non-eligibility routing error.
+   */
+  std::expected<bool, TreeError> moveOpdsFocus(Application &app, bool reverse) {
+    const Node<Widget> order[]{catalogueOpenButton.node(),
+                               catalogueNewButton.node(),
+                               catalogueEditButton.node(),
+                               catalogueRemoveButton.node(),
+                               catalogueLocalButton.node(),
+                               catalogueCancelButton.node(),
+                               opdsName.node(),
+                               opdsUrl.node(),
+                               catalogueSaveButton.node(),
+                               catalogueConnectButton.node(),
+                               catalogueCloseButton.node(),
+                               opdsHomeButton.node(),
+                               opdsBackButton.node(),
+                               opdsLocalButton.node(),
+                               opdsPreviousButton.node(),
+                               opdsNextButton.node(),
+                               opdsDetailsButton.node(),
+                               opdsCancelButton.node(),
+                               opdsSearch.node(),
+                               opdsFindButton.node(),
+                               opdsRetryButton.node(),
+                               libraryPane.node()};
+    const auto focused = app.router().focused();
+    const auto found = std::ranges::find(order, focused.value_or(Node<Widget>{}));
+
+    if (found == std::end(order)) {
+      return false;
+    }
+
+    const auto start = static_cast<std::size_t>(found - std::begin(order));
+
+    // The router remains the authority for hidden, disabled and retired nodes.
+    // Never traverse unrelated controls or swallow callback/lifetime errors.
+    for (std::size_t step = 1; step <= std::size(order); ++step) {
+      const auto index =
+        reverse ? (start + std::size(order) - step) % std::size(order) : (start + step) % std::size(order);
+      const auto result = app.router().setFocus(order[index]);
+
+      if (result) {
+        return true;
+      }
+
+      if (result.error() != TreeError::INVALID_ARGUMENT) {
+        return std::unexpected(result.error());
+      }
+    }
+
+    return false;
+  }
+
   std::optional<std::filesystem::path> pendingOpen;
   std::optional<DelimitedView> pendingDelimitedView;      ///< Queued view change, outside routed widget borrows.
   std::function<void(DelimitedView)> changeDelimitedView; ///< Reopen the current delimited source after dispatch.
@@ -2433,6 +2579,14 @@ public:
       check(app.tree().setVisible(opdsControls.node(), model_->opdsVisible));
       check(app.tree().setVisible(opdsManagerControls.node(), model_->opdsState->manager));
       check(app.tree().setVisible(opdsBrowseControls.node(), !model_->opdsState->manager));
+      check(app.tree().setEnabled(opdsSearch.node(), !model_->opdsState->busy && model_->opdsState->canSearch));
+      check(app.tree().setVisible(opdsErrorPanel.node(), !model_->opdsState->error.empty()));
+
+      if (opdsErrorSeen != model_->opdsState->error) {
+        opdsErrorSeen = model_->opdsState->error;
+        check(app.tree().invalidate(opdsErrorMessage.node(), Invalidation::LAYOUT));
+      }
+
       check(app.tree().setVisible(cardCover.node(), model_->preference.images &&
                                                       model_->cardState->details.cover.has_value() &&
                                                       model_->cardCoverError.empty()));
@@ -3611,6 +3765,40 @@ public:
       return managed_.input(app, event);
     }
     const auto focused = app.router().focused();
+    if (model_->libraryVisible && model_->opdsVisible && !model_->cardVisible && !chrome_->commandsVisible() &&
+        focused) {
+      const auto *key = std::get_if<KeyEvent>(&event);
+      const bool editor = *focused == chrome_->opdsSearch.node() || *focused == chrome_->opdsName.node() ||
+                          *focused == chrome_->opdsUrl.node();
+      const bool results = *focused == chrome_->libraryPane.node();
+
+      if (key && key->action != KeyAction::RELEASE && !key->modifiers.alt && !key->modifiers.control &&
+          !key->modifiers.super) {
+        const bool arrow = !key->modifiers.shift && !editor && !results &&
+                           (key->key == InputKey::UP || key->key == InputKey::DOWN || key->key == InputKey::LEFT ||
+                            key->key == InputKey::RIGHT);
+
+        if (key->key == InputKey::TAB || arrow) {
+          const bool reverse =
+            key->key == InputKey::TAB ? key->modifiers.shift : key->key == InputKey::UP || key->key == InputKey::LEFT;
+          auto moved = chrome_->moveOpdsFocus(app, reverse);
+
+          if (!moved || *moved) {
+            keys_->reset();
+
+            return moved;
+          }
+        }
+
+        if (key->key == InputKey::ESCAPE && !results && !model_->catalogueEditor) {
+          ReadingModel::require(chrome_->libraryPane.focus(), "Could not return to OPDS results.");
+          keys_->reset();
+
+          return true;
+        }
+      }
+    }
+
     const bool bookFocus = focused && (*focused == pane_.node() ||
                                        (model_->csv && app.tree().contains(pane_.node(), *focused).value_or(false)));
     const bool cardFocus =
@@ -4079,7 +4267,7 @@ public:
         status = "OPDS | " + remote.title + " | " +
                  (remote.busy            ? std::string("Loading")
                   : remote.error.empty() ? remote.status
-                                         : remote.error);
+                                         : std::string("Request failed"));
       }
       status = sanitizeText(status);
 
@@ -5265,8 +5453,8 @@ public:
               ReadingModel::require(chrome->libraryPane.focus(), "Could not focus saved catalogue.");
           }
           if (old->revision != model->opdsState->revision) {
-            model->libraryIndex = 0;
             const auto &remote = *model->opdsState;
+            model->libraryIndex = remote.rows.empty() ? 0 : std::min(remote.selectedRow, remote.rows.size() - 1);
             for (std::size_t i = 0; i < remote.rows.size(); ++i)
               if (remote.savedCatalogueId && remote.rows[i].catalogueId == remote.savedCatalogueId)
                 model->libraryIndex = i;
@@ -5785,6 +5973,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   auto opdsHome = actions.action("opds-home", ui::Action{{.caption = "Catalogues"}, [&] {
                                                            model->notice.clear();
                                                            model->opds->home();
+                                                           ReadingModel::require(chrome->libraryPane.focus(),
+                                                                                 "Could not focus OPDS results.");
                                                          }});
   const auto selectedCatalogue = [&]() -> const OpdsRow * {
     const auto &state = *model->opdsState;
@@ -5847,22 +6037,38 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   auto opdsBack = actions.action("opds-back", ui::Action{{.caption = "Back"}, [&] {
                                                            model->notice.clear();
                                                            model->opds->back();
+                                                           ReadingModel::require(chrome->libraryPane.focus(),
+                                                                                 "Could not focus OPDS results.");
                                                          }});
   auto opdsNext = actions.action("opds-next", ui::Action{{.caption = "Next"}, [&] {
                                                            model->notice.clear();
                                                            model->opds->page(1);
+                                                           ReadingModel::require(chrome->libraryPane.focus(),
+                                                                                 "Could not focus OPDS results.");
                                                          }});
   auto opdsPrevious = actions.action("opds-previous", ui::Action{{.caption = "Previous"}, [&] {
                                                                    model->notice.clear();
                                                                    model->opds->page(-1);
+                                                                   ReadingModel::require(
+                                                                     chrome->libraryPane.focus(),
+                                                                     "Could not focus OPDS results.");
                                                                  }});
   auto opdsCancel = actions.action("opds-cancel", ui::Action{{.caption = "Cancel"}, [&] {
                                                                model->opds->cancel();
+                                                               ReadingModel::require(chrome->libraryPane.focus(),
+                                                                                     "Could not focus OPDS results.");
                                                              }});
+  auto opdsRetry = actions.action("opds-retry", ui::Action{{.caption = "Retry"}, [&] {
+                                                             model->notice.clear();
+                                                             model->opds->retry();
+                                                             ReadingModel::require(chrome->libraryPane.focus(),
+                                                                                   "Could not focus OPDS results.");
+                                                           }});
   auto libraryFilter = actions.action(
     "library-filter",
     ui::Action{{.caption = "Search"}, [&] {
-                 if (model->libraryVisible && (!model->opdsVisible || model->opdsState->canSearch))
+                 if (model->libraryVisible &&
+                     (!model->opdsVisible || (!model->opdsState->busy && model->opdsState->canSearch)))
                    ReadingModel::require((model->opdsVisible ? chrome->opdsSearch : chrome->libraryFilter).focus(),
                                          "Could not focus library search.");
                }});
@@ -6035,7 +6241,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                         if (model->libraryVisible) {
                                           if (model->cardVisible)
                                             return;
-                                          if (!model->opdsVisible || model->opdsState->canSearch)
+                                          if (!model->opdsVisible ||
+                                              (!model->opdsState->busy && model->opdsState->canSearch))
                                             ReadingModel::require(
                                               (model->opdsVisible ? chrome->opdsSearch : chrome->libraryFilter).focus(),
                                               "Could not focus library search.");
@@ -6085,6 +6292,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                                            {"opds-next", opdsNext},
                                                                            {"opds-previous", opdsPrevious},
                                                                            {"opds-cancel", opdsCancel},
+                                                                           {"opds-retry", opdsRetry},
                                                                            {"opds-new", opdsNew},
                                                                            {"opds-edit", opdsEdit},
                                                                            {"opds-save", opdsSave},
@@ -6248,6 +6456,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     update(opdsPrevious, browsing && remote.canPrevious, !remote.busy);
     update(opdsSearch, browsing, !remote.busy && remote.canSearch);
     update(opdsCancel, remoteVisible && remote.busy);
+    update(opdsRetry, remoteVisible && remote.canRetry, !remote.busy);
     update(libraryFolders, model->libraryVisible && !model->cardVisible && !model->opdsVisible);
     update(libraryCancel, model->libraryVisible && !model->opdsVisible && model->libraryState->scanning);
     update(libraryPrevious, model->libraryVisible && !model->opdsVisible && model->libraryQuery.offset != 0);
@@ -6405,17 +6614,22 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
         ).visible(false)),
         ui::vbox(chrome->opdsControls,
           ui::vbox(chrome->opdsManagerControls,
-            ui::hbox(ui::button(opdsOpen), ui::button(opdsNew), ui::button(opdsEdit), ui::button(opdsRemove), ui::button(opdsLocal), ui::button(opdsCancel)),
+            ui::hbox(ui::button(chrome->catalogueOpenButton, opdsOpen), ui::button(chrome->catalogueNewButton, opdsNew), ui::button(chrome->catalogueEditButton, opdsEdit), ui::button(chrome->catalogueRemoveButton, opdsRemove), ui::button(chrome->catalogueLocalButton, opdsLocal), ui::button(chrome->catalogueCancelButton, opdsCancel)),
             ui::vbox(chrome->catalogueForm,
               ui::hbox(ui::label("Name ").fitWidth(), ui::lineEdit(chrome->opdsName, model->opdsNameDraft).flexX(1)),
               ui::hbox(ui::label("URL  ").fitWidth(), ui::lineEdit(chrome->opdsUrl, model->opdsUrlDraft).flexX(1)),
-              ui::hbox(ui::button(opdsSave), ui::button(opdsConnect), ui::button(opdsCloseEditor))
+              ui::hbox(ui::button(chrome->catalogueSaveButton, opdsSave), ui::button(chrome->catalogueConnectButton, opdsConnect), ui::button(chrome->catalogueCloseButton, opdsCloseEditor))
             ).visible(false)
           ),
           ui::vbox(chrome->opdsBrowseControls,
-            ui::hbox(ui::button(opdsHome), ui::button(opdsBack), ui::button(opdsLocal)),
-            ui::hbox(ui::button(opdsPrevious), ui::button(opdsNext), ui::button(bookDetails), ui::button(opdsCancel)),
-            ui::hbox(ui::label("Search books ").fitWidth(), ui::lineEdit(chrome->opdsSearch, model->opdsSearchDraft).flexX(1), ui::button(opdsSearch))
+            ui::hbox(ui::button(chrome->opdsHomeButton, opdsHome), ui::button(chrome->opdsBackButton, opdsBack), ui::button(chrome->opdsLocalButton, opdsLocal)),
+            ui::hbox(ui::button(chrome->opdsPreviousButton, opdsPrevious), ui::button(chrome->opdsNextButton, opdsNext), ui::button(chrome->opdsDetailsButton, bookDetails), ui::button(chrome->opdsCancelButton, opdsCancel)),
+            ui::hbox(ui::label("Search books ").fitWidth(), ui::lineEdit(chrome->opdsSearch, model->opdsSearchDraft).flexX(1), ui::button(chrome->opdsFindButton, opdsSearch))
+          ).visible(false),
+          ui::vbox(chrome->opdsErrorPanel,
+            ui::label("Catalogue request failed"),
+            ui::custom<OpdsMessage>(chrome->opdsErrorMessage, model).flexX(1),
+            ui::button(chrome->opdsRetryButton, opdsRetry).fitWidth()
           ).visible(false)
         ).visible(false),
         ui::custom<ContentsPane>(chrome->libraryPane, model, false, true)

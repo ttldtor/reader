@@ -175,8 +175,14 @@ pugi::xml_document parseXml(std::string_view xml, const OpdsLimits &limits) {
     invalid("OPDS XML DTDs are not supported");
   pugi::xml_document doc;
   auto result = doc.load_buffer(xml.data(), xml.size(), pugi::parse_default | pugi::parse_doctype, pugi::encoding_utf8);
-  if (!result || !doc.document_element())
-    invalid("Malformed OPDS XML");
+  if (result.status == pugi::status_no_document_element) {
+    invalid("No OPDS catalogue document: the response is empty or contains only an XML declaration.");
+  }
+
+  if (!result || !doc.document_element()) {
+    invalid("Malformed or incomplete OPDS XML received from the server.");
+  }
+
   std::size_t count{};
   validateTree(doc.document_element(), limits, 1, count);
   return doc;
@@ -507,8 +513,14 @@ OpdsFeed parseOpdsFeed(std::string_view xml, std::string_view effectiveUrl, cons
     feed.entries.push_back(readEntry(root, feed.url, budget));
     return feed;
   }
-  if (!element(root, ATOM, "feed"))
-    invalid("Expected an OPDS Atom feed or entry");
+  if (std::string_view(root.name()) == "html") {
+    invalid("The server returned an HTML page instead of an OPDS catalogue.");
+  }
+
+  if (!element(root, ATOM, "feed")) {
+    invalid("The response is XML, but is not an OPDS Atom feed or entry.");
+  }
+
   for (auto child : root.children()) {
     if (element(child, ATOM, "title"))
       feed.title = budget.take(trim(nodeText(child, limits.maxFieldBytes)));

@@ -149,7 +149,7 @@ For example, save this as `keymap.xml` in the state directory or pass its path w
 </keymap>
 ```
 
-Command IDs: `commands` (`read` is an alias), `open`, `recent`, `contents`, `alignment`, `width-mode`, `images`, `theme`, `delimited-view`, `next-link`, `previous-link`, `follow`, `back`, `up`, `down`, `previous-page`, `next-page`, `scroll-page`, `beginning`, `ending`, `page-fit`, `zoom-in`, `zoom-out`, `quit`, `find`, `find-next`, `find-previous`, `reload-keymap`, `library`, `library-add`, `library-filter`, `library-rescan`, `library-cancel`, `library-sort`, `library-next`, `library-previous`, `opds`, `opds-local`, `opds-connect`, `opds-search`, `opds-home`, `opds-back`, `opds-next`, `opds-previous`, `opds-cancel`, `opds-new`, `opds-edit`, `opds-save`, `opds-remove`, `opds-open`, `book-details`, `book-card-back`, `book-card-open`, `library-folders`, `opds-close-editor`. Contexts are `global`, `reading` and `list`. `scroll-page` scrolls a viewport; page commands select the previous/next comic page.
+Command IDs: `commands` (`read` is an alias), `open`, `recent`, `contents`, `alignment`, `width-mode`, `images`, `theme`, `delimited-view`, `next-link`, `previous-link`, `follow`, `back`, `up`, `down`, `previous-page`, `next-page`, `scroll-page`, `beginning`, `ending`, `page-fit`, `zoom-in`, `zoom-out`, `quit`, `find`, `find-next`, `find-previous`, `reload-keymap`, `library`, `library-add`, `library-filter`, `library-rescan`, `library-cancel`, `library-sort`, `library-next`, `library-previous`, `opds`, `opds-local`, `opds-connect`, `opds-search`, `opds-home`, `opds-back`, `opds-next`, `opds-previous`, `opds-cancel`, `opds-retry`, `opds-new`, `opds-edit`, `opds-save`, `opds-remove`, `opds-open`, `book-details`, `book-card-back`, `book-card-open`, `library-folders`, `opds-close-editor`. Contexts are `global`, `reading` and `list`. `scroll-page` scrolls a viewport; page commands select the previous/next comic page.
 
 A binding replaces all alternatives for that command and context. `|` separates alternatives and commas separate strokes, such as `g,g` or `Ctrl+X,Ctrl+F`. Use `Space` for a space; literal ASCII letters and punctuation are single strokes. `Tab`, `Shift+Tab` and `Escape` are reserved; `Ctrl+H`, `Ctrl+I`, `Ctrl+M` and `Ctrl+[` are rejected because terminals alias them; `Ctrl+J` remains available. Global bindings cannot use plain printable keys or editor navigation keys, so custom maps preserve editor input. `F10` is a fixed emergency quit and cannot be overridden.
 
@@ -565,6 +565,19 @@ advertised OpenSearch or Atom link; unavailable page actions are hidden.
 Previous and Next follow page links; Back returns to the previous page.
 Catalogues returns to your saved list without a network request. Local books
 returns to the local catalogue. Cancel requests cancellation of active work.
+
+Within OPDS, Tab/Shift+Tab cycle through eligible catalogue controls, editors and
+results. Arrow keys move between buttons; they continue to select rows in the
+results and edit text inside fields. Escape returns from a control to the results;
+F2 still opens the main menu. Disabled or hidden actions are skipped. Returning
+with Back restores the selected parent entry. The most recent 16 parent pages
+are retained; this does not limit forward catalogue depth.
+
+A failed request leaves the last successful catalogue and selection available.
+The wrapped message distinguishes empty/declaration-only responses, malformed
+XML and HTML pages. Retry explicitly repeats only the failed feed request;
+it does not repeat a book download or a bookmark write. A cancelled request is
+not retried automatically. HTTP/XML limits and TLS verification stay enabled.
 
 Reader never contacts an OPDS server on ordinary startup or during folder scans.
 Downloads go to the `downloads` folder in the state directory, unless

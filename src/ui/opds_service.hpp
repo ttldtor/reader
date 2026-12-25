@@ -31,6 +31,8 @@ struct OpdsState {
     status{"Ready"};                       ///< Plain metadata/status.
   std::filesystem::path acquired;          ///< Last successfully registered local copy.
   std::uint64_t revision{}, acquisition{}; ///< Publication and acquisition event generations.
+  std::size_t selectedRow{};               ///< Suggested selection after restoring an in-memory parent page.
+  bool canRetry{};                         ///< A failed, non-acquisition request can be repeated explicitly.
   bool busy{}, formats{};                  ///< Active work and format-choice page flags.
   bool manager{true}, canBack{}, canSearch{}, canNext{}, canPrevious{}; ///< Page capabilities.
   std::uint64_t saveTicket{};       ///< Exact accepted Save operation; zero for other operations.
@@ -79,6 +81,10 @@ public:
   void removeCatalogue(std::size_t row, std::uint64_t revision);
   /** @brief Cancel active and queued work; keep the last successful page. */
   void cancel();
+  /** @brief Repeat the last failed feed request without changing the retained page.
+   * Ignored while busy or when no retryable failure exists. Never repeats an acquisition or bookmark write.
+   */
+  void retry();
 
 private:
   enum class Operation {
@@ -90,7 +96,8 @@ private:
     PREVIOUS,
     BACK,
     SAVE,
-    REMOVE
+    REMOVE,
+    RETRY
   };
 
   struct Job {

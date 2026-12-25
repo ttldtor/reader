@@ -154,7 +154,7 @@ ctest --preset linux-release
 </keymap>
 ```
 
-Идентификаторы команд: `commands` (также `read`), `open`, `recent`, `contents`, `alignment`, `width-mode`, `images`, `theme`, `delimited-view`, `next-link`, `previous-link`, `follow`, `back`, `up`, `down`, `previous-page`, `next-page`, `scroll-page`, `beginning`, `ending`, `page-fit`, `zoom-in`, `zoom-out`, `quit`, `find`, `find-next`, `find-previous`, `reload-keymap`, `library`, `library-add`, `library-filter`, `library-rescan`, `library-cancel`, `library-sort`, `library-next`, `library-previous`, `opds`, `opds-local`, `opds-connect`, `opds-search`, `opds-home`, `opds-back`, `opds-next`, `opds-previous`, `opds-cancel`, `opds-new`, `opds-edit`, `opds-save`, `opds-remove`, `opds-open`, `book-details`, `book-card-back`, `book-card-open`, `library-folders`, `opds-close-editor`. Контексты: `global`, `reading`, `list`. `scroll-page` прокручивает область чтения; команды страниц выбирают предыдущую/следующую страницу комикса.
+Идентификаторы команд: `commands` (также `read`), `open`, `recent`, `contents`, `alignment`, `width-mode`, `images`, `theme`, `delimited-view`, `next-link`, `previous-link`, `follow`, `back`, `up`, `down`, `previous-page`, `next-page`, `scroll-page`, `beginning`, `ending`, `page-fit`, `zoom-in`, `zoom-out`, `quit`, `find`, `find-next`, `find-previous`, `reload-keymap`, `library`, `library-add`, `library-filter`, `library-rescan`, `library-cancel`, `library-sort`, `library-next`, `library-previous`, `opds`, `opds-local`, `opds-connect`, `opds-search`, `opds-home`, `opds-back`, `opds-next`, `opds-previous`, `opds-cancel`, `opds-retry`, `opds-new`, `opds-edit`, `opds-save`, `opds-remove`, `opds-open`, `book-details`, `book-card-back`, `book-card-open`, `library-folders`, `opds-close-editor`. Контексты: `global`, `reading`, `list`. `scroll-page` прокручивает область чтения; команды страниц выбирают предыдущую/следующую страницу комикса.
 
 Привязка заменяет все альтернативы команды в данном контексте. `|` разделяет альтернативы, запятая — нажатия, например `g,g` или `Ctrl+X,Ctrl+F`. Для пробела используйте `Space`; печатные ASCII-буквы и знаки задаются одним символом. `Tab`, `Shift+Tab` и `Escape` зарезервированы; `Ctrl+H`, `Ctrl+I`, `Ctrl+M` и `Ctrl+[` отклоняются из-за совпадения кодов терминала; `Ctrl+J` остаётся доступной. Глобальным командам нельзя назначить обычные печатные клавиши или клавиши навигации редактора, чтобы пользовательская раскладка не мешала вводу. `F10` всегда завершает работу и не переназначается.
 
@@ -560,6 +560,20 @@ WAL учитывается отдельно). Локальный каталог 
 Reader возвращается к списку с пояснением и сохраняет текущую читаемую книгу.
 
 ## Каталоги OPDS
+
+Tab/Shift+Tab внутри OPDS перебирают доступные кнопки, поля и список. На кнопках
+можно перемещаться стрелками; в списке стрелки выбирают строки, а в полях сохраняют
+редактирование текста. Escape возвращает фокус из элемента управления к списку,
+F2 по-прежнему открывает главное меню. Скрытые и отключённые действия пропускаются.
+Back восстанавливает выбор в родительском каталоге. Хранятся последние 16
+родительских страниц; глубина переходов вперёд этим не ограничена.
+
+При ошибке остаются доступны последний успешный каталог и выбранная строка.
+Сообщение с переносами отличает пустой ответ или одну XML-декларацию, повреждённый
+XML и HTML-страницу. Retry явно повторяет только неудачный запрос каталога,
+не скачивание книги и не запись закладки. Отменённый запрос автоматически
+не повторяется. Ограничения HTTP/XML и проверка TLS сохраняются.
+
 
 Нажмите Alt+O, чтобы открыть сохранённый список каталогов. Выберите New,
 введите Name и HTTP(S)-адрес URL, затем Save (Enter в поле URL тоже сохраняет).
