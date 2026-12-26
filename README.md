@@ -34,6 +34,8 @@ EPUB and Office documents use a limited formatting subset; encrypted books are u
 
 Open the **local library** to add book folders and search their catalogue. Reader scans a folder only when you request it; the catalogue remains on your device, and local books work offline. Connect to a **public OPDS 1.2** catalogue to browse feeds and acquire supported books over HTTP(S). OPDS access is explicit; local reading does not need a network connection. See the [usage guide](docs/usage.md) for saved catalogues, downloads and offline behavior.
 
+Keep the same library entry and reading position when a registered book changes location. Use **Find file** for a file moved outside Reader, or **Rename / Move** to organize it inside Reader. Windows also supports verified moves between filesystem volumes. See [Reader 0.8.0](docs/releases/0.8.0.md) for behavior and limits.
+
 ## Reading features
 
 - Reflowed text, table of contents, footnotes and internal links.
