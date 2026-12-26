@@ -34,7 +34,7 @@ EPUB and Office documents use a limited formatting subset; encrypted books are u
 
 Open the **local library** to add book folders and search their catalogue. Reader scans a folder only when you request it; the catalogue remains on your device, and local books work offline. Connect to a **public OPDS 1.2** catalogue to browse feeds and acquire supported books over HTTP(S). OPDS access is explicit; local reading does not need a network connection. See the [usage guide](docs/usage.md) for saved catalogues, downloads and offline behavior.
 
-Keep the same library entry and reading position when a registered book changes location. Use **Find file** for a file moved outside Reader, or **Rename / Move** to organize it inside Reader. Windows also supports verified moves between filesystem volumes. See [Reader 0.8.0](docs/releases/0.8.0.md) for behavior and limits.
+Keep the same library entry and reading position when a registered book changes location. Use **Find file** for a file moved outside Reader, or **Rename / Move** to organize it inside Reader. Windows also supports verified moves between filesystem volumes. See [Reader 0.8.1](docs/releases/0.8.1.md) for behavior and limits.
 
 ## Reading features
 
@@ -73,7 +73,7 @@ In Markdown, **Shift+F4** switches between reading and highlighted source while 
 
 ## Build and open a sample
 
-Reader runs on **Windows x64** or **Linux x64 in WSL2**. You need a C++23 compiler, CMake 3.25 or newer, Ninja, a compatible **[Portals SDK 0.14.1 or newer](https://github.com/ttldtor/portals/releases/tag/v0.14.1)** with SIXEL support, and a terminal that supports SIXEL graphics. The first CMake configure downloads pinned dependencies and needs network access.
+Reader runs on **Windows x64** or **Linux x64 in WSL2**. You need a C++23 compiler, CMake 3.25 or newer, Ninja, a compatible **[Portals SDK 0.14.2 or newer](https://github.com/ttldtor/portals/releases/tag/v0.14.2)** with SIXEL support, and a terminal that supports SIXEL graphics. The first CMake configure downloads pinned dependencies and needs network access.
 
 In a Visual Studio Developer PowerShell, with the Portals SDK installed:
 

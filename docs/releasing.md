@@ -8,7 +8,7 @@ The release UI gate also checks document headings, filename/path scrolling and t
 Reader uses the `Documentation` workflow for Markdown/documentation-only changes;
 it checks local file links without compiling C++. PRs affecting other inputs run
 `Reader native CI`: Windows x64 (MSVC) and Linux x64 (Ubuntu 24.04, GCC 14),
-Release builds against the SHA-256-pinned Portals 0.14.1 release SDK and the
+Release builds against the SHA-256-pinned Portals 0.14.2 release SDK and the
 settings/keymaps/themes/OPDS UI smokes. Known keymap/preferences-only changes build
 Reader and five focused test targets; all other code/build changes, including
 shared UI and page viewport changes, run the full CTest suite. Two build threads are used per job. A merge to `main` repeats
@@ -17,7 +17,7 @@ the applicable selected workflow. No WASM build is part of Reader CI.
 A manually dispatched `Release qualification` workflow performs four independent
 Windows/Linux Debug/Release builds and CTest at an existing tag that is already an
 ancestor of `origin/main`. The tag version must equal `project(Reader VERSION ...)`.
-Release builds use the installed package SDK. Debug builds use the verified 0.14.1
+Release builds use the installed package SDK. Debug builds use the verified 0.14.2
 source archive in SOURCE mode, so Debug never links the Release SDK/CRT. Portals'
 tests, examples, docs and tools remain disabled. The release job also runs the
 existing settings/keymaps/UX/OPDS, PDF/DjVu/comic and native Markdown graphics UI
@@ -37,13 +37,13 @@ backgrounds through narrow, scroll and resize frames; it does not qualify
 Windows Terminal-specific behavior. Windows binaries use the static MSVC runtime (`/MT`); Linux packages
 are built on Ubuntu 24.04 and require a compatible x64 runtime environment.
 
-For the 0.8.0 release, after all requested changes have merged and the
+For the 0.8.1 release, after all requested changes have merged and the
 release notes are reviewed, create a matching immutable tag on that commit. Then:
 
 ```powershell
-git tag -a v0.8.0 -m "Reader v0.8.0"
-git push origin v0.8.0
-gh workflow run release.yml --ref main -f tag=v0.8.0
+git tag -a v0.8.1 -m "Reader v0.8.1"
+git push origin v0.8.1
+gh workflow run release.yml --ref main -f tag=v0.8.1
 gh run list --workflow release.yml --limit 5
 ```
 
@@ -229,3 +229,5 @@ negative ownership/version/alias cases. Only `tests/library_tests.cpp`,
 admitted and overlaid with recorded Git blobs. Local qualification repeats the
 four affected targets with normal and genuine 8.3 TEMP spellings before dispatch;
 this does not modify product paths, weaken validation or require a new product tag.
+
+Reader 0.8.0 remained unpublished. The confirmed Portals startup stack overflow required a new dependency pin and product tag; Reader 0.8.1 uses the published, verified Portals 0.14.2 SDK and its own qualification run.
