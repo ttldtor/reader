@@ -68,6 +68,18 @@ public:
    */
   void saveManaged(const std::filesystem::path &book, std::string_view catalogueId, std::uint64_t publicationId,
                    const ReadingPosition &position) const;
+  /** @brief Save only a position belonging to an explicitly expected source version.
+   * @param book Existing current local book.
+   * @param catalogueId Persistent 32-character lowercase hexadecimal catalogue identity.
+   * @param publicationId Nonzero publication ID scoped to catalogueId.
+   * @param position Bounded finite logical values.
+   * @param expectedSize Source size observed for the loaded book, in bytes.
+   * @param expectedModified Expected file-clock tick count, not Unix time.
+   * @throws ReaderError Before replacing saved state if the source version differs or I/O fails.
+   * A later external edit makes this saved version stale; it is never retagged to that edit.
+   */
+  void saveManaged(const std::filesystem::path &book, std::string_view catalogueId, std::uint64_t publicationId,
+                   const ReadingPosition &position, std::uintmax_t expectedSize, std::int64_t expectedModified) const;
   /** @return State root, useful for diagnostics and --state-dir documentation. */
   const std::filesystem::path &directory() const noexcept;
 

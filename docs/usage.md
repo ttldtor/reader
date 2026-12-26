@@ -714,3 +714,29 @@ merge. Previous position files are retained. Conflicting legacy positions stop
 the open and need resolution before Reader saves a new mark. Directory-based
 comics and in-app rename/move are not part of this command. No disk-wide search,
 file writes, root registration or automatic cleanup occurs.
+
+## Rename and move library books
+
+In **Local books** or **Downloads**, select a book and choose **Rename** or
+**Move**. The same commands are available in its local details card.
+**Rename** accepts one filename with its original extension; **Move** opens
+**Select directory**, where **Current folder** confirms the destination. Reader
+keeps the library record, OPDS acquisition and supported saved positions. An
+active book is released and reopened at the same mark, with its codec and view.
+A subsequently requested/opened document is never replaced by this restoration.
+
+The destination must be on the same filesystem volume and must not exist. A
+conflict or cancelled chooser preserves both books. A failed Rename retains its
+name field and shows the error for correction. No roots, downloads or automatic
+cleanup are added. Folder-based comics and copying between volumes are separate
+features. These commands require saved state and are disabled with `--no-state`.
+
+An interrupted operation is checked against native file identity on restart.
+Reader finishes a proven move or safely abandons one that never started. An
+ambiguous result keeps the files and reports the paths; Reader does not guess
+which file to replace or remove. A foreign lock or insufficient permissions is
+reported without stopping another process. On Windows the operation also needs
+write permission to flush the moved file; read-only files can be refused.
+
+After confirmation, closing the dialog does not undo a filesystem operation that
+has already been submitted. Cancel before confirmation to leave the file in place.

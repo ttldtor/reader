@@ -364,11 +364,11 @@ move files, download, scan or add roots. The user confirms which file is the sam
 book; same title, ISBN or size alone never merges records. A destination already
 indexed as another publication is rejected without changing either record.
 
-Schema 3 retains at most 64 previous position paths per publication, within the
+Schema 4 retains at most 64 previous position paths per publication, within the
 page payload budget. Aliases are migration hints only: current-path lookup never
 uses them as publication identity. This makes lazy position migration restartable
 after a catalogue commit; missing-path MRU repair is idempotently retried on the
-next managed open. Existing files at an old path are not redirected by MRU repair.
+next managed open. Existing files at an old path are not redirected by MRU repair unless they are the same physical file (for example a case-only rename).
 The active document retains its live logical mark and confirmed location without
 switching a subsequently opened document. MRU and positions remain separate atomic
 stores; failure is reported and preserves their previous valid files. No durable
@@ -651,3 +651,48 @@ compiler/evaluator. Conservative interval checks produce explicit sampled-data
 segment breaks, so the plot renderer does not connect lines or area fill through
 unproven domain intervals. The frontend owns expressions; there are no runtime
 script callbacks, user-defined functions or external engines.
+
+### Registered book file operations
+
+**Rename** changes one filename while preserving its extension; **Move** chooses
+an existing destination directory and keeps the filename. Both are explicit,
+same-volume, regular-file operations on registered publications. No-state sessions
+cannot start them because recovery requires a durable catalogue. The destination
+is never overwritten; a file, symlink or other publication already occupying it
+is a conflict. Roots are not implicitly added and acquisition provenance is not
+rewritten. Moving outside a scan root retains an explicit catalogue location.
+
+A single bounded schema-4 journal row records the publication, expected paths,
+size/mtime and native volume/file identity in a FULL-synchronous SQLite transaction
+before the native no-replace rename. The catalogue and journal completion commit
+together after the file identity is verified. Scans/imports use the same mutation
+lease and resolve pending operations before observing paths. Recovery aborts an
+unstarted operation when the original is intact and the target absent, or commits
+a target proved to be the original file; ambiguity preserves files and reports
+an error. A post-rename database/synchronization error keeps the journal and
+stops the worker rather than claiming that the old path is safe to reopen.
+
+For an active book the UI first saves an accepted mark against the retained
+size/mtime of the loaded version; a changed source is refused before overwriting
+its existing mark. It then retires text, source, search, table and image bindings. A separate completed-retirement acknowledgement
+precedes worker admission. Native sharing errors remain explicit failures; Reader
+does not stop other processes or blindly retry filesystem mutations. The book is
+reopened with its codec, representation and exact Markdown return mark only if
+the user has not requested/opened another document. This internal reopen does
+not record a new MRU event. UI operation intent and completion survive a scene
+resize without retaining scene nodes on the catalogue worker.
+
+Windows uses a held source handle, native file IDs and SetFileInformationByHandle
+with replacement disabled. File flushing requires write access, so read-only or
+write-denied sources may be refused before journalling. POSIX uses native atomic
+no-replace rename and detects identity changes afterward; it cannot prevent an
+uncooperative source-entry replacement between a pathname check and the syscall.
+The current native/UI qualification covers Windows; equivalent hostile-source
+protection is not claimed for POSIX.
+
+The Windows no-replace and absolute-name form follows
+[FILE_RENAME_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info);
+write-access requirements for synchronization follow
+[FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers).
+Ordinary ancestor directory handles are retained until completion as well as the
+source file handle. Admission rejects paths that contain an observed reparse point.

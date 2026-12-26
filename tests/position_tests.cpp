@@ -131,6 +131,35 @@ void managedPositions(const fs::path &root) {
     }
   }
   check(!lockPath.empty(), "managed position lease sidecar missing");
+  const auto versionSize = fs::file_size(moved);
+  const auto versionTime = fs::last_write_time(moved);
+  auto guardedStatePath = lockPath;
+  guardedStatePath.replace_extension();
+  const auto stableBeforeChange = read(guardedStatePath);
+
+  write(moved, "different content with a different size");
+  bool changedRejected = false;
+  try {
+    store.saveManaged(moved, catalogue, 1, ReadingPosition{{0, 0}}, versionSize,
+                      static_cast<std::int64_t>(versionTime.time_since_epoch().count()));
+  } catch (const ReaderError &) {
+    changedRejected = true;
+  }
+  check(changedRejected && read(guardedStatePath) == stableBeforeChange,
+        "expected-version save overwrote a valid mark after a source change");
+  write(moved, "stable contents");
+  fs::last_write_time(moved, versionTime + std::chrono::seconds(1));
+  changedRejected = false;
+  try {
+    store.saveManaged(moved, catalogue, 1, first, versionSize,
+                      static_cast<std::int64_t>(versionTime.time_since_epoch().count()));
+  } catch (const ReaderError &) {
+    changedRejected = true;
+  }
+  check(changedRejected && read(guardedStatePath) == stableBeforeChange,
+        "expected-version save ignored a timestamp-only change");
+  fs::last_write_time(moved, versionTime);
+
   {
     ExternalPositionLease external(lockPath);
     bool busy = false;

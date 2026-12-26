@@ -341,6 +341,26 @@ void malformedAndFailure(const fs::path &root) {
   }
 }
 
+void caseOnlyRelocation(const fs::path &root) {
+  const auto original = root / "case-name.txt";
+  const auto renamed = root / "CASE-NAME.txt";
+  const auto state = root / "case-state";
+
+  write(original, "case-only book");
+  RecentStore store(state);
+
+  store.remember(original, "Preserved title", BookFormat::TEXT);
+  const auto previous = fs::canonical(original);
+
+  fs::rename(original, renamed);
+  check(store.relocate(previous, renamed), "case-only relocation did not update history spelling");
+  const auto result = store.load();
+
+  check(result.size() == 1 && result[0].path.filename() == renamed.filename() && result[0].title == "Preserved title",
+        "case-only relocation changed identity or lost the new spelling");
+  check(!store.relocate(previous, renamed), "case-only relocation was not idempotent");
+}
+
 void sourceFormatRoundtrip(const fs::path &root) {
   const auto source = root / fs::path(u8"исходник.cpp");
   const auto state = root / "source-state";
@@ -359,6 +379,7 @@ int main() {
 
     basics(fixture.root);
     relocation(fixture.root);
+    caseOnlyRelocation(fixture.root);
     sourceFormatRoundtrip(fixture.root);
     capacityAndBounds(fixture.root);
     malformedAndFailure(fixture.root);

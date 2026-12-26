@@ -30,6 +30,12 @@ struct LibraryState {
   std::filesystem::path relinkNewPath;     ///< Requested replacement location.
   std::uint64_t relinkBookId{};            ///< Requested stable publication ID.
   std::string relinkError;                 ///< Relink failure, retained until the next result.
+  std::string recoveryNotice;              ///< Startup/mutation recovery information; no book data is deleted.
+  std::uint64_t relocateGeneration{};      ///< Completed native relocation ticket.
+  std::uint64_t relocateBookId{};          ///< Publication whose existing file was explicitly moved.
+  std::filesystem::path relocateOldPath, relocateNewPath; ///< Owning request paths for completion.
+  std::string relocateError;    ///< Empty only for a completed filesystem and catalogue operation.
+  bool relocateNeedsRecovery{}; ///< A native move may have happened; do not reopen the old path.
 };
 
 /** @brief Lazy, single-worker catalogue; never performs database/book I/O on UI.
@@ -73,6 +79,14 @@ public:
    * catalogue mutations occur on the worker; errors are published in LibraryState::relinkError.
    */
   std::uint64_t requestRelink(std::uint64_t id, std::filesystem::path oldPath, std::filesystem::path newPath);
+  /** @brief Request a journalled same-volume rename/move on the catalogue worker.
+   * @param id Stable publication ID. @param oldPath Exact currently recorded existing file.
+   * @param newPath Absolute destination filename in an existing folder.
+   * @return Monotonic ticket, matched against LibraryState::relocateGeneration.
+   * No file I/O runs on the caller. A queued/in-flight association mutation or terminal failure
+   * throws ReaderError. An accepted operation completes even when scan cancellation is requested.
+   */
+  std::uint64_t requestRelocate(std::uint64_t id, std::filesystem::path oldPath, std::filesystem::path newPath);
   /** @param root Explicit directory to scan; validation and all traversal run on the worker. */
   void addRoot(std::filesystem::path root);
   /** @brief Request scans of saved roots, without inventing default directories. */
@@ -104,6 +118,9 @@ private:
     std::filesystem::path newPath;
   };
 
+  std::optional<RelinkRequest> pendingRelocate_;
+  std::uint64_t nextRelocate_{};
+  bool relocateInFlight_{};
   std::optional<ResolveRequest> pendingResolve_;
   std::optional<RelinkRequest> pendingRelink_;
   std::uint64_t nextResolve_{};

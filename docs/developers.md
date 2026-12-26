@@ -661,3 +661,21 @@ performs no build; `--help` creates no fixtures and needs no inputs. Exit codes
 are 0 for success/help, 1 for a failed check/I/O/runtime error and 2 for arguments.
 See [the user guide](usage.md#find-a-moved-book) and
 [the Russian guide](usage.ru.md#найти-перемещённую-книгу).
+
+### Same-volume book-operation check
+
+`python tests/relocation_ui_smoke.py --help` documents the focused existing-binary
+Rename/Move check. It creates original books and isolated state, verifies both
+palettes at 32/48 columns, local/OPDS identity, exact saved marks, cancel/conflict,
+restart and zero repeated network acquisition. Evidence includes actual VT,
+cell/color snapshots and input traces; it performs no build. `--help` creates no
+files or processes; exit 0 success/help, 1 check/runtime/I/O error, 2 arguments.
+See [the user guide](usage.md#rename-and-move-library-books) and
+[the Russian guide](usage.ru.md#переименование-и-перемещение-библиотечных-книг).
+
+`reader_library_tests` also checks interrupted-journal recovery, no-replace races,
+native identity, sharing failures, case-only renames and schema migration. The
+optional `READER_MOVE_OTHER_VOLUME_ROOT` points to an explicitly owned fixture
+parent on a different filesystem volume; tests report cross-volume rejection as
+unverified if it is absent or resolves to the source volume. The variable never
+names a user library and is used only by this test executable.

@@ -307,12 +307,12 @@ bool RecentStore::relocate(const std::filesystem::path &oldPath, const std::file
     return samePath(entry.path, oldPath);
   });
 
-  if (previous == books.end() || samePath(previous->path, canonical)) {
+  if (previous == books.end() || previous->path == canonical) {
     return false;
   }
 
   if (std::ranges::any_of(books, [&](const RecentBook &entry) {
-        return samePath(entry.path, canonical);
+        return &entry != &*previous && samePath(entry.path, canonical);
       })) {
     invalid("Relocated path already appears in recent books");
   }

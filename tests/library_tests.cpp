@@ -1,11 +1,13 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "../src/library_file_operation.hpp"
 #include "reader/document.hpp"
 #include "reader/library.hpp"
 #include <array>
 #include <barrier>
 #include <chrono>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +18,10 @@
 #include <thread>
 #include <type_traits>
 #include <utility>
+#ifdef _WIN32
+#  define NOMINMAX
+#  include <windows.h>
+#endif
 
 namespace {
 using namespace reader;
@@ -211,8 +217,8 @@ void migrateVersionTwoAliases() {
   const auto name = database.u8string();
   check(sqlite3_open(reinterpret_cast<const char *>(name.c_str()), &db) == SQLITE_OK,
         "Cannot open version-two migration fixture");
-  const auto changed =
-    sqlite3_exec(db, "DROP TABLE position_aliases; PRAGMA user_version=2;", nullptr, nullptr, nullptr);
+  const auto changed = sqlite3_exec(
+    db, "DROP TABLE file_operations; DROP TABLE position_aliases; PRAGMA user_version=2;", nullptr, nullptr, nullptr);
   sqlite3_close(db);
   check(changed == SQLITE_OK, "Cannot prepare version-two migration fixture");
   LibraryStore migrated(database);
@@ -238,6 +244,367 @@ void relinkRejectsMismatchedCandidate() {
   check(store.findByPath(oldPath)->id == id && !store.findByPath(renamed),
         "Rejected relink changed catalogue identity");
   store.relink(id, oldPath, renamed);
+}
+
+class JournalDatabase {
+public:
+  explicit JournalDatabase(const std::filesystem::path &path) {
+    const auto name = path.u8string();
+    check(sqlite3_open(reinterpret_cast<const char *>(name.c_str()), &db_) == SQLITE_OK, "Cannot open journal fixture");
+    sqlite3_busy_timeout(db_, 200);
+  }
+
+  ~JournalDatabase() {
+    sqlite3_close(db_);
+  }
+
+  JournalDatabase(const JournalDatabase &) = delete;
+  JournalDatabase &operator=(const JournalDatabase &) = delete;
+
+  void sql(const char *text) {
+    check(sqlite3_exec(db_, text, nullptr, nullptr, nullptr) == SQLITE_OK, "Cannot update journal fixture");
+  }
+
+  std::int64_t count() {
+    sqlite3_stmt *statement{};
+    check(sqlite3_prepare_v2(db_, "SELECT count(*) FROM file_operations", -1, &statement, nullptr) == SQLITE_OK,
+          "Cannot inspect journal fixture");
+    check(sqlite3_step(statement) == SQLITE_ROW, "Cannot read journal fixture count");
+    const auto result = sqlite3_column_int64(statement, 0);
+    sqlite3_finalize(statement);
+    return result;
+  }
+
+  void prepare(std::uint64_t id, const std::filesystem::path &oldPath, const std::filesystem::path &newPath) {
+    const auto token = reader::detail::libraryFileIdentity(oldPath);
+    check(token.has_value(), "Missing journal fixture source");
+    const auto oldText = oldPath.generic_u8string(), newText = newPath.generic_u8string();
+    sqlite3_stmt *statement{};
+    check(sqlite3_prepare_v2(db_, "INSERT INTO file_operations VALUES(1,?,?,?,?,?,?,?)", -1, &statement, nullptr) ==
+            SQLITE_OK,
+          "Cannot prepare interrupted journal");
+    sqlite3_bind_int64(statement, 1, static_cast<sqlite3_int64>(id));
+    sqlite3_bind_text(statement, 2, reinterpret_cast<const char *>(oldText.c_str()), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 3, reinterpret_cast<const char *>(newText.c_str()), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 4, token->c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(statement, 5, static_cast<sqlite3_int64>(std::filesystem::file_size(oldPath)));
+    sqlite3_bind_int64(statement, 6, std::filesystem::last_write_time(oldPath).time_since_epoch().count());
+    sqlite3_bind_int(statement, 7, reader::detail::libraryCaseOnlyRename(oldPath, newPath));
+    const auto result = sqlite3_step(statement);
+    sqlite3_finalize(statement);
+    check(result == SQLITE_DONE, "Cannot retain interrupted journal");
+  }
+
+private:
+  sqlite3 *db_{};
+};
+
+std::string fileBytes(const std::filesystem::path &path) {
+  std::ifstream stream(path, std::ios::binary);
+  check(stream.is_open(), "Cannot open fixture book for byte comparison");
+
+  std::string contents{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+
+  check(!stream.bad(), "Cannot read fixture book for byte comparison");
+
+  return contents;
+}
+
+void relocatePreservesIdentity() {
+  Fixtures fixture;
+  fixture.book("source.fb2", "Embedded original title");
+  const auto source = std::filesystem::canonical(fixture.path / "books/source.fb2");
+  const auto destination = fixture.path / std::filesystem::path(u8"renamed-книга.fb2");
+  const auto database = fixture.path / "library.sqlite";
+  const auto contents = fileBytes(source);
+  const auto token = reader::detail::libraryFileIdentity(source);
+  std::uint64_t id{};
+  {
+    LibraryStore store(database);
+    BookMetadata metadata;
+    metadata.title = "Provider title";
+    metadata.format = "FB2";
+    LibrarySource origin{"opds", "entry", "https://example.test/opds"};
+    id = store.importAcquisition(source, metadata, origin);
+    store.relocate(id, source, destination);
+    check(!std::filesystem::exists(source) && fileBytes(destination) == contents &&
+            reader::detail::libraryFileIdentity(destination) == token,
+          "Move changed file bytes or native identity");
+    const auto acquired = store.findAcquisition(origin.uri, origin.id, metadata.format);
+    check(acquired && acquired->id == id && acquired->locations[0].path == destination &&
+            acquired->positionAliases.size() == 1 && !store.hasPendingRelocation(),
+          "Move lost OPDS identity or left a journal");
+    check(store.scan(fixture.path / "books").complete && store.query({}).total == 1,
+          "Rescan duplicated or removed explicitly moved book");
+  }
+  LibraryStore restarted(database);
+  check(restarted.findByPath(destination)->id == id && !restarted.findByPath(source), "Move did not survive restart");
+
+  std::ofstream(fixture.path / "books/fallback.txt") << "Original literal text.";
+  check(restarted.scan(fixture.path / "books").complete, "Cannot scan fallback title fixture");
+  const auto fallback = std::filesystem::canonical(fixture.path / "books/fallback.txt");
+  const auto fallbackBook = restarted.findByPath(fallback);
+  const auto fallbackTarget = fixture.path / "changed-title.txt";
+  restarted.relocate(fallbackBook->id, fallback, fallbackTarget);
+  check(restarted.findByPath(fallbackTarget)->metadata.title == "changed-title",
+        "Move failed to refresh filename fallback title");
+}
+
+void relocateRejectsUnsafeInputs() {
+  Fixtures fixture;
+  fixture.book("source.fb2");
+  fixture.book("occupied.fb2");
+  const auto source = std::filesystem::canonical(fixture.path / "books/source.fb2");
+  const auto occupied = std::filesystem::canonical(fixture.path / "books/occupied.fb2");
+  const auto target = fixture.path / "destination.fb2";
+  LibraryStore store(fixture.path / "library.sqlite");
+  store.scan(fixture.path / "books");
+  const auto id = store.findByPath(source)->id;
+  const auto sourceBytes = fileBytes(source), occupiedBytes = fileBytes(occupied);
+  rejected(
+    [&] {
+      store.relocate(id, source, occupied);
+    },
+    "Move overwrote an existing destination");
+  check(fileBytes(source) == sourceBytes && fileBytes(occupied) == occupiedBytes && !store.hasPendingRelocation(),
+        "Rejected destination changed either book");
+  rejected(
+    [&] {
+      store.relocate(id + 100, source, target);
+    },
+    "Move accepted another publication");
+  const auto modified = std::filesystem::last_write_time(source);
+  std::filesystem::last_write_time(source, modified + std::chrono::seconds(1));
+  rejected(
+    [&] {
+      store.relocate(id, source, target);
+    },
+    "Move accepted a changed source version");
+  std::filesystem::last_write_time(source, modified);
+  LibraryStore memory(":memory:");
+  memory.scan(fixture.path / "books");
+  rejected(
+    [&] {
+      memory.relocate(memory.findByPath(source)->id, source, target);
+    },
+    "No-state catalogue moved a book");
+  check(std::filesystem::exists(source) && !std::filesystem::exists(target), "Rejected move changed filesystem");
+
+#ifdef _WIN32
+  {
+    Fixtures destinationFixture;
+    std::filesystem::create_directory(destinationFixture.path / "nested");
+    const auto nestedTarget = destinationFixture.path / "nested" / "target.fb2";
+    reader::detail::LibraryFileMove operation(source, nestedTarget);
+    const auto movedAncestor =
+      destinationFixture.path.parent_path() / (destinationFixture.path.filename().native() + std::wstring(L"-renamed"));
+    const bool renamed = MoveFileExW(destinationFixture.path.c_str(), movedAncestor.c_str(), 0) != 0;
+    if (renamed) {
+      // Restore only this owned fixture if a host violates the expected sharing contract.
+      check(MoveFileExW(movedAncestor.c_str(), destinationFixture.path.c_str(), 0) != 0,
+            "Unexpected ancestor move could not restore its owned fixture");
+    }
+    check(!renamed && std::filesystem::exists(source) && !std::filesystem::exists(nestedTarget),
+          "Native move did not hold destination ancestors against replacement");
+  }
+#endif
+
+  // Construct before the target appears: perform() must still provide atomic no-replace.
+  {
+    reader::detail::LibraryFileMove operation(source, target);
+    std::ofstream(target) << "late conflicting destination";
+    rejected(
+      [&] {
+        operation.perform();
+      },
+      "Native no-replace ignored a late destination");
+    check(!operation.hasMoved(), "Late destination race moved the source");
+  }
+  // Native ownership intentionally denies DELETE sharing on Windows. Compare bytes
+  // after releasing that owner rather than mistaking an incompatible read open for damage.
+  check(fileBytes(target) == "late conflicting destination" && fileBytes(source) == sourceBytes,
+        "Late destination race damaged either file");
+  std::filesystem::remove(target);
+
+  std::error_code symlinkError;
+  const auto alias = fixture.path / "source-link.fb2";
+  std::filesystem::create_symlink(source, alias, symlinkError);
+  if (!symlinkError) {
+    rejected(
+      [&] {
+        reader::detail::LibraryFileMove operation(alias, target);
+      },
+      "Native move followed a source symlink");
+  }
+#ifdef _WIN32
+  const auto lock = CreateFileW(source.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+  check(lock != INVALID_HANDLE_VALUE, "Cannot open foreign-lock fixture");
+  bool locked = false;
+  try {
+    store.relocate(id, source, target);
+  } catch (const ReaderError &) {
+    locked = true;
+  }
+  CloseHandle(lock);
+  check(locked && !store.hasPendingRelocation() && std::filesystem::exists(source), "Foreign lock was ignored");
+#endif
+}
+
+void relocateJournalRecovery() {
+  for (const bool changedAfterMove : {false, true}) {
+    Fixtures fixture;
+    fixture.book("source.fb2");
+    const auto source = std::filesystem::canonical(fixture.path / "books/source.fb2");
+    const auto target = fixture.path / "moved.fb2";
+    const auto database = fixture.path / "library.sqlite";
+    const auto contents = fileBytes(source);
+    std::uint64_t id{};
+    {
+      LibraryStore store(database);
+      store.scan(fixture.path / "books");
+      id = store.findByPath(source)->id;
+      JournalDatabase journal(database);
+      // Force failure only after the native rename and before catalogue completion.
+      journal.sql("CREATE TRIGGER stop_move BEFORE UPDATE OF path ON local_locations BEGIN SELECT "
+                  "RAISE(ABORT,'injected completion fault'); END;");
+      rejected(
+        [&] {
+          store.relocate(id, source, target);
+        },
+        "Injected DB completion failure did not stop move");
+      check(!std::filesystem::exists(source) && fileBytes(target) == contents && store.hasPendingRelocation(),
+            "Uncertain move did not retain its recovery journal");
+      journal.sql("DROP TRIGGER stop_move;");
+    }
+    if (changedAfterMove) {
+      std::ofstream(target, std::ios::app) << "changed after crash";
+      rejected(
+        [&] {
+          LibraryStore restarted(database);
+        },
+        "Recovery accepted changed contents with the same native file ID");
+      JournalDatabase journal(database);
+      check(journal.count() == 1 && fileBytes(target).ends_with("changed after crash"),
+            "Ambiguous recovery changed a file or removed its evidence");
+    } else {
+      // A foreign file at the former path must survive exact-ID recovery at the destination.
+      std::ofstream(source) << "unrelated replacement";
+      LibraryStore restarted(database);
+      check(restarted.findByPath(target)->id == id && fileBytes(source) == "unrelated replacement" &&
+              fileBytes(target) == contents && !restarted.hasPendingRelocation() && !restarted.recoveryNotice().empty(),
+            "Recovery lost the moved book or touched a replacement source");
+    }
+  }
+
+  for (const bool destinationConflict : {false, true}) {
+    Fixtures fixture;
+    fixture.book("source.fb2");
+    const auto source = std::filesystem::canonical(fixture.path / "books/source.fb2");
+    const auto target = fixture.path / "pending.fb2";
+    const auto database = fixture.path / "library.sqlite";
+    std::uint64_t id{};
+    {
+      LibraryStore store(database);
+      store.scan(fixture.path / "books");
+      id = store.findByPath(source)->id;
+      JournalDatabase journal(database);
+      journal.prepare(id, source, target);
+    }
+    if (destinationConflict) {
+      std::ofstream(target) << "unrelated destination";
+      rejected(
+        [&] {
+          LibraryStore restarted(database);
+        },
+        "Ambiguous prepared journal was silently cleared");
+      JournalDatabase journal(database);
+      check(journal.count() == 1 && fileBytes(target) == "unrelated destination" && std::filesystem::exists(source),
+            "Ambiguous prepared recovery changed a file");
+    } else {
+      LibraryStore restarted(database);
+      check(restarted.findByPath(source)->id == id && !std::filesystem::exists(target) &&
+              !restarted.hasPendingRelocation(),
+            "Prepared-before-native recovery should keep the original file");
+    }
+  }
+}
+
+void relocateCaseOnlyAndCrossVolume() {
+#ifdef _WIN32
+  Fixtures caseFixture;
+  caseFixture.book("case.fb2");
+  const auto caseSource = std::filesystem::canonical(caseFixture.path / "books/case.fb2");
+  const auto caseTarget = caseSource.parent_path() / "CASE.fb2";
+  const auto caseDatabase = caseFixture.path / "library.sqlite";
+  std::uint64_t id{};
+  {
+    LibraryStore store(caseDatabase);
+    store.scan(caseFixture.path / "books");
+    id = store.findByPath(caseSource)->id;
+    JournalDatabase journal(caseDatabase);
+    journal.sql("CREATE TRIGGER stop_case BEFORE UPDATE OF path ON local_locations BEGIN SELECT RAISE(ABORT,'case "
+                "completion fault'); END;");
+    rejected(
+      [&] {
+        store.relocate(id, caseSource, caseTarget);
+      },
+      "Case-only injected completion failure did not stop operation");
+    check(reader::detail::libraryExactFileName(caseTarget) && store.hasPendingRelocation(),
+          "Native case-only rename did not change spelling");
+    journal.sql("DROP TRIGGER stop_case;");
+  }
+  LibraryStore caseRestarted(caseDatabase);
+  check(caseRestarted.findByPath(caseTarget)->id == id && !caseRestarted.hasPendingRelocation(),
+        "Case-only move did not recover");
+#endif
+  // The coordinator may provide an owned directory on another real volume. No drive search occurs.
+  std::filesystem::path otherRoot;
+#ifdef _WIN32
+  const auto required = GetEnvironmentVariableW(L"READER_MOVE_OTHER_VOLUME_ROOT", nullptr, 0);
+  if (required != 0) {
+    std::wstring value(required, L'\0');
+    const auto length = GetEnvironmentVariableW(L"READER_MOVE_OTHER_VOLUME_ROOT", value.data(), required);
+    check(length > 0 && length < required, "Other-volume fixture environment changed while reading");
+    value.resize(length);
+    otherRoot = std::move(value);
+  }
+#else
+  if (const auto *value = std::getenv("READER_MOVE_OTHER_VOLUME_ROOT"); value && *value) {
+    otherRoot = value;
+  }
+#endif
+  if (!otherRoot.empty()) {
+    Fixtures fixture;
+    fixture.book("source.fb2");
+    const auto source = std::filesystem::canonical(fixture.path / "books/source.fb2");
+    const auto permitted = std::filesystem::canonical(otherRoot);
+    const auto outside = permitted / fixture.path.filename();
+    check(outside.parent_path() == permitted, "Invalid cross-volume fixture location");
+    std::filesystem::create_directory(outside);
+    const auto marker = outside / "marker";
+    std::ofstream(marker) << "owned marker";
+    const auto sourceToken = *reader::detail::libraryFileIdentity(source);
+    const auto markerToken = *reader::detail::libraryFileIdentity(marker);
+    if (sourceToken.substr(0, sourceToken.find(':')) != markerToken.substr(0, markerToken.find(':'))) {
+      LibraryStore store(fixture.path / "library.sqlite");
+      store.scan(fixture.path / "books");
+      rejected(
+        [&] {
+          store.relocate(store.findByPath(source)->id, source, outside / "moved.fb2");
+        },
+        "Cross-volume move was accepted");
+      check(std::filesystem::exists(source) && !std::filesystem::exists(outside / "moved.fb2") &&
+              !store.hasPendingRelocation(),
+            "Rejected cross-volume move changed a file");
+      std::cout << "Cross-volume rejection verified\n";
+    } else {
+      std::cout << "Cross-volume rejection unverified: fixture has the same native volume\n";
+    }
+    check(outside.parent_path() == permitted, "Cross-volume cleanup escaped its owned directory");
+    std::filesystem::remove_all(outside);
+  } else {
+    std::cout << "Cross-volume rejection unverified: no owned other-volume fixture supplied\n";
+  }
 }
 
 void identityAndSearch() {
@@ -1766,6 +2133,10 @@ void opdsSharedMemoryCatalogue() {
 
 int main() {
   try {
+    relocatePreservesIdentity();
+    relocateRejectsUnsafeInputs();
+    relocateJournalRecovery();
+    relocateCaseOnlyAndCrossVolume();
     owningValueMoves();
     relinkPreservesPublicationAndProvenance();
     relinkRejectsMismatchedCandidate();

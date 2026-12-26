@@ -163,8 +163,8 @@ struct LibraryLimits {
  * change. Queries remain available through SQLite WAL. Isolated memory stores have no shared lease;
  * named in-process memory stores share a nonblocking mutation gate instead of a sidecar.
  * Path aliases outside SQLite WAL's supported database naming model are not covered.
- * No UI threads, background threads, book writes or reading-position mutations are performed.
- * UTF-8 search uses a versioned simple ASCII/Latin-1/Cyrillic fold, without Unicode normalization.
+ * No UI/background threads or reading-position mutations are performed. Only explicit relocate() changes a book
+ * location. UTF-8 search uses a versioned simple ASCII/Latin-1/Cyrillic fold, without Unicode normalization.
  * Overlapping roots are rejected. Partial/error/cancelled scans never mark unseen files missing.
  * Throws ReaderError for invalid settings, database/schema/I/O failures; bad_alloc propagates.
  */
@@ -229,6 +229,30 @@ public:
    * and commits atomically without modifying books, scanning or registering directories.
    */
   void relink(std::uint64_t id, const std::filesystem::path &expectedOldPath, const std::filesystem::path &newPath);
+  /** @brief Rename or move one registered regular file within the same filesystem volume.
+   * @param id Publication ID retained with OPDS provenance and position aliases.
+   * @param expectedOldPath Exact current catalogue location; checked under its mutation lease.
+   * @param destination Absolute target filename in an existing ordinary directory.
+   * Never replaces another file, follows symbolic-link components or copies across volumes.
+   * A persistent SQLite journal is committed before the native rename; interrupted completion
+   * is recovered by native file identity and version before later catalogue mutations.
+   * Throws ReaderError on invalid input, ownership/version conflict, locks, I/O or an ambiguous
+   * interrupted operation. After an uncertain failure consult hasPendingRelocation() before
+   * reopening either path. No-state/memory catalogues reject this operation.
+   * Windows holds source and parent handles through completion. POSIX uses atomic no-replace
+   * rename and pre/post identity checks; uncooperative source-entry races may leave a pending
+   * diagnostic rather than a catalogue update. Recovery never deletes or renames book files.
+   */
+  void relocate(std::uint64_t id, const std::filesystem::path &expectedOldPath,
+                const std::filesystem::path &destination);
+  /** @brief Inspect whether an interrupted native operation still needs recovery.
+   * @return True when the bounded operation journal is nonempty; no filesystem access occurs.
+   */
+  bool hasPendingRelocation() const;
+  /** @brief Inspect the last automatic recovery result in this store session.
+   * @return Owning notice, or empty if no recovery occurred; no filesystem access occurs.
+   */
+  std::string recoveryNotice() const;
   /** @param path Completed existing regular file within maxAcquisitionBytes; never written by this method.
    * @param metadata Bounded provider metadata; title and exact format key must be nonempty.
    * @param source OPDS provenance: kind must be "opds", id is provider entry ID, uri is catalogue URL.

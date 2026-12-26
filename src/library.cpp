@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "reader/library.hpp"
+#include "library_file_operation.hpp"
 #include "reader/document.hpp"
 #include <algorithm>
 #include <atomic>
@@ -25,7 +26,10 @@
 namespace reader {
 namespace {
 constexpr int APPLICATION_ID = 0x5244524c;
-constexpr int SCHEMA_VERSION = 3;
+constexpr int SCHEMA_VERSION = 4;
+constexpr int ALIASES_SCHEMA_VERSION = 3;
+constexpr std::size_t MAX_POSITION_ALIASES = 64;
+constexpr std::size_t MAX_FILE_TOKEN_BYTES = 256;
 constexpr int INTERMEDIATE_SCHEMA_VERSION = 2;
 constexpr int PREVIOUS_SCHEMA_VERSION = 1;
 constexpr std::size_t PROGRESS_INTERVAL = 128;
@@ -549,6 +553,8 @@ struct LibraryStore::Impl {
   std::filesystem::path scanLockPath;
   std::shared_ptr<MemoryGate> memoryGate;
   mutable bool active{};
+  bool inMemory{};
+  std::string recoveryNotice;
 
   ~Impl() {
     sqlite3_close(db);
@@ -778,6 +784,133 @@ struct LibraryStore::Impl {
     return book;
   }
 
+  void replaceLocation(std::int64_t publication, const std::filesystem::path &oldPath,
+                       const std::filesystem::path &newPath) {
+    const auto oldKey = pathKey(oldPath);
+    const auto key = pathKey(newPath);
+    Statement occupied(db, "SELECT publication FROM local_locations WHERE path=?");
+    occupied.bind(1, key);
+
+    if (occupied.step()) {
+      fail("Selected path already belongs to a library publication");
+    }
+
+    Statement count(db, "SELECT count(*) FROM position_aliases WHERE publication=? AND path<>?");
+    count.bind(1, publication);
+    count.bind(2, oldKey);
+    if (!count.step() || count.number(0) >= static_cast<std::int64_t>(MAX_POSITION_ALIASES)) {
+      limitExceeded("Position alias limit reached");
+    }
+
+    Statement alias(db, "INSERT OR IGNORE INTO position_aliases(publication,path) VALUES(?,?)");
+    alias.bind(1, publication);
+    alias.bind(2, oldKey);
+    alias.step();
+
+    Statement update(db,
+                     "UPDATE local_locations SET path=?,root=NULL,available=1,seen=0 WHERE publication=? AND path=?");
+    update.bind(1, key);
+    update.bind(2, publication);
+    update.bind(3, oldKey);
+    update.step();
+    if (sqlite3_changes(db) != 1) {
+      fail("Publication location changed while linking");
+    }
+
+    Statement local(db, "UPDATE source_origins SET id=?,uri=? WHERE publication=? AND kind='local'");
+    local.bind(1, key);
+    local.bind(2, key);
+    local.bind(3, publication);
+    local.step();
+
+    // Refresh the filename fallback and path search without changing embedded metadata or OPDS provenance.
+    Statement row(db, "SELECT id,title,series,volume,language,format,embedded,diagnostic FROM publications WHERE id=?");
+    row.bind(1, publication);
+    if (!row.step()) {
+      fail("Missing publication metadata");
+    }
+    auto budget = limits.maxPageBytes;
+    auto book = readBook(row, budget);
+    if (!book.metadata.embedded && book.metadata.title == pathText(oldPath.stem())) {
+      book.metadata.title = boundedText(pathText(newPath.stem()), limits.metadata.maxTextBytes);
+    }
+    writeMetadata(publication, book.metadata, key);
+  }
+
+  void checkLocation(std::int64_t publication, const std::string &oldKey, std::int64_t size, std::int64_t modified) {
+    Statement previous(db, "SELECT size,modified FROM local_locations WHERE publication=? AND path=?");
+    previous.bind(1, publication);
+    previous.bind(2, oldKey);
+    if (!previous.step() || previous.number(0) != size || previous.number(1) != modified) {
+      fail("Recorded source changed; pending file operation needs attention");
+    }
+  }
+
+  void recoverFileOperation() {
+    if (scalar(db, "SELECT count(*) FROM file_operations") == 0)
+      return;
+    if (inMemory || scalar(db, "SELECT count(*) FROM file_operations") != 1) {
+      fail("Invalid pending file operation journal");
+    }
+    Statement row(
+      db, "SELECT publication,old_path,new_path,file_token,size,modified,case_only FROM file_operations WHERE slot=1");
+    if (!row.step())
+      fail("Invalid pending file operation journal");
+    const auto publication = row.number(0);
+    const auto oldPath = textPath(row.text(1, MAX_PATH_BYTES));
+    const auto newPath = textPath(row.text(2, MAX_PATH_BYTES));
+    const auto token = row.text(3, MAX_FILE_TOKEN_BYTES);
+    const auto size = row.number(4);
+    const auto modified = row.number(5);
+    const bool caseOnly = row.number(6) != 0;
+    if (publication <= 0 || token.empty() || !oldPath.is_absolute() || !newPath.is_absolute() ||
+        oldPath.lexically_normal() != oldPath || newPath.lexically_normal() != newPath || oldPath == newPath ||
+        row.step()) {
+      fail("Invalid pending file operation journal");
+    }
+
+    checkLocation(publication, pathKey(oldPath), size, modified);
+    const auto oldIdentity = detail::libraryFileIdentity(oldPath);
+    const auto newIdentity = detail::libraryFileIdentity(newPath);
+    const bool oldMatches = oldIdentity == std::optional(token);
+    const bool newMatches = newIdentity == std::optional(token);
+    const bool renamedCase = caseOnly && oldMatches && newMatches && detail::libraryExactFileName(newPath) &&
+                             !detail::libraryExactFileName(oldPath);
+    const bool originalCase = caseOnly && oldMatches && newMatches && detail::libraryExactFileName(oldPath) &&
+                              !detail::libraryExactFileName(newPath);
+
+    if ((oldMatches && !newIdentity) || originalCase) {
+      Transaction transaction(db);
+      execute(db, "DELETE FROM file_operations WHERE slot=1");
+      transaction.commit();
+      recoveryNotice = "Interrupted move kept the original book location.";
+      return;
+    }
+    if ((newMatches && !oldMatches) || renamedCase) {
+      // Recovery never renames or deletes any book. Hold the verified target through its DB commit.
+      detail::LibraryFileMove held(newPath, newPath);
+      if (held.identity() != token)
+        fail("Recovery target changed while acquiring its handle");
+      std::error_code error;
+      const auto currentSize = std::filesystem::file_size(newPath, error);
+      const auto currentTime =
+        error ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(newPath, error);
+      if (error || currentSize != static_cast<std::uintmax_t>(size) ||
+          currentTime.time_since_epoch().count() != modified) {
+        fail("Recovery target version changed; both book paths were preserved");
+      }
+      Transaction transaction(db);
+      checkLocation(publication, pathKey(oldPath), size, modified);
+      replaceLocation(publication, oldPath, newPath);
+      execute(db, "DELETE FROM file_operations WHERE slot=1");
+      transaction.commit();
+      recoveryNotice = "Recovered an interrupted book move; reading positions remain available.";
+      return;
+    }
+    fail("Interrupted book move is ambiguous; both paths were preserved: " + pathText(oldPath) + " -> " +
+         pathText(newPath));
+  }
+
   void writeMetadata(std::int64_t id, const BookMetadata &metadata, const std::string &path) {
     std::string search = metadata.title + '\n' + metadata.series + '\n' + metadata.language + '\n' + path;
     std::string authorSort;
@@ -854,6 +987,7 @@ LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits)
   const bool isolatedMemory = requestedName == ":memory:";
   const bool sharedMemory = requestedName.starts_with(":memory:") && !isolatedMemory;
   const bool inMemory = isolatedMemory || sharedMemory;
+  impl_->inMemory = inMemory;
   std::string memoryUri;
   std::unique_lock<std::mutex> initialization;
 
@@ -916,8 +1050,8 @@ LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits)
   const bool fresh = application == 0 && version == 0 && tables == 0;
 
   if (!fresh &&
-      (application != APPLICATION_ID ||
-       (version != PREVIOUS_SCHEMA_VERSION && version != INTERMEDIATE_SCHEMA_VERSION && version != SCHEMA_VERSION))) {
+      (application != APPLICATION_ID || (version != PREVIOUS_SCHEMA_VERSION && version != INTERMEDIATE_SCHEMA_VERSION &&
+                                         version != ALIASES_SCHEMA_VERSION && version != SCHEMA_VERSION))) {
     fail("Unrelated database or unsupported catalogue schema version");
   }
 
@@ -992,7 +1126,12 @@ LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits)
           "media_type TEXT NOT NULL DEFAULT '',cover_uri TEXT NOT NULL DEFAULT '',PRIMARY KEY(catalogue,entry,format));"
           "CREATE TABLE position_aliases(publication INTEGER NOT NULL REFERENCES publications(id),"
           "path TEXT NOT NULL,PRIMARY KEY(publication,path));"
-          "PRAGMA application_id=1380209228; PRAGMA user_version=3;");
+          "CREATE TABLE file_operations(slot INTEGER PRIMARY KEY CHECK(slot=1),publication INTEGER NOT NULL REFERENCES "
+          "publications(id),"
+          "old_path TEXT NOT NULL,new_path TEXT NOT NULL,file_token TEXT NOT NULL,size INTEGER NOT NULL,modified "
+          "INTEGER NOT NULL,"
+          "case_only INTEGER NOT NULL);"
+          "PRAGMA application_id=1380209228; PRAGMA user_version=4;");
     transaction.commit();
   }
 
@@ -1019,7 +1158,8 @@ LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits)
         "publication INTEGER NOT NULL UNIQUE REFERENCES publications(id),acquisition_uri TEXT NOT NULL DEFAULT '',"
         "media_type TEXT NOT NULL DEFAULT '',cover_uri TEXT NOT NULL DEFAULT '',PRIMARY KEY(catalogue,entry,format));"
         "PRAGMA user_version=2;");
-    } else if (current != INTERMEDIATE_SCHEMA_VERSION && current != SCHEMA_VERSION) {
+    } else if (current != INTERMEDIATE_SCHEMA_VERSION && current != ALIASES_SCHEMA_VERSION &&
+               current != SCHEMA_VERSION) {
       fail("Catalogue schema changed during migration");
     }
 
@@ -1033,10 +1173,25 @@ LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits)
     if (current == INTERMEDIATE_SCHEMA_VERSION) {
       execute(db, "CREATE TABLE position_aliases(publication INTEGER NOT NULL REFERENCES publications(id),"
                   "path TEXT NOT NULL,PRIMARY KEY(publication,path)); PRAGMA user_version=3;");
-    } else if (current != SCHEMA_VERSION) {
+    } else if (current != ALIASES_SCHEMA_VERSION && current != SCHEMA_VERSION) {
       fail("Catalogue schema changed during alias migration");
     }
 
+    transaction.commit();
+  }
+
+  if (!fresh && version < SCHEMA_VERSION) {
+    Transaction transaction(db);
+    const auto current = scalar(db, "PRAGMA user_version");
+    if (current == ALIASES_SCHEMA_VERSION) {
+      execute(db, "CREATE TABLE file_operations(slot INTEGER PRIMARY KEY CHECK(slot=1),publication INTEGER NOT NULL "
+                  "REFERENCES publications(id),"
+                  "old_path TEXT NOT NULL,new_path TEXT NOT NULL,file_token TEXT NOT NULL,size INTEGER NOT "
+                  "NULL,modified INTEGER NOT NULL,"
+                  "case_only INTEGER NOT NULL); PRAGMA user_version=4;");
+    } else if (current != SCHEMA_VERSION) {
+      fail("Catalogue schema changed during file-operation migration");
+    }
     transaction.commit();
   }
 
@@ -1055,6 +1210,11 @@ LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits)
 
   if (!identity.step() || identity.text(0).size() != 32 || identity.step()) {
     fail("Invalid catalogue identity");
+  }
+  migrationLease.reset();
+  if (scalar(db, "SELECT count(*) FROM file_operations") != 0) {
+    ScanLease recoveryLease(impl_->scanLockPath, impl_->memoryGate);
+    impl_->recoverFileOperation();
   }
 }
 
@@ -1106,6 +1266,7 @@ std::vector<LibraryCatalogue> LibraryStore::catalogues() const {
 std::uint64_t LibraryStore::saveCatalogue(const std::string &url, const std::string &title) {
   Access access(impl_->active);
   ScanLease lease(impl_->scanLockPath, impl_->memoryGate);
+  impl_->recoverFileOperation();
 
   validateCatalogueUrl(url);
   validateText(title, MAX_FIELD_BYTES, false, "catalogue title");
@@ -1151,6 +1312,7 @@ std::uint64_t LibraryStore::saveCatalogue(const std::string &url, const std::str
 bool LibraryStore::updateCatalogue(std::uint64_t id, const std::string &url, const std::string &title) {
   Access access(impl_->active);
   ScanLease lease(impl_->scanLockPath, impl_->memoryGate);
+  impl_->recoverFileOperation();
 
   if (id == 0 || id > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
     fail("Invalid saved catalogue ID");
@@ -1178,6 +1340,7 @@ bool LibraryStore::updateCatalogue(std::uint64_t id, const std::string &url, con
 bool LibraryStore::removeCatalogue(std::uint64_t id) {
   Access access(impl_->active);
   ScanLease lease(impl_->scanLockPath, impl_->memoryGate);
+  impl_->recoverFileOperation();
 
   if (id == 0 || id > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
     fail("Invalid saved catalogue ID");
@@ -1272,6 +1435,7 @@ void LibraryStore::relink(std::uint64_t id, const std::filesystem::path &expecte
                           const std::filesystem::path &newPath) {
   Access access(impl_->active);
   ScanLease lease(impl_->scanLockPath, impl_->memoryGate);
+  impl_->recoverFileOperation();
 
   if (id == 0 || id > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ||
       !expectedOldPath.is_absolute()) {
@@ -1322,54 +1486,7 @@ void LibraryStore::relink(std::uint64_t id, const std::filesystem::path &expecte
     fail("Selected file size or modification time differs from the missing book");
   }
 
-  Statement occupied(impl_->db, "SELECT publication FROM local_locations WHERE path=?");
-  occupied.bind(1, key);
-
-  if (occupied.step()) {
-    fail("Selected path already belongs to a library publication");
-  }
-
-  Statement count(impl_->db, "SELECT count(*) FROM position_aliases WHERE publication=? AND path<>?");
-  count.bind(1, publication);
-  count.bind(2, oldKey);
-  if (!count.step() || count.number(0) >= 64) {
-    limitExceeded("Position alias limit reached");
-  }
-
-  Statement alias(impl_->db, "INSERT OR IGNORE INTO position_aliases(publication,path) VALUES(?,?)");
-  alias.bind(1, publication);
-  alias.bind(2, oldKey);
-  alias.step();
-
-  Statement update(impl_->db,
-                   "UPDATE local_locations SET path=?,root=NULL,available=1,seen=0 WHERE publication=? AND path=?");
-  update.bind(1, key);
-  update.bind(2, publication);
-  update.bind(3, oldKey);
-  update.step();
-  if (sqlite3_changes(impl_->db) != 1) {
-    fail("Publication location changed while linking");
-  }
-
-  Statement local(impl_->db, "UPDATE source_origins SET id=?,uri=? WHERE publication=? AND kind='local'");
-  local.bind(1, key);
-  local.bind(2, key);
-  local.bind(3, publication);
-  local.step();
-
-  // Refresh the filename fallback and path search without changing embedded metadata or OPDS provenance.
-  Statement row(impl_->db,
-                "SELECT id,title,series,volume,language,format,embedded,diagnostic FROM publications WHERE id=?");
-  row.bind(1, publication);
-  if (!row.step()) {
-    fail("Missing publication metadata");
-  }
-  auto budget = impl_->limits.maxPageBytes;
-  auto book = impl_->readBook(row, budget);
-  if (!book.metadata.embedded && book.metadata.title == pathText(expectedOldPath.stem())) {
-    book.metadata.title = boundedText(pathText(canonical.stem()), impl_->limits.metadata.maxTextBytes);
-  }
-  impl_->writeMetadata(publication, book.metadata, key);
+  impl_->replaceLocation(publication, expectedOldPath, canonical);
 
   // Detect changes during validation before the database commit. This narrows the race but
   // size and time still cannot prove that a user-selected file has identical content.
@@ -1391,10 +1508,93 @@ void LibraryStore::relink(std::uint64_t id, const std::filesystem::path &expecte
   transaction.commit();
 }
 
+bool LibraryStore::hasPendingRelocation() const {
+  Access access(impl_->active);
+  return scalar(impl_->db, "SELECT count(*) FROM file_operations") != 0;
+}
+
+std::string LibraryStore::recoveryNotice() const {
+  Access access(impl_->active);
+  return impl_->recoveryNotice;
+}
+
+void LibraryStore::relocate(std::uint64_t id, const std::filesystem::path &expectedOldPath,
+                            const std::filesystem::path &destination) {
+  Access access(impl_->active);
+  if (impl_->inMemory)
+    fail("Rename and Move require a persistent library state directory");
+  ScanLease lease(impl_->scanLockPath, impl_->memoryGate);
+  impl_->recoverFileOperation();
+  if (id == 0 || id > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ||
+      !expectedOldPath.is_absolute() || expectedOldPath.lexically_normal() != expectedOldPath) {
+    fail("Invalid publication or source path");
+  }
+  const auto target = detail::libraryMoveDestination(destination);
+  const auto oldKey = pathKey(expectedOldPath);
+  const auto newKey = pathKey(target);
+  if (oldKey.size() > MAX_PATH_BYTES || newKey.size() > MAX_PATH_BYTES || expectedOldPath == target) {
+    fail("Move path is unchanged or exceeds catalogue bounds");
+  }
+
+  detail::LibraryFileMove operation(expectedOldPath, target);
+  std::error_code error;
+  const auto size = std::filesystem::file_size(expectedOldPath, error);
+  const auto modified =
+    error ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(expectedOldPath, error);
+  if (error || size > static_cast<std::uintmax_t>(std::numeric_limits<std::int64_t>::max()))
+    fail("Cannot inspect source book version");
+  const auto ticks = static_cast<std::int64_t>(modified.time_since_epoch().count());
+  const auto publication = static_cast<std::int64_t>(id);
+  {
+    Transaction prepared(impl_->db);
+    impl_->checkLocation(publication, oldKey, static_cast<std::int64_t>(size), ticks);
+    Statement occupied(impl_->db, "SELECT publication FROM local_locations WHERE path=?");
+    occupied.bind(1, newKey);
+    if (occupied.step())
+      fail("Destination path already belongs to a library publication");
+    Statement aliases(impl_->db, "SELECT count(*) FROM position_aliases WHERE publication=? AND path<>?");
+    aliases.bind(1, publication);
+    aliases.bind(2, oldKey);
+    if (!aliases.step() || aliases.number(0) >= static_cast<std::int64_t>(MAX_POSITION_ALIASES)) {
+      limitExceeded("Position alias limit reached");
+    }
+    Statement journal(
+      impl_->db, "INSERT INTO file_operations(slot,publication,old_path,new_path,file_token,size,modified,case_only) "
+                 "VALUES(1,?,?,?,?,?,?,?)");
+    journal.bind(1, publication);
+    journal.bind(2, oldKey);
+    journal.bind(3, newKey);
+    journal.bind(4, operation.identity());
+    journal.bind(5, static_cast<std::int64_t>(size));
+    journal.bind(6, ticks);
+    journal.bind(7, static_cast<std::int64_t>(detail::libraryCaseOnlyRename(expectedOldPath, target)));
+    journal.step();
+    prepared.commit();
+  }
+
+  try {
+    operation.perform();
+  } catch (...) {
+    if (!operation.hasMoved()) {
+      Transaction aborted(impl_->db);
+      execute(impl_->db, "DELETE FROM file_operations WHERE slot=1");
+      aborted.commit();
+    }
+    throw;
+  }
+
+  Transaction completed(impl_->db);
+  impl_->checkLocation(publication, oldKey, static_cast<std::int64_t>(size), ticks);
+  impl_->replaceLocation(publication, expectedOldPath, target);
+  execute(impl_->db, "DELETE FROM file_operations WHERE slot=1");
+  completed.commit();
+}
+
 std::uint64_t LibraryStore::importAcquisition(const std::filesystem::path &path, const BookMetadata &metadata,
                                               const LibrarySource &source) {
   Access access(impl_->active);
   ScanLease lease(impl_->scanLockPath, impl_->memoryGate);
+  impl_->recoverFileOperation();
 
   if (source.kind != "opds") {
     fail("Acquisition source must be OPDS");
@@ -1626,6 +1826,7 @@ LibraryScanProgress LibraryStore::scan(const std::filesystem::path &root, std::s
                                        std::function<void(const LibraryScanProgress &)> progress) {
   Access access(impl_->active);
   ScanLease lease(impl_->scanLockPath, impl_->memoryGate);
+  impl_->recoverFileOperation();
   LibraryScanProgress result;
   std::error_code error;
   const auto absolute = std::filesystem::absolute(root, error);

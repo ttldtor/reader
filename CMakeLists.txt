@@ -460,7 +460,7 @@ add_library(reader_metadata STATIC src/book_metadata.cpp)
 reader_options(reader_metadata)
 target_link_libraries(reader_metadata PRIVATE pugixml::pugixml miniz)
 
-add_library(reader_library STATIC src/library.cpp src/ui/library_service.cpp src/ui/opds_service.cpp src/ui/book_card_service.cpp)
+add_library(reader_library STATIC src/library.cpp src/library_file_operation.cpp src/ui/library_service.cpp src/ui/opds_service.cpp src/ui/book_card_service.cpp)
 reader_options(reader_library)
 target_include_directories(reader_library PUBLIC "${PROJECT_SOURCE_DIR}/src/ui")
 target_link_libraries(reader_library PUBLIC reader_metadata PRIVATE reader_sqlite Threads::Threads reader_opds)

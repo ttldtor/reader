@@ -349,6 +349,54 @@ struct RelinkSelection {
   std::filesystem::path previous;
 };
 
+struct BookFileVersion {
+  std::uintmax_t size{};
+  std::int64_t modified{};
+  bool operator==(const BookFileVersion &) const = default;
+};
+
+std::optional<BookFileVersion> bookFileVersion(const std::filesystem::path &path) {
+  std::error_code error;
+
+  if (path.empty() || !std::filesystem::is_regular_file(path, error) || error)
+    return {};
+  const auto size = std::filesystem::file_size(path, error);
+  const auto modified = error ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(path, error);
+
+  if (error)
+    return {};
+
+  return BookFileVersion{size, static_cast<std::int64_t>(modified.time_since_epoch().count())};
+}
+
+struct BookOpenPolicy {
+  bool restoringMarkdownSource{};
+  bool recordRecent{true};
+  std::optional<BookFileVersion> expectedVersion;
+};
+
+struct BookFileMutation {
+  LibraryBook book;
+  std::filesystem::path previous, destination;
+  bool rename{};
+};
+
+struct SuspendedBook {
+  std::uint64_t emptyGeneration{};
+  TextEncoding encoding{TextEncoding::AUTO};
+  DelimitedView view{DelimitedView::TABLE};
+  BookFormat format{BookFormat::TEXT};
+  BookFileVersion version;
+  std::optional<ReadingPosition> markdownReturn;
+  std::uint64_t markdownReturnByte{};
+};
+
+struct FileMutationCompletion {
+  BookFileMutation request;
+  std::string error;
+  bool needsRecovery{};
+};
+
 // Reader retains book/navigation state; SDK views own viewport layout and raster preparation.
 class ReadingModel {
 public:
@@ -480,10 +528,18 @@ public:
    * @param view Delimited-file presentation override. Absent preserves the view for
    * same-source encoding changes and selects TABLE for a new explicit open.
    * @param managed Worker-resolved stable publication identity; absent retains it only for the same source.
+   * @param policy Internal restoration policy; normal explicit opens retain recent-history behavior.
    * @throws ReaderError On load, migration or admission failure, retaining the current book.
    */
   void open(const std::filesystem::path &path, std::optional<TextEncoding> encoding = {},
-            std::optional<DelimitedView> view = {}, std::optional<ManagedBookPosition> managed = {}) {
+            std::optional<DelimitedView> view = {}, std::optional<ManagedBookPosition> managed = {},
+            BookOpenPolicy policy = {}) {
+    const auto nextFileVersion = bookFileVersion(path);
+
+    if (policy.expectedVersion && nextFileVersion != policy.expectedVersion) {
+      throw ReaderError(ErrorCode::IO_ERROR, "Book changed during the operation; saved position was preserved.");
+    }
+
     const bool reopeningRelinked = !relocatedSource_.empty() && path == relocatedSource_;
     auto nextLoad = reopeningRelinked ? activeLoad_ : options_.load;
 
@@ -535,13 +591,14 @@ public:
       next->source = path;
       next->title = pathText(path.filename());
       next->format = *delimiter == DelimitedTextDelimiter::COMMA ? BookFormat::CSV : BookFormat::TSV;
-    } else if (nextView == DelimitedView::TEXT && document && document->format == BookFormat::MARKDOWN &&
-               sourcePath() == path) {
+    } else if (nextView == DelimitedView::TEXT &&
+               (policy.restoringMarkdownSource ||
+                (document && document->format == BookFormat::MARKDOWN && sourcePath() == path))) {
       nextLoad.textMode = TextMode::LITERAL;
       nextTextFile = TextFileSource::file(path, budget_, nextLoad);
       nextSourceCode = options_.syntax.mode == SyntaxMode::AUTO ? portals::findCodeLanguage("markdown") : nullptr;
       next->source = path;
-      next->title = document->title;
+      next->title = policy.restoringMarkdownSource ? pathText(path.stem()) : document->title;
       next->format = BookFormat::MARKDOWN;
       next->textLayout = TextLayoutInfo{TextMode::LITERAL, false};
     } else if (isPagedPath(path)) {
@@ -606,7 +663,13 @@ public:
               throw ReaderError(ErrorCode::IO_ERROR, "Cannot verify a previous book location: " + error.message());
             }
 
-            if (!occupied) {
+            const bool sameFile = occupied && std::filesystem::equivalent(alias, next->source, error);
+
+            if (error) {
+              throw ReaderError(ErrorCode::IO_ERROR, "Cannot verify the previous file identity: " + error.message());
+            }
+
+            if (!occupied || sameFile) {
               missingAliases.push_back(alias);
             }
           }
@@ -745,7 +808,11 @@ public:
                              "Could not restore the legacy bookmark.");
     }
 
+    if (policy.expectedVersion && bookFileVersion(path) != policy.expectedVersion) {
+      throw ReaderError(ErrorCode::IO_ERROR, "Book changed while reopening; saved position was preserved.");
+    }
     save();
+    loadedFileVersion_ = nextFileVersion;
     managedPosition_ = std::move(managed);
     relocatedSource_.clear();
     activeLoad_ = nextLoad;
@@ -825,13 +892,16 @@ public:
       }
     }
 
-    if (recentStore_ && !document->source.empty()) {
+    if (recentStore_ && policy.recordRecent && !document->source.empty()) {
       try {
         if (managedPosition_) {
           for (const auto &alias : managedPosition_->book.positionAliases) {
             std::error_code error;
 
-            if (!std::filesystem::exists(alias, error) && !error) {
+            const bool exists = std::filesystem::exists(alias, error);
+            const bool sameFile = exists && !error && std::filesystem::equivalent(alias, document->source, error);
+
+            if (!error && (!exists || sameFile)) {
               recentStore_->relocate(alias, document->source);
             }
           }
@@ -1558,6 +1628,112 @@ public:
   std::optional<ManagedBookPosition> resolvedLibraryIdentity;
   std::optional<RelinkSelection> relinkSelection; ///< Owning selection retained while the chooser is open.
   std::uint64_t relinkTicket{};
+  std::optional<RelinkSelection> renameSelection, moveSelection;
+  std::string renameDraft, renameError;
+  bool resumeRename{}, renameSubmit{}, closeRename{};
+  std::optional<BookFileMutation> pendingFileMutation, inFlightFileMutation;
+  std::optional<FileMutationCompletion> completedFileMutation;
+  std::optional<SuspendedBook> suspendedBook;
+  std::uint64_t relocationTicket{}, detachedSourceGeneration{};
+  bool fileMutationPrepared{}, resumeReadingAfterMutation{};
+
+  /** @brief Check whether durable library mutations are available in this session.
+   * @return False for no-state sessions and unavailable position/catalogue storage.
+   */
+  bool canMutateBookFiles() const {
+    return options_.state && !positionPersistenceBlocked_;
+  }
+
+  /** @brief Save and release an active source before its explicitly requested file mutation.
+   * @param request Owning expected publication/path and destination.
+   * @param catalogue Worker-resolved persistent catalogue identity.
+   * @return True if this active source was replaced with the welcome document.
+   * @throws ReaderError Before release if its accepted position could not be preserved.
+   */
+  bool suspendBookForMutation(const BookFileMutation &request, const std::string &catalogue) {
+    if (sourcePath().empty()) {
+      return false;
+    }
+
+    std::error_code error;
+    const bool active = std::filesystem::equivalent(sourcePath(), request.previous, error);
+
+    if (error) {
+      throw ReaderError(ErrorCode::IO_ERROR, "Cannot verify the active book before moving it: " + error.message());
+    }
+    if (!active) {
+      return false;
+    }
+
+    if (!canMutateBookFiles() || csv ||
+        (textFile && (boundedSourceGeneration != bookGeneration || pendingSourceSeek))) {
+      throw ReaderError(ErrorCode::IO_ERROR, "The active book is not ready to save its position. Retry after loading.");
+    }
+
+    if (managedPosition_ &&
+        (managedPosition_->catalogue != catalogue || managedPosition_->book.id != request.book.id)) {
+      throw ReaderError(ErrorCode::IO_ERROR, "The active book no longer matches this library selection.");
+    }
+
+    if (!loadedFileVersion_ || request.book.locations.empty() ||
+        request.book.locations.front().size != loadedFileVersion_->size ||
+        request.book.locations.front().modified != loadedFileVersion_->modified) {
+      throw ReaderError(ErrorCode::IO_ERROR, "The book or catalogue changed; reopen it before moving it.");
+    }
+
+    positionStoreFor(*document, activeLoad_,
+                     textFile ? std::optional(textFile->requestedEncoding()) : std::optional<TextEncoding>{})
+      .saveManaged(sourcePath(), catalogue, request.book.id, bookmark(), loadedFileVersion_->size,
+                   loadedFileVersion_->modified);
+    managedPosition_ = ManagedBookPosition{catalogue, request.book};
+    unsaved = false;
+
+    SuspendedBook saved;
+
+    saved.encoding = textFile ? textFile->requestedEncoding() : activeLoad_.textEncoding;
+    saved.view = delimitedView;
+    saved.format = document->format;
+    saved.version = *loadedFileVersion_;
+    saved.markdownReturn = markdownReturn;
+    saved.markdownReturnByte = markdownReturnByte;
+    open({});
+    saved.emptyGeneration = bookGeneration;
+    suspendedBook = std::move(saved);
+    detachedSourceGeneration = 0;
+
+    return true;
+  }
+
+  /** @brief Restore only the still-current welcome placeholder, never a subsequently opened book.
+   * @param request Completed owning file mutation intent.
+   * @param catalogue Persistent catalogue identity retained by the worker.
+   * @param success True after the catalogue has committed its new location.
+   * @return True if the old active document was restored.
+   */
+  bool resumeMutatedBook(const BookFileMutation &request, const std::string &catalogue, bool success) {
+    auto saved = std::exchange(suspendedBook, std::nullopt);
+
+    if (!saved || bookGeneration != saved->emptyGeneration || !sourcePath().empty() || libraryOpenRequest ||
+        resolvedLibraryOpen) {
+      return false;
+    }
+
+    auto managed = ManagedBookPosition{catalogue, request.book};
+    const auto path = success ? request.destination : request.previous;
+
+    if (success) {
+      managed.book.positionAliases.push_back(request.previous);
+    }
+
+    open(path, saved->encoding, saved->view, std::move(managed),
+         {.restoringMarkdownSource = saved->format == BookFormat::MARKDOWN && saved->view == DelimitedView::TEXT,
+          .recordRecent = false,
+          .expectedVersion = saved->version});
+    markdownReturn = saved->markdownReturn;
+    markdownReturnByte = saved->markdownReturnByte;
+
+    return true;
+  }
 
   /** @brief Update MRU paths after a committed relink without recording an open.
    * @param previous Original missing path. @param candidate Confirmed current file.
@@ -1810,6 +1986,7 @@ private:
   std::shared_ptr<RasterContext> raster_;
   ReaderOptions options_;
   LoadOptions activeLoad_;
+  std::optional<BookFileVersion> loadedFileVersion_;
   bool positionPersistenceBlocked_{};
   std::string initialIdentityWarning_;
   std::filesystem::path relocatedSource_;
@@ -2672,6 +2849,10 @@ public:
   std::optional<DelimitedView> pendingDelimitedView;      ///< Queued view change, outside routed widget borrows.
   std::function<void(DelimitedView)> changeDelimitedView; ///< Reopen the current delimited source after dispatch.
   ui::FileDialog bookChooser, folderChooser;
+  ui::Ref<Dialog> renameDialog;
+  ui::Ref<LineEdit> renameName;
+  ui::Ref<Label> renameDiagnostic;
+  std::function<void()> serviceFileMutation;
   ui::Ref<Dialog> textEncodingChooser;
   ui::Ref<Dialog> documentInfo;
   ui::Ref<Label> documentInfoTitle;
@@ -2830,10 +3011,11 @@ public:
   }
 
   bool chooserOpened() const {
-    return bookChooser.opened() || folderChooser.opened() || textEncodingChooser.opened().value_or(false) ||
-           settingsDialog.opened().value_or(false) || documentInfo.opened().value_or(false) ||
-           documentLinks.opened().value_or(false) || appearanceDialog.opened().value_or(false) || appearanceRequested ||
-           model_->resumeBookChooser || model_->resumeFolderChooser;
+    return renameDialog.opened().value_or(false) || bookChooser.opened() || folderChooser.opened() ||
+           textEncodingChooser.opened().value_or(false) || settingsDialog.opened().value_or(false) ||
+           documentInfo.opened().value_or(false) || documentLinks.opened().value_or(false) ||
+           appearanceDialog.opened().value_or(false) || appearanceRequested || model_->resumeBookChooser ||
+           model_->resumeFolderChooser || model_->resumeRename;
   }
 
   /** @brief Dismiss Settings if open, preserving its deferred focus return.
@@ -2849,6 +3031,14 @@ public:
    * @throws ReaderError If a pending modal cannot be restored.
    */
   void restoreDialogs() {
+    if (model_->resumeRename) {
+      model_->resumeRename = false;
+      ReadingModel::require(renameDialog.open().result(), "Could not restore Rename after resize.");
+      ReadingModel::require(renameName.focus(), "Could not focus the rename field.");
+
+      return;
+    }
+
     if (model_->resumeBookChooser) {
       chooserFocusPending = false;
 
@@ -3076,6 +3266,7 @@ public:
   }
 
   void serviceInput(Application &app) {
+    serviceFileMutation();
     // A close and another open can share one input batch. Domain/focus intents
     // must wait until the currently mounted modal has actually closed.
     if (chooserOpened())
@@ -4068,6 +4259,16 @@ public:
             chrome_->stepDocumentLink(key->key == InputKey::UP ? -1 : 1);
             return true;
           }
+        }
+      }
+
+      if (chrome_->renameDialog.opened().value_or(false)) {
+        if (const auto *key = std::get_if<KeyEvent>(&event); key && key->action != KeyAction::RELEASE &&
+                                                             key->key == InputKey::ESCAPE && !key->modifiers.alt &&
+                                                             !key->modifiers.control && !key->modifiers.super) {
+          ReadingModel::require(chrome_->renameDialog.dismiss().result(), "Could not cancel Rename.");
+
+          return true;
         }
       }
 
@@ -5297,6 +5498,13 @@ private:
       require(changed.result(), "Could not update reading status.");
       status_ = textStatus;
     }
+
+    // Ack only after text, bounded, CSV and image consumers have retired their old bindings.
+    if (model_->suspendedBook && model_->sourcePath().empty() &&
+        model_->bookGeneration == model_->suspendedBook->emptyGeneration) {
+      model_->detachedSourceGeneration = model_->bookGeneration;
+      require(app.tree().invalidate(pane_.node(), Invalidation::PAINT), "Could not advance the file operation.");
+    }
   }
 
   std::string status(Application &app) const {
@@ -5829,6 +6037,21 @@ public:
           model->libraryState = std::move(state);
           const auto &current = *model->libraryState;
 
+          if (!current.recoveryNotice.empty() && old->catalogueIdentity.empty() && model->notice.empty()) {
+            model->notice = current.recoveryNotice;
+          }
+
+          if (model->relocationTicket && (current.failed || current.relocateGeneration == model->relocationTicket)) {
+            if (model->inFlightFileMutation) {
+              model->completedFileMutation = FileMutationCompletion{
+                *model->inFlightFileMutation, current.failed ? current.error : current.relocateError,
+                current.failed || current.relocateNeedsRecovery};
+            }
+
+            model->inFlightFileMutation.reset();
+            model->relocationTicket = 0;
+          }
+
           if (current.failed) {
             model->libraryOpenRequest.reset();
             model->relinkTicket = 0;
@@ -6131,6 +6354,168 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     model->library->start();
     refresh();
   };
+  chrome->serviceFileMutation = [&] {
+    const bool editingBusy = model->renameSubmit || model->pendingFileMutation || model->relocationTicket;
+
+    ReadingModel::require(application->tree().setEnabled(chrome->renameName.node(), !editingBusy),
+                          "Could not update the rename editor.");
+    const auto fail = [&](std::string error) {
+      model->notice = std::move(error);
+      if (model->renameSelection) {
+        model->renameError = model->notice;
+      }
+    };
+    if (model->completedFileMutation) {
+      auto done = std::move(*model->completedFileMutation);
+
+      model->completedFileMutation.reset();
+      const bool success = done.error.empty();
+      bool resumed{};
+      // A newer explicit open wins even before its source has completed worker resolution.
+      if (chrome->pendingOpen || chrome->pendingEncodedOpen || chrome->pendingDelimitedView) {
+        model->suspendedBook.reset();
+      }
+      try {
+        if (!done.needsRecovery) {
+          resumed = model->resumeMutatedBook(done.request, model->libraryState->catalogueIdentity, success);
+        } else {
+          model->suspendedBook.reset();
+        }
+
+        if (success) {
+          model->relocateRecent(done.request.previous, done.request.destination);
+        }
+      } catch (const ReaderError &error) {
+        done.error = "The file operation settled; saved state needs attention: " + std::string(error.what());
+      }
+
+      if (success) {
+        model->notice = done.request.rename ? "Book renamed." : "Book moved.";
+        if (!done.error.empty()) {
+          model->notice += " " + done.error;
+        }
+        model->closeRename = done.request.rename;
+        if (done.request.rename) {
+          model->resumeRename = false;
+        }
+        model->renameSelection.reset();
+        model->renameError.clear();
+        if (model->cardVisible && !model->cardOriginRemote && model->cardOriginLocal == done.request.book.id) {
+          model->closeCard();
+        }
+        if (resumed) {
+          model->resumeReadingAfterMutation = true;
+        } else {
+          chrome->chooserFocusPending = true;
+          chrome->chooserFolderFocus = false;
+        }
+      } else {
+        fail(done.error);
+      }
+      model->fileMutationPrepared = false;
+    }
+
+    if (model->closeRename) {
+      model->closeRename = false;
+      if (chrome->renameDialog.opened().value_or(false)) {
+        ReadingModel::require(chrome->renameDialog.dismiss().result(), "Could not close Rename.");
+      }
+    }
+    if (model->resumeReadingAfterMutation && !chrome->chooserOpened()) {
+      model->resumeReadingAfterMutation = false;
+      search->resetBook();
+      boundedSearch->resetBook();
+      focusPane();
+    }
+
+    if (model->renameSubmit) {
+      model->renameSubmit = false;
+      if (model->renameSelection && !model->pendingFileMutation && !model->relocationTicket) {
+        const auto name = textPath(model->renameDraft);
+        const auto &old = model->renameSelection->previous;
+        const auto lower = [](std::string value) {
+          for (auto &ch : value) {
+            if (ch >= 'A' && ch <= 'Z')
+              ch += 'a' - 'A';
+          }
+          return value;
+        };
+        if (model->renameDraft.empty() || name.has_parent_path() || name.is_absolute() || name == "." || name == ".." ||
+            model->renameDraft.find_first_of("/\\") != std::string::npos ||
+            std::ranges::any_of(model->renameDraft, [](unsigned char ch) {
+              return ch < 32 || ch == 127;
+            })) {
+          model->renameError = "Enter one filename, without folders or control characters.";
+        } else if (lower(pathText(name.extension())) != lower(pathText(old.extension()))) {
+          model->renameError = "Keep the original file extension: " + pathText(old.extension());
+        } else {
+          model->renameError.clear();
+          model->pendingFileMutation =
+            BookFileMutation{model->renameSelection->book, old, old.parent_path() / name, true};
+        }
+      }
+    }
+
+    if (model->pendingFileMutation && !model->relocationTicket) {
+      try {
+        if (model->libraryState->failed || !model->canMutateBookFiles()) {
+          throw ReaderError(ErrorCode::IO_ERROR, "A saved, available library is required to move books.");
+        }
+        if (!model->fileMutationPrepared) {
+          const bool suspended =
+            model->suspendBookForMutation(*model->pendingFileMutation, model->libraryState->catalogueIdentity);
+          model->fileMutationPrepared = true;
+          if (suspended) {
+            search->resetBook();
+            boundedSearch->resetBook();
+            model->notice = "Releasing the active book...";
+            refresh();
+
+            return;
+          }
+        }
+        if (model->suspendedBook) {
+          if (model->bookGeneration != model->suspendedBook->emptyGeneration) {
+            model->suspendedBook.reset();
+            throw ReaderError(ErrorCode::IO_ERROR, "File operation cancelled because the reading context changed.");
+          }
+          if (model->detachedSourceGeneration != model->suspendedBook->emptyGeneration) {
+            return;
+          }
+        }
+        model->inFlightFileMutation = *model->pendingFileMutation;
+        const auto &request = *model->inFlightFileMutation;
+
+        model->relocationTicket =
+          model->library->requestRelocate(request.book.id, request.previous, request.destination);
+        model->pendingFileMutation.reset();
+        model->notice = request.rename ? "Renaming book..." : "Moving book...";
+        model->library->start();
+      } catch (const ReaderError &error) {
+        auto request = std::exchange(model->pendingFileMutation, std::nullopt);
+
+        model->inFlightFileMutation.reset();
+        model->fileMutationPrepared = false;
+        if (request) {
+          try {
+            model->resumeMutatedBook(*request, model->libraryState->catalogueIdentity, false);
+          } catch (const ReaderError &) {
+            model->suspendedBook.reset();
+          }
+        }
+        fail(error.what());
+      }
+    }
+
+    const bool busy = model->pendingFileMutation || model->relocationTicket;
+
+    ReadingModel::require(application->tree().setEnabled(chrome->renameName.node(), !busy), "Could not update Rename.");
+    if (chrome->renameDiagnostic.text().get().value_or("") != model->renameError) {
+      ReadingModel::require(chrome->renameDiagnostic.text().set(model->renameError).result(),
+                            "Could not show rename error.");
+    }
+  };
+
   auto openNativePath = [&](const std::filesystem::path &submitted) {
     requestOpen(submitted);
   };
@@ -6518,6 +6903,55 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                 model->notice = "Could not start Find file. Retry.";
                               }
                             }});
+  const auto mutationSelection = [&]() -> std::optional<RelinkSelection> {
+    if (!model->canMutateBookFiles() || model->libraryState->failed || model->libraryState->busy ||
+        model->pendingFileMutation || model->relocationTicket || model->relinkTicket) {
+      return {};
+    }
+    std::optional<LibraryBook> book;
+    if (model->cardVisible && !model->cardOriginRemote) {
+      const auto &books = model->libraryState->page->books;
+      const auto found = std::ranges::find(books, model->cardOriginLocal, &LibraryBook::id);
+      if (found != books.end())
+        book = *found;
+    } else if (const auto *selected = chrome->selectedLocalBook()) {
+      book = *selected;
+    }
+    if (!book || book->locations.empty())
+      return {};
+    const auto previous = book->locations.front().path;
+
+    return RelinkSelection{std::move(*book), previous};
+  };
+  auto renameBook = actions.action(
+    "rename-book", ui::Action{{.caption = "Rename"}, [&] {
+                                if (auto selected = mutationSelection()) {
+                                  model->renameDraft = pathText(selected->previous.filename());
+                                  model->renameSelection = std::move(selected);
+                                  model->renameError.clear();
+                                  ReadingModel::require(chrome->renameName.text().set(model->renameDraft).result(),
+                                                        "Could not fill Rename.");
+                                  ReadingModel::require(chrome->renameDialog.open().result(), "Could not open Rename.");
+                                }
+                              }});
+  auto moveBook =
+    actions.action("move-book", ui::Action{{.caption = "Move"}, [&] {
+                                             if (auto selected = mutationSelection()) {
+                                               const auto directory = selected->previous.parent_path();
+
+                                               model->moveSelection = std::move(selected);
+                                               if (auto result = chrome->folderChooser.open(directory); !result) {
+                                                 model->moveSelection.reset();
+                                                 model->notice = "Could not start the destination folder chooser.";
+                                               }
+                                             }
+                                           }});
+  auto renameApply = actions.action("rename-apply", ui::Action{{.caption = "Rename"}, [&] {
+                                                                 model->renameDraft =
+                                                                   chrome->renameName.text().get().value_or("");
+                                                                 model->renameSubmit = true;
+                                                                 refresh();
+                                                               }});
   const auto connectOpds = [&](std::string text) {
     model->notice.clear();
     model->opds->connect(std::move(text));
@@ -6871,6 +7305,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                                            {"library-filter", libraryFilter},
                                                                            {"book-details", bookDetails},
                                                                            {"find-file", findFile},
+                                                                           {"rename-book", renameBook},
+                                                                           {"move-book", moveBook},
                                                                            {"book-card-back", cardBack},
                                                                            {"book-card-open", cardOpen},
                                                                            {"library-add", libraryAdd},
@@ -7050,6 +7486,18 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     update(findFile, model->libraryVisible && !model->opdsVisible,
            !model->libraryState->busy && !model->libraryState->failed && !model->relinkTicket &&
              (model->cardVisible ? !model->cardOriginRemote && !model->cardSourcePath.empty() : localSelectionReady));
+    const bool mutationReady = model->canMutateBookFiles() && !model->libraryState->failed && localSelectionReady &&
+                               !model->pendingFileMutation && !model->relocationTicket && !model->relinkTicket;
+    const bool mutationVisible = model->libraryVisible && !model->opdsVisible;
+    const bool mutationCard = model->cardVisible && !model->cardOriginRemote && !model->cardSourcePath.empty();
+
+    update(renameBook, mutationVisible,
+           mutationReady || (mutationCard && model->canMutateBookFiles() && !model->pendingFileMutation &&
+                             !model->relocationTicket && !model->libraryState->failed));
+    update(moveBook, mutationVisible,
+           mutationReady || (mutationCard && model->canMutateBookFiles() && !model->pendingFileMutation &&
+                             !model->relocationTicket && !model->libraryState->failed));
+    update(renameApply, true, !model->pendingFileMutation && !model->relocationTicket);
     update(opdsNew, manager, !remote.busy);
     for (const auto &action : {opdsSave, opdsConnect, opdsCloseEditor})
       update(action, manager && model->catalogueEditor, !remote.busy);
@@ -7215,7 +7663,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
           ui::hbox(ui::button(opdsLocal), ui::button(opds), ui::button(downloadsRefresh)),
           ui::hbox(ui::button(downloadsOpen), ui::button(bookDetails), ui::button(downloadsPath))
         ).visible(false),
-        ui::hbox(ui::button(findFile)),
+        ui::hbox(ui::button(findFile), ui::button(renameBook), ui::button(moveBook)),
         ui::hbox(ui::button(libraryPrevious), ui::button(libraryNext), ui::button(downloads)),
         ui::vbox(chrome->folderPanel,
           ui::hbox(ui::label("Folder ").fitWidth(), ui::lineEdit(chrome->libraryRoot, model->libraryRootDraft).flexX(1),
@@ -7270,7 +7718,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
       ).flexX(1).flexY(1).visible(false),
       ui::vbox(chrome->cardContainer,
         ui::hbox(ui::button(cardBack), ui::button(cardOpen), ui::button(downloadsPath)),
-        ui::hbox(ui::button(findFile)),
+        ui::hbox(ui::button(findFile), ui::button(renameBook), ui::button(moveBook)),
         ui::spacing(1),
         ui::label("")
           .framed(FrameOptions{.sides = {.top = true, .right = false, .bottom = false, .left = false}})
@@ -7393,8 +7841,16 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                          model->resumeFolderChooser = false;
                          model->folderChooserCheckpoint.reset();
                          owner->chooserFocusPending = true;
-                         owner->chooserFolderFocus = true;
-                         if (result.path) {
+                         owner->chooserFolderFocus = !model->moveSelection.has_value();
+                         if (model->moveSelection) {
+                           auto selection = std::move(*model->moveSelection);
+
+                           model->moveSelection.reset();
+                           if (result.path) {
+                             model->pendingFileMutation = BookFileMutation{
+                               selection.book, selection.previous, *result.path / selection.previous.filename(), false};
+                           }
+                         } else if (result.path) {
                            auto display = fileDialogDisplayPath(*result.path);
                            ReadingModel::require(owner->libraryRoot.text().set(display).result(),
                                                  "Could not publish the selected library folder.");
@@ -7422,6 +7878,24 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
           model->textEncodingSuggestion.reset();
           model->notice.clear();
 
+          if (const auto owner = weak.lock()) {
+            owner->chooserFocusPending = true;
+            owner->chooserFolderFocus = false;
+          }
+        }),
+      ui::dialog(chrome->renameDialog, "Rename book",
+                 ui::vbox(ui::label("Name"), ui::lineEdit(chrome->renameName, model->renameDraft).flexX(1),
+                          ui::label(chrome->renameDiagnostic, model->renameError).height(3).flexX(1),
+                          ui::hbox(ui::button(renameApply), ui::button("Cancel",
+                                                                       [chrome] {
+                                                                         ReadingModel::require(
+                                                                           chrome->renameDialog.dismiss().result(),
+                                                                           "Could not cancel Rename.");
+                                                                       }))))
+        .onDismiss([model, weak = std::weak_ptr(chrome)](DialogDismissReason) {
+          model->resumeRename = false;
+          if (!model->pendingFileMutation && !model->relocationTicket)
+            model->renameSelection.reset();
           if (const auto owner = weak.lock()) {
             owner->chooserFocusPending = true;
             owner->chooserFolderFocus = false;
@@ -7602,6 +8076,14 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                      [&] {
                        chrome->libraryFilterChanged = true;
                      }) |
+    ui::onEditingFinished(chrome->renameName,
+                          [model](const EditingFinishedEvent &event) {
+                            if (event.reason == EditingFinishedReason::ENTER && event.result && event.result->commit &&
+                                event.result->commit->snapshot) {
+                              model->renameDraft = event.result->commit->snapshot->value;
+                              model->renameSubmit = true;
+                            }
+                          }) |
     ui::onEditingFinished(chrome->libraryRoot,
                           [&](const EditingFinishedEvent &event) {
                             if (event.reason == EditingFinishedReason::ENTER && event.result && event.result->commit &&
@@ -7655,7 +8137,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
       model->library->start();
     ReadingModel::require(chrome->libraryPane.focus(), "Could not focus library results.");
   } else if (model->resumeSettings || model->resumeAppearance || model->resumeBookChooser ||
-             model->resumeFolderChooser) {
+             model->resumeFolderChooser || model->resumeRename) {
     // The modal has no focus identity yet. Restore its visible return surface
     // until completedLayout can reopen it with valid host geometry.
     chrome->focusAfterChooser(*application);
@@ -7706,6 +8188,11 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
       model->folderChooserCheckpoint =
         ReadingModel::require(chrome->folderChooser.checkpoint(), "Could not retain the folder chooser across resize.");
       model->resumeFolderChooser = true;
+    }
+
+    if (chrome->renameDialog.opened().value_or(false)) {
+      model->renameDraft = chrome->renameName.text().get().value_or(model->renameDraft);
+      model->resumeRename = true;
     }
 
     model->resumeSettings = model->resumeSettings || chrome->settingsDialog.opened().value_or(false);

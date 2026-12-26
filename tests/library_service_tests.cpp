@@ -227,6 +227,46 @@ void resolveAndRelinkOnWorker() {
         "Missing current-path lookup did not retain request");
 }
 
+void relocateOnWorker() {
+  Fixture fixture;
+  const auto source = fixture.path / "books/worker.fb2";
+  const auto target = fixture.path / "worker-moved.fb2";
+  const auto database = fixture.path / "state/library.sqlite";
+  std::ofstream(source) << "worker relocation fixture";
+  std::uint64_t id{};
+  {
+    LibraryStore store(database);
+    BookMetadata metadata;
+    metadata.title = "Moved download";
+    metadata.format = "FB2";
+    id = store.importAcquisition(source, metadata, {"opds", "entry", "https://example.test/opds"});
+  }
+  LibraryService service(database);
+  service.start();
+  wait([&] {
+    return !service.snapshot()->busy;
+  });
+  const auto originalState = service.snapshot();
+  const auto ticket = service.requestRelocate(id, source, target);
+  wait([&] {
+    const auto state = service.snapshot();
+    return state->relocateGeneration == ticket && !state->busy;
+  });
+  const auto result = service.snapshot();
+  check(result->relocateError.empty() && !result->relocateNeedsRecovery && result->relocateBookId == id &&
+          result->relocateOldPath == source && result->relocateNewPath == target && std::filesystem::exists(target) &&
+          !std::filesystem::exists(source),
+        "Worker relocation did not publish a settled result");
+  check(originalState->relocateGeneration == 0, "Worker mutated an old relocation snapshot");
+  const auto lookup = service.requestResolve(target);
+  wait([&] {
+    return service.snapshot()->resolveGeneration == lookup;
+  });
+  check(service.snapshot()->resolvedBook && service.snapshot()->resolvedBook->id == id &&
+          service.snapshot()->relocateGeneration == ticket,
+        "Query discarded move identity or completion");
+}
+
 void downloadedAvailability() {
   Fixture fixture;
   const auto database = fixture.path / "downloads.sqlite";
@@ -266,6 +306,7 @@ void downloadedAvailability() {
 
 int main() {
   try {
+    relocateOnWorker();
     downloadedAvailability();
     resolveAndRelinkOnWorker();
     std::cout << "Service lifecycle" << std::endl;

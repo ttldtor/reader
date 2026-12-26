@@ -14,6 +14,7 @@
 #include <pugixml.hpp>
 #include <sstream>
 #include <system_error>
+#include <utility>
 #ifdef _WIN32
 #  define NOMINMAX
 #  include <windows.h>
@@ -476,13 +477,19 @@ std::optional<ReadingPosition> PositionStore::loadManaged(const std::filesystem:
   return oldPosition;
 }
 
-void PositionStore::saveManaged(const std::filesystem::path &book, std::string_view catalogueId,
-                                std::uint64_t publicationId, const ReadingPosition &position) const {
+static void saveManagedPosition(const std::filesystem::path &directory, const std::filesystem::path &book,
+                                std::string_view catalogueId, std::uint64_t publicationId,
+                                const ReadingPosition &position,
+                                std::optional<std::pair<std::uintmax_t, std::int64_t>> expected) {
   const auto key = managedKey(catalogueId, publicationId);
   auto source = identity(book);
 
   if (!source) {
     ioError("Book does not exist");
+  }
+
+  if (expected && (source->size != expected->first || source->modified != expected->second)) {
+    ioError("Book changed since it was opened; saved position was preserved. Refresh and reopen before moving it.");
   }
 
   if (!valid(position)) {
@@ -491,13 +498,25 @@ void PositionStore::saveManaged(const std::filesystem::path &book, std::string_v
 
   source->path = key;
   std::error_code error;
-  std::filesystem::create_directories(directory_, error);
+  std::filesystem::create_directories(directory, error);
 
   if (error) {
     ioError("Cannot create position directory");
   }
 
-  const ManagedPositionLease lease(statePath(directory_, key));
-  saveIdentity(directory_, &*source, position);
+  const ManagedPositionLease lease(statePath(directory, key));
+  saveIdentity(directory, &*source, position);
+}
+
+void PositionStore::saveManaged(const std::filesystem::path &book, std::string_view catalogueId,
+                                std::uint64_t publicationId, const ReadingPosition &position) const {
+  saveManagedPosition(directory_, book, catalogueId, publicationId, position, {});
+}
+
+void PositionStore::saveManaged(const std::filesystem::path &book, std::string_view catalogueId,
+                                std::uint64_t publicationId, const ReadingPosition &position,
+                                std::uintmax_t expectedSize, std::int64_t expectedModified) const {
+  saveManagedPosition(directory_, book, catalogueId, publicationId, position,
+                      std::pair{expectedSize, expectedModified});
 }
 } // namespace reader
