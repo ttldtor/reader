@@ -11,6 +11,15 @@
 #include <pugixml.hpp>
 #include <stdexcept>
 #include <string>
+#include <vector>
+#ifdef _WIN32
+#  define NOMINMAX
+#  include <windows.h>
+#else
+#  include <fcntl.h>
+#  include <sys/file.h>
+#  include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 using namespace reader;
@@ -62,12 +71,165 @@ private:
   pugi::deallocation_function deallocate_;
 };
 
+class ExternalPositionLease {
+public:
+  explicit ExternalPositionLease(const fs::path &path) {
+#ifdef _WIN32
+    handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                          nullptr);
+    check(handle_ != INVALID_HANDLE_VALUE, "cannot acquire fixture position lease");
+#else
+    descriptor_ = ::open(path.c_str(), O_RDWR);
+    check(descriptor_ >= 0, "cannot open fixture position lease");
+    if (::flock(descriptor_, LOCK_EX | LOCK_NB) != 0) {
+      ::close(descriptor_);
+      descriptor_ = -1;
+      throw std::runtime_error("cannot acquire fixture position lease");
+    }
+#endif
+  }
+
+  ~ExternalPositionLease() {
+#ifdef _WIN32
+    CloseHandle(handle_);
+#else
+    ::close(descriptor_);
+#endif
+  }
+
+  ExternalPositionLease(const ExternalPositionLease &) = delete;
+  ExternalPositionLease &operator=(const ExternalPositionLease &) = delete;
+
+private:
+#ifdef _WIN32
+  HANDLE handle_{INVALID_HANDLE_VALUE};
+#else
+  int descriptor_{-1};
+#endif
+};
+
+void managedPositions(const fs::path &root) {
+  const std::string catalogue = "0123456789abcdef0123456789abcdef";
+  const auto state = root / "managed-state";
+  const auto original = root / "old-book.fb2";
+  const auto moved = root / "new-book.fb2";
+  const auto oldCanonical = fs::absolute(original).lexically_normal();
+  write(original, "stable contents");
+  PositionStore store(state);
+  ReadingPosition first{{17, 0.5}, Alignment::LEFT, 90, true};
+  first.sourceByteOffset = 37;
+  store.save(original, first);
+  fs::rename(original, moved);
+  const std::vector<fs::path> aliases{oldCanonical};
+  auto imported = store.loadManaged(moved, catalogue, 1, aliases);
+  check(imported && imported->sourceByteOffset == 37, "missing-old-path legacy position not imported");
+  check(store.loadManaged(moved, catalogue, 1)->sourceByteOffset == 37, "stable position not persisted");
+  fs::path lockPath;
+  for (const auto &entry : fs::directory_iterator(state)) {
+    if (entry.path().extension() == ".lock") {
+      lockPath = entry.path();
+    }
+  }
+  check(!lockPath.empty(), "managed position lease sidecar missing");
+  {
+    ExternalPositionLease external(lockPath);
+    bool busy = false;
+    try {
+      store.saveManaged(moved, catalogue, 1, first);
+    } catch (const ReaderError &error) {
+      busy = error.code == ErrorCode::IO_ERROR;
+    }
+    check(busy, "managed save ignored an existing lease");
+    busy = false;
+    try {
+      (void)store.loadManaged(moved, catalogue, 1);
+    } catch (const ReaderError &error) {
+      busy = error.code == ErrorCode::IO_ERROR;
+    }
+    check(busy, "managed load ignored an existing lease");
+  }
+  check(store.loadManaged(moved, catalogue, 1)->sourceByteOffset == 37, "lease contention modified managed position");
+  auto stablePath = lockPath;
+  stablePath.replace_extension();
+  const auto stableData = read(stablePath);
+  write(stablePath, "<broken");
+  check(!store.loadManaged(moved, catalogue, 1, aliases), "corrupt stable state was replaced by legacy");
+  check(read(stablePath) == "<broken", "corrupt stable state was overwritten");
+  write(stablePath, stableData);
+
+  PositionStore textStore(root / "managed-text");
+  ReadingPosition text{{5, 0.75}, Alignment::CENTER, 80, false};
+  text.textByteOffset = 1234;
+  textStore.saveManaged(moved, catalogue, 1, text);
+  const auto textLoaded = textStore.loadManaged(moved, catalogue, 1);
+  check(textLoaded && textLoaded->textByteOffset == 1234 && textLoaded->alignment == Alignment::CENTER,
+        "managed text byte position did not roundtrip");
+  check(store.loadManaged(moved, catalogue, 1)->sourceByteOffset == 37, "representation namespaces shared a position");
+
+  PositionStore imageStore(root / "managed-image");
+  ReadingPosition generated{{6, 0.25}, Alignment::LEFT, 90, true};
+  generated.generatedImageFraction = 32768;
+  imageStore.saveManaged(moved, catalogue, 1, generated);
+  const auto imageLoaded = imageStore.loadManaged(moved, catalogue, 1);
+  check(imageLoaded && imageLoaded->generatedImageFraction == 32768,
+        "managed generated image fraction did not roundtrip");
+
+  PositionStore comicStore(root / "managed-comic");
+  ReadingPosition comic{{9, 0.5}, Alignment::RIGHT, 100, true};
+  comic.pageId = "chapter/page-12.png";
+  comic.comicFingerprint = 9876;
+  comic.pageView.fit = PageFit::WIDTH;
+  comic.pageView.zoomPercent = 175;
+  comic.pageView.offsetX = 22;
+  comic.pageView.offsetY = 31;
+  comicStore.saveManaged(moved, catalogue, 1, comic);
+  const auto comicLoaded = comicStore.loadManaged(moved, catalogue, 1);
+  check(comicLoaded && comicLoaded->pageId == comic.pageId && comicLoaded->comicFingerprint == 9876 &&
+          comicLoaded->pageView.fit == PageFit::WIDTH && comicLoaded->pageView.zoomPercent == 175 &&
+          comicLoaded->pageView.offsetX == 22 && comicLoaded->pageView.offsetY == 31,
+        "managed comic position did not roundtrip");
+  check(!store.loadManaged(moved, catalogue, 2), "publication IDs share positions");
+  check(!store.loadManaged(moved, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1), "catalogues share positions");
+  write(original, "a different, longer book");
+  check(!store.load(original), "replacement inherited a stale legacy position");
+  auto updated = first;
+  updated.sourceByteOffset = 42;
+  store.saveManaged(moved, catalogue, 1, updated);
+  check(store.loadManaged(moved, catalogue, 1, aliases)->sourceByteOffset == 42,
+        "legacy state replaced the stable position");
+  write(moved, "different length and content");
+  check(!store.loadManaged(moved, catalogue, 1, aliases), "changed book accepted stable position");
+
+  const auto conflictState = root / "conflicting-state";
+  const auto a = root / "conflict-a.fb2";
+  const auto b = root / "conflict-b.fb2";
+  const auto c = root / "conflict-current.fb2";
+  write(a, "same contents");
+  fs::copy_file(a, b);
+  fs::last_write_time(b, fs::last_write_time(a));
+  PositionStore conflicts(conflictState);
+  conflicts.save(a, first);
+  conflicts.save(b, updated);
+  fs::rename(b, c);
+  const std::vector<fs::path> oldPaths{fs::absolute(a).lexically_normal(), fs::absolute(b).lexically_normal()};
+  bool rejected = false;
+  try {
+    (void)conflicts.loadManaged(c, catalogue, 3, oldPaths);
+  } catch (const ReaderError &) {
+    rejected = true;
+  }
+  check(rejected, "conflicting aliases were merged");
+  check(conflicts.load(a)->sourceByteOffset == 37, "conflict modified legacy position");
+  check(!conflicts.loadManaged(c, catalogue, 3), "conflict created stable position");
+}
+
 int main() {
   auto root = fs::temp_directory_path() /
               ("reader-position-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
 
   try {
     fs::create_directories(root);
+    managedPositions(root);
 
     auto book = root / fs::path(u8"книга.fb2");
     auto other = root / "other.fb2";

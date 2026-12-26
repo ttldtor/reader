@@ -17,6 +17,7 @@ LibraryService::LibraryService(std::filesystem::path database, LibraryLimits lim
   auto failure = std::make_shared<LibraryState>();
 
   failure->busy = false;
+  failure->failed = true;
   failure->error = "Library worker failed; close Reader and check the catalogue.";
   emergency_ = std::move(failure);
 }
@@ -91,6 +92,46 @@ std::uint64_t LibraryService::requestQuery(LibraryQuery query) {
   return queryGeneration_;
 }
 
+std::uint64_t LibraryService::requestResolve(std::filesystem::path path) {
+  if (path.empty() || path.native().size() > 4096) {
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Library book path is empty or too long.");
+  }
+
+  std::lock_guard lock(mutex_);
+
+  if (nextResolve_ == std::numeric_limits<std::uint64_t>::max()) {
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Library lookup identity exhausted.");
+  }
+
+  pendingResolve_ = ResolveRequest{++nextResolve_, std::move(path)};
+  wake_.notify_all();
+
+  return nextResolve_;
+}
+
+std::uint64_t LibraryService::requestRelink(std::uint64_t id, std::filesystem::path oldPath,
+                                            std::filesystem::path newPath) {
+  if (id == 0 || oldPath.empty() || newPath.empty() || oldPath.native().size() > 4096 ||
+      newPath.native().size() > 4096) {
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Invalid library relink request.");
+  }
+
+  std::lock_guard lock(mutex_);
+
+  if (relinkInFlight_ || pendingRelink_) {
+    throw ReaderError(ErrorCode::IO_ERROR, "A library file lookup is already in progress.");
+  }
+
+  if (nextRelink_ == std::numeric_limits<std::uint64_t>::max()) {
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Library relink identity exhausted.");
+  }
+
+  pendingRelink_ = RelinkRequest{++nextRelink_, id, std::move(oldPath), std::move(newPath)};
+  wake_.notify_all();
+
+  return nextRelink_;
+}
+
 void LibraryService::addRoot(std::filesystem::path root) {
   if (root.empty() || root.native().size() > 4096) {
     throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Library folder path is empty or too long.");
@@ -127,6 +168,7 @@ void LibraryService::run(std::stop_token stop) noexcept {
     LibraryStore store(database_, limits_);
     std::uint64_t completedGeneration = std::numeric_limits<std::uint64_t>::max();
     auto latest = std::make_shared<LibraryState>();
+    latest->catalogueIdentity = store.identity();
     bool firstQuery = true;
 
     while (!stop.stop_requested()) {
@@ -135,12 +177,15 @@ void LibraryService::run(std::stop_token stop) noexcept {
       std::uint64_t scanEpoch{};
       std::filesystem::path root;
       bool rescan{};
+      std::optional<ResolveRequest> resolve;
+      std::optional<RelinkRequest> relink;
 
       {
         std::unique_lock lock(mutex_);
 
         if (!wake_.wait(lock, stop, [&] {
-              return queryGeneration_ != completedGeneration || !pendingRoots_.empty() || rescan_;
+              return queryGeneration_ != completedGeneration || !pendingRoots_.empty() || rescan_ || pendingResolve_ ||
+                     pendingRelink_;
             })) {
           break;
         }
@@ -158,7 +203,45 @@ void LibraryService::run(std::stop_token stop) noexcept {
           scanStop_ = std::stop_source{};
         }
 
+        resolve = std::exchange(pendingResolve_, std::nullopt);
+        relink = std::exchange(pendingRelink_, std::nullopt);
+        relinkInFlight_ = relink.has_value();
+
         firstQuery = false;
+      }
+
+      if (relink) {
+        latest = std::make_shared<LibraryState>(*latest);
+        latest->relinkGeneration = relink->generation;
+        latest->relinkBookId = relink->id;
+        latest->relinkOldPath = relink->oldPath;
+        latest->relinkNewPath = relink->newPath;
+        latest->relinkError.clear();
+
+        try {
+          store.relink(relink->id, relink->oldPath, relink->newPath);
+        } catch (const ReaderError &error) {
+          latest->relinkError = error.what();
+        }
+
+        {
+          std::lock_guard lock(mutex_);
+          relinkInFlight_ = false;
+        }
+      }
+
+      if (resolve) {
+        latest = std::make_shared<LibraryState>(*latest);
+        latest->resolveGeneration = resolve->generation;
+        latest->resolvePath = resolve->path;
+        latest->resolvedBook.reset();
+        latest->resolveError.clear();
+
+        try {
+          latest->resolvedBook = store.findByPath(resolve->path);
+        } catch (const ReaderError &error) {
+          latest->resolveError = error.what();
+        }
       }
 
       if (rescan) {
@@ -235,9 +318,11 @@ void LibraryService::run(std::stop_token stop) noexcept {
     }
   } catch (const std::exception &error) {
     try {
-      auto failure = std::make_shared<LibraryState>();
+      auto failure = std::make_shared<LibraryState>(*snapshot());
 
       failure->busy = false;
+      failure->scanning = false;
+      failure->failed = true;
       failure->error = error.what();
       publish(std::move(failure));
     } catch (...) {

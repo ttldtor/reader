@@ -126,6 +126,120 @@ void owningValueMoves() {
         "Page move operations lost ownership or total");
 }
 
+void relinkPreservesPublicationAndProvenance() {
+  Fixtures fixture;
+  fixture.book("download.fb2", "Same title");
+  fixture.book("other.fb2", "Same title");
+  const auto oldPath = std::filesystem::canonical(fixture.path / "books/download.fb2");
+  const auto otherPath = std::filesystem::canonical(fixture.path / "books/other.fb2");
+  const auto replacement = fixture.path / "outside.fb2";
+  const auto database = fixture.path / "library.sqlite";
+  std::filesystem::last_write_time(otherPath, std::filesystem::last_write_time(oldPath));
+  BookMetadata metadata;
+  metadata.title = "Provider title";
+  metadata.format = "FB2";
+  const LibrarySource source{
+    "opds", "provider-entry", "https://example.test/opds", "https://example.test/acquire", "application/fb2", ""};
+  std::uint64_t id{};
+  std::string identity;
+
+  {
+    LibraryStore store(database);
+    id = store.importAcquisition(oldPath, metadata, source);
+    identity = store.identity();
+    check(store.scan(fixture.path / "books").complete, "Cannot index relink fixtures");
+    check(store.findByPath(oldPath)->id == id, "Current location lookup failed");
+    rejected(
+      [&] {
+        store.relink(id, oldPath, otherPath);
+      },
+      "Existing old file accepted");
+    std::filesystem::rename(oldPath, replacement);
+    rejected(
+      [&] {
+        store.relink(id, oldPath, otherPath);
+      },
+      "An indexed destination was accepted");
+    rejected(
+      [&] {
+        store.relink(id + 1, oldPath, replacement);
+      },
+      "Incorrect publication ID was accepted");
+    store.relink(id, oldPath, replacement);
+    check(!store.findByPath(oldPath), "Historical position alias became current path identity");
+    const auto book = store.findByPath(replacement);
+    check(book && book->id == id && book->metadata.title == "Provider title" && book->positionAliases.size() == 1 &&
+            book->positionAliases[0] == oldPath,
+          "Relink lost publication, provider title or historical location");
+    const auto acquisition = store.findAcquisition(source.uri, source.id, metadata.format);
+    check(acquisition && acquisition->id == id && acquisition->locations[0].path == replacement &&
+            acquisition->sources.size() == 2 && acquisition->sources[1].acquisitionUri == source.acquisitionUri,
+          "Relink lost OPDS provenance");
+    LibraryQuery downloads;
+    downloads.downloadedOnly = true;
+    check(store.query(downloads).total == 1, "Relink removed downloaded publication");
+    check(store.scan(fixture.path / "books").complete, "Scan after relink failed");
+    check(store.findByPath(replacement)->id == id && store.query({}).total == 2,
+          "Scan duplicated or removed relinked publication");
+  }
+
+  {
+    LibraryStore reopened(database);
+    const auto book = reopened.findByPath(replacement);
+    check(reopened.identity() == identity && book && book->id == id && book->positionAliases.size() == 1 &&
+            reopened.findAcquisition(source.uri, source.id, metadata.format)->id == id,
+          "Relink identity, aliases or provenance did not survive restart");
+    fixture.book("download.fb2", "Another publication");
+    check(!reopened.findByPath(oldPath), "Historical path automatically matched replacement content");
+    check(reopened.scan(fixture.path / "books").complete, "Cannot index the reused old path");
+    const auto reused = reopened.findByPath(oldPath);
+    const auto original = reopened.findByPath(replacement);
+    check(reused && reused->id != id && original && original->positionAliases.empty(),
+          "Alias assigned to another publication was exposed for position migration");
+  }
+}
+
+void migrateVersionTwoAliases() {
+  Fixtures fixture;
+  const auto database = fixture.path / "v2.sqlite";
+  std::string identity;
+  {
+    LibraryStore store(database);
+    identity = store.identity();
+  }
+  sqlite3 *db = nullptr;
+  const auto name = database.u8string();
+  check(sqlite3_open(reinterpret_cast<const char *>(name.c_str()), &db) == SQLITE_OK,
+        "Cannot open version-two migration fixture");
+  const auto changed =
+    sqlite3_exec(db, "DROP TABLE position_aliases; PRAGMA user_version=2;", nullptr, nullptr, nullptr);
+  sqlite3_close(db);
+  check(changed == SQLITE_OK, "Cannot prepare version-two migration fixture");
+  LibraryStore migrated(database);
+  check(migrated.identity() == identity, "Version-two migration changed catalogue identity");
+}
+
+void relinkRejectsMismatchedCandidate() {
+  Fixtures fixture;
+  fixture.book("original.fb2");
+  const auto oldPath = std::filesystem::canonical(fixture.path / "books/original.fb2");
+  const auto renamed = fixture.path / "renamed.fb2";
+  const auto wrong = fixture.path / "wrong.fb2";
+  LibraryStore store(fixture.path / "library.sqlite");
+  check(store.scan(fixture.path / "books").complete, "Cannot index original book");
+  const auto id = store.findByPath(oldPath)->id;
+  std::filesystem::rename(oldPath, renamed);
+  std::ofstream(wrong) << "not the same book";
+  rejected(
+    [&] {
+      store.relink(id, oldPath, wrong);
+    },
+    "Mismatched candidate accepted");
+  check(store.findByPath(oldPath)->id == id && !store.findByPath(renamed),
+        "Rejected relink changed catalogue identity");
+  store.relink(id, oldPath, renamed);
+}
+
 void identityAndSearch() {
   Fixtures fixture;
 
@@ -1653,6 +1767,9 @@ void opdsSharedMemoryCatalogue() {
 int main() {
   try {
     owningValueMoves();
+    relinkPreservesPublicationAndProvenance();
+    relinkRejectsMismatchedCandidate();
+    migrateVersionTwoAliases();
     opdsMigrationAndIdentity();
     opdsCataloguesAndLimits();
     opdsCatalogueManagement();

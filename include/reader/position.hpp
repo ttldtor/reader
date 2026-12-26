@@ -6,6 +6,8 @@
 #include "page_view.hpp"
 #include <filesystem>
 #include <optional>
+#include <span>
+#include <string_view>
 
 namespace reader {
 /** @brief Logical per-book position, independent of terminal dimensions. */
@@ -38,6 +40,34 @@ public:
    * Throws ReaderError on failure and preserves the previous valid state.
    */
   void save(const std::filesystem::path &book, const ReadingPosition &position) const;
+  /** @brief Load a library book position using its catalogue and publication identity.
+   * @param book Existing current local file; size and modification time must match saved state.
+   * @param catalogueId Persistent 32-character lowercase hexadecimal LibraryStore identity.
+   * @param publicationId Nonzero publication ID scoped to catalogueId.
+   * @param legacyPaths Previously registered absolute normalized paths; book is also checked.
+   * @return Verified position, or nullopt for missing, stale or corrupt state.
+   * A missing stable record may be imported from legacy path state after validating its recorded
+   * source, size and modification time against book. All legacy files are preserved. Contradictory
+   * matching legacy positions throw ReaderError without importing. An existing
+   * stable record is never replaced by a legacy import, even if it is stale or malformed.
+   * Import writes state atomically and throws ReaderError for genuine I/O or invalid identity.
+   * Imports and saves use a nonblocking per-identity OS lease; contention throws ReaderError.
+   * The persistent lock sidecar is never removed, including after failed writes.
+   */
+  std::optional<ReadingPosition> loadManaged(const std::filesystem::path &book, std::string_view catalogueId,
+                                             std::uint64_t publicationId,
+                                             std::span<const std::filesystem::path> legacyPaths = {}) const;
+  /** @brief Save a library book position independent of its current pathname.
+   * @param book Existing local file whose size and modification time guard the position.
+   * @param catalogueId Persistent 32-character lowercase hexadecimal LibraryStore identity.
+   * @param publicationId Nonzero publication ID scoped to catalogueId.
+   * @param position Bounded finite logical values.
+   * Complete writes atomically replace this identity's prior state; errors preserve it.
+   * Uses a nonblocking per-identity OS lease shared with managed imports; its sidecar persists.
+   * Throws ReaderError for invalid values, identity, contention or I/O.
+   */
+  void saveManaged(const std::filesystem::path &book, std::string_view catalogueId, std::uint64_t publicationId,
+                   const ReadingPosition &position) const;
   /** @return State root, useful for diagnostics and --state-dir documentation. */
   const std::filesystem::path &directory() const noexcept;
 

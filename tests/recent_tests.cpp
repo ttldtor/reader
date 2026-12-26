@@ -140,6 +140,39 @@ void basics(const fs::path &root) {
 #endif
 }
 
+void relocation(const fs::path &root) {
+  const auto state = root / "relocated-recents";
+  const auto first = root / "recent-old.txt";
+  const auto second = root / "recent-newest.txt";
+  const auto moved = root / "recent-moved.txt";
+  write(first, "first");
+  write(second, "second");
+  RecentStore store(state);
+  store.remember(first, "First", BookFormat::TEXT);
+  store.remember(second, "Second", BookFormat::TEXT);
+  const auto oldPath = fs::canonical(first);
+  fs::rename(first, moved);
+  check(store.relocate(oldPath, moved), "recent relocation did not change old path");
+  const auto entries = store.load();
+  check(entries.size() == 2 && entries[0].title == "Second" && entries[1].title == "First" &&
+          entries[1].path == fs::canonical(moved),
+        "recent relocation changed metadata or order");
+  check(!store.relocate(oldPath, moved), "recent relocation was not idempotent");
+  const auto before = read(state / "recent.xml");
+  rejects(
+    [&] {
+      store.relocate(fs::canonical(second), moved);
+    },
+    ErrorCode::INVALID_DOCUMENT, "recent relocation merged two entries");
+  check(read(state / "recent.xml") == before, "recent conflict changed history");
+  rejects(
+    [&] {
+      store.relocate(fs::canonical(second), root / "absent.txt");
+    },
+    ErrorCode::IO_ERROR, "missing destination accepted");
+  check(read(state / "recent.xml") == before, "missing destination changed history");
+}
+
 void capacityAndBounds(const fs::path &root) {
   const auto state = root / "bounded-state";
   RecentStore store(state);
@@ -307,14 +340,14 @@ void malformedAndFailure(const fs::path &root) {
     check(entry.path().filename() == "recent.xml", "Recent metadata leaked a temporary file");
   }
 }
+
 void sourceFormatRoundtrip(const fs::path &root) {
   const auto source = root / fs::path(u8"исходник.cpp");
   const auto state = root / "source-state";
   write(source, "int value = 42;\n");
   RecentStore(state).remember(source, "Original source file", BookFormat::SOURCE);
   const auto saved = RecentStore(state).load();
-  check(saved.size() == 1 && saved.front().format == BookFormat::SOURCE &&
-          saved.front().path == fs::canonical(source),
+  check(saved.size() == 1 && saved.front().format == BookFormat::SOURCE && saved.front().path == fs::canonical(source),
         "Source format and its owning Unicode path did not survive recent-file persistence");
   check(read(source) == "int value = 42;\n", "Source history modified the source file");
 }
@@ -325,6 +358,7 @@ int main() {
     Fixtures fixture;
 
     basics(fixture.root);
+    relocation(fixture.root);
     sourceFormatRoundtrip(fixture.root);
     capacityAndBounds(fixture.root);
     malformedAndFailure(fixture.root);

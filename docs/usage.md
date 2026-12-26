@@ -697,3 +697,20 @@ These settings affect reflowable text; fixed-page fit/zoom controls are unchange
 ## Graphical fonts
 
 See [formula and graphical label fonts](graphic-fonts.md) for independent font choices in Settings.
+
+## Find a moved book
+
+In **Local books** or **Downloads**, select the missing book and choose **Find file**.
+The same action is available in its local details card. Select the original file
+at its new location in the file chooser, then choose **Open** to continue reading.
+Reader keeps its library identity, supported saved reading/source positions and
+OPDS provenance; opening a relinked download does not fetch it again. The full
+path remains available in the existing inspector.
+
+The previous file must be missing. The selected file must have the same size and
+modification time; these checks reject obvious mismatches, but you must choose
+the same book. An already indexed destination is a conflict, not an automatic
+merge. Previous position files are retained. Conflicting legacy positions stop
+the open and need resolution before Reader saves a new mark. Directory-based
+comics and in-app rename/move are not part of this command. No disk-wide search,
+file writes, root registration or automatic cleanup occurs.

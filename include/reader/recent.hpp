@@ -51,6 +51,16 @@ public:
    */
   void remember(const std::filesystem::path &book, std::string_view title, BookFormat format) const;
 
+  /** @brief Update an existing history path without changing MRU order.
+   * @param oldPath Previously stored absolute normalized path; it may no longer exist.
+   * @param newPath Existing destination, canonicalized synchronously.
+   * @return true if an entry was changed; false if oldPath was absent or already equals newPath.
+   * Rejects a different entry already using newPath; never combines histories. A complete write
+   * atomically replaces recent.xml, and a failure preserves it. Concurrent writers require external
+   * serialization. Throws ReaderError for invalid paths, conflicts or I/O; allocation failure propagates.
+   */
+  bool relocate(const std::filesystem::path &oldPath, const std::filesystem::path &newPath) const;
+
 private:
   std::filesystem::path directory_;
   std::size_t capacity_{};

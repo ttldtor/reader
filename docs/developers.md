@@ -648,3 +648,16 @@ and the [Russian guide](graphic-fonts.ru.md).
 The [qualification matrix](native-graphics-testing.md) and its
 [Russian version](native-graphics-testing.ru.md) describe the existing
 component targets, mixed Reader fixture, evidence and coverage limits.
+
+### File relinking check
+
+`python tests/relink_ui_smoke.py --help` describes a focused existing-binary check:
+48/32 columns, both palettes, local and acquired books, explicit file relinking,
+saved positions and unchanged OPDS provenance. It uses original fixtures, an
+owned loopback provider and isolated state; no user books or public catalogues.
+It records actual terminal output, cell/color snapshots and input traces. These
+are VT reconstructions, not physical terminal pixel screenshots. The helper
+performs no build; `--help` creates no fixtures and needs no inputs. Exit codes
+are 0 for success/help, 1 for a failed check/I/O/runtime error and 2 for arguments.
+See [the user guide](usage.md#find-a-moved-book) and
+[the Russian guide](usage.ru.md#найти-перемещённую-книгу).

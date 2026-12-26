@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "reader/recent.hpp"
-#include "state_file.hpp"
 #include "reader/position.hpp"
+#include "state_file.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -281,8 +281,53 @@ void RecentStore::remember(const std::filesystem::path &book, std::string_view t
     ioError("Cannot create recent-books directory");
   }
 
-  detail::atomicWrite(directory_ / "recent.xml", data, {"Cannot create temporary recent-books file",
-                                                     "Cannot allocate temporary recent-books file",
-                                                     "Cannot write or replace recent-books file"});
+  detail::atomicWrite(directory_ / "recent.xml", data,
+                      {"Cannot create temporary recent-books file", "Cannot allocate temporary recent-books file",
+                       "Cannot write or replace recent-books file"});
+}
+
+bool RecentStore::relocate(const std::filesystem::path &oldPath, const std::filesystem::path &newPath) const {
+  if (!oldPath.is_absolute() || oldPath.lexically_normal() != oldPath) {
+    invalid("Invalid old recent-book path");
+  }
+
+  std::error_code error;
+  const auto canonical = std::filesystem::canonical(newPath, error);
+
+  if (error) {
+    ioError("Cannot resolve relocated recent book path");
+  }
+
+  if (!validText(utf8(canonical), MAX_PATH_BYTES)) {
+    invalid("Invalid relocated recent-book path");
+  }
+
+  auto books = load();
+  auto previous = std::ranges::find_if(books, [&](const RecentBook &entry) {
+    return samePath(entry.path, oldPath);
+  });
+
+  if (previous == books.end() || samePath(previous->path, canonical)) {
+    return false;
+  }
+
+  if (std::ranges::any_of(books, [&](const RecentBook &entry) {
+        return samePath(entry.path, canonical);
+      })) {
+    invalid("Relocated path already appears in recent books");
+  }
+
+  previous->path = canonical;
+  const auto data = serialize(books);
+
+  if (data.size() > MAX_RECENT_BYTES) {
+    invalid("Recent-book metadata exceeds the configured file limit");
+  }
+
+  detail::atomicWrite(directory_ / "recent.xml", data,
+                      {"Cannot create temporary recent-books file", "Cannot allocate temporary recent-books file",
+                       "Cannot write or replace recent-books file"});
+
+  return true;
 }
 } // namespace reader

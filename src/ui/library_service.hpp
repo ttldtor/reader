@@ -14,11 +14,22 @@ struct LibraryState {
   std::shared_ptr<const LibraryPage> page{std::make_shared<LibraryPage>()}; ///< Bounded query result.
   std::vector<LibraryRoot> roots;                                           ///< Explicitly registered directories.
   LibraryScanProgress progress;                                             ///< Latest durable scan progress.
-  bool downloadedOnly{}; ///< Scope of the retained page; unchanged while a replacement query is pending.
-  std::uint64_t queryGeneration{};                                          ///< Query whose page is retained.
-  bool busy{true};   ///< Initialization, query or scan in progress.
-  bool scanning{};   ///< A root is being visited.
-  std::string error; ///< Worker error; reading remains available. Setup failure requires session restart.
+  bool downloadedOnly{};           ///< Scope of the retained page; unchanged while a replacement query is pending.
+  std::uint64_t queryGeneration{}; ///< Query whose page is retained.
+  bool busy{true};                 ///< Initialization, query or scan in progress.
+  bool scanning{};                 ///< A root is being visited.
+  bool failed{};                   ///< Terminal worker failure; pending requests cannot complete.
+  std::string error;               ///< Worker error; reading remains available. Setup failure requires session restart.
+  std::string catalogueIdentity;   ///< Persistent identity of the opened catalogue.
+  std::uint64_t resolveGeneration{};       ///< Completed path lookup ticket.
+  std::filesystem::path resolvePath;       ///< Exact path requested, even when no publication matches.
+  std::optional<LibraryBook> resolvedBook; ///< Owning current-location lookup result.
+  std::string resolveError;                ///< Lookup failure, empty for an ordinary missing match.
+  std::uint64_t relinkGeneration{};        ///< Completed explicit relink ticket.
+  std::filesystem::path relinkOldPath;     ///< Requested prior location.
+  std::filesystem::path relinkNewPath;     ///< Requested replacement location.
+  std::uint64_t relinkBookId{};            ///< Requested stable publication ID.
+  std::string relinkError;                 ///< Relink failure, retained until the next result.
 };
 
 /** @brief Lazy, single-worker catalogue; never performs database/book I/O on UI.
@@ -49,6 +60,19 @@ public:
    * @return Monotonic generation for stale-page admission on UI.
    */
   std::uint64_t requestQuery(LibraryQuery query);
+  /** @brief Request an exact current-path lookup; later pending lookups replace earlier pending ones.
+   * @param path Owned file path, at most 4096 native units.
+   * @return Monotonic ticket; compare with LibraryState::resolveGeneration before using the result.
+   * No database or filesystem access occurs on the caller's thread.
+   */
+  std::uint64_t requestResolve(std::filesystem::path path);
+  /** @brief Request explicit missing-file relink on the worker.
+   * @param id Stable publication ID. @param oldPath Previously published path.
+   * @param newPath User-selected existing path. @return Monotonic ticket for the retained result.
+   * Throws ReaderError for an invalid input or another queued/in-flight relink. File checks and
+   * catalogue mutations occur on the worker; errors are published in LibraryState::relinkError.
+   */
+  std::uint64_t requestRelink(std::uint64_t id, std::filesystem::path oldPath, std::filesystem::path newPath);
   /** @param root Explicit directory to scan; validation and all traversal run on the worker. */
   void addRoot(std::filesystem::path root);
   /** @brief Request scans of saved roots, without inventing default directories. */
@@ -67,6 +91,24 @@ private:
   std::shared_ptr<const LibraryState> state_, emergency_;
   LibraryQuery query_;
   std::uint64_t queryGeneration_{};
+
+  struct ResolveRequest {
+    std::uint64_t generation{};
+    std::filesystem::path path;
+  };
+
+  struct RelinkRequest {
+    std::uint64_t generation{};
+    std::uint64_t id{};
+    std::filesystem::path oldPath;
+    std::filesystem::path newPath;
+  };
+
+  std::optional<ResolveRequest> pendingResolve_;
+  std::optional<RelinkRequest> pendingRelink_;
+  std::uint64_t nextResolve_{};
+  std::uint64_t nextRelink_{};
+  bool relinkInFlight_{};
   std::uint64_t scanEpoch_{};
   std::deque<std::filesystem::path> pendingRoots_;
   bool rescan_{};

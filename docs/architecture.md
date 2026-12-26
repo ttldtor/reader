@@ -346,8 +346,33 @@ The keymap dispatches global commands and context-specific reading or list navig
 UUID and never-reused publication ID are separate from locations and source IDs;
 metadata and ISBN do not merge records. Scans only visit explicit non-overlapping
 roots, do not follow nested symlinks, and mark unseen records missing only after
-a complete scan. Same-path returns retain identity; renames produce new records.
-Reading positions and recent history remain independent and path-based.
+a complete scan. Same-path returns retain identity. An unconfirmed rename observed
+by a scan still produces a separate record; metadata never silently joins books.
+
+Managed reading positions use the catalogue UUID and publication ID within each
+existing representation/encoding namespace. Direct-open documents outside the
+catalogue retain path-based positions. Size and modification time remain content
+version guards, not proof of identical bytes. Lazy migration preserves legacy XML;
+conflicting legacy marks stop opening rather than autosaving a default position.
+A per-identity OS lease serializes managed import and save across processes.
+
+**Find file** explicitly replaces a missing registered single-file location. The
+worker verifies the expected publication/path, missing source, matching size and
+mtime, accessible destination and path ownership before committing under the
+catalogue mutation lease. It preserves OPDS acquisition provenance and does not
+move files, download, scan or add roots. The user confirms which file is the same
+book; same title, ISBN or size alone never merges records. A destination already
+indexed as another publication is rejected without changing either record.
+
+Schema 3 retains at most 64 previous position paths per publication, within the
+page payload budget. Aliases are migration hints only: current-path lookup never
+uses them as publication identity. This makes lazy position migration restartable
+after a catalogue commit; missing-path MRU repair is idempotently retried on the
+next managed open. Existing files at an old path are not redirected by MRU repair.
+The active document retains its live logical mark and confirmed location without
+switching a subsequently opened document. MRU and positions remain separate atomic
+stores; failure is reported and preserves their previous valid files. No durable
+state is written by these features in a `--no-state` session.
 
 `LibraryService` serializes scans and queries on one worker, keeps only the
 latest requested query and delivers owning snapshots to the UI. UI edits schedule

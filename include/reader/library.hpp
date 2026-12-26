@@ -53,6 +53,11 @@ struct LibraryBook {
   BookMetadata metadata;                  ///< Owning bibliographic hints.
   std::vector<LibraryLocation> locations; ///< Observed local copies.
   std::vector<LibrarySource> sources;     ///< Independent source provenance.
+  /** Previous confirmed paths for legacy position migration only; paths currently assigned to
+   * another publication are excluded. Unindexed filesystem reuse remains possible and must be checked
+   * by the migration caller. Stored history is retained when an alias is excluded.
+   */
+  std::vector<std::filesystem::path> positionAliases;
 
   /** @brief Construct an empty owning publication; allocation failures propagate. */
   LibraryBook() = default;
@@ -74,6 +79,7 @@ struct LibraryBook {
     metadata = std::move(other.metadata);
     locations.swap(other.locations);
     sources.swap(other.sources);
+    positionAliases.swap(other.positionAliases);
 
     return *this;
   }
@@ -208,6 +214,21 @@ public:
    */
   std::optional<LibraryBook> findAcquisition(const std::string &catalogueUrl, const std::string &entryId,
                                              const std::string &format) const;
+  /** @brief Find a publication by its current exact path, never by a historical position alias.
+   * @param path Existing path or an absolute missing path previously returned by the catalogue.
+   * @return Owning publication or nullopt. Throws ReaderError on invalid path or database errors.
+   */
+  std::optional<LibraryBook> findByPath(const std::filesystem::path &path) const;
+  /** @brief Bind a user-selected file to an existing missing publication.
+   * @param id Never-reused publication ID in this catalogue.
+   * @param expectedOldPath Current recorded path, checked again under the mutation lease.
+   * @param newPath Existing regular file explicitly selected by the user.
+   * Throws ReaderError for stale/missing records, existing old files, collisions, I/O failures,
+   * mismatching observed size/time, or a full alias list. Size/time do not prove file identity.
+   * Keeps IDs and OPDS provenance, remembers the old path solely for position migration,
+   * and commits atomically without modifying books, scanning or registering directories.
+   */
+  void relink(std::uint64_t id, const std::filesystem::path &expectedOldPath, const std::filesystem::path &newPath);
   /** @param path Completed existing regular file within maxAcquisitionBytes; never written by this method.
    * @param metadata Bounded provider metadata; title and exact format key must be nonempty.
    * @param source OPDS provenance: kind must be "opds", id is provider entry ID, uri is catalogue URL.
@@ -215,7 +236,7 @@ public:
    * mediaType contains at most 256 printable ASCII bytes. These fields are retained, never fetched.
    * @return Publication ID, reused only for an exact provider URL/entry ID/format match.
    * Validates before a transaction and leases against active scans/imports. The file's path may replace the
-   * previous location for that exact acquisition; Reader positions/history remain independently path-based.
+   * previous location for that exact acquisition; this method does not migrate reading positions or history.
    * A path already owned by another publication is rejected. No ISBN/title merge, directory registration,
    * book writes or implicit scans occur. Failed transactions preserve previous catalogue observations.
    */

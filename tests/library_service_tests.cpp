@@ -176,6 +176,57 @@ void rescanIncludesEverySavedRoot() {
   check(service.snapshot()->roots.size() == 64, "Rescan changed registered root identity");
 }
 
+void resolveAndRelinkOnWorker() {
+  Fixture fixture;
+  const auto database = fixture.path / "downloads.sqlite";
+  const auto original = fixture.path / "books" / "source.fb2";
+  const auto replacement = fixture.path / "new.fb2";
+  std::ofstream(original) << "fixture";
+  std::uint64_t id{};
+  {
+    LibraryStore store(database);
+    BookMetadata metadata;
+    metadata.title = "Downloaded";
+    metadata.format = "FB2";
+    id = store.importAcquisition(original, metadata, {"opds", "entry", "https://example.test/opds"});
+  }
+
+  LibraryService service(database);
+  service.start();
+  auto ticket = service.requestResolve(original);
+  wait([&] {
+    return service.snapshot()->resolveGeneration == ticket;
+  });
+  auto state = service.snapshot();
+  check(state->resolveError.empty() && state->resolvedBook && state->resolvedBook->id == id &&
+          state->resolvePath == original && !state->catalogueIdentity.empty(),
+        "Worker lookup failed");
+  std::filesystem::rename(original, replacement);
+  auto relink = service.requestRelink(id, original, replacement);
+  wait([&] {
+    return service.snapshot()->relinkGeneration == relink && !service.snapshot()->busy;
+  });
+  state = service.snapshot();
+  check(state->relinkError.empty() && state->relinkBookId == id && state->relinkOldPath == original &&
+          state->relinkNewPath == replacement,
+        "Worker relink failed");
+  ticket = service.requestResolve(replacement);
+  wait([&] {
+    return service.snapshot()->resolveGeneration == ticket;
+  });
+  state = service.snapshot();
+  check(state->resolvedBook && state->resolvedBook->id == id && state->resolvedBook->positionAliases.size() == 1 &&
+          state->relinkGeneration == relink && state->relinkError.empty(),
+        "Query lost relink result or alias");
+  ticket = service.requestResolve(original);
+  wait([&] {
+    return service.snapshot()->resolveGeneration == ticket;
+  });
+  state = service.snapshot();
+  check(!state->resolvedBook && state->resolvePath == original && state->resolveError.empty(),
+        "Missing current-path lookup did not retain request");
+}
+
 void downloadedAvailability() {
   Fixture fixture;
   const auto database = fixture.path / "downloads.sqlite";
@@ -216,6 +267,7 @@ void downloadedAvailability() {
 int main() {
   try {
     downloadedAvailability();
+    resolveAndRelinkOnWorker();
     std::cout << "Service lifecycle" << std::endl;
     lifecycle();
     std::cout << "Service setup failure" << std::endl;

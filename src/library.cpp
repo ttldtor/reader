@@ -25,7 +25,8 @@
 namespace reader {
 namespace {
 constexpr int APPLICATION_ID = 0x5244524c;
-constexpr int SCHEMA_VERSION = 2;
+constexpr int SCHEMA_VERSION = 3;
+constexpr int INTERMEDIATE_SCHEMA_VERSION = 2;
 constexpr int PREVIOUS_SCHEMA_VERSION = 1;
 constexpr std::size_t PROGRESS_INTERVAL = 128;
 constexpr std::size_t MAX_FIELD_BYTES = 4096;
@@ -760,6 +761,20 @@ struct LibraryStore::Impl {
                               sources.text(4, MAX_MEDIA_TYPE_BYTES, &budget), sources.text(5, MAX_URL_BYTES, &budget)});
     }
 
+    Statement aliases(db, "SELECT a.path FROM position_aliases a WHERE a.publication=? AND NOT EXISTS("
+                          "SELECT 1 FROM local_locations l WHERE l.path=a.path AND l.publication<>a.publication) "
+                          "ORDER BY a.rowid LIMIT 65");
+
+    aliases.bind(1, id);
+
+    while (aliases.step()) {
+      if (book.positionAliases.size() >= 64) {
+        limitExceeded("Position alias count exceeds catalogue bound");
+      }
+
+      book.positionAliases.push_back(textPath(aliases.text(0, MAX_PATH_BYTES, &budget)));
+    }
+
     return book;
   }
 
@@ -900,7 +915,9 @@ LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits)
   const auto tables = scalar(db, "SELECT count(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'");
   const bool fresh = application == 0 && version == 0 && tables == 0;
 
-  if (!fresh && (application != APPLICATION_ID || (version != PREVIOUS_SCHEMA_VERSION && version != SCHEMA_VERSION))) {
+  if (!fresh &&
+      (application != APPLICATION_ID ||
+       (version != PREVIOUS_SCHEMA_VERSION && version != INTERMEDIATE_SCHEMA_VERSION && version != SCHEMA_VERSION))) {
     fail("Unrelated database or unsupported catalogue schema version");
   }
 
@@ -929,7 +946,7 @@ LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits)
   // Schema migration changes metadata only and must not overlap a multi-transaction scan.
   std::unique_ptr<ScanLease> migrationLease;
 
-  if (fresh || version == PREVIOUS_SCHEMA_VERSION) {
+  if (fresh || version < SCHEMA_VERSION) {
     migrationLease = std::make_unique<ScanLease>(impl_->scanLockPath, impl_->memoryGate);
   }
 
@@ -973,7 +990,9 @@ LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits)
           "CREATE TABLE opds_acquisitions(catalogue TEXT NOT NULL,entry TEXT NOT NULL,format TEXT NOT NULL,"
           "publication INTEGER NOT NULL UNIQUE REFERENCES publications(id),acquisition_uri TEXT NOT NULL DEFAULT '',"
           "media_type TEXT NOT NULL DEFAULT '',cover_uri TEXT NOT NULL DEFAULT '',PRIMARY KEY(catalogue,entry,format));"
-          "PRAGMA application_id=1380209228; PRAGMA user_version=2;");
+          "CREATE TABLE position_aliases(publication INTEGER NOT NULL REFERENCES publications(id),"
+          "path TEXT NOT NULL,PRIMARY KEY(publication,path));"
+          "PRAGMA application_id=1380209228; PRAGMA user_version=3;");
     transaction.commit();
   }
 
@@ -1000,8 +1019,22 @@ LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits)
         "publication INTEGER NOT NULL UNIQUE REFERENCES publications(id),acquisition_uri TEXT NOT NULL DEFAULT '',"
         "media_type TEXT NOT NULL DEFAULT '',cover_uri TEXT NOT NULL DEFAULT '',PRIMARY KEY(catalogue,entry,format));"
         "PRAGMA user_version=2;");
-    } else if (current != SCHEMA_VERSION) {
+    } else if (current != INTERMEDIATE_SCHEMA_VERSION && current != SCHEMA_VERSION) {
       fail("Catalogue schema changed during migration");
+    }
+
+    transaction.commit();
+  }
+
+  if (!fresh && version < SCHEMA_VERSION) {
+    Transaction transaction(db);
+    const auto current = scalar(db, "PRAGMA user_version");
+
+    if (current == INTERMEDIATE_SCHEMA_VERSION) {
+      execute(db, "CREATE TABLE position_aliases(publication INTEGER NOT NULL REFERENCES publications(id),"
+                  "path TEXT NOT NULL,PRIMARY KEY(publication,path)); PRAGMA user_version=3;");
+    } else if (current != SCHEMA_VERSION) {
+      fail("Catalogue schema changed during alias migration");
     }
 
     transaction.commit();
@@ -1189,6 +1222,173 @@ std::optional<LibraryBook> LibraryStore::findAcquisition(const std::string &cata
   }
 
   return book;
+}
+
+std::optional<LibraryBook> LibraryStore::findByPath(const std::filesystem::path &path) const {
+  Access access(impl_->active);
+  std::error_code error;
+  auto resolved = std::filesystem::absolute(path, error);
+
+  if (error || resolved.empty()) {
+    fail("Cannot resolve library book path");
+  }
+
+  auto canonical = std::filesystem::canonical(resolved, error);
+
+  if (!error) {
+    resolved = std::move(canonical);
+  } else if (error == std::errc::no_such_file_or_directory) {
+    resolved = resolved.lexically_normal();
+  } else {
+    fail("Cannot inspect library book path: " + error.message());
+  }
+
+  const auto key = pathKey(resolved);
+
+  if (key.size() > MAX_PATH_BYTES) {
+    limitExceeded("Library book path exceeds catalogue bounds");
+  }
+
+  Statement row(impl_->db, "SELECT p.id,p.title,p.series,p.volume,p.language,p.format,p.embedded,p.diagnostic "
+                           "FROM publications p JOIN local_locations l ON l.publication=p.id WHERE l.path=?");
+
+  row.bind(1, key);
+
+  if (!row.step()) {
+    return std::nullopt;
+  }
+
+  auto budget = impl_->limits.maxPageBytes;
+  auto book = impl_->readBook(row, budget);
+
+  if (row.step()) {
+    fail("Duplicate library path identity");
+  }
+
+  return book;
+}
+
+void LibraryStore::relink(std::uint64_t id, const std::filesystem::path &expectedOldPath,
+                          const std::filesystem::path &newPath) {
+  Access access(impl_->active);
+  ScanLease lease(impl_->scanLockPath, impl_->memoryGate);
+
+  if (id == 0 || id > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ||
+      !expectedOldPath.is_absolute()) {
+    fail("Invalid publication or previous path");
+  }
+
+  const auto oldKey = pathKey(expectedOldPath.lexically_normal());
+
+  if (oldKey.size() > MAX_PATH_BYTES) {
+    limitExceeded("Previous path exceeds catalogue bounds");
+  }
+
+  std::error_code error;
+  const bool oldExists = std::filesystem::exists(expectedOldPath, error);
+
+  if (error || oldExists) {
+    fail("Previous file is still present or cannot be inspected");
+  }
+
+  const auto canonical = std::filesystem::canonical(newPath, error);
+
+  if (error || canonical.empty() || !std::filesystem::is_regular_file(canonical, error) || error) {
+    fail("Selected file is not an accessible regular file");
+  }
+
+  const auto key = pathKey(canonical);
+  const auto size = std::filesystem::file_size(canonical, error);
+  const auto modified = error ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(canonical, error);
+
+  if (error || key.size() > MAX_PATH_BYTES ||
+      size > static_cast<std::uintmax_t>(std::numeric_limits<std::int64_t>::max())) {
+    fail("Selected file cannot be inspected or exceeds catalogue bounds");
+  }
+
+  const auto ticks = static_cast<std::int64_t>(modified.time_since_epoch().count());
+  const auto publication = static_cast<std::int64_t>(id);
+  Transaction transaction(impl_->db);
+  Statement previous(impl_->db, "SELECT size,modified FROM local_locations WHERE publication=? AND path=?");
+
+  previous.bind(1, publication);
+  previous.bind(2, oldKey);
+
+  if (!previous.step()) {
+    fail("Publication or previous location changed");
+  }
+
+  if (previous.number(0) != static_cast<std::int64_t>(size) || previous.number(1) != ticks) {
+    fail("Selected file size or modification time differs from the missing book");
+  }
+
+  Statement occupied(impl_->db, "SELECT publication FROM local_locations WHERE path=?");
+  occupied.bind(1, key);
+
+  if (occupied.step()) {
+    fail("Selected path already belongs to a library publication");
+  }
+
+  Statement count(impl_->db, "SELECT count(*) FROM position_aliases WHERE publication=? AND path<>?");
+  count.bind(1, publication);
+  count.bind(2, oldKey);
+  if (!count.step() || count.number(0) >= 64) {
+    limitExceeded("Position alias limit reached");
+  }
+
+  Statement alias(impl_->db, "INSERT OR IGNORE INTO position_aliases(publication,path) VALUES(?,?)");
+  alias.bind(1, publication);
+  alias.bind(2, oldKey);
+  alias.step();
+
+  Statement update(impl_->db,
+                   "UPDATE local_locations SET path=?,root=NULL,available=1,seen=0 WHERE publication=? AND path=?");
+  update.bind(1, key);
+  update.bind(2, publication);
+  update.bind(3, oldKey);
+  update.step();
+  if (sqlite3_changes(impl_->db) != 1) {
+    fail("Publication location changed while linking");
+  }
+
+  Statement local(impl_->db, "UPDATE source_origins SET id=?,uri=? WHERE publication=? AND kind='local'");
+  local.bind(1, key);
+  local.bind(2, key);
+  local.bind(3, publication);
+  local.step();
+
+  // Refresh the filename fallback and path search without changing embedded metadata or OPDS provenance.
+  Statement row(impl_->db,
+                "SELECT id,title,series,volume,language,format,embedded,diagnostic FROM publications WHERE id=?");
+  row.bind(1, publication);
+  if (!row.step()) {
+    fail("Missing publication metadata");
+  }
+  auto budget = impl_->limits.maxPageBytes;
+  auto book = impl_->readBook(row, budget);
+  if (!book.metadata.embedded && book.metadata.title == pathText(expectedOldPath.stem())) {
+    book.metadata.title = boundedText(pathText(canonical.stem()), impl_->limits.metadata.maxTextBytes);
+  }
+  impl_->writeMetadata(publication, book.metadata, key);
+
+  // Detect changes during validation before the database commit. This narrows the race but
+  // size and time still cannot prove that a user-selected file has identical content.
+  error.clear();
+  const auto finalSize = std::filesystem::file_size(canonical, error);
+  const auto finalModified =
+    error ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(canonical, error);
+
+  if (error || finalSize != size || finalModified != modified) {
+    fail("Selected file changed while linking");
+  }
+
+  const bool oldReappeared = std::filesystem::exists(expectedOldPath, error);
+
+  if (error || oldReappeared) {
+    fail("Previous file reappeared while linking");
+  }
+
+  transaction.commit();
 }
 
 std::uint64_t LibraryStore::importAcquisition(const std::filesystem::path &path, const BookMetadata &metadata,

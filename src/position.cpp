@@ -3,6 +3,7 @@
 
 #include "reader/position.hpp"
 #include "state_file.hpp"
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -16,6 +17,11 @@
 #ifdef _WIN32
 #  define NOMINMAX
 #  include <windows.h>
+#else
+#  include <cerrno>
+#  include <fcntl.h>
+#  include <sys/file.h>
+#  include <unistd.h>
 #endif
 
 namespace reader {
@@ -131,7 +137,6 @@ std::filesystem::path defaultDirectory() {
 #endif
 }
 
-
 } // namespace
 
 PositionStore::PositionStore(std::filesystem::path directory)
@@ -142,13 +147,8 @@ const std::filesystem::path &PositionStore::directory() const noexcept {
   return directory_;
 }
 
-std::optional<ReadingPosition> PositionStore::load(const std::filesystem::path &book) const {
-  auto source = identity(book);
-
-  if (!source)
-    return std::nullopt;
-
-  auto path = statePath(directory_, source->path);
+static std::optional<ReadingPosition> loadIdentity(const std::filesystem::path &directory, const Identity *source) {
+  auto path = statePath(directory, source->path);
   std::error_code error;
   auto size = std::filesystem::file_size(path, error);
 
@@ -239,14 +239,10 @@ std::optional<ReadingPosition> PositionStore::load(const std::filesystem::path &
   return position;
 }
 
-void PositionStore::save(const std::filesystem::path &book, const ReadingPosition &position) const {
+static void saveIdentity(const std::filesystem::path &directory, const Identity *source,
+                         const ReadingPosition &position) {
   if (!valid(position))
     throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid reading position");
-
-  auto source = identity(book);
-
-  if (!source)
-    ioError("Book does not exist");
   pugi::xml_document xml;
 
   auto root = xml.append_child("position");
@@ -306,11 +302,202 @@ void PositionStore::save(const std::filesystem::path &book, const ReadingPositio
   if (data.size() > MAX_STATE_BYTES)
     ioError("Position file exceeds size limit");
   std::error_code error;
-  std::filesystem::create_directories(directory_, error);
+  std::filesystem::create_directories(directory, error);
   if (error)
     ioError("Cannot create position directory");
-  detail::atomicWrite(statePath(directory_, source->path), data, {"Cannot create temporary position file",
-                                                              "Cannot allocate temporary position file",
-                                                              "Cannot write or replace position file"});
+  detail::atomicWrite(statePath(directory, source->path), data,
+                      {"Cannot create temporary position file", "Cannot allocate temporary position file",
+                       "Cannot write or replace position file"});
+}
+
+namespace {
+// Persistent sidecars ensure competing processes always lease the same file. Never unlink them.
+class ManagedPositionLease {
+public:
+  explicit ManagedPositionLease(std::filesystem::path path) {
+    path += ".lock";
+#ifdef _WIN32
+    handle_ =
+      CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle_ == INVALID_HANDLE_VALUE) {
+      ioError("Cannot acquire managed position lease (busy or unavailable)");
+    }
+#else
+    descriptor_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (descriptor_ < 0) {
+      ioError("Cannot open managed position lease");
+    }
+    if (::flock(descriptor_, LOCK_EX | LOCK_NB) != 0) {
+      ::close(descriptor_);
+      descriptor_ = -1;
+      ioError("Cannot acquire managed position lease (busy or unavailable)");
+    }
+#endif
+  }
+
+  ~ManagedPositionLease() noexcept {
+#ifdef _WIN32
+    if (handle_ != INVALID_HANDLE_VALUE) {
+      CloseHandle(handle_);
+    }
+#else
+    if (descriptor_ >= 0) {
+      ::close(descriptor_);
+    }
+#endif
+  }
+
+  ManagedPositionLease(const ManagedPositionLease &) = delete;
+  ManagedPositionLease &operator=(const ManagedPositionLease &) = delete;
+
+private:
+#ifdef _WIN32
+  HANDLE handle_{INVALID_HANDLE_VALUE};
+#else
+  int descriptor_{-1};
+#endif
+};
+
+bool samePosition(const ReadingPosition &left, const ReadingPosition &right) {
+  return left.anchor.block == right.anchor.block && left.anchor.fraction == right.anchor.fraction &&
+         left.alignment == right.alignment && left.columns == right.columns && left.images == right.images &&
+         left.pageId == right.pageId && left.pageView.fit == right.pageView.fit &&
+         left.pageView.zoomPercent == right.pageView.zoomPercent && left.pageView.offsetX == right.pageView.offsetX &&
+         left.pageView.offsetY == right.pageView.offsetY && left.comicFingerprint == right.comicFingerprint &&
+         left.textByteOffset == right.textByteOffset && left.sourceByteOffset == right.sourceByteOffset &&
+         left.generatedImageFraction == right.generatedImageFraction;
+}
+
+std::string managedKey(std::string_view catalogueId, std::uint64_t publicationId) {
+  const bool validId = catalogueId.size() == 32 && std::ranges::all_of(catalogueId, [](char value) {
+                         return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
+                       });
+
+  if (!validId || publicationId == 0) {
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid managed book identity");
+  }
+
+  return "library:" + std::string(catalogueId) + ":" + std::to_string(publicationId);
+}
+} // namespace
+
+std::optional<ReadingPosition> PositionStore::load(const std::filesystem::path &book) const {
+  auto source = identity(book);
+
+  return source ? loadIdentity(directory_, &*source) : std::nullopt;
+}
+
+void PositionStore::save(const std::filesystem::path &book, const ReadingPosition &position) const {
+  auto source = identity(book);
+
+  if (!source) {
+    ioError("Book does not exist");
+  }
+
+  saveIdentity(directory_, &*source, position);
+}
+
+std::optional<ReadingPosition> PositionStore::loadManaged(const std::filesystem::path &book,
+                                                          std::string_view catalogueId, std::uint64_t publicationId,
+                                                          std::span<const std::filesystem::path> legacyPaths) const {
+  const auto key = managedKey(catalogueId, publicationId);
+  auto source = identity(book);
+
+  if (!source) {
+    return std::nullopt;
+  }
+
+  auto legacy = *source;
+  source->path = key;
+  const auto stablePath = statePath(directory_, key);
+  std::error_code error;
+  const bool exists = std::filesystem::exists(stablePath, error);
+
+  if (error) {
+    ioError("Cannot inspect managed position file");
+  }
+
+  if (exists) {
+    const ManagedPositionLease lease(stablePath);
+    const auto current = identity(book);
+
+    if (!current || current->size != source->size || current->modified != source->modified) {
+      return std::nullopt;
+    }
+
+    return loadIdentity(directory_, &*source);
+  }
+
+  auto oldPosition = loadIdentity(directory_, &legacy);
+
+  for (const auto &legacyPath : legacyPaths) {
+    if (!legacyPath.is_absolute() || legacyPath.lexically_normal() != legacyPath) {
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid legacy book path");
+    }
+
+    const auto path = legacyPath.generic_u8string();
+    legacy.path.assign(path.begin(), path.end());
+    auto candidate = loadIdentity(directory_, &legacy);
+
+    if (!candidate) {
+      continue;
+    }
+
+    if (oldPosition && !samePosition(*oldPosition, *candidate)) {
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Conflicting legacy reading positions");
+    }
+
+    oldPosition = std::move(candidate);
+  }
+
+  if (!oldPosition) {
+    return std::nullopt;
+  }
+
+  const ManagedPositionLease lease(stablePath);
+  const bool createdByAnotherWriter = std::filesystem::exists(stablePath, error);
+
+  if (error) {
+    ioError("Cannot inspect managed position file");
+  }
+
+  const auto current = identity(book);
+
+  if (!current || current->size != source->size || current->modified != source->modified) {
+    return std::nullopt;
+  }
+
+  if (createdByAnotherWriter) {
+    return loadIdentity(directory_, &*source);
+  }
+
+  saveIdentity(directory_, &*source, *oldPosition);
+
+  return oldPosition;
+}
+
+void PositionStore::saveManaged(const std::filesystem::path &book, std::string_view catalogueId,
+                                std::uint64_t publicationId, const ReadingPosition &position) const {
+  const auto key = managedKey(catalogueId, publicationId);
+  auto source = identity(book);
+
+  if (!source) {
+    ioError("Book does not exist");
+  }
+
+  if (!valid(position)) {
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid reading position");
+  }
+
+  source->path = key;
+  std::error_code error;
+  std::filesystem::create_directories(directory_, error);
+
+  if (error) {
+    ioError("Cannot create position directory");
+  }
+
+  const ManagedPositionLease lease(statePath(directory_, key));
+  saveIdentity(directory_, &*source, position);
 }
 } // namespace reader
