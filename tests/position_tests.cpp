@@ -258,6 +258,8 @@ int main() {
 
   try {
     fs::create_directories(root);
+    // Match store-registered paths even when TEMP uses a Windows short-name alias.
+    root = fs::canonical(root);
     managedPositions(root);
 
     auto book = root / fs::path(u8"книга.fb2");

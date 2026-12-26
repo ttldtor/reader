@@ -51,12 +51,12 @@ jobs:
           if [[ -n "$changed" ]]; then
             while IFS= read -r path; do
             case "$path" in
-              .github/workflows/release.yml|.github/workflows/release-ui-continuation.yml|tests/comic_smoke.py|tests/comic_palette_contract_tests.py|tests/settings_smoke_contract_tests.py|tests/release_harness_contract_tests.py|tools/release/package.py|tools/ci/test_release_helpers.py|docs/releasing.md|docs/releasing.ru.md) ;;
+              .github/workflows/release.yml|.github/workflows/release-ui-continuation.yml|tests/comic_smoke.py|tests/comic_palette_contract_tests.py|tests/settings_smoke_contract_tests.py|tests/release_harness_contract_tests.py|tests/portals_host_tests.cpp|tests/library_tests.cpp|tests/library_service_tests.cpp|tests/position_tests.cpp|tools/release/package.py|tools/ci/test_release_helpers.py|docs/releasing.md|docs/releasing.ru.md) ;;
               *) echo "Not a harness-only change: $path" >&2; exit 1 ;;
             esac
             done <<< "$changed"
           fi
-          for path in .github/workflows/release.yml tests/comic_smoke.py tests/comic_palette_contract_tests.py tests/settings_smoke_contract_tests.py tests/release_harness_contract_tests.py tools/release/package.py tools/ci/test_release_helpers.py; do
+          for path in .github/workflows/release.yml tests/comic_smoke.py tests/comic_palette_contract_tests.py tests/settings_smoke_contract_tests.py tests/release_harness_contract_tests.py tests/portals_host_tests.cpp tests/library_tests.cpp tests/library_service_tests.cpp tests/position_tests.cpp tools/release/package.py tools/ci/test_release_helpers.py; do
             git cat-file -e "$harness:$path"
           done
           printf 'harness=%s\n' "$harness" >> "$GITHUB_OUTPUT"
@@ -91,7 +91,7 @@ jobs:
           RELEASE_SOURCE: ${{ needs.validate.outputs.commit }}
           RELEASE_HARNESS: ${{ needs.validate.outputs.harness }}
         run: |
-          $paths = @('.github/workflows/release.yml', 'tests/comic_smoke.py', 'tests/comic_palette_contract_tests.py', 'tests/settings_smoke_contract_tests.py', 'tests/release_harness_contract_tests.py', 'tools/release/package.py', 'tools/ci/test_release_helpers.py')
+          $paths = @('.github/workflows/release.yml', 'tests/comic_smoke.py', 'tests/comic_palette_contract_tests.py', 'tests/settings_smoke_contract_tests.py', 'tests/release_harness_contract_tests.py', 'tests/portals_host_tests.cpp', 'tests/library_tests.cpp', 'tests/library_service_tests.cpp', 'tests/position_tests.cpp', 'tools/release/package.py', 'tools/ci/test_release_helpers.py')
           git restore --source=$env:RELEASE_HARNESS --worktree -- $paths
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $blobs = @{}
@@ -144,20 +144,26 @@ jobs:
           if (-not $IsWindows) { $configureArgs += '-DCMAKE_C_COMPILER=/usr/bin/gcc-14', '-DCMAKE_CXX_COMPILER=/usr/bin/g++-14' }
           cmake @configureArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Build and full CTest
-        id: build_test
+      - name: Build
+        id: build
         shell: pwsh
         run: |
           cmake --build "$env:RUNNER_TEMP/reader-build" --parallel 2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Full CTest
+        id: build_test
+        shell: pwsh
+        run: |
           # Isolate the catalogue's synchronous filesystem/SQLite work in Windows Debug.
           # All tests and their own deadlines remain unchanged; compilation still uses two jobs.
           $testParallel = if ($IsWindows -and '${{ matrix.config }}' -eq 'Debug') { 1 } else { 2 }
           ctest --test-dir "$env:RUNNER_TEMP/reader-build" --output-on-failure --parallel $testParallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Preserve raw inputs after successful CTest
+      - name: Preserve raw inputs after build
+        if: always() && steps.build.outcome == 'success'
         shell: python
         env:
+          BUILD_RESULT: ${{ steps.build.outcome }}
           CTEST_RESULT: ${{ steps.build_test.outcome }}
           SNAPSHOT_PLATFORM: ${{ matrix.sdk }}
           SNAPSHOT_CONFIG: ${{ matrix.config }}
@@ -167,8 +173,11 @@ jobs:
           # BEGIN raw qualification snapshot
           import hashlib, importlib.util, json, os, shutil
           from pathlib import Path
-          if os.environ['CTEST_RESULT'] != 'success':
-              raise ValueError('Raw qualification snapshot requires successful CTest')
+          if os.environ['BUILD_RESULT'] != 'success':
+              raise ValueError('Raw input snapshot requires a successful build')
+          ctest = os.environ['CTEST_RESULT']
+          if ctest not in {'success', 'failure', 'cancelled', 'skipped'}:
+              raise ValueError('Unknown CTest outcome for raw input snapshot')
           root = Path(os.environ['RUNNER_TEMP'])
           build = root / 'reader-build'
           snapshot = root / 'retained-inputs'
@@ -177,7 +186,9 @@ jobs:
           exe, library = ('reader.exe', 'pdfium.dll') if platform == 'windows' else ('reader', 'libpdfium.so')
           for name in (exe, library, 'CMakeCache.txt'):
               shutil.copy2(build / name, snapshot / 'build' / name)
-          shutil.copy2(build / 'Testing/Temporary/LastTest.log', snapshot / 'LastTest.log')
+          test_log = build / 'Testing/Temporary/LastTest.log'
+          if test_log.is_file():
+              shutil.copy2(test_log, snapshot / 'LastTest.log')
           if config == 'Release':
               sdk = root / 'portals'
               receipt = json.loads((sdk / 'reader-portals-receipt.json').read_text())
@@ -204,10 +215,12 @@ jobs:
           files = {path.relative_to(snapshot).as_posix(): file_digest(path)
                    for path in sorted(snapshot.rglob('*')) if path.is_file()}
           identity = {'source_commit': os.environ['RELEASE_SOURCE'], 'harness_commit': os.environ['RELEASE_HARNESS'],
-                      'platform': platform, 'configuration': config, 'ctest': 'success', 'files': files}
+                      'platform': platform, 'configuration': config, 'build': 'success', 'ctest': ctest,
+                      'ctest_log_present': test_log.is_file(), 'files': files}
           (snapshot / 'identity.json').write_text(json.dumps(identity, indent=2) + '\n')
           # END raw qualification snapshot
       - name: Retain raw build and packaging inputs
+        if: always() && steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: inputs-${{ matrix.sdk }}-${{ matrix.config }}
@@ -216,13 +229,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Package Release
-        if: matrix.config == 'Release'
+        if: matrix.config == 'Release' && steps.build_test.outcome == 'success'
         shell: pwsh
         run: |
           python tools/release/package.py --platform ${{ matrix.sdk }} --build "$env:RUNNER_TEMP/reader-build" --sdk-root "$env:RUNNER_TEMP/portals" --pugixml-source "$env:RUNNER_TEMP/reader-build/_deps/pugixml-src" --lexbor-source "$env:RUNNER_TEMP/reader-build/_deps/lexbor-src" --miniz-source "$env:RUNNER_TEMP/reader-build/_deps/miniz-src" --stb-source "$env:RUNNER_TEMP/reader-build/_deps/stb-src" --output "$env:RUNNER_TEMP/package" --version '${{ needs.validate.outputs.version }}' --commit '${{ needs.validate.outputs.commit }}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
-        if: matrix.config == 'Release'
+        if: matrix.config == 'Release' && steps.build_test.outcome == 'success'
         with:
           name: reader-${{ matrix.sdk }}
           path: |
@@ -231,6 +244,7 @@ jobs:
             ${{ runner.temp }}/package/SHA256SUMS
           if-no-files-found: error
       - name: UI and paged-reader smoke
+        if: steps.build_test.outcome == 'success'
         id: ui
         shell: pwsh
         run: |
@@ -254,6 +268,7 @@ jobs:
           python tests/two_page_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/two-page-smoke" @terminalArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Native Markdown graphics smoke
+        if: steps.build_test.outcome == 'success' && steps.ui.outcome == 'success'
         id: graphics
         shell: pwsh
         env:

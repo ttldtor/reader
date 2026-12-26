@@ -105,7 +105,7 @@ The release tag identifies product source. The dispatch commit identifies the
 qualification workflow and test harness. When they differ, admission requires
 both commits to be on `main`, the product commit to precede the harness, and all
 differences to be limited to the release/continuation workflows, the comic palette smoke and its two
-contract-test files, the deterministic settings-smoke contract fixture, the reviewed packaging helper and its focused tests, and this
+contract-test files, the deterministic settings-smoke contract fixture, the isolated host scene fixture, the three canonical-path storage fixtures, the reviewed packaging helper and its focused tests, and this
 release guide in English/Russian. CMake, dependency pins and product changes are
 rejected before compilation. The allowlisted workflow/test/packaging files are
 restored from the exact dispatch commit and checked against their Git blob identities; source/harness identities are retained
@@ -122,8 +122,10 @@ Release archives are packaged and uploaded immediately after successful build an
 CTest, before subsequent UI checks. The draft still waits for every native job,
 including all UI/native graphics checks. Early upload does not qualify a release;
 it preserves the exact archives for a reviewed harness-only continuation.
-Before packaging, raw executables, DLLs, the unchanged CMake cache and CTest log
-are also retained with source/harness identities and per-file hashes. Release
+After a successful build, raw executables, DLLs and the unchanged CMake cache
+are retained even if CTest fails. The snapshot records the actual CTest outcome
+and whether its log exists, with source/harness identities and per-file hashes.
+Packaging, UI, graphics and draft publication still require all their successful gates. Release
 snapshots additionally contain the verified SDK and only the notice/source files
 read by the packager from its four dependencies, without Git metadata or object files. These inputs are not qualified UI
 results. Identity, gate outcomes and available UI evidence are uploaded even on
@@ -200,3 +202,30 @@ Debug executable in both themes and wide/narrow terminals. It does not invoke
 CMake, compile, repeat CTest or repeat the already successful ordinary UI suite.
 Keep both failed runs, the successful continuation and their harness identities
 in the release ledger. Release archives and the physical package check are reused.
+
+### Reader 0.8.0 host-fixture qualification correction
+
+The first 0.8.0 qualification failed in `reader.portals_host`: its isolated
+`SceneFixture` did not install the mandatory file-mutation dispatch callback.
+The harness correction installs a no-op only in that fixture; production code
+and existing assertions remain unchanged. The exact `tests/portals_host_tests.cpp`
+path is admitted and restored from the immutable dispatch commit, with its Git
+blob recorded alongside the other overlay inputs. Product paths and SDK pins
+remain rejected. The v0.8.0 product tag is unchanged.
+
+That original workflow retained binaries only after a successful full CTest,
+so the failed configurations have logs but no executable/archive to reuse. They
+require a fresh qualified build; logs cannot reconstruct a missing binary.
+The corrected workflow retains raw successful-build inputs after failed CTest
+without labelling them qualified. The offline contracts execute successful,
+failed, missing-log and failed-build cases; no required test or deadline is removed.
+
+The same first qualification exposed Windows TEMP short-name aliases in the
+library, library-service and position fixtures. They now canonicalize their
+newly created roots, matching the registered locations returned by LibraryStore.
+Exact stored-path and legacy-registration assertions remain unchanged, including
+negative ownership/version/alias cases. Only `tests/library_tests.cpp`,
+`tests/library_service_tests.cpp` and `tests/position_tests.cpp` are additionally
+admitted and overlaid with recorded Git blobs. Local qualification repeats the
+four affected targets with normal and genuine 8.3 TEMP spellings before dispatch;
+this does not modify product paths, weaken validation or require a new product tag.

@@ -30,6 +30,8 @@ struct Fixture {
 
   Fixture() {
     std::filesystem::create_directories(path / "books");
+    // Match store-registered paths even when TEMP uses a Windows short-name alias.
+    path = std::filesystem::canonical(path);
   }
 
   ~Fixture() {

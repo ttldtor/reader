@@ -52,6 +52,8 @@ public:
       : path(std::filesystem::temp_directory_path() /
              ("reader-library-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
     std::filesystem::create_directories(path / "books");
+    // Match store-registered paths even when TEMP uses a Windows short-name alias.
+    path = std::filesystem::canonical(path);
   }
 
   ~Fixtures() {

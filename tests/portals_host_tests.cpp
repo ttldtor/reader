@@ -419,6 +419,8 @@ struct SceneFixture {
     app = ReadingModel::require(Application::create(options), "fixture application");
     managed = ReadingModel::require(ManagedScene::create(*app), "fixture managed scene");
     chrome = std::make_shared<ReaderChrome>(book.model);
+    // This synthetic scene does not mount file mutation handlers.
+    chrome->serviceFileMutation = [] {};
     chrome->pane.csv = std::make_shared<CsvTableController>(book.root, executor);
     chrome->pane.csv->attach(*app);
     chrome->menuActions.push_back(actions.action("fixture", ui::Action{{.caption = "Fixture command"}, [] {

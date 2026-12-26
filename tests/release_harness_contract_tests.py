@@ -19,7 +19,8 @@ import unittest
 WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/release.yml'
 OVERLAY = ('.github/workflows/release.yml', 'tests/comic_smoke.py',
            'tests/comic_palette_contract_tests.py', 'tests/settings_smoke_contract_tests.py',
-           'tests/release_harness_contract_tests.py',
+           'tests/release_harness_contract_tests.py', 'tests/portals_host_tests.cpp',
+           'tests/library_tests.cpp', 'tests/library_service_tests.cpp', 'tests/position_tests.cpp',
            'tools/release/package.py', 'tools/ci/test_release_helpers.py')
 
 
@@ -83,6 +84,16 @@ class HarnessAdmissionTests(unittest.TestCase):
         result = self.admit('tests/settings_smoke_contract_tests.py')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_host_fixture_correction_is_admitted(self):
+        result = self.admit('tests/portals_host_tests.cpp')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_canonical_registered_path_fixtures_are_admitted(self):
+        for path in ('tests/library_tests.cpp', 'tests/library_service_tests.cpp', 'tests/position_tests.cpp'):
+            with self.subTest(path=path):
+                result = self.admit(path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_product_ui_change_is_rejected(self):
         result = self.admit('src/ui/app.cpp')
         self.assertNotEqual(result.returncode, 0)
@@ -113,14 +124,19 @@ class HarnessAdmissionTests(unittest.TestCase):
 
     def test_packages_are_retained_before_ui_but_draft_waits_for_all_gates(self):
         workflow = WORKFLOW.read_text(encoding='utf-8')
-        self.assertLess(workflow.index('name: Build and full CTest'), workflow.index('name: Preserve raw inputs after successful CTest'))
+        self.assertLess(workflow.index('name: Full CTest'), workflow.index('name: Preserve raw inputs after build'))
         self.assertLess(workflow.index('name: Retain raw build and packaging inputs'), workflow.index('name: Package Release'))
         self.assertLess(workflow.index('name: reader-${{ matrix.sdk }}'), workflow.index('name: UI and paged-reader smoke'))
         self.assertIn('needs: [validate, native]', workflow)
+        self.assertIn('draft:\n    needs: [validate, native, terminal-pixels]', workflow)
+        for name in ('Package Release', 'UI and paged-reader smoke', 'Native Markdown graphics smoke'):
+            block = workflow.split('name: ' + name, 1)[1].split('      - ', 1)[0]
+            self.assertIn("steps.build_test.outcome == 'success'", block)
+        self.assertIn("if: always() && steps.build.outcome == 'success'", workflow)
 
 
 class RawSnapshotTests(unittest.TestCase):
-    def snapshot(self, result='success', config='Release'):
+    def snapshot(self, result='success', config='Release', build='success', with_log=True):
         temporary = tempfile.TemporaryDirectory(prefix='reader-snapshot-contract-')
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
@@ -136,10 +152,12 @@ class RawSnapshotTests(unittest.TestCase):
         for name, data in files.items():
             target = root / name; target.parent.mkdir(parents=True, exist_ok=True); target.write_bytes(data)
         (root / 'portals/reader-portals-receipt.json').write_text(json.dumps({'files': {'include/.notice': hashlib.sha256(files['portals/include/.notice']).hexdigest()}}))
+        if not with_log:
+            (root / 'reader-build/Testing/Temporary/LastTest.log').unlink()
         workflow = WORKFLOW.read_text(encoding='utf-8')
         block = workflow.split('          # BEGIN raw qualification snapshot\n', 1)[1]
         block = block.split('          # END raw qualification snapshot', 1)[0]
-        env = os.environ | {'RUNNER_TEMP': str(root), 'CTEST_RESULT': result, 'SNAPSHOT_PLATFORM': 'windows',
+        env = os.environ | {'RUNNER_TEMP': str(root), 'CTEST_RESULT': result, 'BUILD_RESULT': build, 'SNAPSHOT_PLATFORM': 'windows',
                             'SNAPSHOT_CONFIG': config, 'RELEASE_SOURCE': 'a' * 40, 'RELEASE_HARNESS': 'b' * 40}
         child = subprocess.run([sys.executable, '-c', textwrap.dedent(block)], cwd=root, env=env, capture_output=True, text=True)
         return root, child
@@ -160,8 +178,24 @@ class RawSnapshotTests(unittest.TestCase):
         raw_upload = workflow.split('name: Retain raw build and packaging inputs', 1)[1].split('name: Package Release', 1)[0]
         self.assertIn('include-hidden-files: true', raw_upload)
 
-    def test_failed_ctest_cannot_create_a_qualified_snapshot(self):
+    def test_failed_ctest_retains_inputs_without_claiming_qualification(self):
         root, result = self.snapshot(result='failure')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        identity = json.loads((root / 'retained-inputs/identity.json').read_text())
+        self.assertEqual(identity['build'], 'success')
+        self.assertEqual(identity['ctest'], 'failure')
+        self.assertIn('build/reader.exe', identity['files'])
+
+    def test_missing_ctest_log_preserves_binary_and_marks_missing_proof(self):
+        root, result = self.snapshot(result='failure', with_log=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        identity = json.loads((root / 'retained-inputs/identity.json').read_text())
+        self.assertFalse(identity['ctest_log_present'])
+        self.assertEqual(identity['ctest'], 'failure')
+        self.assertIn('build/reader.exe', identity['files'])
+
+    def test_failed_build_cannot_create_inputs(self):
+        root, result = self.snapshot(result='skipped', build='failure')
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((root / 'retained-inputs').exists())
 
