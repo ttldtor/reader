@@ -170,15 +170,17 @@ struct LibraryLimits {
  */
 class LibraryStore {
 public:
-  /** @param database Database path, or ":memory:" for an isolated catalogue. The internal form
+  /** @brief Open a bounded catalogue and resolve pending file operations before exposing its data.
+   * @param database Database path, or ":memory:" for an isolated catalogue. The internal form
    * ":memory:TOKEN" shares one in-process memory catalogue between live stores with the same token;
    * tokens contain 1..64 ASCII letters, digits or hyphens. No file/parent/sidecar is created for either
    * memory form. Up to 64 names may be live; memory data disappears after the last connection closes.
    * Named-memory initialization is serialized and mutations share a nonblocking in-process lease.
    * SQLite shared-cache reads may report a table-lock error during a transaction; no MVCC is promised.
    * For file-backed databases only the parent may be created.
-   * @param limits Hard admission bounds; existing databases exceeding them are rejected. */
-  explicit LibraryStore(std::filesystem::path database, LibraryLimits limits = {});
+   * @param limits Hard admission bounds; existing databases exceeding them are rejected.
+   * @param stop Cancellation for bounded startup recovery; pending files/journal remain recoverable. */
+  explicit LibraryStore(std::filesystem::path database, LibraryLimits limits = {}, std::stop_token stop = {});
   ~LibraryStore();
   LibraryStore(const LibraryStore &) = delete;
   LibraryStore &operator=(const LibraryStore &) = delete;
@@ -229,11 +231,18 @@ public:
    * and commits atomically without modifying books, scanning or registering directories.
    */
   void relink(std::uint64_t id, const std::filesystem::path &expectedOldPath, const std::filesystem::path &newPath);
-  /** @brief Rename or move one registered regular file within the same filesystem volume.
+  /** @brief Rename or move one registered regular file, including Windows cross-volume copies.
    * @param id Publication ID retained with OPDS provenance and position aliases.
    * @param expectedOldPath Exact current catalogue location; checked under its mutation lease.
    * @param destination Absolute target filename in an existing ordinary directory.
-   * Never replaces another file, follows symbolic-link components or copies across volumes.
+   * @param stop Cancellation checked in each bounded copy/comparison chunk before publication.
+   * Never replaces another file or follows symbolic-link components. Windows cross-volume moves
+   * create an exclusively owned copy, preserve the exact mtime and compare all bytes with bounded memory.
+   * Additional named data streams are refused before copying and before retiring the original.
+   * Filesystems that round the timestamp are refused before catalogue switch. A durable CLEANUP
+   * phase retains the original until the verified destination and catalogue commit are complete;
+   * failures after that commit require recovery, not rollback. POSIX cross-volume moves are refused
+   * because pathname unlink cannot provide the same identity-safe source deletion contract.
    * A persistent SQLite journal is committed before the native rename; interrupted completion
    * is recovered by native file identity and version before later catalogue mutations.
    * Throws ReaderError on invalid input, ownership/version conflict, locks, I/O or an ambiguous
@@ -241,10 +250,11 @@ public:
    * reopening either path. No-state/memory catalogues reject this operation.
    * Windows holds source and parent handles through completion. POSIX uses atomic no-replace
    * rename and pre/post identity checks; uncooperative source-entry races may leave a pending
-   * diagnostic rather than a catalogue update. Recovery never deletes or renames book files.
+   * diagnostic rather than a catalogue update. Cross-volume recovery removes only journal-owned temporary files
+   * or the native-identity-matching original after verifying the committed destination.
    */
   void relocate(std::uint64_t id, const std::filesystem::path &expectedOldPath,
-                const std::filesystem::path &destination);
+                const std::filesystem::path &destination, std::stop_token stop = {});
   /** @brief Inspect whether an interrupted native operation still needs recovery.
    * @return True when the bounded operation journal is nonempty; no filesystem access occurs.
    */

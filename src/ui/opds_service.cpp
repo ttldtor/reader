@@ -237,7 +237,7 @@ void OpdsService::retry() {
 
 void OpdsService::run(std::stop_token stop) noexcept {
   try {
-    LibraryStore store(database_);
+    LibraryStore store(database_, {}, stop);
     auto current = std::make_shared<OpdsState>();
     std::vector<std::shared_ptr<const OpdsState>> history;
     std::uint64_t revision = 0, acquisition = 0;

@@ -679,3 +679,15 @@ optional `READER_MOVE_OTHER_VOLUME_ROOT` points to an explicitly owned fixture
 parent on a different filesystem volume; tests report cross-volume rejection as
 unverified if it is absent or resolves to the source volume. The variable never
 names a user library and is used only by this test executable.
+
+### Cross-volume book-operation check
+
+`python tests/cross_volume_ui_smoke.py --help` documents the focused existing-binary
+Windows Move check. `--other-volume-root` must name a new owned fixture directory
+on a different volume from `--evidence-dir`. It verifies local/OPDS books in both
+palettes at 32/48 columns, bytes, identity, saved positions, restart and no repeat
+acquisition. Markdown checks retain source codec and exact reading return.
+The script records real VT/cell/input evidence, never builds and never accesses
+user books. `--help` needs no inputs and creates no files or processes. Exit 0
+success/help, 1 check/I/O/runtime error, 2 invalid arguments. Ordinary stop/recovery
+and copy failure cases are covered by the focused native catalogue tests.

@@ -3,6 +3,7 @@
 #include "library_file_operation.hpp"
 #include "reader/document.hpp"
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <limits>
@@ -101,6 +102,14 @@ public:
       CloseHandle(value_);
     value_ = std::exchange(other.value_, INVALID_HANDLE_VALUE);
     return *this;
+  }
+
+  void checkedClose() {
+    if (value_ != INVALID_HANDLE_VALUE) {
+      if (!CloseHandle(value_))
+        failure("Cannot confirm closing a book operation handle");
+      value_ = INVALID_HANDLE_VALUE;
+    }
   }
 
   HANDLE get() const noexcept {
@@ -247,6 +256,14 @@ std::optional<std::string> libraryFileIdentity(const std::filesystem::path &path
   return nativeIdentity(handle.get(), false);
 }
 
+std::optional<std::string> libraryFileKey(const std::filesystem::path &path) {
+  if (missing(path))
+    return std::nullopt;
+  inspectComponents(path);
+  auto handle = openHandle(path, false, false);
+  return nativeIdentity(handle.get(), true);
+}
+
 std::filesystem::path libraryMoveDestination(const std::filesystem::path &requested) {
   if (!requested.is_absolute() || requested.filename().empty() || requested.filename() == "." ||
       requested.filename() == ".." || requested.lexically_normal() != requested) {
@@ -316,17 +333,19 @@ struct LibraryFileMove::Impl {
     }
   }
 #endif
-  std::string sourceParentIdentity, destinationParentIdentity, token;
+  std::string sourceParentIdentity, destinationParentIdentity, token, key;
+  bool differentVolume{};
   bool performed{};
 
-  Impl(std::filesystem::path oldPath, std::filesystem::path newPath)
+  Impl(std::filesystem::path oldPath, std::filesystem::path newPath, bool allowCrossVolume = false,
+       bool createNew = false)
       : source(std::move(oldPath)), destination(std::move(newPath)) {
     if (!source.is_absolute() || source.lexically_normal() != source)
       failure("Invalid source file path");
 #ifdef _WIN32
     validateWindowsLeaf(source);
 #endif
-    inspectComponents(source);
+    inspectComponents(createNew ? source.parent_path() : source);
     destination = libraryMoveDestination(destination);
 #ifdef _WIN32
     holdAncestors(source.parent_path());
@@ -336,13 +355,25 @@ struct LibraryFileMove::Impl {
 #endif
     sourceParent = openHandle(source.parent_path(), true, true);
     destinationParent = openHandle(destination.parent_path(), true, true);
-    file = openHandle(source, false, true);
+    if (createNew) {
+#ifdef _WIN32
+      file = Handle(CreateFileW(source.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ, nullptr,
+                                CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+      if (file.get() == INVALID_HANDLE_VALUE)
+        failure("Cannot exclusively create a temporary book copy");
+#else
+      failure("Cross-volume book copies are not supported on this platform");
+#endif
+    } else {
+      file = openHandle(source, false, true);
+    }
     sourceParentIdentity = nativeIdentity(sourceParent.get(), true);
     destinationParentIdentity = nativeIdentity(destinationParent.get(), true);
     token = nativeIdentity(file.get(), false);
-    if (nativeIdentity(file.get(), false, true) != nativeIdentity(destinationParent.get(), true, true)) {
+    key = nativeIdentity(file.get(), true);
+    differentVolume = nativeIdentity(file.get(), false, true) != nativeIdentity(destinationParent.get(), true, true);
+    if (differentVolume && !allowCrossVolume)
       failure("Only moves within one filesystem volume are supported");
-    }
     const auto existing = libraryFileIdentity(destination);
     if (source != destination && existing && !(libraryCaseOnlyRename(source, destination) && *existing == token)) {
       failure("Destination already exists; no file was overwritten");
@@ -359,8 +390,8 @@ struct LibraryFileMove::Impl {
   }
 };
 
-LibraryFileMove::LibraryFileMove(std::filesystem::path source, std::filesystem::path destination)
-    : impl_(std::make_unique<Impl>(std::move(source), std::move(destination))) {
+LibraryFileMove::LibraryFileMove(std::filesystem::path source, std::filesystem::path destination, bool allowCrossVolume)
+    : impl_(std::make_unique<Impl>(std::move(source), std::move(destination), allowCrossVolume)) {
 }
 
 LibraryFileMove::~LibraryFileMove() = default;
@@ -375,6 +406,8 @@ bool LibraryFileMove::hasMoved() const noexcept {
 
 void LibraryFileMove::perform() {
   auto &state = *impl_;
+  if (state.differentVolume)
+    failure("A cross-volume move requires the journalled copy protocol");
   if (state.performed || state.source == state.destination)
     failure("Move was already performed or destination is unchanged");
   state.checkParents();
@@ -427,4 +460,223 @@ void LibraryFileMove::perform() {
     failure("Moved file identity changed; pending operation needs recovery");
   }
 }
+
+bool LibraryFileMove::crossVolume() const noexcept {
+  return impl_->differentVolume;
+}
+
+const std::string &LibraryFileMove::fileKey() const noexcept {
+  return impl_->key;
+}
+
+std::unique_ptr<LibraryFileMove> LibraryFileMove::createTemporary(const std::filesystem::path &path) {
+  auto result = std::unique_ptr<LibraryFileMove>(new LibraryFileMove());
+  result->impl_ = std::make_unique<Impl>(path, path, false, true);
+  return result;
+}
+
+namespace {
+#ifdef _WIN32
+constexpr std::size_t COPY_BUFFER_BYTES = 64 * 1024;
+
+void checkCopyStop(std::stop_token stop) {
+  if (stop.stop_requested())
+    failure("Book move cancelled; its journal protects the remaining files");
+}
+
+void rewindFile(HANDLE file) {
+  LARGE_INTEGER zero{};
+  if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN))
+    failure("Cannot seek a book copy handle");
+}
+
+DWORD readChunk(HANDLE file, std::array<char, COPY_BUFFER_BYTES> &buffer) {
+  DWORD count{};
+  if (!ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr))
+    failure("Cannot read book copy bytes");
+  return count;
+}
+#endif
+} // namespace
+
+bool LibraryFileMove::copyChunkTo(LibraryFileMove &temporary, std::stop_token stop) {
+#ifdef _WIN32
+  checkCopyStop(stop);
+  std::array<char, COPY_BUFFER_BYTES> buffer{};
+  const auto count = readChunk(impl_->file.get(), buffer);
+  if (!count)
+    return false;
+  DWORD offset{};
+  while (offset < count) {
+    checkCopyStop(stop);
+    DWORD written{};
+    if (!WriteFile(temporary.impl_->file.get(), buffer.data() + offset, count - offset, &written, nullptr) ||
+        !written) {
+      failure("Cannot write temporary book copy");
+    }
+    offset += written;
+  }
+  return true;
+#else
+  (void)temporary;
+  (void)stop;
+  failure("Cross-volume book copies are not supported on this platform");
+#endif
+}
+
+void LibraryFileMove::copyTo(LibraryFileMove &temporary, std::stop_token stop) {
+#ifdef _WIN32
+  auto &source = *impl_;
+  auto &target = *temporary.impl_;
+  source.checkParents();
+  target.checkParents();
+  if (nativeIdentity(source.file.get(), false) != source.token || nativeIdentity(target.file.get(), true) != target.key)
+    failure("Copy handle identity changed");
+  rewindFile(source.file.get());
+  rewindFile(target.file.get());
+  while (copyChunkTo(temporary, stop)) {
+  }
+  FILETIME modified{};
+  if (!GetFileTime(source.file.get(), nullptr, nullptr, &modified) ||
+      !SetFileTime(target.file.get(), nullptr, nullptr, &modified) || !FlushFileBuffers(target.file.get())) {
+    failure("Cannot preserve and synchronize the copied book timestamp");
+  }
+  const auto writtenVersion = nativeIdentity(target.file.get(), false);
+  // Closing the writing handle is part of timestamp validation: filesystems may
+  // defer last-write updates until close. Reacquire by persistent identity before
+  // trusting the exact version, and retain that new handle through publication.
+  auto continuity = openHandle(target.source, false, false);
+  if (nativeIdentity(continuity.get(), true) != target.key)
+    failure("Copied file identity changed before writer close");
+  target.file.checkedClose();
+  auto sealed = openHandle(target.source, false, true);
+  if (nativeIdentity(sealed.get(), true) != target.key || nativeIdentity(sealed.get(), false) != writtenVersion) {
+    failure("Copied book version changed when its writing handle closed");
+  }
+  target.file = std::move(sealed);
+  target.token = writtenVersion;
+  if (nativeIdentity(source.file.get(), false) != source.token)
+    failure("Source changed during copy");
+  // The public position guard uses file_clock ticks. Refuse rounding rather than relaxing that guard.
+  std::error_code error;
+  const auto sourceTime = std::filesystem::last_write_time(source.source, error);
+  if (error)
+    failure("Cannot verify source timestamp after copying");
+  const auto targetTime = std::filesystem::last_write_time(target.source, error);
+  if (error || sourceTime != targetTime)
+    failure("Destination filesystem cannot preserve the exact book timestamp");
+#else
+  (void)temporary;
+  (void)stop;
+  failure("Cross-volume book copies are not supported on this platform");
+#endif
+}
+
+bool LibraryFileMove::sameBytes(LibraryFileMove &other, std::stop_token stop) {
+#ifdef _WIN32
+  auto &first = *impl_;
+  auto &second = *other.impl_;
+  if (nativeIdentity(first.file.get(), false) != first.token ||
+      nativeIdentity(second.file.get(), false) != second.token)
+    failure("Book version changed before comparison");
+  rewindFile(first.file.get());
+  rewindFile(second.file.get());
+  std::array<char, COPY_BUFFER_BYTES> firstBytes{}, secondBytes{};
+  while (true) {
+    checkCopyStop(stop);
+    const auto a = readChunk(first.file.get(), firstBytes);
+    const auto b = readChunk(second.file.get(), secondBytes);
+    if (a != b || !std::equal(firstBytes.begin(), firstBytes.begin() + a, secondBytes.begin()))
+      return false;
+    if (!a)
+      break;
+  }
+  if (nativeIdentity(first.file.get(), false) != first.token ||
+      nativeIdentity(second.file.get(), false) != second.token)
+    failure("Book version changed during comparison");
+  return true;
+#else
+  (void)other;
+  (void)stop;
+  failure("Cross-volume book comparison is not supported on this platform");
+#endif
+}
+
+void LibraryFileMove::publishTo(const std::filesystem::path &destination) {
+  auto &state = *impl_;
+  const auto resolved = libraryMoveDestination(destination);
+  if (resolved.parent_path() != state.source.parent_path())
+    failure("Temporary publication must stay in its held directory");
+  state.destination = resolved;
+  perform();
+  state.source = resolved;
+}
+
+void LibraryFileMove::requireUnnamedStream() const {
+#ifdef _WIN32
+  // The first cross-volume implementation copies the unnamed stream only.
+  // A bounded native query fails closed rather than discarding annotations or other named data.
+  constexpr std::size_t STREAM_QUERY_BYTES = 64 * 1024;
+  alignas(FILE_STREAM_INFO) std::array<std::byte, STREAM_QUERY_BYTES> storage{};
+  if (!GetFileInformationByHandleEx(impl_->file.get(), FileStreamInfo, storage.data(),
+                                    static_cast<DWORD>(storage.size()))) {
+    failure("Cannot verify the absence of additional book data streams");
+  }
+  std::size_t offset{};
+  for (;;) {
+    constexpr auto HEADER_BYTES = offsetof(FILE_STREAM_INFO, StreamName);
+    if (offset > storage.size() - HEADER_BYTES)
+      failure("Invalid native stream information");
+    const auto *entry = reinterpret_cast<const FILE_STREAM_INFO *>(storage.data() + offset);
+    if (entry->StreamNameLength % sizeof(wchar_t) != 0 ||
+        entry->StreamNameLength > storage.size() - offset - HEADER_BYTES) {
+      failure("Invalid native stream name");
+    }
+    const std::wstring_view name(entry->StreamName, entry->StreamNameLength / sizeof(wchar_t));
+    if (name != L"::$DATA")
+      failure("Cross-volume Move cannot preserve additional named data streams");
+    if (!entry->NextEntryOffset)
+      break;
+    if (entry->NextEntryOffset < HEADER_BYTES || entry->NextEntryOffset > storage.size() - offset) {
+      failure("Invalid native stream offset");
+    }
+    offset += entry->NextEntryOffset;
+  }
+#else
+  failure("Cross-volume stream inspection is only supported on Windows");
+#endif
+}
+
+void LibraryFileMove::eraseOwned(std::string_view expectedKey, bool requireVersion) {
+#ifdef _WIN32
+  auto &state = *impl_;
+  if (state.key != expectedKey || libraryFileKey(state.source) != std::optional(std::string(expectedKey)) ||
+      (requireVersion && nativeIdentity(state.file.get(), false) != state.token)) {
+    failure("Refusing to remove a file whose identity or version changed");
+  }
+  if (requireVersion)
+    requireUnnamedStream();
+  FILE_DISPOSITION_INFO_EX disposition{};
+  disposition.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
+  if (!SetFileInformationByHandle(state.file.get(), FileDispositionInfoEx, &disposition, sizeof(disposition))) {
+    const auto error = GetLastError();
+    if (error != ERROR_INVALID_PARAMETER && error != ERROR_NOT_SUPPORTED)
+      failure("Cannot retire the held original book");
+    FILE_DISPOSITION_INFO ordinary{TRUE};
+    if (!SetFileInformationByHandle(state.file.get(), FileDispositionInfo, &ordinary, sizeof(ordinary))) {
+      failure("Cannot retire the held original book");
+    }
+  }
+  // Closing is part of retirement: accepted delete-pending alone must not clear the journal.
+  state.file.checkedClose();
+  const auto remaining = libraryFileKey(state.source);
+  if (remaining && *remaining == expectedKey)
+    failure("Original book deletion is still pending; restart to finish cleanup");
+#else
+  (void)expectedKey;
+  (void)requireVersion;
+  failure("Identity-safe cross-volume cleanup is not supported on this platform");
+#endif
+}
+
 } // namespace reader::detail

@@ -725,11 +725,19 @@ keeps the library record, OPDS acquisition and supported saved positions. An
 active book is released and reopened at the same mark, with its codec and view.
 A subsequently requested/opened document is never replaced by this restoration.
 
-The destination must be on the same filesystem volume and must not exist. A
-conflict or cancelled chooser preserves both books. A failed Rename retains its
+The destination must not exist. On Windows, Move also supports another filesystem
+volume. A conflict or cancelled chooser preserves both books. A failed Rename retains its
 name field and shows the error for correction. No roots, downloads or automatic
-cleanup are added. Folder-based comics and copying between volumes are separate
-features. These commands require saved state and are disabled with `--no-state`.
+cleanup are added. Folder-based comics remain unsupported. These commands require
+saved state and are disabled with `--no-state`.
+
+For another volume, Reader copies through a private destination file, compares
+its bytes in bounded chunks and preserves the source version before switching
+the library location. The original is removed only after the verified copy and
+catalogue update are recorded. Copy, verification or cleanup failures preserve
+recoverable data and report the incomplete operation; another file is never
+overwritten. Files with additional named data streams are refused rather than
+dropping those streams during a cross-volume move.
 
 An interrupted operation is checked against native file identity on restart.
 Reader finishes a proven move or safely abandons one that never started. An

@@ -26,7 +26,8 @@
 namespace reader {
 namespace {
 constexpr int APPLICATION_ID = 0x5244524c;
-constexpr int SCHEMA_VERSION = 4;
+constexpr int SCHEMA_VERSION = 5;
+constexpr int FILE_OPERATION_SCHEMA_VERSION = 4;
 constexpr int ALIASES_SCHEMA_VERSION = 3;
 constexpr std::size_t MAX_POSITION_ALIASES = 64;
 constexpr std::size_t MAX_FILE_TOKEN_BYTES = 256;
@@ -555,6 +556,7 @@ struct LibraryStore::Impl {
   mutable bool active{};
   bool inMemory{};
   std::string recoveryNotice;
+  std::stop_token recoveryStop;
 
   ~Impl() {
     sqlite3_close(db);
@@ -846,14 +848,158 @@ struct LibraryStore::Impl {
     }
   }
 
-  void recoverFileOperation() {
+  void clearFileOperation() {
+    Transaction transaction(db);
+    execute(db, "DELETE FROM file_operations WHERE slot=1");
+    transaction.commit();
+  }
+
+#ifdef _WIN32
+  bool copySourceOriginal(const std::filesystem::path &oldPath, const std::string &sourceToken) {
+    const auto identity = detail::libraryFileIdentity(oldPath);
+    if (identity == std::optional(sourceToken))
+      return true;
+    const auto timeSeparator = sourceToken.rfind(':');
+    const auto sizeSeparator = timeSeparator == std::string::npos || timeSeparator == 0
+                                 ? std::string::npos
+                                 : sourceToken.rfind(':', timeSeparator - 1);
+    if (sizeSeparator == std::string::npos)
+      fail("Invalid original copy identity in journal");
+    const auto originalKey = sourceToken.substr(0, sizeSeparator);
+    if (identity && detail::libraryFileKey(oldPath) == std::optional(originalKey)) {
+      fail("Original book changed after copying; both versions and the journal were preserved");
+    }
+    return false;
+  }
+#endif
+
+  void copyCleanup(std::int64_t publication, const std::filesystem::path &oldPath, const std::filesystem::path &target,
+                   const std::string &sourceToken, const std::string &copyToken, std::int64_t size,
+                   std::int64_t modified, std::stop_token stop) {
+#ifdef _WIN32
+    checkLocation(publication, pathKey(target), size, modified);
+    detail::LibraryFileMove finalCopy(target, target);
+    if (finalCopy.identity() != copyToken)
+      fail("Verified destination changed; original and journal were preserved");
+    if (copySourceOriginal(oldPath, sourceToken)) {
+      detail::LibraryFileMove source(oldPath, oldPath);
+      if (source.identity() != sourceToken || !source.sameBytes(finalCopy, stop)) {
+        fail("Source and verified destination differ; neither file was deleted");
+      }
+      source.eraseOwned(source.fileKey());
+    }
+    // A missing/reoccupied former name is never a deletion target.
+    clearFileOperation();
+    recoveryNotice = "Recovered cross-volume cleanup; the verified destination is available.";
+#else
+    (void)publication;
+    (void)oldPath;
+    (void)target;
+    (void)sourceToken;
+    (void)copyToken;
+    (void)size;
+    (void)modified;
+    (void)stop;
+    fail("Identity-safe cross-volume recovery is only supported on Windows; files were preserved");
+#endif
+  }
+
+  void recoverCopy(std::int64_t publication, const std::filesystem::path &oldPath, const std::filesystem::path &target,
+                   const std::string &sourceToken, std::int64_t size, std::int64_t modified, const std::string &phase,
+                   const std::filesystem::path &temporary, const std::string &temporaryKey,
+                   const std::string &copyToken, std::stop_token stop) {
+#ifdef _WIN32
+    if (!temporary.is_absolute() || temporary.lexically_normal() != temporary ||
+        temporary.parent_path() != target.parent_path() || temporary == target || temporary == oldPath) {
+      fail("Invalid temporary path in pending copy journal");
+    }
+    if (phase == "CLEANUP") {
+      copyCleanup(publication, oldPath, target, sourceToken, copyToken, size, modified, stop);
+      return;
+    }
+    checkLocation(publication, pathKey(oldPath), size, modified);
+    const bool sourceOriginal = copySourceOriginal(oldPath, sourceToken);
+    if (phase == "PREPARED" || phase == "COPYING") {
+      if (!sourceOriginal)
+        fail("Copy source changed; pending files were preserved");
+      detail::LibraryFileMove source(oldPath, oldPath);
+      if (source.identity() != sourceToken)
+        fail("Copy source changed while acquiring recovery ownership");
+      const auto existingKey = detail::libraryFileKey(temporary);
+      if (existingKey) {
+        if (temporaryKey.empty() || *existingKey != temporaryKey) {
+          fail("Unclaimed or replaced temporary file was preserved for inspection");
+        }
+        detail::LibraryFileMove ownedTemporary(temporary, temporary);
+        ownedTemporary.eraseOwned(temporaryKey, false);
+      }
+      clearFileOperation();
+      recoveryNotice = "Interrupted copy cancelled; the original book remains at its previous location.";
+      return;
+    }
+    if (phase != "VERIFIED" || copyToken.empty() || temporaryKey.empty())
+      fail("Invalid pending copy phase");
+    const auto finalIdentity = detail::libraryFileIdentity(target);
+    const auto tempIdentity = detail::libraryFileIdentity(temporary);
+    if (finalIdentity == std::optional(copyToken)) {
+      if (tempIdentity == std::optional(copyToken))
+        fail("Verified copy has ambiguous temporary and final names");
+    } else {
+      if (finalIdentity || tempIdentity != std::optional(copyToken)) {
+        fail("Verified destination missing or occupied; source and journal were preserved");
+      }
+      detail::LibraryFileMove verified(temporary, temporary);
+      if (verified.fileKey() != temporaryKey || verified.identity() != copyToken)
+        fail("Verified temporary copy changed");
+      if (sourceOriginal) {
+        detail::LibraryFileMove source(oldPath, oldPath);
+        if (source.identity() != sourceToken || !source.sameBytes(verified, stop))
+          fail("Verified copy bytes differ from source");
+      }
+      verified.publishTo(target);
+    }
+    {
+      detail::LibraryFileMove finalCopy(target, target);
+      if (finalCopy.identity() != copyToken)
+        fail("Published copy changed while acquiring recovery ownership");
+      if (sourceOriginal) {
+        detail::LibraryFileMove source(oldPath, oldPath);
+        if (source.identity() != sourceToken || !source.sameBytes(finalCopy, stop))
+          fail("Published copy bytes differ from source");
+      }
+      Transaction catalogue(db);
+      replaceLocation(publication, oldPath, target);
+      execute(db, "UPDATE file_operations SET phase='CLEANUP' WHERE slot=1");
+      catalogue.commit();
+    }
+    copyCleanup(publication, oldPath, target, sourceToken, copyToken, size, modified, stop);
+#else
+    (void)publication;
+    (void)oldPath;
+    (void)target;
+    (void)sourceToken;
+    (void)size;
+    (void)modified;
+    (void)phase;
+    (void)temporary;
+    (void)temporaryKey;
+    (void)copyToken;
+    (void)stop;
+    fail("Identity-safe cross-volume recovery is only supported on Windows; files were preserved");
+#endif
+  }
+
+  void recoverFileOperation(std::stop_token stop = {}) {
+    if (!stop.stop_possible())
+      stop = recoveryStop;
     if (scalar(db, "SELECT count(*) FROM file_operations") == 0)
       return;
     if (inMemory || scalar(db, "SELECT count(*) FROM file_operations") != 1) {
       fail("Invalid pending file operation journal");
     }
-    Statement row(
-      db, "SELECT publication,old_path,new_path,file_token,size,modified,case_only FROM file_operations WHERE slot=1");
+    Statement row(db, "SELECT "
+                      "publication,old_path,new_path,file_token,size,modified,case_only,kind,phase,temp_path,temp_key,"
+                      "copy_token FROM file_operations WHERE slot=1");
     if (!row.step())
       fail("Invalid pending file operation journal");
     const auto publication = row.number(0);
@@ -863,12 +1009,24 @@ struct LibraryStore::Impl {
     const auto size = row.number(4);
     const auto modified = row.number(5);
     const bool caseOnly = row.number(6) != 0;
+    const auto kind = row.text(7, 16);
+    const auto phase = row.text(8, 16);
+    const auto temporary = textPath(row.text(9, MAX_PATH_BYTES));
+    const auto temporaryKey = row.text(10, MAX_FILE_TOKEN_BYTES);
+    const auto copiedToken = row.text(11, MAX_FILE_TOKEN_BYTES);
     if (publication <= 0 || token.empty() || !oldPath.is_absolute() || !newPath.is_absolute() ||
         oldPath.lexically_normal() != oldPath || newPath.lexically_normal() != newPath || oldPath == newPath ||
         row.step()) {
       fail("Invalid pending file operation journal");
     }
 
+    if (kind == "copy") {
+      recoverCopy(publication, oldPath, newPath, token, size, modified, phase, temporary, temporaryKey, copiedToken,
+                  stop);
+      return;
+    }
+    if (kind != "rename")
+      fail("Unknown pending file operation kind");
     checkLocation(publication, pathKey(oldPath), size, modified);
     const auto oldIdentity = detail::libraryFileIdentity(oldPath);
     const auto newIdentity = detail::libraryFileIdentity(newPath);
@@ -968,7 +1126,9 @@ struct LibraryStore::Impl {
   }
 };
 
-LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits) : impl_(std::make_unique<Impl>()) {
+LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits, std::stop_token stop)
+    : impl_(std::make_unique<Impl>()) {
+  impl_->recoveryStop = stop;
   if (limits.maxFiles == 0 || limits.maxFiles > 1000000 || limits.maxEntries == 0 || limits.maxEntries > 100000 ||
       limits.maxDepth > 256 || limits.maxRoots == 0 || limits.maxRoots > 64 || limits.maxPageBytes == 0 ||
       limits.maxPageBytes > 4 * 1024 * 1024 || limits.maxDatabaseBytes < 1024 * 1024 ||
@@ -1050,8 +1210,9 @@ LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits)
   const bool fresh = application == 0 && version == 0 && tables == 0;
 
   if (!fresh &&
-      (application != APPLICATION_ID || (version != PREVIOUS_SCHEMA_VERSION && version != INTERMEDIATE_SCHEMA_VERSION &&
-                                         version != ALIASES_SCHEMA_VERSION && version != SCHEMA_VERSION))) {
+      (application != APPLICATION_ID ||
+       (version != PREVIOUS_SCHEMA_VERSION && version != INTERMEDIATE_SCHEMA_VERSION &&
+        version != ALIASES_SCHEMA_VERSION && version != FILE_OPERATION_SCHEMA_VERSION && version != SCHEMA_VERSION))) {
     fail("Unrelated database or unsupported catalogue schema version");
   }
 
@@ -1159,7 +1320,7 @@ LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits)
         "media_type TEXT NOT NULL DEFAULT '',cover_uri TEXT NOT NULL DEFAULT '',PRIMARY KEY(catalogue,entry,format));"
         "PRAGMA user_version=2;");
     } else if (current != INTERMEDIATE_SCHEMA_VERSION && current != ALIASES_SCHEMA_VERSION &&
-               current != SCHEMA_VERSION) {
+               current != FILE_OPERATION_SCHEMA_VERSION && current != SCHEMA_VERSION) {
       fail("Catalogue schema changed during migration");
     }
 
@@ -1173,7 +1334,8 @@ LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits)
     if (current == INTERMEDIATE_SCHEMA_VERSION) {
       execute(db, "CREATE TABLE position_aliases(publication INTEGER NOT NULL REFERENCES publications(id),"
                   "path TEXT NOT NULL,PRIMARY KEY(publication,path)); PRAGMA user_version=3;");
-    } else if (current != ALIASES_SCHEMA_VERSION && current != SCHEMA_VERSION) {
+    } else if (current != ALIASES_SCHEMA_VERSION && current != FILE_OPERATION_SCHEMA_VERSION &&
+               current != SCHEMA_VERSION) {
       fail("Catalogue schema changed during alias migration");
     }
 
@@ -1189,9 +1351,20 @@ LibraryStore::LibraryStore(std::filesystem::path database, LibraryLimits limits)
                   "old_path TEXT NOT NULL,new_path TEXT NOT NULL,file_token TEXT NOT NULL,size INTEGER NOT "
                   "NULL,modified INTEGER NOT NULL,"
                   "case_only INTEGER NOT NULL); PRAGMA user_version=4;");
-    } else if (current != SCHEMA_VERSION) {
+    } else if (current != FILE_OPERATION_SCHEMA_VERSION && current != SCHEMA_VERSION) {
       fail("Catalogue schema changed during file-operation migration");
     }
+    transaction.commit();
+  }
+
+  if (scalar(db, "PRAGMA user_version") == FILE_OPERATION_SCHEMA_VERSION) {
+    Transaction transaction(db);
+    execute(db, "ALTER TABLE file_operations ADD COLUMN kind TEXT NOT NULL DEFAULT 'rename';"
+                "ALTER TABLE file_operations ADD COLUMN phase TEXT NOT NULL DEFAULT 'PREPARED';"
+                "ALTER TABLE file_operations ADD COLUMN temp_path TEXT NOT NULL DEFAULT '';"
+                "ALTER TABLE file_operations ADD COLUMN temp_key TEXT NOT NULL DEFAULT '';"
+                "ALTER TABLE file_operations ADD COLUMN copy_token TEXT NOT NULL DEFAULT '';"
+                "PRAGMA user_version=5;");
     transaction.commit();
   }
 
@@ -1519,12 +1692,12 @@ std::string LibraryStore::recoveryNotice() const {
 }
 
 void LibraryStore::relocate(std::uint64_t id, const std::filesystem::path &expectedOldPath,
-                            const std::filesystem::path &destination) {
+                            const std::filesystem::path &destination, std::stop_token stop) {
   Access access(impl_->active);
   if (impl_->inMemory)
     fail("Rename and Move require a persistent library state directory");
   ScanLease lease(impl_->scanLockPath, impl_->memoryGate);
-  impl_->recoverFileOperation();
+  impl_->recoverFileOperation(stop);
   if (id == 0 || id > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ||
       !expectedOldPath.is_absolute() || expectedOldPath.lexically_normal() != expectedOldPath) {
     fail("Invalid publication or source path");
@@ -1536,7 +1709,23 @@ void LibraryStore::relocate(std::uint64_t id, const std::filesystem::path &expec
     fail("Move path is unchanged or exceeds catalogue bounds");
   }
 
-  detail::LibraryFileMove operation(expectedOldPath, target);
+  detail::LibraryFileMove operation(expectedOldPath, target, true);
+#ifndef _WIN32
+  if (operation.crossVolume())
+    fail("Identity-safe cross-volume moves are only supported on Windows");
+#endif
+  if (stop.stop_requested())
+    fail("Book move cancelled before publication");
+  std::filesystem::path temporary;
+  if (operation.crossVolume()) {
+    operation.requireUnnamedStream();
+    Statement unique(impl_->db, "SELECT lower(hex(randomblob(16)))");
+    if (!unique.step())
+      fail("Cannot allocate a temporary copy name");
+    temporary = target.parent_path() / (".reader-move-" + unique.text(0, 32) + ".tmp");
+    if (pathKey(temporary).size() > MAX_PATH_BYTES)
+      fail("Temporary copy path exceeds catalogue bounds");
+  }
   std::error_code error;
   const auto size = std::filesystem::file_size(expectedOldPath, error);
   const auto modified =
@@ -1569,7 +1758,68 @@ void LibraryStore::relocate(std::uint64_t id, const std::filesystem::path &expec
     journal.bind(6, ticks);
     journal.bind(7, static_cast<std::int64_t>(detail::libraryCaseOnlyRename(expectedOldPath, target)));
     journal.step();
+    if (operation.crossVolume()) {
+      Statement copy(impl_->db, "UPDATE file_operations SET kind='copy',phase='PREPARED',temp_path=? WHERE slot=1");
+      copy.bind(1, pathKey(temporary));
+      copy.step();
+    }
     prepared.commit();
+  }
+
+  if (operation.crossVolume()) {
+#ifdef _WIN32
+    std::unique_ptr<detail::LibraryFileMove> copy;
+    bool published = false;
+    try {
+      copy = detail::LibraryFileMove::createTemporary(temporary);
+      {
+        Transaction copying(impl_->db);
+        Statement own(impl_->db, "UPDATE file_operations SET phase='COPYING',temp_key=? WHERE slot=1");
+        own.bind(1, copy->fileKey());
+        own.step();
+        copying.commit();
+      }
+      operation.copyTo(*copy, stop);
+      if (!operation.sameBytes(*copy, stop))
+        fail("Copied book differs from source; original was preserved");
+      {
+        Transaction verified(impl_->db);
+        Statement record(impl_->db, "UPDATE file_operations SET phase='VERIFIED',copy_token=? WHERE slot=1");
+        record.bind(1, copy->identity());
+        record.step();
+        verified.commit();
+      }
+      if (stop.stop_requested())
+        fail("Book move cancelled before publication");
+      copy->publishTo(target);
+      published = true;
+      {
+        Transaction catalogue(impl_->db);
+        impl_->checkLocation(publication, oldKey, static_cast<std::int64_t>(size), ticks);
+        impl_->replaceLocation(publication, expectedOldPath, target);
+        execute(impl_->db, "UPDATE file_operations SET phase='CLEANUP' WHERE slot=1");
+        catalogue.commit();
+      }
+      // Both original and verified copy remain held. After this commit cancellation
+      // means finishing bounded cleanup, never rolling the catalogue back.
+      operation.eraseOwned(operation.fileKey());
+      impl_->clearFileOperation();
+      return;
+    } catch (...) {
+      if (!published && (!copy || !copy->hasMoved())) {
+        if (detail::libraryFileIdentity(expectedOldPath) != std::optional(operation.identity()))
+          throw;
+        if (copy)
+          copy->eraseOwned(copy->fileKey(), false);
+        else if (detail::libraryFileKey(temporary))
+          throw;
+        impl_->clearFileOperation();
+      }
+      throw;
+    }
+#else
+    fail("Identity-safe cross-volume moves are only supported on Windows");
+#endif
   }
 
   try {

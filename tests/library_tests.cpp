@@ -15,6 +15,8 @@
 #include <limits>
 #include <sqlite3.h>
 #include <stdexcept>
+#include <stop_token>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -280,8 +282,11 @@ public:
     check(token.has_value(), "Missing journal fixture source");
     const auto oldText = oldPath.generic_u8string(), newText = newPath.generic_u8string();
     sqlite3_stmt *statement{};
-    check(sqlite3_prepare_v2(db_, "INSERT INTO file_operations VALUES(1,?,?,?,?,?,?,?)", -1, &statement, nullptr) ==
-            SQLITE_OK,
+    check(sqlite3_prepare_v2(
+            db_,
+            "INSERT INTO file_operations(slot,publication,old_path,new_path,file_token,size,modified,case_only) "
+            "VALUES(1,?,?,?,?,?,?,?)",
+            -1, &statement, nullptr) == SQLITE_OK,
           "Cannot prepare interrupted journal");
     sqlite3_bind_int64(statement, 1, static_cast<sqlite3_int64>(id));
     sqlite3_bind_text(statement, 2, reinterpret_cast<const char *>(oldText.c_str()), -1, SQLITE_TRANSIENT);
@@ -293,6 +298,36 @@ public:
     const auto result = sqlite3_step(statement);
     sqlite3_finalize(statement);
     check(result == SQLITE_DONE, "Cannot retain interrupted journal");
+  }
+
+  void copyState(std::uint64_t id, const std::filesystem::path &oldPath, const std::filesystem::path &newPath,
+                 const std::filesystem::path &temporary, std::string_view phase, std::string_view key,
+                 std::string_view copied, bool catalogued = false) {
+    prepare(id, oldPath, newPath);
+    const auto tempText = temporary.generic_u8string();
+    sqlite3_stmt *statement{};
+    check(sqlite3_prepare_v2(
+            db_, "UPDATE file_operations SET kind='copy',phase=?,temp_path=?,temp_key=?,copy_token=? WHERE slot=1", -1,
+            &statement, nullptr) == SQLITE_OK,
+          "Cannot prepare copy journal fixture");
+    sqlite3_bind_text(statement, 1, phase.data(), static_cast<int>(phase.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 2, reinterpret_cast<const char *>(tempText.c_str()), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 3, key.data(), static_cast<int>(key.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 4, copied.data(), static_cast<int>(copied.size()), SQLITE_TRANSIENT);
+    const auto result = sqlite3_step(statement);
+    sqlite3_finalize(statement);
+    check(result == SQLITE_DONE, "Cannot write copy journal fixture");
+    if (catalogued) {
+      const auto target = newPath.generic_u8string();
+      check(sqlite3_prepare_v2(db_, "UPDATE local_locations SET path=?,root=NULL WHERE publication=?", -1, &statement,
+                               nullptr) == SQLITE_OK,
+            "Cannot prepare cleanup catalogue fixture");
+      sqlite3_bind_text(statement, 1, reinterpret_cast<const char *>(target.c_str()), -1, SQLITE_TRANSIENT);
+      sqlite3_bind_int64(statement, 2, static_cast<sqlite3_int64>(id));
+      const auto changed = sqlite3_step(statement);
+      sqlite3_finalize(statement);
+      check(changed == SQLITE_DONE, "Cannot write cleanup catalogue fixture");
+    }
   }
 
 private:
@@ -509,6 +544,12 @@ void relocateJournalRecovery() {
       id = store.findByPath(source)->id;
       JournalDatabase journal(database);
       journal.prepare(id, source, target);
+      // Retain a pending operation from the shipped stage-three schema through migration.
+      journal.sql("ALTER TABLE file_operations DROP COLUMN kind;"
+                  "ALTER TABLE file_operations DROP COLUMN phase;"
+                  "ALTER TABLE file_operations DROP COLUMN temp_path;"
+                  "ALTER TABLE file_operations DROP COLUMN temp_key;"
+                  "ALTER TABLE file_operations DROP COLUMN copy_token; PRAGMA user_version=4;");
     }
     if (destinationConflict) {
       std::ofstream(target) << "unrelated destination";
@@ -527,6 +568,25 @@ void relocateJournalRecovery() {
             "Prepared-before-native recovery should keep the original file");
     }
   }
+}
+
+std::filesystem::path otherVolumeRoot() {
+  std::filesystem::path otherRoot;
+#ifdef _WIN32
+  const auto required = GetEnvironmentVariableW(L"READER_MOVE_OTHER_VOLUME_ROOT", nullptr, 0);
+  if (required != 0) {
+    std::wstring value(required, L'\0');
+    const auto length = GetEnvironmentVariableW(L"READER_MOVE_OTHER_VOLUME_ROOT", value.data(), required);
+    check(length > 0 && length < required, "Other-volume fixture environment changed while reading");
+    value.resize(length);
+    otherRoot = std::move(value);
+  }
+#else
+  if (const auto *value = std::getenv("READER_MOVE_OTHER_VOLUME_ROOT"); value && *value) {
+    otherRoot = value;
+  }
+#endif
+  return otherRoot;
 }
 
 void relocateCaseOnlyAndCrossVolume() {
@@ -557,22 +617,7 @@ void relocateCaseOnlyAndCrossVolume() {
   check(caseRestarted.findByPath(caseTarget)->id == id && !caseRestarted.hasPendingRelocation(),
         "Case-only move did not recover");
 #endif
-  // The coordinator may provide an owned directory on another real volume. No drive search occurs.
-  std::filesystem::path otherRoot;
-#ifdef _WIN32
-  const auto required = GetEnvironmentVariableW(L"READER_MOVE_OTHER_VOLUME_ROOT", nullptr, 0);
-  if (required != 0) {
-    std::wstring value(required, L'\0');
-    const auto length = GetEnvironmentVariableW(L"READER_MOVE_OTHER_VOLUME_ROOT", value.data(), required);
-    check(length > 0 && length < required, "Other-volume fixture environment changed while reading");
-    value.resize(length);
-    otherRoot = std::move(value);
-  }
-#else
-  if (const auto *value = std::getenv("READER_MOVE_OTHER_VOLUME_ROOT"); value && *value) {
-    otherRoot = value;
-  }
-#endif
+  const auto otherRoot = otherVolumeRoot();
   if (!otherRoot.empty()) {
     Fixtures fixture;
     fixture.book("source.fb2");
@@ -588,15 +633,23 @@ void relocateCaseOnlyAndCrossVolume() {
     if (sourceToken.substr(0, sourceToken.find(':')) != markerToken.substr(0, markerToken.find(':'))) {
       LibraryStore store(fixture.path / "library.sqlite");
       store.scan(fixture.path / "books");
+#ifdef _WIN32
+      const auto contents = fileBytes(source);
+      const auto stamp = std::filesystem::last_write_time(source);
+      const auto bookId = store.findByPath(source)->id;
+      store.relocate(bookId, source, outside / "moved.fb2");
+      check(!std::filesystem::exists(source) && fileBytes(outside / "moved.fb2") == contents &&
+              std::filesystem::last_write_time(outside / "moved.fb2") == stamp &&
+              store.findByPath(outside / "moved.fb2")->id == bookId && !store.hasPendingRelocation(),
+            "Cross-volume move lost bytes, timestamp or publication identity");
+      std::cout << "Cross-volume copy verified\n";
+#else
       rejected(
         [&] {
           store.relocate(store.findByPath(source)->id, source, outside / "moved.fb2");
         },
-        "Cross-volume move was accepted");
-      check(std::filesystem::exists(source) && !std::filesystem::exists(outside / "moved.fb2") &&
-              !store.hasPendingRelocation(),
-            "Rejected cross-volume move changed a file");
-      std::cout << "Cross-volume rejection verified\n";
+        "Unsupported identity-safe cross-volume cleanup was accepted");
+#endif
     } else {
       std::cout << "Cross-volume rejection unverified: fixture has the same native volume\n";
     }
@@ -606,6 +659,236 @@ void relocateCaseOnlyAndCrossVolume() {
     std::cout << "Cross-volume rejection unverified: no owned other-volume fixture supplied\n";
   }
 }
+
+#ifdef _WIN32
+struct CopyFixtures {
+  Fixtures local;
+  std::filesystem::path permitted, outside, source, target, temporary, database;
+  std::string contents;
+  std::uint64_t id{};
+  std::filesystem::file_time_type timestamp;
+
+  explicit CopyFixtures(const std::filesystem::path &root, bool namedStream = false) {
+    permitted = std::filesystem::canonical(root);
+    outside = permitted / local.path.filename();
+    check(outside.parent_path() == permitted, "Copy fixture escaped its owned volume root");
+    check(std::filesystem::create_directory(outside), "Copy fixture directory already exists");
+    source = local.path / "books" / "source.fb2";
+    target = outside / "destination.fb2";
+    temporary = outside / ".owned-copy.tmp";
+    database = local.path / "copy.sqlite";
+    constexpr std::size_t FIXTURE_BYTES = 3 * 64 * 1024 + 123;
+    contents.resize(FIXTURE_BYTES);
+    for (std::size_t index = 0; index < contents.size(); ++index)
+      contents[index] = static_cast<char>(index % 251);
+    std::ofstream(source, std::ios::binary).write(contents.data(), static_cast<std::streamsize>(contents.size()));
+    if (namedStream) {
+      std::ofstream annotation(std::filesystem::path(source.native() + L":annotation"));
+      annotation << "must survive";
+      check(annotation.good(), "Cannot create owned ADS fixture before catalogue observation");
+    }
+    timestamp = std::filesystem::last_write_time(source);
+    LibraryStore store(database);
+    BookMetadata metadata;
+    metadata.title = "Original binary copy fixture";
+    metadata.format = "FB2";
+    id = store.importAcquisition(source, metadata, {"opds", "copy-entry", "https://example.test/opds"});
+  }
+
+  ~CopyFixtures() {
+    if (outside.parent_path() == permitted) {
+      std::error_code error;
+      std::filesystem::remove_all(outside, error);
+    }
+  }
+
+  void duplicate(const std::filesystem::path &path, bool corrupt = false) const {
+    auto bytes = contents;
+    if (corrupt)
+      bytes[bytes.size() / 2] ^= 1;
+    std::ofstream(path, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    std::filesystem::last_write_time(path, timestamp);
+  }
+};
+
+void crossVolumeCopyPhases() {
+  const auto other = otherVolumeRoot();
+  if (other.empty()) {
+    std::cout << "Cross-volume phase fixtures not executed: no owned second-volume root\n";
+    return;
+  }
+  {
+    CopyFixtures fixture(other);
+    const auto a = *reader::detail::libraryFileKey(fixture.source);
+    std::ofstream(fixture.temporary) << "volume marker";
+    const auto b = *reader::detail::libraryFileKey(fixture.temporary);
+    std::filesystem::remove(fixture.temporary);
+    if (a.substr(0, a.find(':')) == b.substr(0, b.find(':'))) {
+      std::cout << "Cross-volume phase fixtures not executed: supplied root is on the same native volume\n";
+      return;
+    }
+  }
+  for (const bool cleanupFailure : {false, true}) {
+    CopyFixtures fixture(other);
+    {
+      LibraryStore store(fixture.database);
+      JournalDatabase journal(fixture.database);
+      journal.sql(cleanupFailure ? "CREATE TRIGGER stop_copy BEFORE DELETE ON file_operations WHEN OLD.phase='CLEANUP' "
+                                   "BEGIN SELECT RAISE(ABORT,'cleanup fault'); END;"
+                                 : "CREATE TRIGGER stop_copy BEFORE UPDATE OF path ON local_locations BEGIN SELECT "
+                                   "RAISE(ABORT,'catalogue fault'); END;");
+      rejected(
+        [&] {
+          store.relocate(fixture.id, fixture.source, fixture.target);
+        },
+        "Copy phase fault did not stop completion");
+      check(fileBytes(fixture.target) == fixture.contents && store.hasPendingRelocation(),
+            "Validated copy or cleanup journal was lost");
+      check(std::filesystem::exists(fixture.source) != cleanupFailure,
+            "Source lifetime crossed the wrong catalogue phase");
+      journal.sql("DROP TRIGGER stop_copy;");
+    }
+    if (cleanupFailure)
+      std::ofstream(fixture.source) << "foreign replacement";
+    LibraryStore restarted(fixture.database);
+    check(restarted.findByPath(fixture.target)->id == fixture.id && !restarted.hasPendingRelocation() &&
+            fileBytes(fixture.target) == fixture.contents &&
+            std::filesystem::last_write_time(fixture.target) == fixture.timestamp,
+          "Interrupted copy did not retain identity, bytes and timestamp");
+    check(!cleanupFailure || fileBytes(fixture.source) == "foreign replacement",
+          "Recovery deleted a replacement source");
+    check(cleanupFailure || !std::filesystem::exists(fixture.source),
+          "Recovery failed to retire the verified original");
+    const auto acquisition = restarted.findAcquisition("https://example.test/opds", "copy-entry", "FB2");
+    check(acquisition && acquisition->id == fixture.id && acquisition->positionAliases.size() == 1 &&
+            acquisition->positionAliases.front() == fixture.source,
+          "Cross-volume recovery lost OPDS provenance or the old position alias");
+  }
+  for (const unsigned scenario : {0U, 1U, 2U, 3U, 4U}) {
+    CopyFixtures fixture(other);
+    fixture.duplicate(fixture.target);
+    {
+      JournalDatabase journal(fixture.database);
+      journal.copyState(fixture.id, fixture.source, fixture.target, fixture.temporary, "CLEANUP",
+                        *reader::detail::libraryFileKey(fixture.target),
+                        *reader::detail::libraryFileIdentity(fixture.target), true);
+    }
+    if (scenario == 0)
+      std::filesystem::remove(fixture.target);
+    if (scenario == 1)
+      std::ofstream(fixture.target, std::ios::app) << "changed";
+    if (scenario == 4)
+      std::ofstream(fixture.source, std::ios::app) << "new source content";
+    std::stop_source cancel;
+    if (scenario == 2)
+      cancel.request_stop();
+    if (scenario == 3) {
+      std::filesystem::rename(fixture.source, fixture.local.path / "original-backup.fb2");
+      std::ofstream(fixture.source) << "foreign source";
+      LibraryStore restarted(fixture.database);
+      check(!restarted.hasPendingRelocation() && fileBytes(fixture.source) == "foreign source",
+            "Cleanup recovery touched an unrelated source");
+    } else {
+      rejected(
+        [&] {
+          LibraryStore restarted(fixture.database, {}, cancel.get_token());
+        },
+        "Unsafe or cancelled copy cleanup was accepted");
+      JournalDatabase journal(fixture.database);
+      check(journal.count() == 1 &&
+              fileBytes(fixture.source) == (scenario == 4 ? fixture.contents + "new source content" : fixture.contents),
+            "Failed cleanup deleted the original or its journal");
+      check(scenario != 4 || fileBytes(fixture.target) == fixture.contents,
+            "Changed-original refusal modified the verified destination");
+    }
+  }
+  for (const unsigned scenario : {0U, 1U, 2U, 3U}) {
+    CopyFixtures fixture(other);
+    fixture.duplicate(fixture.temporary, scenario == 0);
+    const auto ownedKey = *reader::detail::libraryFileKey(fixture.temporary);
+    const auto copyToken = *reader::detail::libraryFileIdentity(fixture.temporary);
+    {
+      JournalDatabase journal(fixture.database);
+      journal.copyState(fixture.id, fixture.source, fixture.target, fixture.temporary,
+                        scenario == 0   ? "VERIFIED"
+                        : scenario == 1 ? "PREPARED"
+                                        : "COPYING",
+                        scenario == 1 ? "" : ownedKey, scenario == 0 ? copyToken : "");
+    }
+    if (scenario == 3) {
+      std::filesystem::rename(fixture.temporary, fixture.outside / "owned-backup.tmp");
+      std::ofstream(fixture.temporary) << "foreign temporary";
+    }
+    if (scenario == 2) {
+      LibraryStore restarted(fixture.database);
+      check(!restarted.hasPendingRelocation() && !std::filesystem::exists(fixture.temporary),
+            "Owned partial copy was not safely aborted");
+    } else {
+      rejected(
+        [&] {
+          LibraryStore restarted(fixture.database);
+        },
+        "Wrong-content or unowned temporary copy was accepted");
+      JournalDatabase journal(fixture.database);
+      check(journal.count() == 1 && std::filesystem::exists(fixture.temporary),
+            "Ambiguous temporary copy or journal was deleted");
+    }
+    check(fileBytes(fixture.source) == fixture.contents && !std::filesystem::exists(fixture.target),
+          "Copy recovery damaged the original or published an unverified copy");
+  }
+  {
+    CopyFixtures fixture(other);
+    {
+      reader::detail::LibraryFileMove original(fixture.source, fixture.target, true);
+      auto partial = reader::detail::LibraryFileMove::createTemporary(fixture.temporary);
+      check(original.copyChunkTo(*partial, {}), "Partial copy fixture did not write its first chunk");
+      std::stop_source cancel;
+      cancel.request_stop();
+      rejected(
+        [&] {
+          original.copyTo(*partial, cancel.get_token());
+        },
+        "Cancelled copy continued");
+      check(std::filesystem::file_size(fixture.temporary) > 0 &&
+              std::filesystem::file_size(fixture.temporary) < fixture.contents.size(),
+            "Cancellation fixture did not leave a bounded partial copy");
+      partial->eraseOwned(partial->fileKey(), false);
+    }
+    check(fileBytes(fixture.source) == fixture.contents && !std::filesystem::exists(fixture.temporary),
+          "Cancelled native copy damaged the source or retained its owned temporary");
+  }
+  {
+    CopyFixtures fixture(other);
+    std::stop_source cancel;
+    cancel.request_stop();
+    LibraryStore store(fixture.database);
+    rejected(
+      [&] {
+        store.relocate(fixture.id, fixture.source, fixture.target, cancel.get_token());
+      },
+      "Already cancelled move was accepted");
+    check(!store.hasPendingRelocation() && fileBytes(fixture.source) == fixture.contents &&
+            !std::filesystem::exists(fixture.target),
+          "Early cancellation changed files or retained a journal");
+  }
+  {
+    CopyFixtures fixture(other, true);
+    const auto stream = std::filesystem::path(fixture.source.native() + L":annotation");
+    LibraryStore store(fixture.database);
+    bool namedStreamRejected = false;
+    try {
+      store.relocate(fixture.id, fixture.source, fixture.target);
+    } catch (const ReaderError &error) {
+      namedStreamRejected = std::string_view(error.what()).find("named data streams") != std::string_view::npos;
+    }
+    check(namedStreamRejected, "Cross-volume ADS refusal did not report its data-preservation restriction");
+    check(!store.hasPendingRelocation() && fileBytes(fixture.source) == fixture.contents &&
+            fileBytes(stream) == "must survive" && !std::filesystem::exists(fixture.target),
+          "Named-stream refusal damaged source data or published a partial copy");
+  }
+  std::cout << "Cross-volume phase, corruption, cancellation and ownership fixtures completed\n";
+}
+#endif
 
 void identityAndSearch() {
   Fixtures fixture;
@@ -2133,6 +2416,9 @@ void opdsSharedMemoryCatalogue() {
 
 int main() {
   try {
+#ifdef _WIN32
+    crossVolumeCopyPhases();
+#endif
     relocatePreservesIdentity();
     relocateRejectsUnsafeInputs();
     relocateJournalRecovery();

@@ -183,7 +183,7 @@ void LibraryService::cancel() {
 
 void LibraryService::run(std::stop_token stop) noexcept {
   try {
-    LibraryStore store(database_, limits_);
+    LibraryStore store(database_, limits_, stop);
     std::uint64_t completedGeneration = std::numeric_limits<std::uint64_t>::max();
     auto latest = std::make_shared<LibraryState>();
     latest->catalogueIdentity = store.identity();
@@ -242,7 +242,7 @@ void LibraryService::run(std::stop_token stop) noexcept {
         latest->relocateError.clear();
         latest->relocateNeedsRecovery = false;
         try {
-          store.relocate(relocate->id, relocate->oldPath, relocate->newPath);
+          store.relocate(relocate->id, relocate->oldPath, relocate->newPath, stop);
         } catch (const ReaderError &error) {
           latest->relocateError = error.what();
           // A failed journal inspection is uncertain too; never tell UI to reopen the old path.

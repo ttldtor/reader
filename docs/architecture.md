@@ -655,27 +655,41 @@ script callbacks, user-defined functions or external engines.
 ### Registered book file operations
 
 **Rename** changes one filename while preserving its extension; **Move** chooses
-an existing destination directory and keeps the filename. Both are explicit,
-same-volume, regular-file operations on registered publications. No-state sessions
+an existing destination directory and keeps the filename. Both are explicit
+regular-file operations on registered publications; Windows also supports
+Move between filesystem volumes. No-state sessions
 cannot start them because recovery requires a durable catalogue. The destination
 is never overwritten; a file, symlink or other publication already occupying it
 is a conflict. Roots are not implicitly added and acquisition provenance is not
 rewritten. Moving outside a scan root retains an explicit catalogue location.
 
-A single bounded schema-4 journal row records the publication, expected paths,
+A single bounded schema-5 journal row records the publication, expected paths,
 size/mtime and native volume/file identity in a FULL-synchronous SQLite transaction
-before the native no-replace rename. The catalogue and journal completion commit
-together after the file identity is verified. Scans/imports use the same mutation
-lease and resolve pending operations before observing paths. Recovery aborts an
-unstarted operation when the original is intact and the target absent, or commits
-a target proved to be the original file; ambiguity preserves files and reports
-an error. A post-rename database/synchronization error keeps the journal and
+before any book filesystem mutation. Within a volume, catalogue update and
+journal completion commit together after the native no-replace rename and file
+identity check. Scans/imports use the same mutation lease and resolve pending
+operations before observing paths. Same-volume recovery aborts an unstarted
+operation when the original is intact and the target absent, or commits a target
+proved to be the original file; ambiguity preserves files and reports an error. A post-rename database/synchronization error keeps the journal and
 stops the worker rather than claiming that the old path is safe to reopen.
+
+For another Windows volume, the journal also records the copy phase, private
+temporary path and separately persisted native ownership identity. The source
+remains held while bounded chunks are copied, its exact modification time is
+preserved and all bytes are compared again. Only a durably verified copy may be
+published with a no-replace rename. The catalogue transaction switches the
+location while retaining a cleanup journal; only then may the original be deleted
+through its held verified identity. Cleanup recovery compares both copies again
+before source deletion. Missing or altered targets preserve the original and
+journal; foreign files are never removed by pathname guesswork. Copy and compare
+loops observe worker stop requests between chunks before publication. Once
+published, the durable phase determines completion or later recovery. POSIX
+cross-volume moves are refused until an equivalent safe deletion contract exists.
 
 For an active book the UI first saves an accepted mark against the retained
 size/mtime of the loaded version; a changed source is refused before overwriting
-its existing mark. It then retires text, source, search, table and image bindings. A separate completed-retirement acknowledgement
-precedes worker admission. Native sharing errors remain explicit failures; Reader
+its existing mark. It then retires text, source, search, table and image bindings.
+A separate completed-retirement acknowledgement precedes worker admission. Native sharing errors remain explicit failures; Reader
 does not stop other processes or blindly retry filesystem mutations. The book is
 reopened with its codec, representation and exact Markdown return mark only if
 the user has not requested/opened another document. This internal reopen does
@@ -696,3 +710,20 @@ write-access requirements for synchronization follow
 [FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers).
 Ordinary ancestor directory handles are retained until completion as well as the
 source file handle. Admission rejects paths that contain an observed reparse point.
+Cross-volume timestamp preservation follows
+[SetFileTime](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfiletime),
+with exact readback because filesystem timestamp precision can differ. Held-source
+cleanup uses
+[FILE_DISPOSITION_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_disposition_info).
+These guarantees do not establish universal power-loss behavior on every storage
+device; unresolved recovery preserves data instead of guessing.
+
+
+The first cross-volume implementation admits only the unnamed data stream.
+Additional named streams are refused before copying and source deletion rather
+than discarded. See [NTFS file streams](https://learn.microsoft.com/en-us/windows/win32/fileio/file-streams).
+
+Catalogue and OPDS workers pass their stop token to startup recovery. The initial
+managed-position lookup for a direct command-line book remains synchronous before
+the scene exists; resolving a pending operation there may delay initial display.
+It never bypasses recovery or saves a default mark over unresolved state.
