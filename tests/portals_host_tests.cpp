@@ -1775,8 +1775,10 @@ void pendingTextPageGeometry() {
   }
   ModelFixture book(file, {}, 40);
   book.model->selectPageLayout(PageLayout::TWO_PAGES);
-  // Global row assertions require a natural source origin, not an explicit
-  // logical reveal whose global visual row is intentionally unproven.
+  // Natural-origin assertions must clear both reveal and its retained logical
+  // anchor: width-qualified book presentation otherwise restores that anchor
+  // through an explicit reveal, whose global visual row is unproven.
+  book.model->currentText.reset();
   book.model->pendingReveal.reset();
   SceneFixture scene(book);
   scene.size = {110, 24};
@@ -1788,6 +1790,7 @@ void pendingTextPageGeometry() {
   const auto referenceFrame = [&](CellSize geometry, bool precedingRow = false) {
     ModelFixture reference(file, {}, 40);
     reference.model->selectPageLayout(PageLayout::TWO_PAGES);
+    reference.model->currentText.reset();
     reference.model->pendingReveal.reset();
     SceneFixture referenceScene(reference);
     referenceScene.size = geometry;
@@ -1809,6 +1812,11 @@ void pendingTextPageGeometry() {
     check(frame.anchor && !frame.preparing && !frame.error, "Reference explicit page rows must commit");
     return std::pair{*frame.anchor, acceptedPaint(referenceScene)};
   };
+  const auto atDocumentOrigin = [](const auto &frame) {
+    const auto *position = frame.anchor ? std::get_if<MixedTextPosition>(&frame.anchor->position) : nullptr;
+
+    return position && position->block.value == 1 && position->byteOffset == 0;
+  };
   const auto initialStatus = status();
 
   const auto initialMessage =
@@ -1817,7 +1825,9 @@ void pendingTextPageGeometry() {
                 initialStatus.firstRow ? std::to_string(*initialStatus.firstRow) : "unknown", initialStatus.preparing,
                 initialStatus.error ? std::to_string(static_cast<int>(*initialStatus.error)) : "none");
 
-  check(initialStatus.effectiveColumnCount == 2 && initialStatus.firstRow == 0, initialMessage.c_str());
+  check(initialStatus.effectiveColumnCount == 2 && initialStatus.firstRow == 0 && atDocumentOrigin(initialStatus) &&
+          !initialStatus.preparing && !initialStatus.error,
+        initialMessage.c_str());
   scene.size = {48, 24};
   scene.pump();
   check(status().preparing && status().effectiveColumnCount == 2,
@@ -1838,9 +1848,13 @@ void pendingTextPageGeometry() {
         "Deferred PageDown must exactly match fresh single-column explicit page rows, anchor and accepted paint");
 
   book.model->open(file);
+  book.model->currentText.reset();
   book.model->pendingReveal.reset();
   scene.settle();
-  check(status().firstRow == 0, "A fresh natural origin must reset the second reflow scenario");
+  const auto reopenedStatus = status();
+
+  check(reopenedStatus.firstRow == 0 && atDocumentOrigin(reopenedStatus),
+        "A fresh natural origin must reset the second reflow scenario");
   scene.size = {110, 32};
   scene.pump();
   check(status().preparing, "Height-changing reflow must be pending before worker completion");
@@ -1858,6 +1872,7 @@ void pendingTextPageGeometry() {
 
   for (const bool geometryFailure : {false, true}) {
     book.model->open(file);
+    book.model->currentText.reset();
     book.model->pendingReveal.reset();
     scene.settle();
     scene.executor.reject = true;
