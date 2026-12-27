@@ -1,0 +1,342 @@
+name: Release 0.9.1 retained graphics continuation
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/release-091-graphics-continuation.yml'
+      - 'tools/ci/graphics_recovery_091.py'
+      - 'tests/graphics_recovery_091_contract_tests.py'
+      - 'tests/native_graphics_smoke.py'
+      - 'tests/native_graphics_contract_tests.py'
+      - 'docs/releasing.md'
+      - 'docs/releasing.ru.md'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  contracts:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate observer and retained graphics admission contracts
+        run: |
+          set -euo pipefail
+          python3 tests/native_graphics_contract_tests.py
+          python3 tests/graphics_recovery_091_contract_tests.py
+  validate:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.admit.outputs.matrix }}
+      windows_inputs: ${{ steps.admit.outputs.windows_inputs }}
+      windows_package: ${{ steps.admit.outputs.windows_package }}
+      linux_package: ${{ steps.admit.outputs.linux_package }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch original qualification metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir admission
+          gh api repos/${{ github.repository }}/actions/runs/52181273272 > admission/run.json
+          gh api 'repos/${{ github.repository }}/actions/runs/52181273272/attempts/1/jobs?per_page=100' > admission/jobs.json
+          gh api 'repos/${{ github.repository }}/actions/runs/52181273272/artifacts?per_page=100' > admission/artifacts.json
+      - name: Admit fixed source, original gates and harness paths
+        id: admit
+        env:
+          DISPATCH_HARNESS: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git fetch origin main --tags
+          source=6cb02b274556c55ca9814df4142b8c0c90c11d01
+          test "$(git rev-parse 'refs/tags/v0.9.1^{commit}')" = "$source"
+          git merge-base --is-ancestor "$source" "$DISPATCH_HARNESS"
+          git merge-base --is-ancestor "$DISPATCH_HARNESS" origin/main
+          git diff --name-only "$source" "$DISPATCH_HARNESS" > admission/paths.txt
+          python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          from tools.ci import graphics_recovery_091 as policy
+          out = Path('admission')
+          policy.validate_paths((out / 'paths.txt').read_text().splitlines())
+          policy.validate_run(policy.read_json(out / 'run.json'), policy.read_json(out / 'jobs.json'))
+          policy.validate_metadata(policy.read_json(out / 'artifacts.json'))
+          for pin in policy.PINS.values():
+              for path, blob in pin['original_overlay_blobs'].items():
+                  actual = subprocess.check_output(['git', 'rev-parse', policy.SOURCE + ':' + path], text=True).strip()
+                  policy.require(actual == blob, 'Original overlay differs: ' + path)
+          matrix = []
+          for key, pin in policy.PINS.items():
+              platform, config = key.split('-')
+              matrix.append({'os': 'windows-2022' if platform == 'windows' else 'ubuntu-24.04',
+                             'platform': platform, 'config': config,
+                             'inputs': pin['artifacts']['inputs-' + key]['id'],
+                             'evidence': pin['artifacts']['qualification-' + key]['id']})
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('matrix=' + json.dumps({'include': matrix}), file=output)
+              print('windows_inputs=' + str(policy.PINS['windows-Release']['artifacts']['inputs-windows-Release']['id']), file=output)
+              for platform in ('windows', 'linux'):
+                  print(platform + '_package=' + str(policy.PINS[platform + '-Release']['artifacts']['reader-' + platform]['id']), file=output)
+          (out / 'identity.json').write_text(json.dumps({'source_commit': policy.SOURCE,
+              'original_harness': policy.SOURCE, 'original_run': policy.RUN, 'original_attempt': 1,
+              'dispatch_harness': os.environ['DISPATCH_HARNESS'], 'admitted_paths': sorted(policy.ALLOWED)}, indent=2) + '\n')
+          PY
+      - name: Validate continuation contracts
+        run: |
+          set -euo pipefail
+          python3 tests/graphics_recovery_091_contract_tests.py
+          python3 tests/native_graphics_contract_tests.py
+      - name: Preserve original admission evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphics-091-original-admission
+          path: admission
+          if-no-files-found: error
+          retention-days: 14
+  graphics:
+    name: graphics (${{ matrix.platform }}, ${{ matrix.config }})
+    if: github.event_name == 'workflow_dispatch'
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.validate.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ matrix.inputs }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/retained-inputs
+          run-id: 52181273272
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ matrix.evidence }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/original-evidence
+          run-id: 52181273272
+          github-token: ${{ github.token }}
+      - name: Validate retained binaries and prior successful suites
+        shell: python
+        env:
+          NATIVE_PLATFORM: ${{ matrix.platform }}
+          NATIVE_CONFIG: ${{ matrix.config }}
+          DISPATCH_HARNESS: ${{ github.sha }}
+        run: |
+          import json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd()))
+          from tools.ci import graphics_recovery_091 as policy
+          root = Path(os.environ['RUNNER_TEMP'])
+          identity = policy.validate_artifacts(root / 'retained-inputs', root / 'original-evidence',
+              os.environ['NATIVE_PLATFORM'], os.environ['NATIVE_CONFIG'])
+          identity['dispatch_harness'] = os.environ['DISPATCH_HARNESS']
+          out = root / 'recovery/graphics-evidence'
+          out.mkdir(parents=True)
+          (out / 'identity.json').write_text(json.dumps(identity, indent=2) + '\n')
+      - name: Apply and verify the admitted observer overlay
+        shell: pwsh
+        env:
+          DISPATCH_HARNESS: ${{ github.sha }}
+        run: |
+          git checkout --detach 6cb02b274556c55ca9814df4142b8c0c90c11d01
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $paths = @('.github/workflows/release-091-graphics-continuation.yml', 'tools/ci/graphics_recovery_091.py', 'tests/graphics_recovery_091_contract_tests.py', 'tests/native_graphics_smoke.py', 'tests/native_graphics_contract_tests.py', 'docs/releasing.md', 'docs/releasing.ru.md')
+          git restore --source=$env:DISPATCH_HARNESS --worktree -- $paths
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $blobs = @{}
+          foreach ($path in $paths) {
+            $actual = git hash-object -- $path
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $expected = git rev-parse "$($env:DISPATCH_HARNESS):$path"
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw "Overlay differs: $path" }
+            $blobs[$path] = $actual
+          }
+          $path = "$env:RUNNER_TEMP/recovery/graphics-evidence/identity.json"
+          $identity = Get-Content -Raw $path | ConvertFrom-Json
+          $identity | Add-Member -NotePropertyName overlay_blobs -NotePropertyValue $blobs
+          $identity | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 $path
+      - name: Fetch pinned Windows test console
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python tools/ci/fetch_conpty.py "$env:RUNNER_TEMP/conpty"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native Markdown graphics smoke
+        id: graphics
+        shell: pwsh
+        env:
+          READER_SOURCE_COMMIT: 6cb02b274556c55ca9814df4142b8c0c90c11d01
+        run: |
+          $exe = if ($IsWindows) { 'reader.exe' } else { 'reader' }
+          $terminalArgs = @()
+          if ($IsWindows) { $terminalArgs = @('--conpty-dll', "$env:RUNNER_TEMP/conpty/conpty.dll") }
+          else {
+            chmod +x "$env:RUNNER_TEMP/retained-inputs/build/reader"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python tests/native_graphics_smoke.py --exe "$env:RUNNER_TEMP/retained-inputs/build/$exe" --evidence-dir "$env:RUNNER_TEMP/recovery/native-graphics-smoke" @terminalArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify all retained bytes remain unchanged
+        id: retained
+        if: always()
+        shell: python
+        run: |
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd()))
+          from tools.ci import graphics_recovery_091 as policy
+          root = Path(os.environ['RUNNER_TEMP'])
+          identity = policy.read_json(root / 'recovery/graphics-evidence/identity.json')
+          key = identity['platform'] + '-' + identity['configuration']
+          policy.require(policy.digest(root / 'retained-inputs/identity.json') == policy.PINS[key]['identity_sha256'], 'Retained identity changed')
+          policy.validate_inventory(root / 'retained-inputs', identity['retained_files'])
+      - name: Record continuation outcomes
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/recovery/graphics-evidence" | Out-Null
+          @{ native_graphics = '${{ steps.graphics.outcome }}'; retained_bytes = '${{ steps.retained.outcome }}' } |
+            ConvertTo-Json | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/recovery/graphics-evidence/gates.json"
+      - name: Preserve continuation captures and provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphics-091-${{ matrix.platform }}-${{ matrix.config }}
+          path: ${{ runner.temp }}/recovery
+          if-no-files-found: error
+          retention-days: 14
+  terminal-pixels:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [validate, graphics]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.validate.outputs.windows_inputs }}
+          merge-multiple: true
+          path: retained
+          run-id: 52181273272
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: graphics-091-windows-Release
+          path: qualification
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.validate.outputs.windows_package }}
+          merge-multiple: true
+          path: package
+          run-id: 52181273272
+          github-token: ${{ github.token }}
+      - name: Install reference terminal
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xterm x11-apps xfonts-base xauth xdotool
+      - name: Verify original package and new capture provenance
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd()))
+          from tools.ci import graphics_recovery_091 as policy
+          identity = policy.read_json('retained/identity.json')
+          policy.require(policy.digest('retained/identity.json') == policy.PINS['windows-Release']['identity_sha256'], 'Wrong original inputs')
+          policy.validate_inventory('retained', identity['files'])
+          expected = identity['files']['build/reader.exe']
+          policy.validate_package('package', 'windows', expected)
+          recovery = policy.read_json('qualification/graphics-evidence/identity.json')
+          policy.require(recovery['source_commit'] == policy.SOURCE and recovery['original_run'] == policy.RUN and
+              recovery['reader_sha256'] == expected and recovery['dispatch_harness'] == os.environ['GITHUB_SHA'], 'Wrong continuation provenance')
+          policy.require(policy.read_json('qualification/graphics-evidence/gates.json') ==
+              {'native_graphics': 'success', 'retained_bytes': 'success'}, 'Failed continuation gates')
+          policy.require(policy.read_json('qualification/native-graphics-smoke/result.json').get('passed') is True, 'Failed graphics summary')
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              print('READER_EXE_SHA256=' + expected, file=output)
+          PY
+      - name: Check virtual-terminal contracts
+        run: python3 tests/test_virtual_terminal_pixels.py
+      - name: Replay continuation output and check real framebuffer pixels
+        run: |
+          set -euo pipefail
+          for theme in dark light auto; do
+            xvfb-run -a -s '-screen 0 1280x960x24 -nolisten tcp' python3 tests/virtual_terminal_pixels.py \
+              --source "qualification/native-graphics-smoke/background-$theme" \
+              --out "pixels/$theme" --theme "$theme" \
+              --expected-exe-sha256 "$READER_EXE_SHA256" --expected-source-commit 6cb02b274556c55ca9814df4142b8c0c90c11d01
+          done
+      - name: Preserve reference-terminal frames and provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphics-091-terminal-pixels-windows-Release
+          path: pixels
+          if-no-files-found: error
+          retention-days: 14
+  draft:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [validate, graphics, terminal-pixels]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.validate.outputs.windows_package }}
+          merge-multiple: true
+          path: dist/reader-windows
+          run-id: 52181273272
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.validate.outputs.linux_package }}
+          merge-multiple: true
+          path: dist/reader-linux
+          run-id: 52181273272
+          github-token: ${{ github.token }}
+      - name: Verify unchanged original archives and create draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch origin main --tags
+          test "$(git rev-parse 'refs/tags/v0.9.1^{commit}')" = 6cb02b274556c55ca9814df4142b8c0c90c11d01
+          git merge-base --is-ancestor 6cb02b274556c55ca9814df4142b8c0c90c11d01 origin/main
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from tools.ci import graphics_recovery_091 as policy
+          packages = {}
+          for platform in ('windows', 'linux'):
+              pin = policy.PINS[platform + '-Release']
+              packages[platform] = policy.validate_package('dist/reader-' + platform, platform, pin['reader_sha256'])
+          Path('dist/original-package-identity.json').write_text(json.dumps(packages, indent=2) + '\n')
+          PY
+          (cd dist/reader-windows && sha256sum -c SHA256SUMS)
+          (cd dist/reader-linux && sha256sum -c SHA256SUMS)
+          cat dist/reader-windows/SHA256SUMS dist/reader-linux/SHA256SUMS > dist/SHA256SUMS
+          printf '%s\n' 'Draft: add reviewed release notes before publication.' > dist/notes.md
+          gh release create v0.9.1 --verify-tag --draft --title 'Reader v0.9.1' --notes-file dist/notes.md dist/reader-windows/*.zip dist/reader-linux/*.tar.gz dist/SHA256SUMS
+      - name: Preserve original package identities
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphics-091-original-package-identity
+          path: dist/original-package-identity.json
+          if-no-files-found: error
+          retention-days: 14

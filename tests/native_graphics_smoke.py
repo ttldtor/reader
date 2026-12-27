@@ -107,6 +107,19 @@ def decode(payload):
 
 
 
+def prose_marker(text, marker):
+    """Match a complete reading phrase across horizontal spacing, retaining cell offsets.
+
+    Keep rows, framing, punctuation and words intact: this observer does not join
+    wrapped lines or normalize literal source/fallback content.
+    """
+    words = marker.split()
+    if not words:
+        return None
+    pattern = r'(?<!\w)' + r'[ \t]+'.join(re.escape(word) for word in words) + r'(?!\w)'
+    return re.search(pattern, text)
+
+
 def capture_graphics(session, label, marker='GRAPHICS_BEGIN', *, since=0, minimum=2, background=None):
     raw = bytes(session.child.raw[since:])
     clears = list(re.finditer(rb'\x1b\[(?:2|3)J', raw))
@@ -118,8 +131,8 @@ def capture_graphics(session, label, marker='GRAPHICS_BEGIN', *, since=0, minimu
     if expected is None:
         for row, cells in enumerate(screen.grid):
             line = ''.join(cells)
-            if marker in line:
-                color = screen.colors[row][line.index(marker)][1]
+            if match := prose_marker(line, marker):
+                color = screen.colors[row][match.start()][1]
                 expected = [int(color[index:index + 2], 16) for index in (1, 3, 5)]
                 break
         else:
@@ -235,7 +248,7 @@ def run(args, evidence, checks):
 
 def at_sample_boundary(text, tokens, *, end):
     """Observe sample navigation before issuing the next fixture input."""
-    if not ready(text, False) or not all(token in text for token in tokens):
+    if not ready(text, False) or not all(prose_marker(text, token) for token in tokens):
         return False
     blocks = re.search(r'\bblock\s+(\d+)/(\d+)', text)
     mark = reading_mark(text)
@@ -283,26 +296,26 @@ def run_math_sample(args, evidence, checks, case):
     themes = ('dark', 'light') if args.theme == 'both' else (args.theme,)
     for theme in themes:
         with Session(args, evidence, case + '-' + theme, book, columns=112, rows=40, theme=theme) as session:
-            session.wait(lambda t: ready(t, False) and ready_marker in t, prefix + '-wide-ready')
+            session.wait(lambda t: ready(t, False) and prose_marker(t, ready_marker), prefix + '-wide-ready')
             require(source_marker not in session.text(), 'Supported formula stayed source')
             require(fallback in session.text(), 'Unsupported formula lost source fallback')
             wide = capture_graphics(session, prefix + '-wide', marker)
             require(len(wide) == expected_rasters, 'All supported sample graphics must render')
             session.resize(32, 40)
-            session.wait(lambda t: ready(t, False) and ready_marker in t, prefix + '-narrow-ready')
+            session.wait(lambda t: ready(t, False) and prose_marker(t, ready_marker), prefix + '-narrow-ready')
             narrow = capture_graphics(session, prefix + '-narrow', marker)
             require(len(narrow) == expected_rasters, 'Narrow sample lost a graphic')
             require(all(row['content_width'] <= 300 for row in narrow), 'Formula exceeds narrow column')
             session.send(TOGGLE)
             session.wait(lambda t: ready(t, True) and source_marker in t, prefix + '-source')
             session.send(TOGGLE)
-            session.wait(lambda t: ready(t, False) and ready_marker in t, prefix + '-reading')
+            session.wait(lambda t: ready(t, False) and prose_marker(t, ready_marker), prefix + '-reading')
             session.send(b'\x1b[F')
             session.wait(lambda t: at_sample_boundary(t, end_tokens, end=True), prefix + '-end')
             session.send(b'\x1b[H')
             session.wait(lambda t: at_sample_boundary(t, (marker,), end=False), prefix + '-home')
             session.resize(112, 40)
-            session.wait(lambda t: ready(t, False) and ready_marker in t, prefix + '-wide-restored')
+            session.wait(lambda t: ready(t, False) and prose_marker(t, ready_marker), prefix + '-wide-restored')
             capture_graphics(session, prefix + '-restored', marker)
             checks.append({'case': case, 'theme': theme, 'checks': session.checks, 'wide': wide, 'narrow': narrow})
     require(hashlib.sha256(book.read_bytes()).hexdigest() == original, 'Math source mutated')
@@ -317,7 +330,7 @@ def run_background(args, evidence, checks):
     for theme in themes:
         with Session(args, evidence, 'background-' + theme, book, columns=112, rows=40,
                      theme=theme, default_colors=replies) as session:
-            session.wait(lambda t: ready(t, False) and 'The curve' in t, 'background-wide-ready')
+            session.wait(lambda t: ready(t, False) and prose_marker(t, 'The curve'), 'background-wide-ready')
             baseline = capture_graphics(session, 'background-wide', 'The curve')
             background = baseline[0]['cell_background_rgb']
 
@@ -343,7 +356,7 @@ def run_background(args, evidence, checks):
             capture_graphics(session, 'background-home', since=offset, minimum=1, background=background)
             offset = len(session.child.raw)
             session.resize(112, 40)
-            session.wait(lambda t: ready(t, False) and 'The curve' in t and fresh_graphic(offset),
+            session.wait(lambda t: ready(t, False) and prose_marker(t, 'The curve') and fresh_graphic(offset),
                          'background-wide-restored')
             capture_graphics(session, 'background-restored', since=offset, background=background)
             checks.append({'case': 'background', 'theme': theme, 'checks': session.checks,
