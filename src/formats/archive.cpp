@@ -115,6 +115,7 @@ Document loadEpub(ZipArchive &archive, const Limits &limits) {
 
   document.title = nodeText(child(metadata, "title"));
   document.author = nodeText(child(metadata, "creator"));
+  document.language = declaredNaturalLanguage(child(metadata, "language").child_value());
 
   struct Item {
     std::string path;

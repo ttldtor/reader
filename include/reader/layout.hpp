@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #pragma once
+#include "book_style.hpp"
 #include "document.hpp"
 #include "text.hpp"
 #include <functional>
@@ -17,13 +18,14 @@ struct PixelSize {
 
 /** @brief Per-layout geometry and width policy. */
 struct LayoutOptions {
-  int columns{80};                      ///< Available document columns, excluding outer frame.
-  PixelSize cell{10, 20};               ///< Graphic units per terminal cell.
-  int maxImageWidth{1280};              ///< Maximum image pixel width; no aspect distortion.
-  Alignment alignment{Alignment::LEFT}; ///< Default paragraph alignment.
-  portals::WidthPolicy widthPolicy{};   ///< Same policy as Portals cell rendering.
-  std::size_t maxRows{1000000};         ///< Retained row cap.
-  int maxParagraphSpacingRows{2};       ///< Maximum blank rows per before/after request; zero hides spacing.
+  int columns{80};                               ///< Available document columns, excluding outer frame.
+  PixelSize cell{10, 20};                        ///< Graphic units per terminal cell.
+  int maxImageWidth{1280};                       ///< Maximum image pixel width; no aspect distortion.
+  Alignment alignment{Alignment::LEFT};          ///< Default paragraph alignment.
+  portals::WidthPolicy widthPolicy{};            ///< Same policy as Portals cell rendering.
+  std::size_t maxRows{1000000};                  ///< Retained row cap.
+  int maxParagraphSpacingRows{2};                ///< Maximum blank rows per before/after request; zero hides spacing.
+  std::optional<BookStylePreferences> bookStyle; ///< Optional reflow profile, independent of source/width modes.
 };
 
 /** @brief Half-open UTF-8 byte interval; offsets exclude alignment cells. */

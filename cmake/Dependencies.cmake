@@ -213,6 +213,22 @@ int main() {
     endif()
   endfunction()
   reader_check_portals_sdk()
+  function(reader_check_hyphenation_sdk)
+    set(CMAKE_REQUIRED_LIBRARIES portals::core)
+    unset(READER_PORTALS_HYPHENATION_API CACHE)
+    check_cxx_source_compiles("#include <portals/mixed_document.hpp>
+#include <portals/text_hyphenation.hpp>
+int main() {
+  portals::MixedParagraphFormat format;
+  format.hyphenation = portals::TextHyphenationLanguage::ENGLISH_US;
+  auto word = portals::hyphenateWord(\"hyphenation\", format.hyphenation);
+  return sizeof(word) == 0;
+}" READER_PORTALS_HYPHENATION_API)
+    if(NOT READER_PORTALS_HYPHENATION_API)
+      message(FATAL_ERROR "Book typography requires a coherent Portals SDK with bounded word hyphenation and matching mixed-document headers/libraries. For development, select SOURCE with the matching checkout.")
+    endif()
+  endfunction()
+  reader_check_hyphenation_sdk()
 
 elseif(READER_PORTALS_PROVIDER STREQUAL "SOURCE")
   set(PORTALS_ENABLE_SIXEL ON CACHE BOOL "" FORCE)

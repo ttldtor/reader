@@ -112,7 +112,10 @@ struct MarkupPresentation {
   bool semanticPreformatted{};
   StyleWhiteSpace whiteSpace{StyleWhiteSpace::NORMAL};
   bool monospace{};
-  double firstLineIndent{};
+  std::optional<double> firstLineIndent;
+  ParagraphRole role{ParagraphRole::AUTO};
+  bool proseBlocked{};
+  std::string_view naturalLanguage;
 };
 
 struct PreparedMarkup {
@@ -448,6 +451,21 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
 
   const bool insideSemanticPre = presentation.semanticPreformatted;
 
+  if (node.hasAttribute("xml:lang")) {
+    presentation.naturalLanguage = htmlAttributeView(node, "xml:lang");
+  } else if (node.hasAttribute("lang")) {
+    presentation.naturalLanguage = htmlAttributeView(node, "lang");
+  }
+
+  presentation.proseBlocked = presentation.proseBlocked || name == "li" || name == "blockquote" || name == "table";
+  const auto semanticType = htmlAttributeView(node, "epub:type");
+  if (name == "figcaption") {
+    presentation.role = ParagraphRole::CAPTION;
+  } else if (hasClass(semanticType, "z3998:poem") || hasClass(semanticType, "z3998:verse") ||
+             htmlAttributeView(node, "data-type") == "verse") {
+    presentation.role = ParagraphRole::VERSE;
+  }
+
   const auto specified = prepared.styles.find(node.identity());
 
   if (specified != prepared.styles.end() && specified->second.monospace) {
@@ -510,9 +528,6 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
     }
   }
 
-  if (name == "img" || name == "image")
-    writer.flush();
-
   const bool preserve = presentation.semanticPreformatted || region.preserveWhitespace ||
                         presentation.whiteSpace != StyleWhiteSpace::NORMAL;
   const bool startsBlock = !insideSemanticPre && (blockTag(name) || name == "pre");
@@ -521,16 +536,32 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
     writer.flush();
     // CSS containers may contain only child blocks; do not invent a blank row.
     // Literal text enables whitespace preservation when it is actually emitted.
-    ParagraphGeometry geometry{.firstLineIndent = presentation.firstLineIndent};
+    ParagraphGeometry geometry{.firstLineIndent = presentation.firstLineIndent.value_or(0)};
+    ParagraphGeometryPresence authored{.firstLineIndent = presentation.firstLineIndent.has_value()};
 
     if (specified != prepared.styles.end()) {
+      geometry.leftInset = specified->second.leftInset.value_or(0);
+      geometry.rightInset = specified->second.rightInset.value_or(0);
+      authored.leftInset = specified->second.leftInset.has_value();
+      authored.rightInset = specified->second.rightInset.has_value();
       geometry.spaceBefore = specified->second.spaceBefore.value_or(0);
       geometry.spaceAfter = specified->second.spaceAfter.value_or(0);
+      authored.spaceBefore = specified->second.spaceBefore.has_value();
+      authored.spaceAfter = specified->second.spaceAfter.has_value();
     }
 
     writer.paragraph(headingLevel(name), alignment(htmlAttribute(node, "align")),
                      name == "pre" || region.preserveWhitespace, geometry, true);
+    writer.semantics(presentation.role == ParagraphRole::AUTO && name == "p" && !presentation.proseBlocked
+                       ? ParagraphRole::PROSE
+                       : presentation.role,
+                     authored, presentation.naturalLanguage);
     writer.codeRegion(region.group, region.candidate, region.language);
+  }
+
+  // Captions retain their role without introducing new canonical block boundaries.
+  if (name == "figcaption" && !startsBlock) {
+    writer.semantics(ParagraphRole::CAPTION, {}, presentation.naturalLanguage);
   }
 
   if (node.isSemanticElement()) {
@@ -571,14 +602,14 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
     if (uri.empty())
       uri = htmlAttribute(node, "xlink:href");
 
-    writer.image(image(uri), htmlAttribute(node, "alt"));
+    writer.inlineImage(image(uri), htmlAttribute(node, "alt"));
   } else if (name == "br") {
     if (preserve) {
       writer.preserveWhitespace();
       writer.codeRegion(region.group, region.candidate, region.language);
       writer.text("\n", style);
     } else {
-      writer.flush();
+      writer.lineBreak();
     }
   } else {
     auto nextStyle = applyStyle(std::move(style), name);
@@ -600,6 +631,34 @@ void appendHtmlNode(MarkupNode node, BlockWriter &writer, const ResolveImage &im
     writer.flush();
 }
 } // namespace
+
+std::string_view declaredNaturalLanguage(std::string_view language) noexcept {
+  if (language.size() > MAX_DECLARED_LANGUAGE_BYTES) {
+    return {};
+  }
+  const auto first = language.find_first_not_of(" \t\r\n");
+  if (first == std::string_view::npos) {
+    return {};
+  }
+  language = language.substr(first, language.find_last_not_of(" \t\r\n") - first + 1);
+  std::size_t subtagBytes{};
+  bool primary = true;
+  for (const unsigned char ch : language) {
+    if (ch == '-') {
+      if (subtagBytes == 0)
+        return {};
+      primary = false;
+      subtagBytes = 0;
+    } else {
+      const bool letter = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+      const bool digit = ch >= '0' && ch <= '9';
+      constexpr std::size_t MAX_SUBTAG_BYTES = 8;
+      if ((!letter && (primary || !digit)) || ++subtagBytes > MAX_SUBTAG_BYTES)
+        return {};
+    }
+  }
+  return subtagBytes == 0 ? std::string_view{} : language;
+}
 
 void requireSize(std::size_t size, std::size_t limit, std::string_view what) {
   if (size > limit) {
@@ -1057,9 +1116,12 @@ void BlockWriter::flush() {
     const bool collapse = collapseMarkupMargins && previousMarkupParagraph && !document.blocks.empty() &&
                           std::holds_alternative<Paragraph>(document.blocks.back());
 
-    if (collapse)
-      current.geometry.spaceBefore =
-        std::max(current.geometry.spaceBefore, std::get<Paragraph>(document.blocks.back()).geometry.spaceAfter);
+    if (collapse) {
+      const auto &previous = std::get<Paragraph>(document.blocks.back());
+      current.geometry.spaceBefore = std::max(current.geometry.spaceBefore, previous.geometry.spaceAfter);
+      current.authoredGeometry.spaceBefore =
+        current.authoredGeometry.spaceBefore || previous.authoredGeometry.spaceAfter;
+    }
 
     document.blocks.emplace_back(std::move(current));
 
@@ -1116,6 +1178,36 @@ void BlockWriter::preserveWhitespace() {
   current.preformatted = true;
 }
 
+BlockWriter::Continuation BlockWriter::continuation() const {
+  Continuation saved;
+  saved.role = current.role;
+  saved.authored = current.authoredGeometry;
+  saved.geometry = current.geometry;
+  saved.languageSize = current.language.size();
+  std::ranges::copy(current.language, saved.language.begin());
+  saved.heading = current.heading;
+  saved.alignment = current.alignment;
+  saved.collapseMargins = collapseMarkupMargins;
+  return saved;
+}
+
+void BlockWriter::restore(const Continuation &saved) {
+  paragraph(saved.heading, saved.alignment, false, saved.geometry, saved.collapseMargins);
+  semantics(saved.role, saved.authored, std::string_view(saved.language.data(), saved.languageSize));
+}
+
+void BlockWriter::lineBreak() {
+  const auto saved = continuation();
+  flush();
+  restore(saved);
+}
+
+void BlockWriter::inlineImage(std::string resource, std::string alternative) {
+  const auto saved = continuation();
+  image(std::move(resource), std::move(alternative));
+  restore(saved);
+}
+
 void BlockWriter::paragraph(unsigned heading, std::optional<Alignment> alignment, bool preformatted,
                             ParagraphGeometry geometry, bool collapseMargins) {
   collapseMarkupMargins = collapseMargins;
@@ -1123,6 +1215,35 @@ void BlockWriter::paragraph(unsigned heading, std::optional<Alignment> alignment
   current.alignment = alignment;
   current.preformatted = preformatted;
   current.geometry = geometry;
+}
+
+void AuthoredParagraphGeometry::overlay(const AuthoredParagraphGeometry &source) {
+  const auto apply = [&](double ParagraphGeometry::*value, bool ParagraphGeometryPresence::*present) {
+    if (source.present.*present) {
+      this->value.*value = source.value.*value;
+      this->present.*present = true;
+    }
+  };
+  apply(&ParagraphGeometry::leftInset, &ParagraphGeometryPresence::leftInset);
+  apply(&ParagraphGeometry::rightInset, &ParagraphGeometryPresence::rightInset);
+  apply(&ParagraphGeometry::firstLineIndent, &ParagraphGeometryPresence::firstLineIndent);
+  apply(&ParagraphGeometry::spaceBefore, &ParagraphGeometryPresence::spaceBefore);
+  apply(&ParagraphGeometry::spaceAfter, &ParagraphGeometryPresence::spaceAfter);
+}
+
+void BlockWriter::semantics(ParagraphRole role, ParagraphGeometryPresence authored, std::string_view language) {
+  current.role = role;
+  current.authoredGeometry = authored;
+
+  language = declaredNaturalLanguage(language);
+  if (current.language != language) {
+    if (language.size() > limits.maxExpandedBytes - languageBytes) {
+      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Declared paragraph languages exceed the expanded-content limit");
+    }
+    languageBytes += language.size();
+    reserveOutput(language.size());
+    current.language = language;
+  }
 }
 
 void BlockWriter::codeRegion(std::size_t group, bool candidate, std::string_view language) {
@@ -1180,7 +1301,8 @@ std::string BlockWriter::generatedTarget() {
 }
 
 void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &image, Span style, unsigned depth,
-               unsigned inheritedHeading, unsigned sectionDepth, bool includeContents, bool preserveEmptyLines) {
+               unsigned inheritedHeading, unsigned sectionDepth, bool includeContents, bool preserveEmptyLines,
+               ParagraphRole inheritedRole, std::string_view inheritedLanguage) {
   requireSize(depth, MAX_NESTING, "XML nesting");
 
   if (node.type() == pugi::node_pcdata || node.type() == pugi::node_cdata) {
@@ -1204,6 +1326,12 @@ void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &ima
     return;
   }
 
+  const auto declaredLanguage = node.attribute("xml:lang");
+  const auto language = declaredLanguage ? std::string_view(declaredLanguage.value()) : inheritedLanguage;
+  const auto role = name == "poem" || name == "stanza" || name == "v"     ? ParagraphRole::VERSE
+                    : name == "text-author" || name == "subtitle"         ? ParagraphRole::CAPTION
+                    : inheritedRole == ParagraphRole::AUTO && name == "p" ? ParagraphRole::PROSE
+                                                                          : inheritedRole;
   const auto heading = std::max(inheritedHeading, headingLevel(name));
   const bool codeParagraph = heading == 0 && (name == "p" || name == "v");
   const auto code = codeParagraph ? standaloneXmlCode(node) : pugi::xml_node{};
@@ -1214,12 +1342,17 @@ void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &ima
   if (blockTag(name)) {
     writer.flush();
     writer.paragraph(heading, alignment(node.attribute("align").value()), static_cast<bool>(code));
+    writer.semantics(role, {}, language);
 
     if (code) {
-      const auto language = codeLanguage(code, "code", false);
+      const auto codeHint = codeLanguage(code, "code", false);
 
-      writer.codeRegion(writer.nextCodeGroup(), language.empty(), language);
+      writer.codeRegion(writer.nextCodeGroup(), codeHint.empty(), codeHint);
     }
+  }
+
+  if (name == "text-author") {
+    writer.semantics(role, {}, language);
   }
 
   const std::string id = node.attribute("id").value();
@@ -1258,11 +1391,12 @@ void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &ima
     if (code) {
       // Container formatting whitespace is not part of the authored code unit.
       // Each CODE element keeps its own group; adjacent paragraphs never share lexer state implicitly.
-      appendXml(code, writer, image, nextStyle, depth + 1, heading, sectionDepth, includeContents, preserveEmptyLines);
+      appendXml(code, writer, image, nextStyle, depth + 1, heading, sectionDepth, includeContents, preserveEmptyLines,
+                role, language);
     } else {
       for (auto child : node.children()) {
         appendXml(child, writer, image, nextStyle, depth + 1, heading, sectionDepth + (name == "section" ? 1 : 0),
-                  includeContents, preserveEmptyLines);
+                  includeContents, preserveEmptyLines, role, language);
       }
     }
   }
@@ -1298,7 +1432,9 @@ void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const R
   auto prepared = prepareMarkup(root, bodyNode, writer, options);
 
   writer.anchor(canonicalPath(base));
-  appendHtmlNode(bodyNode, writer, image, {}, 0, base, prepared);
+  appendHtmlNode(
+    bodyNode, writer, image, {}, 0, base, prepared,
+    {.naturalLanguage = root.hasAttribute("xml:lang") ? root.attribute("xml:lang") : root.attribute("lang")});
   writer.flush();
 }
 
@@ -1328,7 +1464,9 @@ void appendXhtml(std::span<const std::uint8_t> bytes, BlockWriter &writer, const
   auto prepared = prepareMarkup(root, body, writer, options);
 
   writer.anchor(canonicalPath(base));
-  appendHtmlNode(body, writer, image, {}, 0, base, prepared);
+  appendHtmlNode(
+    body, writer, image, {}, 0, base, prepared,
+    {.naturalLanguage = root.hasAttribute("xml:lang") ? root.attribute("xml:lang") : root.attribute("lang")});
   writer.flush();
 }
 

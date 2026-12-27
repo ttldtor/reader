@@ -39,6 +39,7 @@ Keep the same library entry and reading position when a registered book changes 
 ## Reading features
 
 - Reflowed text, table of contents, footnotes and internal links.
+- [Book typography](docs/book-typography.md): configurable first-line indents and paragraph spacing, justified defaults and native Russian/English hyphenation. Authored geometry and separate source settings keep their priority.
 - One-page or two-page reading for text, PDF, DjVu and comics, with automatic narrow-window fallback.
 - Literal text search and saved reading positions.
 - Two light and two dark palettes, plus automatic appearance; Standard, Vim and Emacs keymaps.

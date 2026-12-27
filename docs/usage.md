@@ -763,3 +763,5 @@ write permission to flush the moved file; read-only files can be refused.
 
 After confirmation, closing the dialog does not undo a filesystem operation that
 has already been submitted. Cancel before confirmation to leave the file in place.
+
+[Book typography](book-typography.md) describes paragraph defaults, authored styles, hyphenation and persisted settings.

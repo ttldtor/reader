@@ -24,6 +24,8 @@ struct CodeStyle {
   std::optional<double> firstLineIndent; ///< Specified indent as a terminal viewport fraction; inherited by traversal.
   std::optional<double> spaceBefore;     ///< Nonnegative specified top margin in nominal rows; not inherited.
   std::optional<double> spaceAfter;      ///< Nonnegative specified bottom margin in nominal rows; not inherited.
+  std::optional<double> leftInset;       ///< Specified left margin as a viewport fraction; not inherited.
+  std::optional<double> rightInset;      ///< Specified right margin as a viewport fraction; not inherited.
 };
 
 /** Per-instance cumulative bounds, including repeated inline-style evaluation. */

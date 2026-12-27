@@ -1,5 +1,6 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include <reader/book_layout.hpp>
 #include <reader/image.hpp>
 #include <reader/portals_document.hpp>
 #include <reader/portals_page.hpp>
@@ -24,7 +25,7 @@ thread_local bool inspectNextArray{};
 thread_local bool failNextArray{};
 const void *watchedArray{};
 portals::SourceBudget *arrayRoot{};
-std::size_t arrayAllocationBytes{}, arrayAdmissionBytes{}, arrayRetirementThreshold{};
+std::size_t arrayAllocationBytes{}, arrayAdmissionBytes{}, arrayRetirementThreshold{}, arrayMinimumBytes{};
 bool arrayDestroyed{}, arrayChargedDuringDestruction{};
 const void *watched{};
 portals::SourceBudget *root{};
@@ -55,7 +56,12 @@ void *operator new(std::size_t bytes) {
 }
 
 void *operator new[](std::size_t bytes) {
-  const bool inspect = std::exchange(allocation_probe::inspectNextArray, false);
+  // A smaller, independent typography array may precede the link index under test.
+  const bool inspect = allocation_probe::inspectNextArray && bytes >= allocation_probe::arrayMinimumBytes;
+
+  if (inspect) {
+    allocation_probe::inspectNextArray = false;
+  }
 
   if (inspect) {
     allocation_probe::arrayAllocationBytes = bytes;
@@ -1188,6 +1194,7 @@ std::unique_ptr<Document> indexedBook(std::size_t count) {
 
 void linkIndexAdmissionAndOwnerRetirement() {
   constexpr std::size_t LINK_COUNT = 4096;
+  allocation_probe::arrayMinimumBytes = LINK_COUNT * 3 * sizeof(std::size_t);
   Resources resources;
   const auto initial = resources.root->usage().bytes;
   std::shared_ptr<MixedDocumentSource> source;
@@ -1228,8 +1235,10 @@ void linkIndexAdmissionAndOwnerRetirement() {
   allocation_probe::watchedArray = nullptr;
   allocation_probe::arrayRoot = nullptr;
 
-  // Leave room for the same admitted document, but none for its additional index.
-  auto pressure = resources.root->reserve({resources.root->options().maxBytes - initial - documentBytes});
+  // This fixture has one block: admit its typography facts, but leave no room for the link index.
+  constexpr std::size_t TYPOGRAPHY_INDEX_BYTES = sizeof(BookParagraphTraits);
+  auto pressure =
+    resources.root->reserve({resources.root->options().maxBytes - initial - documentBytes - TYPOGRAPHY_INDEX_BYTES});
 
   check(pressure.has_value());
   allocation_probe::arrayRoot = resources.root.get();
@@ -1254,6 +1263,63 @@ void linkIndexAdmissionAndOwnerRetirement() {
   auto empty = PortalsDocument::create(std::make_unique<Document>(), resources.root, resources.raster);
 
   check(empty.has_value() && empty->linkCount() == 0 && !empty->linkAt(0));
+}
+
+void typographyTraitsAdmissionAndRetirement() {
+  constexpr std::size_t BLOCK_COUNT = 4096;
+  const auto makeBook = [] {
+    auto book = std::make_unique<Document>();
+    book->blocks.resize(BLOCK_COUNT);
+
+    return book;
+  };
+  Resources resources;
+  const auto initial = resources.root->usage().bytes;
+  std::shared_ptr<const Document> retained;
+
+  allocation_probe::arrayRoot = resources.root.get();
+  allocation_probe::arrayMinimumBytes = 0;
+  allocation_probe::inspectNextArray = true;
+  allocation_probe::watchedArray = nullptr;
+  allocation_probe::arrayDestroyed = false;
+  allocation_probe::arrayChargedDuringDestruction = false;
+
+  {
+    auto adapter = PortalsDocument::create(makeBook(), resources.root, resources.raster);
+
+    check(adapter.has_value() && !allocation_probe::inspectNextArray && allocation_probe::watchedArray);
+    check(allocation_probe::arrayAllocationBytes >= BLOCK_COUNT * sizeof(BookParagraphTraits));
+    retained = adapter->document();
+    allocation_probe::arrayRetirementThreshold = allocation_probe::arrayAdmissionBytes - 1;
+  }
+
+  check(allocation_probe::arrayDestroyed && allocation_probe::arrayChargedDuringDestruction);
+  const auto documentBytes = resources.root->usage().bytes - initial;
+
+  check(allocation_probe::arrayAdmissionBytes >= initial + documentBytes + allocation_probe::arrayAllocationBytes);
+  retained.reset();
+  check(resources.root->usage().bytes == initial);
+  allocation_probe::watchedArray = nullptr;
+
+  // The immutable book fits; its independent typography index must be refused before allocation.
+  auto pressure = resources.root->reserve({resources.root->options().maxBytes - initial - documentBytes});
+
+  check(pressure.has_value());
+  allocation_probe::inspectNextArray = true;
+  auto denied = PortalsDocument::create(makeBook(), resources.root, resources.raster);
+
+  check(!denied && denied.error() == SourceError::WOULD_BLOCK && allocation_probe::inspectNextArray);
+  allocation_probe::inspectNextArray = false;
+  pressure = std::unexpected(SourceError::CLOSED);
+  check(resources.root->usage().bytes == initial);
+
+  allocation_probe::inspectNextArray = true;
+  allocation_probe::failNextArray = true;
+  auto failed = PortalsDocument::create(makeBook(), resources.root, resources.raster);
+
+  check(!failed && failed.error() == SourceError::NO_MEMORY && !allocation_probe::failNextArray);
+  check(!allocation_probe::inspectNextArray && resources.root->usage().bytes == initial);
+  allocation_probe::arrayRoot = nullptr;
 }
 
 void admittedAliasesAndFailure() {
@@ -1961,6 +2027,7 @@ int main(int argc, char **argv) {
     canonicalFragmentsAndLinks();
     linkIndexOrderAndStyledGroups();
     linkIndexAdmissionAndOwnerRetirement();
+    typographyTraitsAdmissionAndRetirement();
     structuredBlockMetadata();
     structuredTableRanges();
     tableSemanticAnchorBoundaries();

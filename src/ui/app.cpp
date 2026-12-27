@@ -406,6 +406,7 @@ public:
     std::string themeWarning;
     std::string layoutWarning;
     std::string viewWarning;
+    std::string bookStyleWarning;
 
     if (options.state) {
       store_.emplace(options.stateDirectory);
@@ -413,6 +414,13 @@ public:
       preferencesStore_.emplace(options.stateDirectory);
       layoutStore_.emplace(options.stateDirectory);
       viewStore_.emplace(options.stateDirectory);
+      bookStyleStore_.emplace(options.stateDirectory);
+
+      try {
+        bookStyle = bookStyleStore_->load().value_or(BookStylePreferences{});
+      } catch (const ReaderError &error) {
+        bookStyleWarning = error.what();
+      }
 
       try {
         viewOptions = viewStore_->load().value_or(DocumentViewPreferences{});
@@ -519,6 +527,14 @@ public:
       }
 
       notice += "View preference ignored: " + viewWarning;
+    }
+
+    if (!bookStyleWarning.empty()) {
+      if (!notice.empty()) {
+        notice += " | ";
+      }
+
+      notice += "Book style preference ignored: " + bookStyleWarning;
     }
   }
 
@@ -718,6 +734,7 @@ public:
     if (!restored) {
       // Fresh documents start at the new cover; only an actual restored mark uses the legacy map.
       nextPreference.blockLayoutVersion = next->blockLayoutVersion;
+      nextPreference.alignment = bookStyle.alignment;
     }
 
     const bool preserveMarkdownReturn = reopeningRelinked && nextView == delimitedView;
@@ -776,8 +793,11 @@ public:
     }
 
     auto nextSdk = require(PortalsDocument::create(std::move(next), budget_, raster_), "Could not admit the book.");
-    require(nextSdk.setPresentation({nextPreference.alignment, nextPreference.images, {}, palette}),
-            "Could not set book presentation.");
+    PortalsDocumentPresentation nextPresentation{nextPreference.alignment, nextPreference.images, {}, palette};
+    if (!nextTextFile && !nextComic) {
+      nextPresentation.bookStyle = bookStyle;
+    }
+    require(nextSdk.setPresentation(nextPresentation), "Could not set book presentation.");
     const bool nextSpread = fixedSpreadActive && pageLayout == PageLayout::TWO_PAGES && nextPreference.images;
     // Non-paged presentations already share an inert image source. Reusing it
     // avoids admitting a duplicate consumer while the old scene is still pinned.
@@ -1256,6 +1276,23 @@ public:
     }
   }
 
+  void saveBookStyle() {
+    if (!textFile && !comic) {
+      pendingReveal = currentText;
+    }
+    dirty = true;
+
+    if (!bookStyleStore_) {
+      return;
+    }
+
+    try {
+      bookStyleStore_->save(bookStyle);
+    } catch (const ReaderError &error) {
+      notice = "Book style changed, but preference was not saved: " + std::string(error.what());
+    }
+  }
+
   void selectPageLayout(PageLayout selected) {
     comicScroll.clear();
     pendingPan = {};
@@ -1612,6 +1649,7 @@ public:
   PageViewSettings comicView;
   PageLayout pageLayout{PageLayout::ONE_PAGE};
   DocumentViewPreferences viewOptions;
+  BookStylePreferences bookStyle;
   bool layoutChanged{}, fixedSpreadActive{}, pageBackgroundChanged{};
   RgbColor pageSourceBackground{};
   std::uint8_t effectiveTextColumns{1};
@@ -2070,6 +2108,7 @@ private:
   std::optional<ThemePreferenceStore> preferencesStore_;
   std::optional<PageLayoutPreferenceStore> layoutStore_;
   std::optional<DocumentViewPreferenceStore> viewStore_;
+  std::optional<BookStylePreferenceStore> bookStyleStore_;
 };
 
 struct PaintRun {
@@ -2944,6 +2983,8 @@ public:
   ui::Ref<Label> settingsTheme;              ///< Observes the committed-mode label in Settings.
   ui::Ref<Label> settingsLayout;             ///< Observes the requested one/two-page arrangement.
   ui::Ref<Label> settingsSourceNumbers, settingsFocusMarker, settingsReadingWidth, settingsSourceWidth;
+  ui::Ref<Button> settingsBookStyle, settingsBookIndent, settingsParagraphGap, settingsHeadingGap;
+  ui::Ref<Button> settingsHyphenation, settingsBookAlignment;
   ui::Ref<Button> settingsFormulaFont, settingsLabelFont; ///< Independent, scene-owned raster font choices.
   ui::Ref<Label> settingsKeymap;                          ///< Observes the effective keymap profile in Settings.
   bool appearanceRequested{};     ///< Defers native opening until layout and gates input in the meantime.
@@ -4894,6 +4935,34 @@ public:
               "Could not update source number setting.");
     }
 
+    const auto &bookStyle = model_->bookStyle;
+    const auto hyphenationName = [](HyphenationMode mode) -> std::string_view {
+      switch (mode) {
+      case HyphenationMode::OFF:
+        return "Off";
+      case HyphenationMode::AUTO:
+        return "Auto";
+      case HyphenationMode::RUSSIAN:
+        return "Russian";
+      case HyphenationMode::ENGLISH:
+        return "English";
+      }
+      return "Off";
+    };
+    const auto setBookSetting = [&](const ui::Ref<Button> &button, std::string text) {
+      if (button.node() != Node<Button>{}) {
+        require(button.text().set(std::move(text)).result(), "Could not update book style setting.");
+      }
+    };
+
+    setBookSetting(chrome_->settingsBookStyle, bookStyle.enabled ? "Book style: Book" : "Book style: Compact");
+    setBookSetting(chrome_->settingsBookIndent, "First-line indent: " + std::to_string(bookStyle.firstLineCells));
+    setBookSetting(chrome_->settingsParagraphGap, "Paragraph gap: " + std::to_string(bookStyle.paragraphGapRows));
+    setBookSetting(chrome_->settingsHeadingGap, "Heading gap: " + std::to_string(bookStyle.headingGapRows));
+    setBookSetting(chrome_->settingsHyphenation, "Hyphenation: " + std::string(hyphenationName(bookStyle.hyphenation)));
+    setBookSetting(chrome_->settingsBookAlignment,
+                   "New book alignment: " + std::string(alignmentName(bookStyle.alignment)));
+
     if (chrome_->settingsFocusMarker.node() != Node<Label>{}) {
       require(chrome_->settingsFocusMarker.text()
                 .set(model_->viewOptions.readingFocusMarker ? "Reading focus marker: On" : "Reading focus marker: Off")
@@ -5177,6 +5246,9 @@ private:
                                                model_->searchMatch.begin(), model_->searchMatch.end()};
     desired.formulaFont = model_->viewOptions.formulaFont;
     desired.labelFont = model_->viewOptions.labelFont;
+    if (!model_->comic) {
+      desired.bookStyle = model_->bookStyle;
+    }
 
     const auto previous = model_->sdk->presentation();
     const auto width = std::max(2, readingBounds_.size().width - DOCUMENT_FOCUS_GUTTER);
@@ -5188,7 +5260,7 @@ private:
                                ? pageWidth
                                : std::min(model_->preference.columns, pageWidth);
 
-    if (model_->hasTables) {
+    if (model_->hasTables || desired.bookStyle) {
       desired.tableViewportColumns = columnWidth;
     }
 
@@ -8071,6 +8143,63 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                   model->selectGraphicFont(false);
                 }),
 #endif
+              ui::label("Book typography"),
+              ui::button(chrome->settingsBookStyle, "Book style",
+                         [model] {
+                           model->bookStyle.enabled = !model->bookStyle.enabled;
+                           model->saveBookStyle();
+                         }),
+              ui::button(chrome->settingsBookIndent, "First-line indent",
+                         [model] {
+                           model->bookStyle.firstLineCells = (model->bookStyle.firstLineCells + 1) % 9;
+                           model->saveBookStyle();
+                         }),
+              ui::button(chrome->settingsParagraphGap, "Paragraph gap",
+                         [model] {
+                           model->bookStyle.paragraphGapRows = (model->bookStyle.paragraphGapRows + 1) % 3;
+                           model->saveBookStyle();
+                         }),
+              ui::button(chrome->settingsHeadingGap, "Heading gap",
+                         [model] {
+                           model->bookStyle.headingGapRows = (model->bookStyle.headingGapRows + 1) % 4;
+                           model->saveBookStyle();
+                         }),
+              ui::button(chrome->settingsHyphenation, "Hyphenation",
+                         [model] {
+                           switch (model->bookStyle.hyphenation) {
+                           case HyphenationMode::OFF:
+                             model->bookStyle.hyphenation = HyphenationMode::AUTO;
+                             break;
+                           case HyphenationMode::AUTO:
+                             model->bookStyle.hyphenation = HyphenationMode::RUSSIAN;
+                             break;
+                           case HyphenationMode::RUSSIAN:
+                             model->bookStyle.hyphenation = HyphenationMode::ENGLISH;
+                             break;
+                           case HyphenationMode::ENGLISH:
+                             model->bookStyle.hyphenation = HyphenationMode::OFF;
+                             break;
+                           }
+                           model->saveBookStyle();
+                         }),
+              ui::button(chrome->settingsBookAlignment, "New book alignment",
+                         [model] {
+                           switch (model->bookStyle.alignment) {
+                           case Alignment::LEFT:
+                             model->bookStyle.alignment = Alignment::CENTER;
+                             break;
+                           case Alignment::CENTER:
+                             model->bookStyle.alignment = Alignment::RIGHT;
+                             break;
+                           case Alignment::RIGHT:
+                             model->bookStyle.alignment = Alignment::JUSTIFY;
+                             break;
+                           case Alignment::JUSTIFY:
+                             model->bookStyle.alignment = Alignment::LEFT;
+                             break;
+                           }
+                           model->saveBookStyle();
+                         }),
               ui::label("Source"), ui::label(chrome->settingsSourceWidth, "Source width"),
               ui::button("Source column",
                          [model] {

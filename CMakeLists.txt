@@ -81,10 +81,19 @@ if(READER_BUILD_TESTS)
   set_tests_properties(reader.theme PROPERTIES TIMEOUT 30)
 endif()
 
+add_library(reader_book_layout STATIC src/render/book_layout.cpp)
+reader_options(reader_book_layout)
+if(READER_BUILD_TESTS)
+  add_executable(reader_book_layout_tests tests/book_layout_tests.cpp)
+  reader_options(reader_book_layout_tests)
+  target_link_libraries(reader_book_layout_tests PRIVATE reader_book_layout)
+  add_test(NAME reader.book_layout COMMAND reader_book_layout_tests)
+endif()
+
 if(EXISTS "${PROJECT_SOURCE_DIR}/src/render/layout.cpp")
   add_library(reader_layout STATIC src/render/layout.cpp)
   reader_options(reader_layout)
-  target_link_libraries(reader_layout PUBLIC reader_text portals::core)
+  target_link_libraries(reader_layout PUBLIC reader_text reader_book_layout portals::core)
   if(READER_BUILD_TESTS)
     add_executable(reader_layout_tests tests/layout_tests.cpp)
     reader_options(reader_layout_tests)
@@ -142,6 +151,14 @@ add_library(reader_formats STATIC
   src/formats/office_package.cpp src/formats/docx.cpp src/formats/odt.cpp src/formats/rtf.cpp src/formats/doc.cpp src/formats/chm.cpp)
 reader_options(reader_formats)
 target_link_libraries(reader_formats PRIVATE reader_chm reader_compound pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_md4c reader_ced)
+if(READER_BUILD_TESTS)
+  add_executable(reader_typography_semantics_tests tests/typography_semantics_tests.cpp)
+  reader_options(reader_typography_semantics_tests)
+  target_include_directories(reader_typography_semantics_tests PRIVATE src/formats)
+  target_link_libraries(reader_typography_semantics_tests PRIVATE reader_formats miniz pugixml::pugixml lexbor_static)
+  add_test(NAME reader.typography_semantics COMMAND reader_typography_semantics_tests)
+endif()
+
 
 # The delimited parser consumes decoded UTF-8 chunks and has no Portals/runtime dependency.
 add_library(reader_delimited_text STATIC src/formats/delimited_text.cpp)
@@ -352,6 +369,8 @@ endif()
 add_library(reader_portals STATIC src/render/portals_document.cpp src/render/portals_page.cpp src/render/text_file.cpp
   src/render/code_group_source.cpp src/render/code_group_syntax.cpp)
 reader_options(reader_portals)
+target_link_libraries(reader_portals PUBLIC reader_book_layout)
+
 target_link_libraries(reader_portals PUBLIC portals::core reader_images reader_theme PRIVATE reader_probe reader_formats)
 
 # Optional engines, drawing and its embedded font stay outside the default link graph.

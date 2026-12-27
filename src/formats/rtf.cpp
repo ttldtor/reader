@@ -129,6 +129,7 @@ struct State {
   bool preformatted{};
   ParagraphMetrics metrics;
   std::array<bool, METRIC_CONTROLS.size()> directMetrics{};
+  std::array<bool, METRIC_CONTROLS.size()> authoredMetrics{};
   bool directFontSize{};
   PageMetrics page;
   std::int32_t fontSize{DEFAULT_FONT_HALF_POINTS};
@@ -583,6 +584,8 @@ private:
     paragraphActive = true;
     paragraphState = state;
     writer.paragraph(state.heading, state.alignment, state.preformatted, geometry(state));
+    const auto &authored = state.authoredMetrics;
+    writer.semantics(ParagraphRole::PROSE, {authored[0], authored[1], authored[2], authored[3], authored[4]});
 
     if (state.preformatted) {
       if (codeGroup == 0) {
@@ -910,7 +913,9 @@ private:
         const auto &property = METRIC_CONTROLS[index];
 
         if (!state.directMetrics[index]) {
-          state.metrics.*property.value = (properties.metrics.*property.overrideValue).value_or(0);
+          const auto &value = properties.metrics.*property.overrideValue;
+          state.metrics.*property.value = value.value_or(0);
+          state.authoredMetrics[index] = value.has_value();
         }
       }
     }
@@ -948,6 +953,7 @@ private:
         context.style->own.metrics.*property.overrideValue = value;
       } else {
         state.directMetrics[index] = true;
+        state.authoredMetrics[index] = true;
       }
 
       return true;
@@ -1135,6 +1141,7 @@ private:
       state.preformatted = false;
       state.metrics = {};
       state.directMetrics = {};
+      state.authoredMetrics = {};
     } else if (name == "par" || name == "line" || name == "row") {
       completeUnicode(*context.unicode);
 

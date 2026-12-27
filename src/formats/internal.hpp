@@ -5,6 +5,7 @@
 
 #include "code_styles.hpp"
 #include "reader/document.hpp"
+#include <array>
 #include <functional>
 #include <pugixml.hpp>
 #include <span>
@@ -30,6 +31,11 @@ struct MarkupOptions {
 
 MarkupOptions markupOptions(const Document &document, const Limits &limits);
 
+// RFC 5646 interoperability-sized tag admission, before any owning per-paragraph copies.
+inline constexpr std::size_t MAX_DECLARED_LANGUAGE_BYTES = 255;
+// Returns a bounded borrowed tag; absent, oversized or unsupported syntax becomes unknown.
+std::string_view declaredNaturalLanguage(std::string_view language) noexcept;
+
 void requireSize(std::size_t size, std::size_t limit, std::string_view what);
 Bytes readFile(const std::filesystem::path &path, const Limits &limits);
 std::string localName(std::string_view name);
@@ -48,6 +54,14 @@ void retainResolvedContents(Document &document);
 std::string inferMediaType(std::string_view name);
 std::size_t documentTextBytes(const Document &document, std::size_t maximum);
 
+// Partial paragraph style. Presence is independent from the numeric value.
+struct AuthoredParagraphGeometry {
+  ParagraphGeometry value;
+  ParagraphGeometryPresence present;
+
+  void overlay(const AuthoredParagraphGeometry &source);
+};
+
 // Synchronous builder: document and limits outlive it. The three-argument
 // overload opts into retained output and paragraph-byte admission before growth.
 class BlockWriter {
@@ -62,16 +76,22 @@ public:
               std::size_t *sharedOutputRemaining);
   void text(std::string_view text, const Span &style);
   void flush();
+  // Emit a markup line while retaining owning paragraph presentation for its continuation.
+  void lineBreak();
   void preserveWhitespace();
   /** @brief Emit one authored blank row without inventing a legacy block address. */
   void emptyLine();
   /** @brief Record ordinary emitted block indices for legacy FB2 position migration. */
   void recordLegacyBlocks();
   void image(std::string resource, std::string alternative);
+  // Emit an inline illustration and restore its enclosing paragraph presentation.
+  void inlineImage(std::string resource, std::string alternative);
   // Markup may collapse adjacent nonnegative margins before model publication;
   // other format callers keep additive spacing by default.
   void paragraph(unsigned heading, std::optional<Alignment> alignment, bool preformatted = false,
                  ParagraphGeometry geometry = {}, bool collapseMarkupMargins = false);
+  // Owns the natural-language tag; input views are borrowed only during this call.
+  void semantics(ParagraphRole role, ParagraphGeometryPresence authored = {}, std::string_view language = {});
   void codeRegion(std::size_t group, bool candidate, std::string_view language);
   std::size_t nextCodeGroup();
   void anchor(std::string target);
@@ -79,6 +99,19 @@ public:
   std::string generatedTarget();
 
 private:
+  struct Continuation {
+    ParagraphRole role{};
+    ParagraphGeometryPresence authored;
+    ParagraphGeometry geometry;
+    std::array<char, MAX_DECLARED_LANGUAGE_BYTES> language{};
+    std::size_t languageSize{};
+    unsigned heading{};
+    std::optional<Alignment> alignment;
+    bool collapseMargins{};
+  };
+
+  Continuation continuation() const;
+  void restore(const Continuation &continuation);
   void reserveOutput(std::size_t bytes);
   void reserveText(std::size_t bytes);
 
@@ -94,13 +127,15 @@ private:
   std::size_t maxParagraphBytes{};
   std::size_t paragraphBytes{};
   std::size_t outputBytes{};
+  std::size_t languageBytes{};
   std::size_t *sharedWorkRemaining{};
   std::size_t *sharedOutputRemaining{};
 };
 
 void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &image, Span style = {}, unsigned depth = 0,
                unsigned inheritedHeading = 0, unsigned sectionDepth = 0, bool includeContents = true,
-               bool preserveEmptyLines = false);
+               bool preserveEmptyLines = false, ParagraphRole inheritedRole = ParagraphRole::AUTO,
+               std::string_view inheritedLanguage = {});
 void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const ResolveImage &image,
                 std::string_view base = {}, const MarkupOptions &options = {});
 // chargeDecoded is a required synchronous callback, borrowed only for this call.

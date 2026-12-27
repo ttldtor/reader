@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <limits>
 #include <unordered_set>
 
@@ -60,7 +61,45 @@ std::size_t unsignedValue(std::string_view value, std::size_t fallback) {
   return result;
 }
 
+std::optional<double> paragraphLength(std::string_view text, bool horizontal) {
+  if (text.empty() || text.size() > MAX_INTEGER_BYTES) {
+    return {};
+  }
+  double value{};
+  const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+  if (parsed.ec != std::errc{} || !std::isfinite(value)) {
+    return {};
+  }
+  const std::string_view unit(parsed.ptr, text.data() + text.size());
+  constexpr double POINTS_PER_INCH = 72;
+  constexpr double CENTIMETERS_PER_INCH = 2.54;
+  constexpr double MILLIMETERS_PER_INCH = 25.4;
+  constexpr double POINTS_PER_PICA = 12;
+  constexpr double NOMINAL_TEXT_POINTS = 468;
+  constexpr double NOMINAL_LINE_POINTS = 12;
+  constexpr double MAX_SPACING_ROWS = 32;
+  if (unit == "%") {
+    if (!horizontal) {
+      return {};
+    }
+    return std::clamp(value / 100, -1.0, 1.0);
+  }
+  if (unit == "in")
+    value *= POINTS_PER_INCH;
+  else if (unit == "cm")
+    value *= POINTS_PER_INCH / CENTIMETERS_PER_INCH;
+  else if (unit == "mm")
+    value *= POINTS_PER_INCH / MILLIMETERS_PER_INCH;
+  else if (unit == "pc")
+    value *= POINTS_PER_PICA;
+  else if (unit != "pt" && !(unit.empty() && value == 0))
+    return {};
+  return horizontal ? std::clamp(value / NOMINAL_TEXT_POINTS, -1.0, 1.0)
+                    : std::clamp(value / NOMINAL_LINE_POINTS, 0.0, MAX_SPACING_ROWS);
+}
+
 struct Properties {
+  AuthoredParagraphGeometry geometry;
   std::optional<bool> bold;
   std::optional<bool> italic;
   std::optional<bool> underline;
@@ -70,6 +109,7 @@ struct Properties {
 };
 
 void overlay(Properties &destination, const Properties &source) {
+  destination.geometry.overlay(source.geometry);
   if (source.bold) {
     destination.bold = source.bold;
   }
@@ -344,6 +384,7 @@ private:
 
     document.title = plainText(xml.child(meta, DC, "title"));
     document.author = plainText(xml.child(meta, DC, "creator"));
+    document.language = declaredNaturalLanguage(xml.child(meta, DC, "language").child_value());
 
     if (document.author.empty()) {
       document.author = plainText(xml.child(meta, META, "initial-creator"));
@@ -390,6 +431,18 @@ private:
     const auto underline = xml.attribute(text, STYLE, "text-underline-style");
     const auto align = xml.attribute(paragraph, FO, "text-align");
     const auto outline = xml.attribute(node, STYLE, "default-outline-level");
+    const auto geometry = [&](std::string_view name, bool horizontal, double &value, bool &present) {
+      if (const auto parsed = paragraphLength(xml.attribute(paragraph, FO, name), horizontal)) {
+        value = *parsed;
+        present = true;
+      }
+    };
+    geometry("margin-left", true, properties.geometry.value.leftInset, properties.geometry.present.leftInset);
+    geometry("margin-right", true, properties.geometry.value.rightInset, properties.geometry.present.rightInset);
+    geometry("text-indent", true, properties.geometry.value.firstLineIndent,
+             properties.geometry.present.firstLineIndent);
+    geometry("margin-top", false, properties.geometry.value.spaceBefore, properties.geometry.present.spaceBefore);
+    geometry("margin-bottom", false, properties.geometry.value.spaceAfter, properties.geometry.present.spaceAfter);
 
     if (!weight.empty()) {
       properties.bold = weight == "bold" || weight == "bolder" || weight == "600" || weight == "700" ||
@@ -748,7 +801,8 @@ private:
   }
 
   void restoreParagraph(const Properties &properties) {
-    writer.paragraph(properties.heading.value_or(0), properties.alignment, properties.code);
+    writer.paragraph(properties.heading.value_or(0), properties.alignment, properties.code, properties.geometry.value);
+    writer.semantics(ParagraphRole::PROSE, properties.geometry.present);
 
     if (properties.code && codeGroup != 0) {
       writer.codeRegion(codeGroup, false, {});
