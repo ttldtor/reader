@@ -37,13 +37,13 @@ backgrounds through narrow, scroll and resize frames; it does not qualify
 Windows Terminal-specific behavior. Windows binaries use the static MSVC runtime (`/MT`); Linux packages
 are built on Ubuntu 24.04 and require a compatible x64 runtime environment.
 
-For the 0.9.0 release, after all requested changes have merged and the
+For the 0.9.1 release, after all requested changes have merged and the
 release notes are reviewed, create a matching immutable tag on that commit. Then:
 
 ```powershell
-git tag -a v0.9.0 -m "Reader v0.9.0"
-git push origin v0.9.0
-gh workflow run release.yml --ref main -f tag=v0.9.0
+git tag -a v0.9.1 -m "Reader v0.9.1"
+git push origin v0.9.1
+gh workflow run release.yml --ref main -f tag=v0.9.1
 gh run list --workflow release.yml --limit 5
 ```
 
@@ -231,3 +231,7 @@ four affected targets with normal and genuine 8.3 TEMP spellings before dispatch
 this does not modify product paths, weaken validation or require a new product tag.
 
 Reader 0.8.0 remained unpublished. The confirmed Portals startup stack overflow required a new dependency pin and product tag; Reader 0.8.1 uses the published, verified Portals 0.14.2 SDK and its own qualification run.
+
+## Reader 0.9.0 unpublished qualification
+
+All four configurations built and passed CTest, but UI qualification caught a lost chapter-selection request. Reader 0.9.0 was not published; its immutable tag and failed qualification remain as evidence. The product correction requires a new Reader 0.9.1 build and qualification. The verified Portals 0.15.0 SDK remains unchanged.
