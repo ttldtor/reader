@@ -4,6 +4,7 @@
 #pragma once
 #include "layout.hpp"
 #include "page_view.hpp"
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -24,7 +25,19 @@ struct ReadingPosition {
   std::optional<std::uint64_t>
     sourceByteOffset; ///< Original-file byte mark for bounded text; mutually exclusive with textByteOffset and pageId.
   std::optional<std::uint32_t> generatedImageFraction; ///< Generated paragraph graphic position, 0..65536 inclusive.
+  std::uint32_t blockLayoutVersion{}; ///< Parser block numbering revision; zero identifies the legacy layout.
 };
+
+/** @brief Validate or migrate a restored block mark before any clamping or exact-byte lookup.
+ * @param position Owning saved mark; coordinate details and preferences survive a supported migration.
+ * @param document Loaded target with its parser revision and exact legacy-index map.
+ * @return Checked mark in document's numbering; equal revisions are never shifted again.
+ * @throws ReaderError For unknown revisions, invalid versioned ranges or an invalid migration map.
+ * Only FB2/FB2_ZIP revision zero to one is migrated. Unversioned other formats retain their
+ * historical range handling. Call only for restored state; a new reading starts at block zero
+ * with the current revision. Failure never writes or replaces stored positions.
+ */
+ReadingPosition migrateReadingPosition(ReadingPosition position, const Document &document);
 
 /** @brief Owning small per-book local position store; no network or implicit terminal I/O. */
 class PositionStore {
@@ -32,7 +45,9 @@ public:
   /** @param directory Explicit state directory; empty selects the native per-user Reader directory. */
   explicit PositionStore(std::filesystem::path directory = {});
   /** @param book Existing local book. @return Verified position or nullopt for missing/stale/corrupt data.
-   * Throws ReaderError for genuine filesystem failures; no directories are created by load.
+   * Throws ReaderError for genuine filesystem failures or recognized malformed version-six state.
+   * INVALID_DOCUMENT requires preserving the existing record rather than saving a default position.
+   * Valid source fingerprint mismatches remain stale/nullopt; load creates no directories.
    */
   std::optional<ReadingPosition> load(const std::filesystem::path &book) const;
   /** @param book Existing local book. @param position Bounded finite logical values.
@@ -50,7 +65,8 @@ public:
    * source, size and modification time against book. All legacy files are preserved. Contradictory
    * matching legacy positions throw ReaderError without importing. An existing
    * stable record is never replaced by a legacy import, even if it is stale or malformed.
-   * Import writes state atomically and throws ReaderError for genuine I/O or invalid identity.
+   * Import writes state atomically and throws ReaderError for genuine I/O, invalid identity or malformed
+   * recognized version-six state; the original record is preserved on these failures.
    * Imports and saves use a nonblocking per-identity OS lease; contention throws ReaderError.
    * The persistent lock sidecar is never removed, including after failed writes.
    */

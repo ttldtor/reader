@@ -325,6 +325,21 @@ The file dialog's Drives button lists Windows drive letters. On POSIX, Root
 offers `/`. Up at a Windows drive root returns to the drive list. Selecting
 a drive does not test other drives or change the current book.
 
+## FB2 and FB2.ZIP
+
+Reader displays an embedded metadata cover before the main text. If the same resource
+already appears in the main body, it is shown there once. Missing or external cover
+references are ignored; Reader does not fetch cover images from the network.
+
+Authored `<empty-line/>` elements retain their blank rows, including consecutive
+separators and gaps before pictures. Ordinary XML formatting whitespace does not
+create extra paragraphs. The same behavior applies inside FB2.ZIP.
+
+Existing reading marks are migrated when the book opens successfully. Use `Home`
+to return to the added cover when resuming at an existing text mark. Older Reader
+builds do not understand the new FB2 marks; use a separate `--state-dir` when comparing
+versions. `F7` still controls whether illustrations are visible.
+
 ## Markdown
 
 Open `.md` or `.markdown` directly, for example `reader samples/format-original.md`.

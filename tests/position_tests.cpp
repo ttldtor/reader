@@ -252,6 +252,340 @@ void managedPositions(const fs::path &root) {
   check(!conflicts.loadManaged(c, catalogue, 3), "conflict created stable position");
 }
 
+void versionedBlockPositions(const fs::path &root) {
+  const auto book = root / "versioned.fb2";
+  const auto directory = root / "versioned-state";
+
+  write(book, "unchanged versioned book");
+
+  PositionStore store(directory);
+  ReadingPosition original{{2, 0.375}, Alignment::CENTER, 72, false};
+
+  original.blockLayoutVersion = FB2_BLOCK_LAYOUT_VERSION;
+  store.save(book, original);
+
+  fs::path state;
+
+  for (const auto &entry : fs::directory_iterator(directory)) {
+    if (entry.path().extension() == ".xml")
+      state = entry.path();
+  }
+
+  check(!state.empty(), "Version-six state file missing");
+
+  for (unsigned kind = 0; kind != 5; ++kind) {
+    auto position = original;
+
+    if (kind == 1)
+      position.textByteOffset = 123456789012345ULL;
+    if (kind == 2)
+      position.sourceByteOffset = 4294967313ULL;
+    if (kind == 3)
+      position.generatedImageFraction = 65536;
+    if (kind == 4) {
+      position.pageId = "chapter/004.png";
+      position.comicFingerprint = 123456;
+      position.pageView = {PageFit::WIDTH, 150, 11, 88};
+    }
+
+    store.save(book, position);
+
+    const auto loaded = store.load(book);
+    const auto xml = read(state);
+
+    check(loaded && loaded->blockLayoutVersion == FB2_BLOCK_LAYOUT_VERSION &&
+            loaded->anchor.block == position.anchor.block && loaded->anchor.fraction == position.anchor.fraction &&
+            loaded->alignment == position.alignment && loaded->columns == position.columns &&
+            loaded->images == position.images && loaded->textByteOffset == position.textByteOffset &&
+            loaded->sourceByteOffset == position.sourceByteOffset &&
+            loaded->generatedImageFraction == position.generatedImageFraction && loaded->pageId == position.pageId &&
+            loaded->comicFingerprint == position.comicFingerprint && loaded->pageView.fit == position.pageView.fit &&
+            loaded->pageView.zoomPercent == position.pageView.zoomPercent &&
+            loaded->pageView.offsetX == position.pageView.offsetX &&
+            loaded->pageView.offsetY == position.pageView.offsetY,
+          "Version-six representation did not roundtrip exactly");
+    check(xml.find("version=\"6\"") != std::string::npos && xml.find("block_layout=\"1\"") != std::string::npos,
+          "Versioned positions need a new schema and explicit layout revision");
+
+    const auto managed = store.loadManaged(book, "0123456789abcdef0123456789abcdef", 100 + kind);
+
+    check(managed && managed->blockLayoutVersion == position.blockLayoutVersion &&
+            managed->textByteOffset == position.textByteOffset &&
+            managed->sourceByteOffset == position.sourceByteOffset &&
+            managed->generatedImageFraction == position.generatedImageFraction && managed->pageId == position.pageId,
+          "Managed legacy import discarded versioned coordinates");
+  }
+
+  auto exact = original;
+
+  exact.textByteOffset = 0;
+  store.save(book, exact);
+
+  const auto exactXml = read(state);
+
+  const auto zeroText = store.load(book);
+
+  check(zeroText && zeroText->textByteOffset == 0, "Version-six zero byte coordinate was lost");
+
+  const auto protectedMalformed = [&](const std::string &xml) {
+    write(state, xml);
+
+    for (const bool managed : {false, true}) {
+      bool protectedError = false;
+
+      try {
+        const auto loaded =
+          managed ? store.loadManaged(book, "0123456789abcdef0123456789abcdef", 1000) : store.load(book);
+
+        if (!loaded) {
+          // Simulate the destructive default-save path that must never follow recognized malformed v6.
+          store.save(book, ReadingPosition{});
+        }
+      } catch (const ReaderError &error) {
+        protectedError = error.code == ErrorCode::INVALID_DOCUMENT;
+      }
+
+      check(protectedError && read(state) == xml,
+            "Malformed version-six state was treated as absence or overwritten by default autosave");
+    }
+  };
+
+  for (const auto invalid : {"0", "-1", "4294967296", "2junk", ""}) {
+    auto malformed = exactXml;
+
+    replace(malformed, "block_layout=\"1\"", std::string("block_layout=\"") + invalid + "\"");
+    protectedMalformed(malformed);
+  }
+
+  for (const auto &[before, after] : {std::pair{"position_kind=\"text\"", "position_kind=\"legacy\""},
+                                      {"position_kind=\"text\"", "position_kind=\"source\""},
+                                      {"position_kind=\"text\"", "position_kind=\"unknown\""},
+                                      {"position_kind=\"text\"", ""},
+                                      {"text_byte=\"0\"", ""},
+                                      {"text_byte=\"0\"", "text_byte=\"0\" source_byte=\"0\""},
+                                      {"text_byte=\"0\"", "text_byte=\"0\" generated_image_fraction=\"0\""}}) {
+    auto malformed = exactXml;
+
+    replace(malformed, before, after);
+    protectedMalformed(malformed);
+  }
+
+  pugi::xml_document parsed;
+
+  check(static_cast<bool>(parsed.load_buffer(exactXml.data(), exactXml.size())),
+        "Cannot inspect valid version-six fixture");
+
+  const auto record = parsed.child("position");
+  const auto sizeAttribute = std::string("size=\"") + record.attribute("size").value() + "\"";
+  const auto timeAttribute = std::string("mtime=\"") + record.attribute("mtime").value() + "\"";
+  const auto sourceAttribute = std::string("source=\"") + record.attribute("source").value() + "\"";
+
+  for (const auto &[before, after] : {std::pair{std::string("block=\"2\""), std::string("block=\"invalid\"")},
+                                      {"fraction=\"0.375\"", "fraction=\"nan\""},
+                                      {"alignment=\"1\"", "alignment=\"9\""},
+                                      {"columns=\"72\"", "columns=\"9\""},
+                                      {"images=\"0\"", "images=\"2\""},
+                                      {"fit=\"0\"", "fit=\"3\""},
+                                      {"zoom=\"100\"", "zoom=\"24\""},
+                                      {"pan_x=\"0\"", "pan_x=\"-1\""},
+                                      {"manifest=\"0\"", "manifest=\"bad\""},
+                                      {"page=\"\"", ""},
+                                      {"text_byte=\"0\"", "text_byte=\"invalid\""},
+                                      {sizeAttribute, "size=\"invalid\""},
+                                      {timeAttribute, "mtime=\"invalid\""},
+                                      {sourceAttribute, ""},
+                                      {sourceAttribute, "source=\"\""}}) {
+    auto malformed = exactXml;
+
+    replace(malformed, before, after);
+    protectedMalformed(malformed);
+  }
+
+  auto truncated = exactXml;
+
+  const auto terminator = truncated.rfind("/>");
+
+  check(terminator != std::string::npos, "Version-six fixture needs its empty root terminator");
+  truncated.erase(terminator + 1);
+  protectedMalformed(truncated);
+
+  for (const auto &[before, after] :
+       {std::pair{sizeAttribute, std::string("size=\"") + std::to_string(fs::file_size(book) + 1) + "\""},
+        {timeAttribute,
+         std::string("mtime=\"") + std::to_string(fs::last_write_time(book).time_since_epoch().count() + 1) + "\""},
+        {sourceAttribute, "source=\"another-source\""}}) {
+    auto stale = exactXml;
+
+    replace(stale, before, after);
+    write(state, stale);
+    check(!store.load(book) && read(state) == stale, "Valid stale fingerprint stopped behaving as missing state");
+  }
+
+  auto downgraded = exactXml;
+
+  replace(downgraded, "version=\"6\"", "version=\"2\"");
+  write(state, downgraded);
+  check(!store.load(book), "Legacy schema accepted version-six attributes");
+
+  exact.textByteOffset.reset();
+  exact.generatedImageFraction = 0;
+  store.save(book, exact);
+  const auto zeroGenerated = store.load(book);
+
+  check(zeroGenerated && zeroGenerated->generatedImageFraction == 0, "Version-six generated fraction zero was lost");
+
+  auto future = original;
+
+  future.blockLayoutVersion = FB2_BLOCK_LAYOUT_VERSION + 1;
+  store.save(book, future);
+
+  const auto futureXml = read(state);
+  const auto futureLoaded = store.load(book);
+
+  check(futureLoaded.has_value(), "Unknown numbering revision was silently discarded before migration");
+
+  Document document;
+
+  document.blockLayoutVersion = FB2_BLOCK_LAYOUT_VERSION;
+  document.blocks.resize(6);
+  document.legacyBlockIndices = {1, 3, 5};
+
+  bool rejected = false;
+
+  try {
+    (void)migrateReadingPosition(*futureLoaded, document);
+  } catch (const ReaderError &) {
+    rejected = true;
+  }
+
+  check(rejected && read(state) == futureXml, "Unknown block revision was reset or overwritten");
+
+  const auto a = root / "revision-a.fb2";
+  const auto b = root / "revision-b.fb2";
+  const auto moved = root / "revision-current.fb2";
+
+  write(a, "same contents");
+  fs::copy_file(a, b);
+  fs::last_write_time(b, fs::last_write_time(a));
+
+  PositionStore conflicts(root / "revision-conflicts");
+  auto legacy = original;
+
+  legacy.blockLayoutVersion = 0;
+  conflicts.save(a, legacy);
+  conflicts.save(b, original);
+
+  const std::vector<fs::path> aliases{fs::canonical(a), fs::canonical(b)};
+
+  fs::rename(b, moved);
+  rejected = false;
+
+  try {
+    (void)conflicts.loadManaged(moved, "0123456789abcdef0123456789abcdef", 999, aliases);
+  } catch (const ReaderError &) {
+    rejected = true;
+  }
+
+  check(rejected && !conflicts.loadManaged(moved, "0123456789abcdef0123456789abcdef", 999),
+        "Different block numbering revisions were treated as the same legacy position");
+}
+
+void blockPositionMigration() {
+  for (const auto format : {BookFormat::FB2, BookFormat::FB2_ZIP}) {
+    Document document;
+
+    document.format = format;
+    document.blockLayoutVersion = FB2_BLOCK_LAYOUT_VERSION;
+    document.blocks.resize(6);
+    document.legacyBlockIndices = {1, 3, 5};
+
+    for (unsigned kind = 0; kind != 4; ++kind) {
+      ReadingPosition legacy{{1, 0.625}, Alignment::JUSTIFY, 72, false};
+
+      if (kind == 1)
+        legacy.textByteOffset = 4294967313ULL;
+      if (kind == 2)
+        legacy.sourceByteOffset = 123456789012345ULL;
+      if (kind == 3)
+        legacy.generatedImageFraction = 32768;
+
+      const auto migrated = migrateReadingPosition(legacy, document);
+      const auto repeated = migrateReadingPosition(migrated, document);
+
+      check(migrated.anchor.block == 3 && migrated.anchor.fraction == legacy.anchor.fraction &&
+              migrated.blockLayoutVersion == FB2_BLOCK_LAYOUT_VERSION && migrated.alignment == legacy.alignment &&
+              migrated.columns == legacy.columns && migrated.images == legacy.images &&
+              migrated.textByteOffset == legacy.textByteOffset &&
+              migrated.sourceByteOffset == legacy.sourceByteOffset &&
+              migrated.generatedImageFraction == legacy.generatedImageFraction && repeated.anchor.block == 3,
+            "Exact FB2 legacy map changed coordinates or shifted a current position twice");
+    }
+
+    for (unsigned failure = 0; failure != 8; ++failure) {
+      auto badDocument = document;
+      ReadingPosition position{{1, 0.5}};
+
+      if (failure == 0)
+        position.anchor.block = document.legacyBlockIndices.size();
+      if (failure == 1)
+        badDocument.legacyBlockIndices = {1, 6, 7};
+      if (failure == 2)
+        badDocument.legacyBlockIndices = {1, 1, 5};
+      if (failure == 3)
+        badDocument.legacyBlockIndices = {3, 1, 5};
+      if (failure == 4)
+        position.blockLayoutVersion = FB2_BLOCK_LAYOUT_VERSION + 1;
+      if (failure == 5)
+        badDocument.blockLayoutVersion = FB2_BLOCK_LAYOUT_VERSION + 1;
+      if (failure == 6) {
+        position.blockLayoutVersion = FB2_BLOCK_LAYOUT_VERSION;
+        position.anchor.block = document.blocks.size();
+      }
+      if (failure == 7) {
+        position.blockLayoutVersion = FB2_BLOCK_LAYOUT_VERSION + 1;
+        badDocument.blockLayoutVersion = position.blockLayoutVersion;
+      }
+
+
+      bool rejected = false;
+
+      try {
+        (void)migrateReadingPosition(position, badDocument);
+      } catch (const ReaderError &) {
+        rejected = true;
+      }
+
+      check(rejected, "Invalid block migration map, revision or range accepted");
+    }
+
+    ReadingPosition cover{{0, 0}};
+
+    cover.blockLayoutVersion = document.blockLayoutVersion;
+    check(migrateReadingPosition(cover, document).anchor.block == 0, "New-layout cover was shifted through legacy map");
+  }
+
+  Document plain;
+
+  plain.format = BookFormat::TEXT;
+  plain.blocks.resize(1);
+
+  ReadingPosition legacy{{42, 0.5}};
+
+  check(migrateReadingPosition(legacy, plain).anchor.block == 42,
+        "Unversioned other formats lost their historical range handling");
+
+  plain.blockLayoutVersion = FB2_BLOCK_LAYOUT_VERSION;
+  bool rejected = false;
+
+  try {
+    (void)migrateReadingPosition(legacy, plain);
+  } catch (const ReaderError &) {
+    rejected = true;
+  }
+
+  check(rejected, "FB2-only migration was applied to another format");
+}
+
 int main() {
   auto root = fs::temp_directory_path() /
               ("reader-position-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -261,6 +595,8 @@ int main() {
     // Match store-registered paths even when TEMP uses a Windows short-name alias.
     root = fs::canonical(root);
     managedPositions(root);
+    versionedBlockPositions(root);
+    blockPositionMigration();
 
     auto book = root / fs::path(u8"книга.fb2");
     auto other = root / "other.fb2";

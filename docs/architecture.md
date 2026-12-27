@@ -727,3 +727,18 @@ Catalogue and OPDS workers pass their stop token to startup recovery. The initia
 managed-position lookup for a direct command-line book remains synchronous before
 the scene exists; resolving a pending operation there may delay initial display.
 It never bypasses recovery or saves a default mark over unresolved state.
+
+## FB2 block addressing and authored separators
+
+FB2 layout revision one retains metadata covers and explicit empty-line elements.
+A blank separator is an empty ordinary paragraph, so it inherits the reading paper
+rather than code-block shading. The parser records the exact old-to-new index map
+for every previously emitted body/note paragraph and illustration. Synthetic cover
+and separator blocks do not acquire legacy addresses. Cover insertion adjusts both
+that map and authored navigation anchors before the owning document is published.
+
+Position XML version six records the parser revision and coordinate kind. Restored
+FB2 marks are migrated before clamping or byte-boundary lookup; already-current
+marks are not shifted again. Unsupported or malformed versioned marks are preserved
+without autosaving a default position over them. Other formats retain their existing
+addressing revision and position schemas.

@@ -235,6 +235,9 @@ struct ContentsEntry {
   unsigned depth{};   ///< Zero-based nesting depth.
 };
 
+/** @brief FB2 block addressing with metadata covers and authored blank rows. */
+inline constexpr std::uint32_t FB2_BLOCK_LAYOUT_VERSION{1};
+
 /** @brief Owning format-independent book. No parser or file handle escapes loading. */
 struct Document {
   std::filesystem::path source;                         ///< Original local source path.
@@ -247,6 +250,8 @@ struct Document {
   std::unordered_map<std::string, std::size_t> anchors; ///< Canonical internal link -> source block index.
   std::optional<TextLayoutInfo> textLayout;             ///< Effective TXT/source layout; absent for other formats.
   std::optional<TextDecodingInfo> textDecoding; ///< Effective standalone text/source decoding; absent for containers.
+  std::uint32_t blockLayoutVersion{}; ///< Parser revision for persisted logical block addresses; zero is legacy.
+  std::vector<std::size_t> legacyBlockIndices; ///< Previous parser block index to current index; absent otherwise.
 };
 
 /** @brief Explicit loader/decoder resource limits, separate from process RSS. */

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+<description><title-info><book-title>FB2 layout fixture</book-title><coverpage><image l:href="#cover"/></coverpage></title-info></description>
+<body><section><p id="before">Before gap</p><empty-line/><empty-line/><p id="after">After gap</p><empty-line/><image l:href="#inside"/><p>After picture</p><empty-line/></section></body>
+<body name="notes"><section><p id="note">Separate note</p><empty-line/></section></body><binary id="cover" content-type="image/png">iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP4z8DAAMIM/////w8AH+4F+7C4l8kAAAAASUVORK5CYII=</binary>
+<binary id="inside" content-type="image/png">iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP4z8DAAMIM/////w8AH+4F+7C4l8kAAAAASUVORK5CYII=</binary>
+</FictionBook>

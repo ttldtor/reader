@@ -1063,6 +1063,9 @@ void BlockWriter::flush() {
 
     document.blocks.emplace_back(std::move(current));
 
+    if (trackLegacyBlocks)
+      document.legacyBlockIndices.push_back(document.blocks.size() - 1);
+
     // Look up again after growth: emplace may invalidate the previous block.
     if (collapse)
       std::get<Paragraph>(document.blocks[document.blocks.size() - 2]).geometry.spaceAfter = 0;
@@ -1086,7 +1089,27 @@ void BlockWriter::image(std::string resource, std::string alternative) {
   reserveOutput(resource.size());
   reserveOutput(alternative.size());
   document.blocks.emplace_back(ImageBlock{std::move(resource), std::move(alternative)});
+
+  if (trackLegacyBlocks)
+    document.legacyBlockIndices.push_back(document.blocks.size() - 1);
+
   previousMarkupParagraph = false;
+}
+
+void BlockWriter::emptyLine() {
+  flush();
+
+  if (document.blocks.size() >= limits.maxBlocks)
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Document blocks exceed the configured limit");
+
+  Paragraph spacer;
+
+  document.blocks.emplace_back(std::move(spacer));
+  previousMarkupParagraph = false;
+}
+
+void BlockWriter::recordLegacyBlocks() {
+  trackLegacyBlocks = true;
 }
 
 void BlockWriter::preserveWhitespace() {
@@ -1157,7 +1180,7 @@ std::string BlockWriter::generatedTarget() {
 }
 
 void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &image, Span style, unsigned depth,
-               unsigned inheritedHeading, unsigned sectionDepth, bool includeContents) {
+               unsigned inheritedHeading, unsigned sectionDepth, bool includeContents, bool preserveEmptyLines) {
   requireSize(depth, MAX_NESTING, "XML nesting");
 
   if (node.type() == pugi::node_pcdata || node.type() == pugi::node_cdata) {
@@ -1167,6 +1190,20 @@ void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &ima
   }
 
   const auto name = localName(node.name());
+
+  if (name == "empty-line" && preserveEmptyLines) {
+    writer.flush();
+
+    const std::string id = node.attribute("id").value();
+
+    if (!id.empty())
+      writer.anchor("#" + id);
+
+    writer.emptyLine();
+
+    return;
+  }
+
   const auto heading = std::max(inheritedHeading, headingLevel(name));
   const bool codeParagraph = heading == 0 && (name == "p" || name == "v");
   const auto code = codeParagraph ? standaloneXmlCode(node) : pugi::xml_node{};
@@ -1221,11 +1258,11 @@ void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &ima
     if (code) {
       // Container formatting whitespace is not part of the authored code unit.
       // Each CODE element keeps its own group; adjacent paragraphs never share lexer state implicitly.
-      appendXml(code, writer, image, nextStyle, depth + 1, heading, sectionDepth, includeContents);
+      appendXml(code, writer, image, nextStyle, depth + 1, heading, sectionDepth, includeContents, preserveEmptyLines);
     } else {
       for (auto child : node.children()) {
         appendXml(child, writer, image, nextStyle, depth + 1, heading, sectionDepth + (name == "section" ? 1 : 0),
-                  includeContents);
+                  includeContents, preserveEmptyLines);
       }
     }
   }

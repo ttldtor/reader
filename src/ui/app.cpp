@@ -645,12 +645,15 @@ public:
 
     std::optional<ReadingPosition> restored;
     std::string warning;
+    bool restoresActivePosition = false;
 
     if (options_.state && !next->source.empty()) {
       try {
         const auto store = positionStoreFor(*next, nextLoad,
                                             nextTextFile ? std::optional(nextTextFile->requestedEncoding())
                                                          : std::optional<TextEncoding>{});
+
+        restoresActivePosition = matchesActivePositionRecord(store, next->source, managed);
 
         std::vector<std::filesystem::path> missingAliases;
 
@@ -678,12 +681,29 @@ public:
         restored = managed ? store.loadManaged(next->source, managed->catalogue, managed->book.id, missingAliases)
                            : store.load(next->source);
       } catch (const ReaderError &error) {
-        // A failed managed migration must never autosave a default mark over recoverable state.
-        if (managed) {
+        // A managed migration or malformed versioned record must never be replaced by a default autosave.
+        if (managed || error.code == ErrorCode::INVALID_DOCUMENT) {
+          if (restoresActivePosition) {
+            activePositionRestoreRejected_ = true;
+          }
+
           throw;
         }
 
         warning = error.what();
+      }
+    }
+
+    if (restored) {
+      try {
+        // A rejected numbering revision must stop opening before clamping, byte lookup or autosave.
+        restored = migrateReadingPosition(std::move(*restored), *next);
+      } catch (const ReaderError &) {
+        if (restoresActivePosition) {
+          activePositionRestoreRejected_ = true;
+        }
+
+        throw;
       }
     }
 
@@ -694,6 +714,12 @@ public:
     const bool markdownSwitch =
       view && document && sourcePath() == path && document->format == BookFormat::MARKDOWN && nextView != delimitedView;
     auto nextPreference = restored.value_or(ReadingPosition{});
+
+    if (!restored) {
+      // Fresh documents start at the new cover; only an actual restored mark uses the legacy map.
+      nextPreference.blockLayoutVersion = next->blockLayoutVersion;
+    }
+
     const bool preserveMarkdownReturn = reopeningRelinked && nextView == delimitedView;
     auto nextMarkdownReturn = preserveMarkdownReturn ? markdownReturn : std::optional<ReadingPosition>{};
     const auto savedMarkdownReturnByte = preserveMarkdownReturn ? markdownReturnByte : std::uint64_t{};
@@ -916,6 +942,8 @@ public:
 
     ++bookGeneration;
     unsaved = true;
+    // Only a completed replacement/recovery retires the old view's rejected-record write barrier.
+    activePositionRestoreRejected_ = false;
   }
 
   template <class T, class E> static T require(std::expected<T, E> result, const char *message) {
@@ -998,6 +1026,7 @@ public:
   ReadingPosition bookmark() const {
     auto value = preference;
 
+    value.blockLayoutVersion = document ? document->blockLayoutVersion : 0;
     value.sourceByteOffset.reset();
     value.generatedImageFraction.reset();
     if (textFile) {
@@ -1538,7 +1567,8 @@ public:
   }
 
   void save() {
-    if (!document || csv || sourcePath().empty() || !options_.state || positionPersistenceBlocked_ || !unsaved)
+    if (!document || csv || sourcePath().empty() || !options_.state || positionPersistenceBlocked_ ||
+        activePositionRestoreRejected_ || !unsaved)
       return;
 
     // Metadata can precede viewport admission. Preserve an existing saved mark
@@ -1663,6 +1693,11 @@ public:
     }
     if (!active) {
       return false;
+    }
+
+    if (activePositionRestoreRejected_) {
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT,
+                        "Position restoration was rejected; repair its state and reopen before moving this book.");
     }
 
     if (!canMutateBookFiles() || csv ||
@@ -1945,6 +1980,44 @@ public:
   }
 
 private:
+  /** @brief Match the attempted saved record to the still-active view before a fallible restore.
+   * @param attempted Profile-specific position store selected for the candidate document.
+   * @param source Canonical candidate source for a path-based, unmanaged record.
+   * @param managed Candidate stable catalogue/publication identity, absent for path-based storage.
+   * @return True only for this active profile and stored identity; another book/profile cannot block its saves.
+   * Managed record names follow catalogue and publication rather than the current file location.
+   */
+  bool matchesActivePositionRecord(const PositionStore &attempted, const std::filesystem::path &source,
+                                   const std::optional<ManagedBookPosition> &managed) const {
+    if (!document || sourcePath().empty()) {
+      return false;
+    }
+
+    const auto active = positionStoreFor(
+      *document, activeLoad_, textFile ? std::optional(textFile->requestedEncoding()) : std::optional<TextEncoding>{});
+
+    if (active.directory() != attempted.directory()) {
+      return false;
+    }
+
+    if (managedPosition_ || managed) {
+      return managedPosition_ && managed && managedPosition_->catalogue == managed->catalogue &&
+             managedPosition_->book.id == managed->book.id;
+    }
+
+    std::error_code error;
+    const auto activeSource = std::filesystem::canonical(sourcePath(), error);
+
+    if (error)
+      return false;
+
+    const auto attemptedSource = std::filesystem::canonical(source, error);
+
+    // Match PositionStore's canonical path key, not physical-file equivalence:
+    // distinct hardlink paths intentionally keep distinct position records.
+    return !error && activeSource.generic_u8string() == attemptedSource.generic_u8string();
+  }
+
   PositionStore positionStoreFor(const Document &book, const LoadOptions &load,
                                  std::optional<TextEncoding> boundedRequested = {}) const {
     auto directory = store_->directory();
@@ -1988,6 +2061,7 @@ private:
   LoadOptions activeLoad_;
   std::optional<BookFileVersion> loadedFileVersion_;
   bool positionPersistenceBlocked_{};
+  bool activePositionRestoreRejected_{}; ///< Write barrier for this view after rejection of its exact saved record.
   std::string initialIdentityWarning_;
   std::filesystem::path relocatedSource_;
   std::optional<ManagedBookPosition> managedPosition_;

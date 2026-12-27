@@ -772,6 +772,47 @@ void tableAdmissionScalarBoundaries() {
   admit({{"\xC2\x85"}, {"\xC3\xA9"}}, {{1, 3, Alignment::LEFT, 4}}, true);
 }
 
+void fb2SeparatorsKeepReadingPaper() {
+  for (const auto theme : {ThemeMode::DARK, ThemeMode::LIGHT}) {
+    Resources resources;
+    auto book = std::make_unique<Document>();
+
+    book->format = BookFormat::FB2;
+    book->blocks.emplace_back(Paragraph{});
+
+    Paragraph code;
+
+    code.preformatted = true;
+    book->blocks.emplace_back(std::move(code));
+
+    auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+
+    check(adapter.has_value());
+
+    auto presentation = adapter->presentation();
+
+    presentation.palette = resolveReaderTheme(theme);
+    check(adapter->setPresentation(presentation).has_value());
+
+    const auto source = adapter->source();
+    const auto request = source->begin(adapter->revision());
+
+    check(request.has_value());
+
+    const auto page = worker([source, command = *request] {
+      return source->load(command);
+    });
+
+    check(page.has_value() && page->fragments().size() == 2);
+
+    const auto &spacer = std::get<MixedTextFragment>(page->fragments()[0]);
+    const auto &codeLine = std::get<MixedTextFragment>(page->fragments()[1]);
+
+    check(spacer.bytes.empty() && spacer.blockEnd && !spacer.format.rowBackground);
+    check(codeLine.bytes.empty() && codeLine.format.rowBackground == presentation.palette.codeSurface);
+  }
+}
+
 void codeBackgroundDistinguishesBlocksFromInline() {
   Resources resources;
   auto book = std::make_unique<Document>();
@@ -1924,6 +1965,7 @@ int main(int argc, char **argv) {
     structuredTableRanges();
     tableSemanticAnchorBoundaries();
     tableAdmissionScalarBoundaries();
+    fb2SeparatorsKeepReadingPaper();
     codeBackgroundDistinguishesBlocksFromInline();
     literalTextBackgroundRequiresCodeEvidence();
     paletteRevision();

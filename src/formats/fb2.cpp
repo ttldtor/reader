@@ -3,6 +3,7 @@
 
 #include "internal.hpp"
 
+#include <algorithm>
 #include <array>
 
 namespace reader::formats {
@@ -90,6 +91,55 @@ Bytes decodeBase64(pugi::xml_node binary, const Limits &limits) {
 
   return result;
 }
+
+// Cover metadata is optional: broken/external references must not hide a valid body.
+void prependCover(Document &document, pugi::xml_node metadata, std::size_t mainBodyBlocks, const Limits &limits) {
+  std::string resource;
+
+  for (auto image : child(metadata, "coverpage").children()) {
+    if (localName(image.name()) != "image")
+      continue;
+
+    for (auto attribute : image.attributes()) {
+      const std::string_view uri = attribute.value();
+
+      if (localName(attribute.name()) == "href" && uri.starts_with('#') && uri.size() > 1 &&
+          document.resources.contains(std::string(uri.substr(1)))) {
+        resource = uri.substr(1);
+
+        break;
+      }
+    }
+
+    if (!resource.empty())
+      break;
+  }
+
+  if (resource.empty())
+    return;
+
+  const bool inBody =
+    std::any_of(document.blocks.begin(), document.blocks.begin() + mainBodyBlocks, [&](const Block &block) {
+      const auto *image = std::get_if<ImageBlock>(&block);
+
+      return image && image->resource == resource;
+    });
+
+  if (inBody)
+    return;
+
+  if (document.blocks.size() >= limits.maxBlocks)
+    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Document blocks exceed the configured limit");
+
+  document.blocks.insert(document.blocks.begin(), ImageBlock{std::move(resource), "Cover"});
+
+  // All existing anchors, including notes, still name the same authored block.
+  for (auto &[target, index] : document.anchors)
+    ++index;
+
+  for (auto &index : document.legacyBlockIndices)
+    ++index;
+}
 } // namespace
 
 Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits) {
@@ -107,6 +157,8 @@ Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits) {
     throw ReaderError(ErrorCode::INVALID_DOCUMENT, "FB2 root must be FictionBook");
 
   Document document;
+
+  document.blockLayoutVersion = FB2_BLOCK_LAYOUT_VERSION;
 
   const auto metadata = child(child(root, "description"), "title-info");
 
@@ -162,6 +214,8 @@ Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits) {
 
   BlockWriter writer(document, limits);
 
+  writer.recordLegacyBlocks();
+
   const auto resolve = [&](std::string_view uri) {
     if (uri.empty() || uri.front() != '#')
       throw ReaderError(ErrorCode::INVALID_IMAGE, "FB2 image must reference an embedded binary");
@@ -174,17 +228,20 @@ Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits) {
     return id;
   };
 
-  appendXml(mainBody, writer, resolve);
+  appendXml(mainBody, writer, resolve, {}, 0, 0, 0, true, true);
   writer.flush();
+
+  const auto mainBodyBlocks = document.blocks.size();
 
   // Keep note targets owned and reachable after the complete main reading stream.
   for (auto body : root.children()) {
     if (localName(body.name()) == "body" && std::string_view(body.attribute("name").value()) == "notes") {
-      appendXml(body, writer, resolve, {}, 0, 0, 0, false);
+      appendXml(body, writer, resolve, {}, 0, 0, 0, false, true);
       writer.flush();
     }
   }
 
+  prependCover(document, metadata, mainBodyBlocks, limits);
   retainResolvedContents(document);
 
   return document;

@@ -827,6 +827,47 @@ int main(int argc, char **argv) {
       checkContents(document, 1, "Nested heading", "Nested heading", 1);
     }
 
+    for (const auto *name : {"format-fb2-cover-spacing.fb2", "format-fb2-cover-spacing.fb2.zip"}) {
+      const auto document = reader::loadBook(samples / name);
+
+      check(document.blockLayoutVersion == reader::FB2_BLOCK_LAYOUT_VERSION, "FB2 addressing revision missing");
+      check(document.blocks.size() == 11, "Cover and all five authored blank rows must survive");
+      check(std::get<reader::ImageBlock>(document.blocks.front()).resource == "cover", "Metadata cover must lead");
+      check(document.legacyBlockIndices == std::vector<std::size_t>({1, 4, 6, 7, 9}),
+            "Legacy FB2 indices must skip inserted cover and blank rows, including notes");
+      check(document.anchors.at("#before") == 1 && document.anchors.at("#after") == 4 &&
+              document.anchors.at("#note") == 9,
+            "Cover insertion must retain exact authored navigation targets");
+
+      for (const auto index : {2, 3, 5, 8, 10}) {
+        const auto &paragraph = std::get<reader::Paragraph>(document.blocks[index]);
+
+        check(!paragraph.preformatted && paragraph.spans.empty() && paragraph.codeGroup == 0,
+              "An empty-line must retain a normal-paper blank row, not a code background");
+      }
+
+      reader::Limits limits;
+
+      limits.maxBlocks = 10;
+      expectError(samples / name, reader::ErrorCode::LIMIT_EXCEEDED, limits);
+    }
+
+    const auto duplicateCover = reader::loadBook(samples / "format-fb2-cover-duplicate.fb2");
+
+    check(duplicateCover.blocks.size() == 3 && duplicateCover.legacyBlockIndices == std::vector<std::size_t>({0, 2}),
+          "A cover already present in the body must not be duplicated");
+
+    const auto missingCover = reader::loadBook(samples / "format-fb2-cover-missing.fb2");
+
+    check(missingCover.blocks.size() == 3 && missingCover.resources.empty() &&
+            blockText(missingCover, 0) == "Body remains readable",
+          "Missing or external cover metadata must not hide the body or fetch a resource");
+
+    const auto coverOnly = reader::loadBook(samples / "format-fb2-cover-only.fb2");
+
+    check(coverOnly.blocks.size() == 2 && coverOnly.legacyBlockIndices.empty(),
+          "A cover-only book must not invent a legacy reading block");
+
     const auto epub = reader::loadBook(samples / "format-original.epub");
     const auto epubText = textOf(epub);
 

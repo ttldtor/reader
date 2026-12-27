@@ -63,6 +63,10 @@ public:
   void text(std::string_view text, const Span &style);
   void flush();
   void preserveWhitespace();
+  /** @brief Emit one authored blank row without inventing a legacy block address. */
+  void emptyLine();
+  /** @brief Record ordinary emitted block indices for legacy FB2 position migration. */
+  void recordLegacyBlocks();
   void image(std::string resource, std::string alternative);
   // Markup may collapse adjacent nonnegative margins before model publication;
   // other format callers keep additive spacing by default.
@@ -82,6 +86,7 @@ private:
   const Limits &limits;
   Paragraph current;
   bool pendingSpace{};
+  bool trackLegacyBlocks{};
   bool collapseMarkupMargins{};
   bool previousMarkupParagraph{};
   std::size_t codeGroups{};
@@ -94,7 +99,8 @@ private:
 };
 
 void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &image, Span style = {}, unsigned depth = 0,
-               unsigned inheritedHeading = 0, unsigned sectionDepth = 0, bool includeContents = true);
+               unsigned inheritedHeading = 0, unsigned sectionDepth = 0, bool includeContents = true,
+               bool preserveEmptyLines = false);
 void appendHtml(std::span<const std::uint8_t> html, BlockWriter &writer, const ResolveImage &image,
                 std::string_view base = {}, const MarkupOptions &options = {});
 // chargeDecoded is a required synchronous callback, borrowed only for this call.

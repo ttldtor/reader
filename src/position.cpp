@@ -140,6 +140,44 @@ std::filesystem::path defaultDirectory() {
 
 } // namespace
 
+ReadingPosition migrateReadingPosition(ReadingPosition position, const Document &document) {
+  const bool fb2 = document.format == BookFormat::FB2 || document.format == BookFormat::FB2_ZIP;
+  const auto targetVersion = document.blockLayoutVersion;
+
+  if (!valid(position) || targetVersion > FB2_BLOCK_LAYOUT_VERSION || (targetVersion != 0 && !fb2) ||
+      position.blockLayoutVersion > FB2_BLOCK_LAYOUT_VERSION) {
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Unsupported saved block layout; reading position was preserved.");
+  }
+
+  if (position.blockLayoutVersion == targetVersion) {
+    if (targetVersion != 0 && position.anchor.block >= document.blocks.size()) {
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Saved block is outside its versioned document layout.");
+    }
+
+    return position;
+  }
+
+  if (!fb2 || position.blockLayoutVersion != 0 || targetVersion != FB2_BLOCK_LAYOUT_VERSION ||
+      position.anchor.block >= document.legacyBlockIndices.size()) {
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Saved block layout cannot be migrated; position was preserved.");
+  }
+
+  std::optional<std::size_t> previous;
+
+  for (const auto mapped : document.legacyBlockIndices) {
+    if (mapped >= document.blocks.size() || mapped > MAX_BLOCK || (previous && mapped <= *previous)) {
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Invalid legacy block map; reading position was preserved.");
+    }
+
+    previous = mapped;
+  }
+
+  position.anchor.block = document.legacyBlockIndices[position.anchor.block];
+  position.blockLayoutVersion = targetVersion;
+
+  return position;
+}
+
 PositionStore::PositionStore(std::filesystem::path directory)
     : directory_(directory.empty() ? defaultDirectory() : std::move(directory)) {
 }
@@ -169,27 +207,60 @@ static std::optional<ReadingPosition> loadIdentity(const std::filesystem::path &
   if (input.gcount() != static_cast<std::streamsize>(size))
     return std::nullopt;
   pugi::xml_document xml;
-  if (!xml.load_buffer(data.data(), data.size()))
-    return std::nullopt;
-
+  const auto parsed = xml.load_buffer(data.data(), data.size());
   auto root = xml.child("position");
   const std::string_view version = root.attribute("version").value();
-  if (!root || (version != "1" && version != "2" && version != "3" && version != "4" && version != "5") ||
-      source->path != root.attribute("source").value())
+  const auto malformed = [&]() -> std::optional<ReadingPosition> {
+    if (version == "6") {
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT,
+                        "Malformed version-six reading position; existing state was preserved.");
+    }
+
     return std::nullopt;
+  };
+
+  if (!parsed)
+    return malformed();
+
+  if (!root ||
+      (version != "1" && version != "2" && version != "3" && version != "4" && version != "5" && version != "6")) {
+    return std::nullopt;
+  }
+
+  if (version == "6" && (!root.attribute("source") || !*root.attribute("source").value()))
+    return malformed();
+
+  if (source->path != root.attribute("source").value())
+    return std::nullopt;
+
   std::uintmax_t savedSize{};
   decltype(source->modified) modified{};
   ReadingPosition position;
   int alignment{}, images{};
-  if (!parseNumber(root.attribute("size").value(), savedSize) || savedSize != source->size ||
-      !parseNumber(root.attribute("mtime").value(), modified) || modified != source->modified ||
+
+  // A valid fingerprint mismatch is stale state, not a malformed record to protect from reset.
+  if (!parseNumber(root.attribute("size").value(), savedSize))
+    return malformed();
+
+  if (savedSize != source->size)
+    return std::nullopt;
+
+  if (!parseNumber(root.attribute("mtime").value(), modified))
+    return malformed();
+
+  if (modified != source->modified)
+    return std::nullopt;
+
+  if ((version == "6" && !root.attribute("page")) ||
       !parseNumber(root.attribute("block").value(), position.anchor.block) ||
       !parseNumber(root.attribute("fraction").value(), position.anchor.fraction) ||
       !parseNumber(root.attribute("alignment").value(), alignment) || alignment < 0 || alignment > 3 ||
       !parseNumber(root.attribute("columns").value(), position.columns) ||
-      !parseNumber(root.attribute("images").value(), images) || (images != 0 && images != 1))
-    return std::nullopt;
-  if (version == "2" || version == "3" || version == "4" || version == "5") {
+      !parseNumber(root.attribute("images").value(), images) || (images != 0 && images != 1)) {
+    return malformed();
+  }
+
+  if (version == "2" || version == "3" || version == "4" || version == "5" || version == "6") {
     int fit{};
     position.pageId = root.attribute("page").value();
     if (!parseNumber(root.attribute("fit").value(), fit) || fit < 0 || fit > 2 ||
@@ -197,45 +268,96 @@ static std::optional<ReadingPosition> loadIdentity(const std::filesystem::path &
         !parseNumber(root.attribute("pan_x").value(), position.pageView.offsetX) ||
         !parseNumber(root.attribute("pan_y").value(), position.pageView.offsetY) ||
         !parseNumber(root.attribute("manifest").value(), position.comicFingerprint))
-      return std::nullopt;
+      return malformed();
+
     position.pageView.fit = static_cast<PageFit>(fit);
   }
-  if (version == "3") {
-    std::uint64_t offset{};
 
-    if (!parseNumber(root.attribute("text_byte").value(), offset))
+  if (version == "6") {
+    if (!parseNumber(root.attribute("block_layout").value(), position.blockLayoutVersion) ||
+        position.blockLayoutVersion == 0) {
+      return malformed();
+    }
+
+    const std::string_view kind = root.attribute("position_kind").value();
+    const bool text = kind == "text";
+    const bool sourceByte = kind == "source";
+    const bool generated = kind == "generated";
+
+    if ((kind != "legacy" && !text && !sourceByte && !generated) ||
+        text != static_cast<bool>(root.attribute("text_byte")) ||
+        sourceByte != static_cast<bool>(root.attribute("source_byte")) ||
+        generated != static_cast<bool>(root.attribute("generated_image_fraction"))) {
+      return malformed();
+    }
+
+    if (text) {
+      std::uint64_t offset{};
+
+      if (!parseNumber(root.attribute("text_byte").value(), offset))
+        return malformed();
+
+      position.textByteOffset = offset;
+    }
+
+    if (sourceByte) {
+      std::uint64_t offset{};
+
+      if (!parseNumber(root.attribute("source_byte").value(), offset))
+        return malformed();
+
+      position.sourceByteOffset = offset;
+    }
+
+    if (generated) {
+      std::uint32_t fraction{};
+
+      if (!parseNumber(root.attribute("generated_image_fraction").value(), fraction))
+        return malformed();
+
+      position.generatedImageFraction = fraction;
+    }
+  } else {
+    if (root.attribute("block_layout") || root.attribute("position_kind"))
       return std::nullopt;
 
-    position.textByteOffset = offset;
-  }
-  if (version == "4") {
-    std::uint64_t offset{};
+    if (version == "3") {
+      std::uint64_t offset{};
 
-    if (root.attribute("text_byte") || !parseNumber(root.attribute("source_byte").value(), offset)) {
+      if (!parseNumber(root.attribute("text_byte").value(), offset))
+        return std::nullopt;
+
+      position.textByteOffset = offset;
+    }
+    if (version == "4") {
+      std::uint64_t offset{};
+
+      if (root.attribute("text_byte") || !parseNumber(root.attribute("source_byte").value(), offset)) {
+        return std::nullopt;
+      }
+
+      position.sourceByteOffset = offset;
+    } else if (root.attribute("source_byte")) {
       return std::nullopt;
     }
 
-    position.sourceByteOffset = offset;
-  } else if (root.attribute("source_byte")) {
-    return std::nullopt;
-  }
+    if (version == "5") {
+      std::uint32_t fraction{};
 
-  if (version == "5") {
-    std::uint32_t fraction{};
+      if (root.attribute("text_byte") || !parseNumber(root.attribute("generated_image_fraction").value(), fraction)) {
+        return std::nullopt;
+      }
 
-    if (root.attribute("text_byte") || !parseNumber(root.attribute("generated_image_fraction").value(), fraction)) {
+      position.generatedImageFraction = fraction;
+    } else if (root.attribute("generated_image_fraction")) {
       return std::nullopt;
     }
-
-    position.generatedImageFraction = fraction;
-  } else if (root.attribute("generated_image_fraction")) {
-    return std::nullopt;
   }
 
   position.alignment = static_cast<Alignment>(alignment);
   position.images = images != 0;
   if (!valid(position))
-    return std::nullopt;
+    return malformed();
 
   return position;
 }
@@ -258,10 +380,19 @@ static void saveIdentity(const std::filesystem::path &directory, const Identity 
       ioError("Cannot allocate position XML");
   };
 
-  attribute("version", position.generatedImageFraction ? "5"
-                       : position.sourceByteOffset     ? "4"
-                       : position.textByteOffset       ? "3"
-                                                       : "2");
+  attribute("version", position.blockLayoutVersion       ? "6"
+                       : position.generatedImageFraction ? "5"
+                       : position.sourceByteOffset       ? "4"
+                       : position.textByteOffset         ? "3"
+                                                         : "2");
+  if (position.blockLayoutVersion != 0) {
+    attribute("block_layout", std::to_string(position.blockLayoutVersion));
+    attribute("position_kind", position.generatedImageFraction ? "generated"
+                               : position.sourceByteOffset     ? "source"
+                               : position.textByteOffset       ? "text"
+                                                               : "legacy");
+  }
+
   if (position.generatedImageFraction) {
     attribute("generated_image_fraction", std::to_string(*position.generatedImageFraction));
   }
@@ -366,7 +497,8 @@ bool samePosition(const ReadingPosition &left, const ReadingPosition &right) {
          left.pageView.zoomPercent == right.pageView.zoomPercent && left.pageView.offsetX == right.pageView.offsetX &&
          left.pageView.offsetY == right.pageView.offsetY && left.comicFingerprint == right.comicFingerprint &&
          left.textByteOffset == right.textByteOffset && left.sourceByteOffset == right.sourceByteOffset &&
-         left.generatedImageFraction == right.generatedImageFraction;
+         left.generatedImageFraction == right.generatedImageFraction &&
+         left.blockLayoutVersion == right.blockLayoutVersion;
 }
 
 std::string managedKey(std::string_view catalogueId, std::uint64_t publicationId) {
