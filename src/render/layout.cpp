@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "reader/layout.hpp"
+#include "reader/book_layout.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -237,9 +238,9 @@ void layoutPreformatted(Layout &layout, const Paragraph &paragraph, std::size_t 
   emitRow();
 }
 
-void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t block, ParagraphArea area) {
+void layoutParagraph(Layout &layout, const Paragraph &paragraph, std::size_t block, ParagraphArea area,
+                     Alignment alignment) {
   auto items = clusters(paragraph, layout.options.widthPolicy);
-  auto alignment = paragraph.alignment.value_or(paragraph.heading ? Alignment::CENTER : layout.options.alignment);
   std::size_t begin = 0;
   bool firstRow = true;
 
@@ -468,16 +469,18 @@ Layout buildLayout(const Document &document, const LayoutOptions &options, const
     layout.starts.push_back(layout.rows.size());
 
     if (const auto *paragraph = std::get_if<Paragraph>(&document.blocks[block])) {
-      const auto area = paragraphArea(paragraph->geometry, options.columns);
+      const auto effective = bookParagraphPresentation(document, block, options.columns, options.alignment,
+                                                       options.bookStyle ? &*options.bookStyle : nullptr);
+      const auto area = paragraphArea(effective.geometry, options.columns);
 
-      paragraphSpacing(layout, block, paragraph->geometry.spaceBefore);
+      paragraphSpacing(layout, block, effective.geometry.spaceBefore);
 
       if (paragraph->preformatted)
         layoutPreformatted(layout, *paragraph, block, area);
       else
-        layoutParagraph(layout, *paragraph, block, area);
+        layoutParagraph(layout, *paragraph, block, area, effective.alignment);
 
-      paragraphSpacing(layout, block, paragraph->geometry.spaceAfter);
+      paragraphSpacing(layout, block, effective.geometry.spaceAfter);
     } else {
       layoutImage(layout, std::get<ImageBlock>(document.blocks[block]), block, imageSize);
     }

@@ -229,10 +229,16 @@ void documentViewPreferences(const fs::path &root) {
     check(read(path) == valid, "Invalid font changed the existing preference");
   }
 
-  rejects([&] { store.save({false, false, static_cast<ReadingWidthMode>(99), SourceWidthMode::COLUMN}); },
-          ErrorCode::INVALID_DOCUMENT);
-  rejects([&] { store.save({false, false, ReadingWidthMode::COLUMN, static_cast<SourceWidthMode>(99)}); },
-          ErrorCode::INVALID_DOCUMENT);
+  rejects(
+    [&] {
+      store.save({false, false, static_cast<ReadingWidthMode>(99), SourceWidthMode::COLUMN});
+    },
+    ErrorCode::INVALID_DOCUMENT);
+  rejects(
+    [&] {
+      store.save({false, false, ReadingWidthMode::COLUMN, static_cast<SourceWidthMode>(99)});
+    },
+    ErrorCode::INVALID_DOCUMENT);
   check(read(path) == valid, "Invalid width mode changed the existing preference");
 
   write(path, "<?xml version=\"1.0\"?>\n <document-view version=\"1\" source-line-numbers=\"true\" "
@@ -268,10 +274,14 @@ void documentViewPreferences(const fs::path &root) {
        {"", "<document-view",
         "<document-view version=\"2\" source-line-numbers=\"true\" reading-focus-marker=\"false\"/>",
         "<document-view version=\"3\" source-line-numbers=\"true\" reading-focus-marker=\"false\"/>",
-        "<document-view version=\"1\" source-line-numbers=\"true\" reading-focus-marker=\"false\" reading-width=\"column\"/>",
-        "<document-view version=\"2\" source-line-numbers=\"true\" reading-focus-marker=\"false\" reading-width=\"no-wrap\" source-width=\"column\"/>",
-        "<document-view version=\"2\" source-line-numbers=\"true\" reading-focus-marker=\"false\" reading-width=\"column\" source-width=\"other\"/>",
-        "<document-view version=\"2\" source-line-numbers=\"true\" reading-focus-marker=\"false\" reading-width=\"column\" reading-width=\"column\" source-width=\"column\"/>",
+        "<document-view version=\"1\" source-line-numbers=\"true\" reading-focus-marker=\"false\" "
+        "reading-width=\"column\"/>",
+        "<document-view version=\"2\" source-line-numbers=\"true\" reading-focus-marker=\"false\" "
+        "reading-width=\"no-wrap\" source-width=\"column\"/>",
+        "<document-view version=\"2\" source-line-numbers=\"true\" reading-focus-marker=\"false\" "
+        "reading-width=\"column\" source-width=\"other\"/>",
+        "<document-view version=\"2\" source-line-numbers=\"true\" reading-focus-marker=\"false\" "
+        "reading-width=\"column\" reading-width=\"column\" source-width=\"column\"/>",
         "<document-view version=\"1\" source-line-numbers=\"other\" reading-focus-marker=\"false\"/>",
         "<document-view version=\"1\" source-line-numbers=\"true\" reading-focus-marker=\"other\"/>",
         "<document-view version=\"1\" source-line-numbers=\"true\"/>",
@@ -310,6 +320,87 @@ void documentViewPreferences(const fs::path &root) {
     check(entry.path().filename() == "view-options.xml", "Failed view save leaked a temporary file");
   }
 }
+
+void bookStylePreferences(const fs::path &root) {
+  const auto state = root / "book-style-state";
+  const auto path = state / "book-style.xml";
+  BookStylePreferenceStore store(state);
+  const BookStylePreferences defaults;
+
+  check(defaults.enabled && defaults.firstLineCells == 3 && defaults.paragraphGapRows == 1 &&
+          defaults.headingGapRows == 1 && defaults.alignment == Alignment::JUSTIFY &&
+          defaults.hyphenation == HyphenationMode::AUTO,
+        "Unexpected book style defaults");
+  check(!store.load() && !fs::exists(state), "Missing book style must not create state");
+
+  for (const auto alignment : {Alignment::LEFT, Alignment::CENTER, Alignment::RIGHT, Alignment::JUSTIFY}) {
+    for (const auto hyphenation :
+         {HyphenationMode::OFF, HyphenationMode::AUTO, HyphenationMode::RUSSIAN, HyphenationMode::ENGLISH}) {
+      const BookStylePreferences expected{false, 0, 0, 0, alignment, hyphenation};
+
+      store.save(expected);
+      check(store.load() == expected, "Zero book style values did not round-trip");
+    }
+  }
+
+  const BookStylePreferences maximum{true, 8, 2, 3, Alignment::JUSTIFY, HyphenationMode::AUTO};
+  store.save(maximum);
+  check(BookStylePreferenceStore(state).load() == maximum, "Maximum book style values did not round-trip");
+
+  const auto valid = read(path);
+  for (const BookStylePreferences invalid :
+       {BookStylePreferences{true, 9, 1, 1, Alignment::LEFT, HyphenationMode::AUTO},
+        BookStylePreferences{true, 3, 3, 1, Alignment::LEFT, HyphenationMode::AUTO},
+        BookStylePreferences{true, 3, 1, 4, Alignment::LEFT, HyphenationMode::AUTO},
+        BookStylePreferences{true, 3, 1, 1, static_cast<Alignment>(99), HyphenationMode::AUTO},
+        BookStylePreferences{true, 3, 1, 1, Alignment::LEFT, static_cast<HyphenationMode>(99)}}) {
+    rejects(
+      [&] {
+        store.save(invalid);
+      },
+      ErrorCode::INVALID_DOCUMENT);
+    check(read(path) == valid, "Invalid book style changed the existing file");
+  }
+
+  const std::string common = "<book-style version=\"1\" enabled=\"true\" first-line-cells=\"3\" "
+                             "paragraph-gap-rows=\"1\" heading-gap-rows=\"1\" alignment=\"justify\" ";
+  for (const auto xml :
+       {std::string{}, std::string{"<book-style"}, common + "hyphenation=\"auto\" extra=\"x\"/>",
+        common + "hyphenation=\"auto\" hyphenation=\"off\"/>", common + "hyphenation=\"unknown\"/>", common + "/>",
+        common + "hyphenation=\"auto\"><child/></book-style>", common + "hyphenation=\"auto\"/><extra/>",
+        std::string{"<book-style version=\"1\" enabled=\"true\" first-line-cells=\"9\" "
+                    "paragraph-gap-rows=\"1\" heading-gap-rows=\"1\" alignment=\"justify\" hyphenation=\"auto\"/>"},
+        std::string{"<book-style version=\"1\" enabled=\"true\" first-line-cells=\"-1\" "
+                    "paragraph-gap-rows=\"1\" heading-gap-rows=\"1\" alignment=\"justify\" hyphenation=\"auto\"/>"}}) {
+    write(path, xml);
+    rejects(
+      [&] {
+        static_cast<void>(store.load());
+      },
+      ErrorCode::INVALID_DOCUMENT);
+  }
+
+  write(path, std::string(4097, 'x'));
+  rejects(
+    [&] {
+      static_cast<void>(store.load());
+    },
+    ErrorCode::LIMIT_EXCEEDED);
+
+  const auto blocked = root / "blocked-book-style";
+  fs::create_directory(blocked);
+  fs::create_directory(blocked / "book-style.xml");
+  write(blocked / "book-style.xml" / "sentinel", "keep");
+  rejects(
+    [&] {
+      BookStylePreferenceStore(blocked).save(defaults);
+    },
+    ErrorCode::IO_ERROR);
+  check(read(blocked / "book-style.xml" / "sentinel") == "keep", "Failed book style save destroyed old target");
+  for (const auto &entry : fs::directory_iterator(blocked)) {
+    check(entry.path().filename() == "book-style.xml", "Failed book style save leaked a temporary file");
+  }
+}
 } // namespace
 
 int main() {
@@ -318,6 +409,7 @@ int main() {
     preferences(fixture.root);
     pageLayouts(fixture.root);
     documentViewPreferences(fixture.root);
+    bookStylePreferences(fixture.root);
     std::cout << "Theme preferences, bounds and atomic failure preservation passed\n";
     return 0;
   } catch (const std::exception &error) {

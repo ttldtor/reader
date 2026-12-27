@@ -270,8 +270,7 @@ std::optional<bool> fontHint(std::string_view value, Budget &budget) {
         return {};
       }
 
-      monospace = monospace || same("courier") || same("courier new") ||
-                  (!quoted && names == 1 && same("monospace"));
+      monospace = monospace || same("courier") || same("courier new") || (!quoted && names == 1 && same("monospace"));
       length = names = 0;
       quoted = tooLong = false;
 
@@ -377,10 +376,11 @@ std::optional<double> paragraphLength(const lxb_css_value_length_percentage_t &v
 struct Declarations {
   Specified<StyleWhiteSpace> whiteSpace;
   Specified<bool> monospace;
-  Specified<double> firstLineIndent, spaceBefore, spaceAfter;
+  Specified<double> firstLineIndent, spaceBefore, spaceAfter, leftInset, rightInset;
 
   bool empty() const {
-    return !whiteSpace.value && !monospace.value && !firstLineIndent.value && !spaceBefore.value && !spaceAfter.value;
+    return !whiteSpace.value && !monospace.value && !firstLineIndent.value && !spaceBefore.value && !spaceAfter.value &&
+           !leftInset.value && !rightInset.value;
   }
 };
 
@@ -418,6 +418,12 @@ Declarations declarationValues(const lxb_css_rule_declaration_list_t *list, Budg
         if (const auto value = paragraphLength(indent.length, true))
           values.firstLineIndent.apply(*value, declaration->important);
       }
+    } else if (declaration->type == LXB_CSS_PROPERTY_MARGIN_LEFT && declaration->u.margin_left) {
+      if (const auto value = paragraphLength(*declaration->u.margin_left, true))
+        values.leftInset.apply(*value, declaration->important);
+    } else if (declaration->type == LXB_CSS_PROPERTY_MARGIN_RIGHT && declaration->u.margin_right) {
+      if (const auto value = paragraphLength(*declaration->u.margin_right, true))
+        values.rightInset.apply(*value, declaration->important);
     } else if (declaration->type == LXB_CSS_PROPERTY_MARGIN_TOP && declaration->u.margin_top) {
       if (const auto value = paragraphLength(*declaration->u.margin_top, false))
         values.spaceBefore.apply(*value, declaration->important);
@@ -430,6 +436,12 @@ Declarations declarationValues(const lxb_css_rule_declaration_list_t *list, Budg
       // Omitted shorthand components remain UNDEF in Lexbor's specified values.
       // For both one- and two-value margin syntax, bottom repeats top.
       const auto &margin = *declaration->u.margin;
+      const auto &right = margin.right.type == LXB_CSS_VALUE__UNDEF ? margin.top : margin.right;
+      const auto &left = margin.left.type == LXB_CSS_VALUE__UNDEF ? right : margin.left;
+      if (const auto value = paragraphLength(left, true))
+        values.leftInset.apply(*value, declaration->important);
+      if (const auto value = paragraphLength(right, true))
+        values.rightInset.apply(*value, declaration->important);
       const auto &bottom = margin.bottom.type == LXB_CSS_VALUE__UNDEF ? margin.top : margin.bottom;
 
       if (const auto value = paragraphLength(bottom, false))
@@ -665,7 +677,7 @@ CodeStyle CodeStyles::evaluate(MarkupNode node) {
 
   Winner<StyleWhiteSpace> whiteSpace;
   Winner<bool> monospace;
-  Winner<double> firstLineIndent, spaceBefore, spaceAfter;
+  Winner<double> firstLineIndent, spaceBefore, spaceAfter, leftInset, rightInset;
 
   const auto applyIndex = [&](const Index &index, std::string_view key) {
     impl->budget.step();
@@ -685,6 +697,8 @@ CodeStyle CodeStyles::evaluate(MarkupNode node) {
         firstLineIndent.apply(rule.declarations.firstLineIndent, rule.selector, position);
         spaceBefore.apply(rule.declarations.spaceBefore, rule.selector, position);
         spaceAfter.apply(rule.declarations.spaceAfter, rule.selector, position);
+        leftInset.apply(rule.declarations.leftInset, rule.selector, position);
+        rightInset.apply(rule.declarations.rightInset, rule.selector, position);
       }
     }
   };
@@ -744,8 +758,11 @@ CodeStyle CodeStyles::evaluate(MarkupNode node) {
     firstLineIndent.apply(values.firstLineIndent, inlineSelector, 0, true);
     spaceBefore.apply(values.spaceBefore, inlineSelector, 0, true);
     spaceAfter.apply(values.spaceAfter, inlineSelector, 0, true);
+    leftInset.apply(values.leftInset, inlineSelector, 0, true);
+    rightInset.apply(values.rightInset, inlineSelector, 0, true);
   }
 
-  return {whiteSpace.value, monospace.value, firstLineIndent.value, spaceBefore.value, spaceAfter.value};
+  return {whiteSpace.value, monospace.value, firstLineIndent.value, spaceBefore.value,
+          spaceAfter.value, leftInset.value, rightInset.value};
 }
 } // namespace reader::formats

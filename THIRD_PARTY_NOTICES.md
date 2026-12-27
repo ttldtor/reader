@@ -203,6 +203,19 @@ The already linked Apache-2.0 Lexbor encoding module supplies additional codecs;
 its existing license notice continues to apply. No external converter process
 or detector DLL is required.
 
+## Native hyphenation data
+
+Portals includes American English and Russian patterns from
+[tex-hyphen](https://github.com/hyphenation/tex-hyphen/tree/5684c0f51c0b81133db2efbe60a408b4155a3ff5)
+revision `5684c0f51c0b81133db2efbe60a408b4155a3ff5`. The English patterns retain
+Gerard D.C. Kuiken's copyright and permissive distribution notice; the Russian
+patterns by Alexander I. Lebedev use LPPL 1.2 or later. Their terms are separate
+from Reader's and Portals' BSL-1.0 implementation licenses.
+
+Binary packages retain `licenses/portals-hyphenation/` with the unmodified
+upstream patterns, LPPL 1.3c text, derived arrays, their manifest, generator and
+README describing provenance and changes. Preserve the complete directory.
+
 ## Optional native drawing font
 
 Native Markdown math and diagrams can link Portals Drawing with the embedded

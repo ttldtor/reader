@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #include "code_group_syntax.hpp"
 #include "native_graphics.hpp"
+#include "reader/book_layout.hpp"
 #include <portals/text.hpp>
 #include <reader/image.hpp>
 #include <reader/portals_document.hpp>
@@ -39,7 +40,8 @@ std::optional<std::size_t> retainedBytes(const Document &document) {
     return addBytes(bytes, value.capacity() + 1);
   };
   if (!addBytes(bytes, document.source.native().capacity() + 1, sizeof(std::filesystem::path::value_type)) ||
-      !text(document.title) || !text(document.author) || !addBytes(bytes, document.blocks.capacity(), sizeof(Block)) ||
+      !text(document.title) || !text(document.author) || !text(document.language) ||
+      !addBytes(bytes, document.blocks.capacity(), sizeof(Block)) ||
       !addBytes(bytes, document.contents.capacity(), sizeof(ContentsEntry)) ||
       !addBytes(bytes, document.resources.bucket_count() + document.anchors.bucket_count(), sizeof(void *))) {
     return {};
@@ -47,7 +49,7 @@ std::optional<std::size_t> retainedBytes(const Document &document) {
   for (const auto &block : document.blocks) {
     if (const auto *paragraph = std::get_if<Paragraph>(&block)) {
       if (!addBytes(bytes, paragraph->spans.capacity(), sizeof(Span)) || !text(paragraph->codeLanguage) ||
-          !text(paragraph->syntaxLanguage) || !text(paragraph->listMarker) ||
+          !text(paragraph->language) || !text(paragraph->syntaxLanguage) || !text(paragraph->listMarker) ||
           !addBytes(bytes, paragraph->tableCells.capacity(), sizeof(TableCell)) ||
           !addBytes(bytes, paragraph->quoteIndents.capacity(), sizeof(unsigned))) {
         return {};
@@ -200,17 +202,35 @@ bool hasParagraphStructure(const Paragraph &paragraph, BookFormat format) {
          (paragraph.preformatted && format == BookFormat::MARKDOWN);
 }
 
-MixedParagraphFormat paragraphFormat(const Paragraph &paragraph, BookFormat format, Alignment fallback,
-                                     const ThemePalette &palette) {
+MixedParagraphFormat paragraphFormat(const Document &document, std::size_t block,
+                                     const PortalsDocumentPresentation &presentation,
+                                     std::span<const BookParagraphTraits> traits) {
+  const auto &paragraph = std::get<Paragraph>(document.blocks[block]);
+  const auto format = document.format;
+  const auto &palette = presentation.palette;
+  const auto effective =
+    bookParagraphPresentation(document, block, presentation.tableViewportColumns, presentation.alignment,
+                              presentation.bookStyle ? &*presentation.bookStyle : nullptr, traits);
   MixedParagraphFormat result;
   result.wrap = paragraph.preformatted ? MixedParagraphWrap::PREFORMATTED : MixedParagraphWrap::WORD;
   result.spanPolicy = MixedSpanPolicy::CLUSTER_FIRST;
+  switch (effective.hyphenation) {
+  case HyphenationMode::ENGLISH:
+    result.hyphenation = portals::TextHyphenationLanguage::ENGLISH_US;
+    break;
+  case HyphenationMode::RUSSIAN:
+    result.hyphenation = portals::TextHyphenationLanguage::RUSSIAN;
+    break;
+  default:
+    result.hyphenation = portals::TextHyphenationLanguage::NONE;
+    break;
+  }
+
   if (paragraph.codeGroup != 0 || !paragraph.syntaxLanguage.empty() ||
       (paragraph.preformatted && format != BookFormat::TEXT)) {
     result.rowBackground = palette.codeSurface;
   }
-  switch (paragraph.preformatted ? Alignment::LEFT
-                                 : paragraph.alignment.value_or(paragraph.heading ? Alignment::CENTER : fallback)) {
+  switch (effective.alignment) {
   case Alignment::LEFT:
     result.alignment = MixedParagraphAlignment::LEFT;
     break;
@@ -224,11 +244,11 @@ MixedParagraphFormat paragraphFormat(const Paragraph &paragraph, BookFormat form
     result.alignment = MixedParagraphAlignment::JUSTIFY;
     break;
   }
-  result.leftInset = paragraph.geometry.leftInset;
-  result.rightInset = paragraph.geometry.rightInset;
-  result.firstLineIndent = paragraph.geometry.firstLineIndent;
-  result.spaceBefore = paragraph.geometry.spaceBefore;
-  result.spaceAfter = paragraph.geometry.spaceAfter;
+  result.leftInset = effective.geometry.leftInset;
+  result.rightInset = effective.geometry.rightInset;
+  result.firstLineIndent = effective.geometry.firstLineIndent;
+  result.spaceBefore = effective.geometry.spaceBefore;
+  result.spaceAfter = effective.geometry.spaceAfter;
   return result;
 }
 
@@ -270,8 +290,11 @@ struct PortalsCodeOwner {
 struct PortalsDocumentState {
   SourceCredit credit;
   SourceCredit linkCredit;
+  SourceCredit traitsCredit;
   // The exact array retires before its admission credit; entries own no document strings.
   std::unique_ptr<LinkEntry[]> links;
+  // Declared after its credit so it retires before that credit.
+  std::unique_ptr<BookParagraphTraits[]> traits;
   std::size_t linkCount{};
   std::shared_ptr<SourceBudget> root;
   std::shared_ptr<const Document> document;
@@ -620,8 +643,8 @@ public:
           return std::unexpected(SourceError::INVALID_CURSOR);
         }
 
-        auto format = paragraphFormat(*paragraph, state_->document->format, presentation->value.alignment,
-                                      presentation->value.palette);
+        auto format = paragraphFormat(*state_->document, block, presentation->value,
+                                      {state_->traits.get(), state_->document->blocks.size()});
         auto structure = paragraphStructure(*paragraph, state_->document->format);
         auto &table = structure.table.emplace();
 
@@ -726,8 +749,8 @@ public:
       if (offset == length) {
         auto append =
           out.structuredText(row, offset, {}, true, {}, paper(presentation->value.palette),
-                             paragraph ? paragraphFormat(*paragraph, state_->document->format,
-                                                         presentation->value.alignment, presentation->value.palette)
+                             paragraph ? paragraphFormat(*state_->document, block, presentation->value,
+                                                         {state_->traits.get(), state_->document->blocks.size()})
                                        : MixedParagraphFormat{},
                              metadata);
         if (!append) {
@@ -785,8 +808,8 @@ public:
       auto append = out.structuredText(
         row, offset, bytes.substr(inPiece, count), offset + count == length,
         std::span<const MixedTextSpan>(styles).first(*styleCount), paper(presentation->value.palette),
-        paragraph ? paragraphFormat(*paragraph, state_->document->format, presentation->value.alignment,
-                                    presentation->value.palette)
+        paragraph ? paragraphFormat(*state_->document, block, presentation->value,
+                                    {state_->traits.get(), state_->document->blocks.size()})
                   : MixedParagraphFormat{},
         metadata);
       if (!append) {
@@ -1013,6 +1036,26 @@ std::expected<PortalsDocument, SourceError> PortalsDocument::create(std::unique_
       }
     }
 
+    SourceCredit traitsCredit;
+    std::unique_ptr<BookParagraphTraits[]> traits;
+    const auto blockCount = admitted.document->blocks.size();
+
+    if (blockCount) {
+      std::size_t traitsBytes{};
+      if (!addBytes(traitsBytes, blockCount, sizeof(BookParagraphTraits))) {
+        return std::unexpected(SourceError::PAGE_TOO_LARGE);
+      }
+      auto admission = budget->reserve({traitsBytes});
+      if (!admission) {
+        return std::unexpected(admission.error());
+      }
+      traitsCredit = std::move(*admission);
+      traits = std::make_unique<BookParagraphTraits[]>(blockCount);
+      for (std::size_t block = 0; block < blockCount; ++block) {
+        traits[block] = bookParagraphTraits(admitted.document->blocks[block]);
+      }
+    }
+
     SourceCredit linkCredit;
     std::unique_ptr<LinkEntry[]> links;
 
@@ -1075,7 +1118,9 @@ std::expected<PortalsDocument, SourceError> PortalsDocument::create(std::unique_
     auto state = std::make_shared<State>();
     state->credit = std::move(*stateCredit);
     state->linkCredit = std::move(linkCredit);
+    state->traitsCredit = std::move(traitsCredit);
     state->links = std::move(links);
+    state->traits = std::move(traits);
     state->linkCount = linkCount;
     state->root = budget;
     state->document = std::move(book);

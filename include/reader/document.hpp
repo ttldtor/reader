@@ -185,6 +185,23 @@ struct TableCell {
   unsigned preferredCells{1};           ///< Bounded shared column-width hint; actual layout measures graphemes.
 };
 
+/** @brief Authored structural purpose; AUTO leaves policy to the document format. */
+enum class ParagraphRole {
+  AUTO,   ///< No explicit structural role was declared.
+  PROSE,  ///< Ordinary reflowable paragraph.
+  VERSE,  ///< Authored poetry or verse; preserve its deliberate geometry.
+  CAPTION ///< Caption or attribution, separate from ordinary prose.
+};
+
+/** @brief Presence of authored geometry, including an explicit zero value. */
+struct ParagraphGeometryPresence {
+  bool leftInset{};       ///< The source specified a left inset.
+  bool rightInset{};      ///< The source specified a right inset.
+  bool firstLineIndent{}; ///< The source specified a first-line indent.
+  bool spaceBefore{};     ///< The source specified spacing before this paragraph.
+  bool spaceAfter{};      ///< The source specified spacing after this paragraph.
+};
+
 /** @brief A paragraph or heading before terminal reflow. */
 struct Paragraph {
   std::vector<Span> spans;            ///< Owning rich-text runs.
@@ -212,6 +229,10 @@ struct Paragraph {
   std::vector<unsigned> quoteIndents; ///< List-only inset at each quotation entrance, outermost first.
   std::optional<std::uint64_t> sourceByteOffset; ///< Original Markdown byte position of the first authored text.
   unsigned listMarkerOffset{}; ///< Absolute gutter cell for the first item marker, including ancestor quotes.
+  ParagraphRole role{ParagraphRole::AUTO};      ///< Structural role retained from the source, without content guessing.
+  ParagraphGeometryPresence authoredGeometry{}; ///< Distinguishes authored zero from unspecified geometry.
+  std::string
+    language; ///< Declared natural-language tag; empty inherits Document::language, unrelated to code language.
 };
 
 /** @brief A block illustration referencing a resource in Document::resources. */
@@ -252,6 +273,7 @@ struct Document {
   std::optional<TextDecodingInfo> textDecoding; ///< Effective standalone text/source decoding; absent for containers.
   std::uint32_t blockLayoutVersion{}; ///< Parser revision for persisted logical block addresses; zero is legacy.
   std::vector<std::size_t> legacyBlockIndices; ///< Previous parser block index to current index; absent otherwise.
+  std::string language; ///< Declared BCP-47 natural-language tag; empty when the document does not declare one.
 };
 
 /** @brief Explicit loader/decoder resource limits, separate from process RSS. */

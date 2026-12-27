@@ -163,6 +163,7 @@ Document loadFb2(std::span<const std::uint8_t> bytes, const Limits &limits) {
   const auto metadata = child(child(root, "description"), "title-info");
 
   document.title = nodeText(child(metadata, "book-title"));
+  document.language = declaredNaturalLanguage(child(metadata, "lang").child_value());
 
   const auto author = child(metadata, "author");
 

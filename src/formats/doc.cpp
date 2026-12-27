@@ -153,6 +153,7 @@ struct Properties {
   std::optional<Alignment> alignment;
   unsigned heading{};
   ParagraphGeometry geometry;
+  ParagraphGeometryPresence authoredGeometry;
 };
 
 struct Style {
@@ -807,20 +808,25 @@ private:
     case 0x840f:
     case 0x845e:
       properties.geometry.leftInset = signedWord() / NOMINAL_TEXT_TWIPS;
+      properties.authoredGeometry.leftInset = true;
       break;
     case 0x840e:
     case 0x845d:
       properties.geometry.rightInset = signedWord() / NOMINAL_TEXT_TWIPS;
+      properties.authoredGeometry.rightInset = true;
       break;
     case 0x8411:
     case 0x8460:
       properties.geometry.firstLineIndent = signedWord() / NOMINAL_TEXT_TWIPS;
+      properties.authoredGeometry.firstLineIndent = true;
       break;
     case 0xa413:
       properties.geometry.spaceBefore = wordAt(operand, 0) / NOMINAL_LINE_TWIPS;
+      properties.authoredGeometry.spaceBefore = true;
       break;
     case 0xa414:
       properties.geometry.spaceAfter = wordAt(operand, 0) / NOMINAL_LINE_TWIPS;
+      properties.authoredGeometry.spaceAfter = true;
       break;
     case 0x2640:
       properties.heading = byteAt(operand, 0) <= 8 ? byteAt(operand, 0) + 1 : 0;
@@ -1194,6 +1200,7 @@ private:
 
   void setParagraph(const Properties &properties) {
     writer.paragraph(properties.heading, properties.alignment, properties.code, properties.geometry);
+    writer.semantics(ParagraphRole::PROSE, properties.authoredGeometry);
 
     if (properties.code) {
       if (codeGroup == 0) {

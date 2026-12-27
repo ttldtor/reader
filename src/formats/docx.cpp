@@ -109,6 +109,7 @@ struct Relationship {
 using Relationships = std::unordered_map<std::string_view, Relationship>;
 
 struct StyleProperties {
+  AuthoredParagraphGeometry geometry;
   bool boldToggle{};
   bool italicToggle{};
   std::optional<bool> underline;
@@ -440,6 +441,7 @@ private:
 
     document.title = coreText(xml.child(root, DUBLIN_CORE, "title"), metadataBytes);
     document.author = coreText(xml.child(root, DUBLIN_CORE, "creator"), metadataBytes);
+    document.language = declaredNaturalLanguage(xml.child(root, DUBLIN_CORE, "language").child_value());
   }
 
   void validateMainType() {
@@ -525,6 +527,36 @@ private:
   }
 
   void paragraphProperties(const OfficeXml &xml, pugi::xml_node properties, StyleProperties &result) {
+    // Convert paper twips to reflow proportions, without introducing a page-layout engine.
+    constexpr double NOMINAL_TEXT_TWIPS = 9360;
+    constexpr double NOMINAL_LINE_TWIPS = 240;
+    constexpr double MAX_SPACING_ROWS = 32;
+    const auto set = [&](pugi::xml_node node, std::string_view name, double scale, double minimum, double maximum,
+                         double &value, bool &present) {
+      const auto attribute = wordAttribute(xml, node, name);
+      if (!attribute.empty()) {
+        value = std::clamp(static_cast<double>(integer(attribute)) / scale, minimum, maximum);
+        present = true;
+      }
+    };
+    const auto indentation = wordChild(xml, properties, "ind");
+    auto &geometry = result.geometry;
+    set(indentation, "left", NOMINAL_TEXT_TWIPS, -1, 1, geometry.value.leftInset, geometry.present.leftInset);
+    set(indentation, "start", NOMINAL_TEXT_TWIPS, -1, 1, geometry.value.leftInset, geometry.present.leftInset);
+    set(indentation, "right", NOMINAL_TEXT_TWIPS, -1, 1, geometry.value.rightInset, geometry.present.rightInset);
+    set(indentation, "end", NOMINAL_TEXT_TWIPS, -1, 1, geometry.value.rightInset, geometry.present.rightInset);
+    set(indentation, "firstLine", NOMINAL_TEXT_TWIPS, -1, 1, geometry.value.firstLineIndent,
+        geometry.present.firstLineIndent);
+    if (!wordAttribute(xml, indentation, "hanging").empty()) {
+      set(indentation, "hanging", -NOMINAL_TEXT_TWIPS, -1, 1, geometry.value.firstLineIndent,
+          geometry.present.firstLineIndent);
+    }
+    const auto spacing = wordChild(xml, properties, "spacing");
+    set(spacing, "before", NOMINAL_LINE_TWIPS, 0, MAX_SPACING_ROWS, geometry.value.spaceBefore,
+        geometry.present.spaceBefore);
+    set(spacing, "after", NOMINAL_LINE_TWIPS, 0, MAX_SPACING_ROWS, geometry.value.spaceAfter,
+        geometry.present.spaceAfter);
+
     if (const auto justify = wordChild(xml, properties, "jc")) {
       result.alignment = alignment(wordAttribute(xml, justify, "val"));
     }
@@ -841,6 +873,7 @@ private:
     if (const auto found = styles.find(id); found != styles.end() && found->second.type == "paragraph") {
       const auto &style = found->second.effective;
 
+      result.geometry.overlay(style.geometry);
       result.boldToggle = style.boldToggle;
       result.italicToggle = style.italicToggle;
       result.underline = style.underline;
@@ -982,7 +1015,8 @@ private:
       writer.flush();
     }
 
-    writer.paragraph(heading, properties.alignment, properties.code);
+    writer.paragraph(heading, properties.alignment, properties.code, properties.geometry.value);
+    writer.semantics(ParagraphRole::PROSE, properties.geometry.present);
 
     if (properties.code) {
       if (precedingCode == 0) {
@@ -1157,7 +1191,9 @@ private:
       }
 
       writer.image(path, std::string(alternative));
-      writer.paragraph(properties.heading.value_or(0), properties.alignment, properties.code);
+      writer.paragraph(properties.heading.value_or(0), properties.alignment, properties.code,
+                       properties.geometry.value);
+      writer.semantics(ParagraphRole::PROSE, properties.geometry.present);
 
       if (properties.code && precedingCode != 0) {
         writer.codeRegion(precedingCode, false, {});
@@ -1253,7 +1289,8 @@ private:
         writer.text("\n", span);
       } else {
         writer.flush();
-        writer.paragraph(properties.heading.value_or(0), properties.alignment);
+        writer.paragraph(properties.heading.value_or(0), properties.alignment, false, properties.geometry.value);
+        writer.semantics(ParagraphRole::PROSE, properties.geometry.present);
       }
 
       return;

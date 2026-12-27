@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #pragma once
 
+#include "book_style.hpp"
 #include "document.hpp"
 #include "graphic_font.hpp"
 #include "theme.hpp"
@@ -56,6 +57,8 @@ struct PortalsDocumentPresentation {
 
   GraphicFont formulaFont{GraphicFont::SERIF}; ///< Immutable formula face for this revision.
   GraphicFont labelFont{GraphicFont::SERIF};   ///< Immutable diagram/plot label face for this revision.
+
+  std::optional<BookStylePreferences> bookStyle; ///< Optional reflow profile; source views retain their layout.
 
   /** @param other Presentation inputs for the same immutable document.
    * @return True when all presentation inputs, including graphic geometry, match.

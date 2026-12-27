@@ -39,6 +39,7 @@ Keep the same library entry and reading position when a registered book changes 
 ## Reading features
 
 - Reflowed text, table of contents, footnotes and internal links.
+- [Book typography](docs/book-typography.md): configurable first-line indents and paragraph spacing, justified defaults and native Russian/English hyphenation. Authored geometry and separate source settings keep their priority.
 - One-page or two-page reading for text, PDF, DjVu and comics, with automatic narrow-window fallback.
 - Literal text search and saved reading positions.
 - Two light and two dark palettes, plus automatic appearance; Standard, Vim and Emacs keymaps.
@@ -73,7 +74,7 @@ In Markdown, **Shift+F4** switches between reading and highlighted source while 
 
 ## Build and open a sample
 
-Reader runs on **Windows x64** or **Linux x64 in WSL2**. You need a C++23 compiler, CMake 3.25 or newer, Ninja, a compatible **[Portals SDK 0.14.2 or newer](https://github.com/ttldtor/portals/releases/tag/v0.14.2)** with SIXEL support, and a terminal that supports SIXEL graphics. The first CMake configure downloads pinned dependencies and needs network access.
+Reader runs on **Windows x64** or **Linux x64 in WSL2**. You need a C++23 compiler, CMake 3.25 or newer, Ninja, a compatible **[Portals SDK 0.15.0 or newer](https://github.com/ttldtor/portals/releases/tag/v0.15.0)** with SIXEL support, and a terminal that supports SIXEL graphics. The first CMake configure downloads pinned dependencies and needs network access.
 
 In a Visual Studio Developer PowerShell, with the Portals SDK installed:
 

@@ -42,11 +42,11 @@ SAMPLE_FILES = (
     "plot-expressions.md",
 )
 SDK_INFO = {
-    "windows": "0a14dffc09fa016b6423640fc75a910e417f3057a6c6f4463c45cd148658a234",
-    "linux": "70980c3089743e67f9810ead593a5c8d3919609fe719c2cbd31ddd0216bbc68c",
+    "windows": "d66e8d599b28e1ba30c3e4485e4c4bac83a51a59d632fd7aeec7e13f3d656786",
+    "linux": "edba9b2810a0e1670431ed49e8336058bc10e072f2b2e6eb1bd169479d3b1bd5",
 }
-SDK_VERSION = "0.14.2"
-SDK_COMMIT = "1acfe4549d86ad7fae53bebe8fd9350bca630243"
+SDK_VERSION = "0.15.0"
+SDK_COMMIT = "7934c1f067f21aeecb9ab85998b2267c71a22ad4"
 # Exact upstream notice bytes from the revisions pinned in cmake/Dependencies.cmake.
 EXTERNAL_NOTICES = {
     "pugixml": {"LICENSE.md": ("licenses/pugixml-LICENSE.md", "0d0b3772af2fa45628a548a3b34583707ebcc68bb6f83ec48ca273aab4a510f1")},
@@ -73,6 +73,10 @@ SDK_NOTICES = {
     "monocypher-LICENCE.md": "licenses/monocypher-LICENCE.md",
 }
 DRAWING_NOTICES = ("LICENSE.txt", "LICENSE.stb", "OFL.txt", "provenance.json")
+HYPHENATION_NOTICES = (
+    "README.md", "LPPL-1.3c.txt", "upstream/hyph-ru.tex", "upstream/hyph-en-us.tex",
+    "generated/ru.inc", "generated/en_us.inc", "generated/manifest.json", "tools/generate_hyphenation.py",
+)
 PROJECT_NOTICES = (
     "LICENSE.txt", "THIRD_PARTY_NOTICES.md", "licenses/CHMate-LICENSE.txt",
     "licenses/NotoSerif-OFL.txt",
@@ -174,6 +178,8 @@ def collect_notices(stage: Path, sdk: Path, sources: dict[str, Path], *, drawing
         copy(ROOT / name, name)
     for source_name, target_name in SDK_NOTICES.items():
         copy(sdk / "share/Portals/licenses" / source_name, target_name)
+    for name in HYPHENATION_NOTICES:
+        copy(sdk / "share/Portals/hyphenation" / name, "licenses/portals-hyphenation/" + name)
     if drawing:
         for name in DRAWING_NOTICES:
             copy(sdk / "share/PortalsDrawing/licenses" / name, "licenses/portals-drawing/" + name)
