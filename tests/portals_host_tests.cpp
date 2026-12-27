@@ -1765,6 +1765,61 @@ void markdownScrollProgress(const std::filesystem::path &file) {
   std::cout << "Markdown page progress, Home and End checks passed.\n";
 }
 
+void hiddenContentsNavigation() {
+  StateDirectory files;
+  const auto file = files.path / "hidden-contents.fb2";
+  {
+    std::ofstream output(file);
+    output << "<FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\"><body>";
+    for (unsigned chapter = 0; chapter != 2; ++chapter) {
+      output << "<section id=\"chapter" << chapter << "\"><title><p>CHAPTER " << chapter << "</p></title>";
+      for (unsigned paragraph = 0; paragraph != 15; ++paragraph)
+        output << "<p>Chapter " << chapter << " paragraph " << paragraph << ": " << std::string(80, 'x') << "</p>";
+      output << "</section>";
+    }
+    output << "</body></FictionBook>";
+  }
+
+  for (const auto theme : {ThemeMode::DARK, ThemeMode::LIGHT}) {
+    for (const bool resize : {false, true}) {
+      ModelFixture book(file, {}, {}, theme);
+      SceneFixture scene(book);
+      scene.size = {48, 20};
+      scene.settle();
+      const auto visibleColumns = book.model->sdk->presentation().tableViewportColumns;
+      scene.chrome->showContents(*scene.app);
+      scene.settle();
+      check(book.model->fullPageContents(), "Narrow contents must hide the reading viewport");
+      const auto hiddenColumns = book.model->sdk->presentation().tableViewportColumns;
+      check(ReadingModel::require(scene.scene->input(*scene.app, KeyEvent{.key = InputKey::DOWN}),
+                                  "Select the second chapter"),
+            "Contents must consume Down");
+      scene.settle();
+      check(book.model->tocIndex == 1, "Contents Down must select the second canonical target");
+      const auto target = ReadingModel::require(book.model->sdk->target(book.model->document->contents[1].target),
+                                                "Resolve the second chapter");
+
+      if (resize)
+        scene.size = {64, 24};
+      check(ReadingModel::require(scene.scene->input(*scene.app, KeyEvent{.key = InputKey::ENTER}),
+                                  "Activate the second chapter"),
+            "Contents must consume Enter");
+      scene.settle();
+      const auto frame = ReadingModel::require(
+        mixedDocumentViewStatus(scene.app->tree(), scene.chrome->pane.text.node()), "Read the selected chapter");
+      check(!book.model->contents && frame.anchor && !frame.preparing && !frame.error &&
+              frame.anchor->resource == book.model->sdk->source()->resource() &&
+              frame.anchor->revision == book.model->sdk->revision() && frame.anchor->position == target.position,
+            resize ? "Contents activation must retain the selected canonical chapter across a real resize"
+                   : "Contents activation must retain the selected canonical chapter after hidden reading");
+      check(hiddenColumns == visibleColumns, "Hidden reading must retain its last real presentation width");
+      if (resize)
+        check(book.model->sdk->presentation().tableViewportColumns != visibleColumns,
+              "A visible resize must still apply its new width-qualified presentation");
+    }
+  }
+}
+
 void pendingTextPageGeometry() {
   StateDirectory state;
   const auto file = state.path / "pending-page-geometry.txt";
@@ -3621,6 +3676,7 @@ int main(int argc, char **argv) {
 
     if (argc == 2 && std::string_view(argv[1]) == "--reading-navigation") {
       pendingThemeFrame();
+      hiddenContentsNavigation();
       pendingTextPageGeometry();
       twoColumnTextNavigation();
       std::cout << "Reader reading navigation checks passed.\n";
@@ -3645,6 +3701,7 @@ int main(int argc, char **argv) {
     fixedSpreadNavigation(argv[1]);
     fixedSpreadResize(argv[1]);
     fixedSpreadZeroRangeAnchor(argv[1]);
+    hiddenContentsNavigation();
     pendingTextPageGeometry();
     twoColumnTextNavigation();
     sourceChooserOptions();

@@ -5256,9 +5256,12 @@ private:
                         width >= 2 * READING_VIEW.minColumnCells + READING_VIEW.columnGapCells;
 
     const auto pageWidth = spread ? (width - READING_VIEW.columnGapCells) / 2 : width;
-    const auto columnWidth = model_->viewOptions.readingWidth == ReadingWidthMode::FULL_WIDTH
-                               ? pageWidth
-                               : std::min(model_->preference.columns, pageWidth);
+    const auto allocatedColumns = model_->viewOptions.readingWidth == ReadingWidthMode::FULL_WIDTH
+                                    ? pageWidth
+                                    : std::min(model_->preference.columns, pageWidth);
+    // Hidden reading has no new allocation. Keep its last qualified width
+    // instead of replacing the presentation with a synthetic narrow column.
+    const auto columnWidth = readingBounds_.empty() ? previous.tableViewportColumns : allocatedColumns;
 
     if (model_->hasTables || desired.bookStyle) {
       desired.tableViewportColumns = columnWidth;
@@ -5592,7 +5595,9 @@ private:
           model_->pendingReveal = *target;
         }
       }
-      if (model_->pendingReveal && !model_->comic) {
+      // Keep the owning reveal until visible geometry can qualify its
+      // presentation; a hidden admission can be superseded by the next rebind.
+      if (model_->pendingReveal && !model_->comic && !readingBounds_.empty()) {
         require(revealMixedDocument(managed_, pane_.text.node(), currentRevision(*model_->pendingReveal)),
                 "Could not reveal the document anchor.");
         model_->pendingReveal.reset();
