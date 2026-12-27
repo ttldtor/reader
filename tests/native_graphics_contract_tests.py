@@ -5,7 +5,59 @@ Run: python tests/native_graphics_contract_tests.py. Uses only offline text fixt
 Exit 0: pass/help; 1: failure. unittest --help runs no tests or file writes.
 """
 import unittest
-from native_graphics_smoke import at_sample_boundary, decode, matrix_cases, matrix_case_ids, centered_boxes
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from native_graphics_smoke import at_sample_boundary, decode, matrix_cases, matrix_case_ids, centered_boxes, prose_marker, capture_graphics
+
+
+class ProseMarkerTests(unittest.TestCase):
+    def test_justified_fraction_marker_keeps_original_offset(self):
+        # This row is the fraction-narrow-ready text observed in qualification.
+        line = '│   Fractions  can  also  occur│'
+        match = prose_marker(line, 'Fractions can also')
+        self.assertIsNotNone(match)
+        self.assertEqual(match.start(), line.index('Fractions'))
+        self.assertEqual(match.group(), 'Fractions  can  also')
+        self.assertIsNotNone(prose_marker('│Each\tcorner has a label│', 'Each corner'))
+
+    def test_missing_reordered_partial_and_cross_row_phrases_are_rejected(self):
+        for text in ('Fractions also can', 'Fractions can', 'NotFractions can also',
+                     'Fractions can alsoish', 'Fractions can │ also', 'Fractions\ncan also'):
+            with self.subTest(text=text):
+                self.assertIsNone(prose_marker(text, 'Fractions can also'))
+        self.assertIsNone(prose_marker('visible text', ''))
+
+    def test_punctuation_and_source_bytes_are_not_normalized(self):
+        self.assertIsNotNone(prose_marker('│layout.│', 'layout.'))
+        self.assertIsNone(prose_marker('layoutX', 'layout.'))
+        self.assertIsNone(prose_marker(r'\unknown {x}', r'\unknown{x}'))
+
+
+class GraphicBackgroundObservationTests(unittest.TestCase):
+    def session(self, folder, line, raw=True):
+        screen = SimpleNamespace(columns=32, rows=3, grid=[list(line)],
+                                 colors=[[('#ffffff', '#000000', False) for _ in line]])
+        screen.colors[0][line.index('The') if 'The' in line else 0] = ('#ffffff', '#112233', False)
+        definitions = ''.join(f'#{index};2;100;100;100' for index in range(256)).encode('ascii')
+        payload = b'"1;1;3;2' + definitions + b'#0B?B'
+        return SimpleNamespace(folder=Path(folder), capture=lambda label: screen,
+                               child=SimpleNamespace(raw=b'\x1bPq' + payload + b'\x1b\\' if raw else b''))
+
+    def test_justified_marker_observes_the_original_colored_cell(self):
+        with TemporaryDirectory() as folder:
+            session = self.session(folder, '│    The   first  step toward│')
+            captures = capture_graphics(session, 'justified', 'The first step', minimum=1)
+            self.assertEqual(len(captures), 1)
+            self.assertEqual(captures[0]['cell_background_rgb'], [17, 34, 51])
+            self.assertGreater(captures[0]['transparent_pixels_inside_content'], 0)
+
+    def test_partial_marker_and_missing_sixel_are_rejected(self):
+        with TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(AssertionError, 'No normal-text background observation'):
+                capture_graphics(self.session(folder, '│The first stepish│'), 'partial', 'The first step', minimum=1)
+            with self.assertRaisesRegex(AssertionError, 'complete SIXEL'):
+                capture_graphics(self.session(folder, '│The first step│', raw=False), 'empty', 'The first step', minimum=1)
 
 
 class MatrixParsingTests(unittest.TestCase):
@@ -24,6 +76,10 @@ class MatrixParsingTests(unittest.TestCase):
 
 
 class SampleBoundaryTests(unittest.TestCase):
+    def test_justified_prose_retains_the_navigation_marker(self):
+        text = '[Reading]\n│   The  first   step toward the integral │\n│block 1/10 | byte 0 | justify│'
+        self.assertTrue(at_sample_boundary(text, ('The first step',), end=False))
+
     def test_end_rejects_old_start_even_when_footer_is_visible(self):
         text = '[Reading] The first step Both themes layout. block 1/10 | byte 0 | left'
         self.assertFalse(at_sample_boundary(text, ('Both', 'layout.'), end=True))

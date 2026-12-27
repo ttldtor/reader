@@ -235,3 +235,44 @@ Reader 0.8.0 remained unpublished. The confirmed Portals startup stack overflow 
 ## Reader 0.9.0 unpublished qualification
 
 All four configurations built and passed CTest, but UI qualification caught a lost chapter-selection request. Reader 0.9.0 was not published; its immutable tag and failed qualification remain as evidence. The product correction requires a new Reader 0.9.1 build and qualification. The verified Portals 0.15.0 SDK remains unchanged.
+
+## Reader 0.9.1 retained graphics qualification
+
+`release-091-graphics-continuation.yml` is a fixed continuation of original
+qualification run `52181273272`, attempt 1, for the unchanged `v0.9.1` source
+`6cb02b274556c55ca9814df4142b8c0c90c11d01`. The original run must have passed
+build, all 83 CTest cases and every ordinary UI/paged-reader scenario in all
+four Windows/Linux Release/Debug configurations. Its only native failures must
+be the justified-prose readiness observation in the graphics fixture. That
+observation accepts interword whitespace; SIXEL, source, palette and geometry
+checks remain required.
+
+Admission pins the original artifact IDs/digests, retained identity/file hashes,
+CTest logs, successful UI summaries and failed graphics summaries. The tag must
+still identify the original source, which must be an ancestor of the dispatched
+harness on main. Only this continuation workflow, its policy/contracts, the two
+native-graphics test files and these two release guides may differ. Each restored
+overlay file is checked against its dispatch Git blob and recorded separately
+from the product source and original harness.
+
+The continuation runs the full graphics suite on the same four retained
+executables, then verifies all retained bytes again. It does not build, repeat
+CTest or rerun the already successful UI suite. After all four graphics gates
+succeed, the real xterm/Xvfb framebuffer gate checks 21 frames from newly captured
+Windows Release VT output, tied to the original executable and portable archive.
+The final job verifies and attaches the original two Release archives and their
+unchanged checksums to a **draft**. It never repackages or publishes the release.
+
+Keep the failed original run and the successful continuation as separate evidence;
+the latter supplies only missing graphics, reference-terminal pixels and draft
+creation. Independent admission review is required before dispatch and publication.
+Only after the continuation has actually been dispatched may redundant ordinary
+main native CI for that same harness be cancelled. Required PR checks must finish.
+The same workflow exposes a separate pull-request job that runs only observer and
+admission Python contracts for these seven paths; qualification and draft jobs
+are dispatch-only. For this narrowly reviewed post-tag harness correction, an
+optional duplicate PR native build may be cancelled before compilation only after
+checking that production source, CMake and dependency pins are unchanged and that
+it is not a required check. Relevant contracts and documentation CI must pass
+before merge. Any source/build/pin change requires normal full CI. The separate
+main-CI cancellation boundary above still requires an actual continuation dispatch.
