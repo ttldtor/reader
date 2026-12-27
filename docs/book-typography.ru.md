@@ -24,6 +24,6 @@ Auto использует заявленный естественный язык
 Нужен согласованный SDK Portals с API переносов. Для разработки доступен явный SOURCE provider; выпускаемые пакеты используют опубликованный и проверенный SDK. Во время чтения не запускаются JavaScript, TeX или внешние конвертеры.
 
 
-![Narrow reading column](images/book-typography-narrow.png)
+![Узкая колонка чтения](images/book-typography-narrow.png)
 
-[Scroll and resize checkpoints](images/book-typography-checkpoints.gif). Captured VT cells, approximate font; checkpoint timing is illustrative.
+[Прокрутка и изменение размера](images/book-typography-checkpoints.gif). Записанные VT-ячейки, приблизительный шрифт; длительность кадров условная.

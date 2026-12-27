@@ -25,6 +25,15 @@ selector = importlib.util.module_from_spec(selector_spec)
 selector_spec.loader.exec_module(selector)
 
 
+def write_hyphenation_fixture(sdk):
+    """Populate the SDK data inventory with distinct synthetic notice bytes."""
+    base = sdk / "share/Portals/hyphenation"
+    for name in package.HYPHENATION_NOTICES:
+        path = base / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(("synthetic hyphenation " + name).encode())
+
+
 class ReleaseHelperTests(unittest.TestCase):
     def test_change_scope_uses_focused_tests_only_for_known_keymap_inputs(self):
         self.assertEqual(selector.select(["README.md", "docs/usage.md"]), "none")
@@ -136,6 +145,7 @@ class ReleaseHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             sdk = root / "sdk"
+            write_hyphenation_fixture(sdk)
             licenses = sdk / "share/Portals/licenses"
             licenses.mkdir(parents=True)
             names = ("code-language-data-LICENSE.txt", "lexilla-runtime-LICENSE.txt",
@@ -158,6 +168,55 @@ class ReleaseHelperTests(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     package.collect_notices(root / "missing", sdk, {})
 
+    def test_hyphenation_files_are_mandatory_and_archive_bytes_verified(self):
+        import hashlib
+        from unittest.mock import patch
+        expected_names = {"README.md", "LPPL-1.3c.txt", "upstream/hyph-ru.tex", "upstream/hyph-en-us.tex",
+                          "generated/ru.inc", "generated/en_us.inc", "generated/manifest.json",
+                          "tools/generate_hyphenation.py"}
+        self.assertEqual(set(package.HYPHENATION_NOTICES), expected_names)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sdk = root / "sdk"
+            write_hyphenation_fixture(sdk)
+            pdfium = root / "licenses/pdfium-8179"
+            pdfium.mkdir(parents=True)
+            (pdfium / "manifest.json").write_text("{}")
+            stage = root / "stage"
+            with patch.object(package, "ROOT", root), patch.object(package, "PROJECT_NOTICES", ()), \
+                 patch.object(package, "SDK_NOTICES", {}), patch.object(package, "EXTERNAL_NOTICES", {}):
+                required = package.collect_notices(stage, sdk, {})
+                for name in package.HYPHENATION_NOTICES:
+                    target = "licenses/portals-hyphenation/" + name
+                    original = (sdk / "share/Portals/hyphenation" / name).read_bytes()
+                    self.assertEqual((stage / target).read_bytes(), original)
+                    self.assertEqual(required[target], hashlib.sha256(original).hexdigest())
+                for name in package.HYPHENATION_NOTICES:
+                    source = sdk / "share/Portals/hyphenation" / name
+                    original = source.read_bytes()
+                    source.unlink()
+                    with self.subTest(missing=name), self.assertRaises(FileNotFoundError):
+                        package.collect_notices(root / "missing", sdk, {})
+                    source.write_bytes(original)
+                archive = root / "release.zip"
+                with zipfile.ZipFile(archive, "w") as output:
+                    for name in required:
+                        output.writestr("release/" + name, (stage / name).read_bytes())
+                package.verify_archive(archive, "release", required)
+                for name in package.HYPHENATION_NOTICES:
+                    target = "licenses/portals-hyphenation/" + name
+                    for defect in ("missing", "changed"):
+                        broken = root / (defect + ".zip")
+                        with zipfile.ZipFile(broken, "w") as output:
+                            for archived in required:
+                                if archived == target and defect == "missing":
+                                    continue
+                                data = (stage / archived).read_bytes()
+                                output.writestr("release/" + archived,
+                                                b"changed" if archived == target else data)
+                        with self.subTest(file=name, defect=defect), self.assertRaises(ValueError):
+                            package.verify_archive(broken, "release", required)
+
     def test_cmake_bool_values_preserve_native_feature_admission(self):
         for value in ("ON", "TRUE", "YES", "Y", "1", "2", "true"):
             self.assertTrue(package.cmake_enabled(value), value)
@@ -169,6 +228,7 @@ class ReleaseHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             sdk = root / "sdk"
+            write_hyphenation_fixture(sdk)
             notices = sdk / "share/PortalsDrawing/licenses"
             notices.mkdir(parents=True)
             for name in package.DRAWING_NOTICES:

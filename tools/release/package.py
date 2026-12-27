@@ -73,6 +73,10 @@ SDK_NOTICES = {
     "monocypher-LICENCE.md": "licenses/monocypher-LICENCE.md",
 }
 DRAWING_NOTICES = ("LICENSE.txt", "LICENSE.stb", "OFL.txt", "provenance.json")
+HYPHENATION_NOTICES = (
+    "README.md", "LPPL-1.3c.txt", "upstream/hyph-ru.tex", "upstream/hyph-en-us.tex",
+    "generated/ru.inc", "generated/en_us.inc", "generated/manifest.json", "tools/generate_hyphenation.py",
+)
 PROJECT_NOTICES = (
     "LICENSE.txt", "THIRD_PARTY_NOTICES.md", "licenses/CHMate-LICENSE.txt",
     "licenses/NotoSerif-OFL.txt",
@@ -174,6 +178,8 @@ def collect_notices(stage: Path, sdk: Path, sources: dict[str, Path], *, drawing
         copy(ROOT / name, name)
     for source_name, target_name in SDK_NOTICES.items():
         copy(sdk / "share/Portals/licenses" / source_name, target_name)
+    for name in HYPHENATION_NOTICES:
+        copy(sdk / "share/Portals/hyphenation" / name, "licenses/portals-hyphenation/" + name)
     if drawing:
         for name in DRAWING_NOTICES:
             copy(sdk / "share/PortalsDrawing/licenses" / name, "licenses/portals-drawing/" + name)
