@@ -101,11 +101,11 @@ Saved preferences are restored unless an explicit command-line option overrides 
 
 The top row shows the filename (including its extension) and book title when space permits. In narrow windows, a distinct book title takes priority alongside the extension; filename-derived titles keep the filename. It also provides one always-visible **Menu** button with its active key binding (`F2` by default). Reading starts with the menu closed at every window size. Click **Menu** or press `F2` to reach **Open book**, **Library**, **Settings** and the other available actions: a sidebar at 100+ columns and 18+ rows, otherwise a full-width surface. `F2` or Escape closes it. `Ctrl+O` opens the common file chooser, `F1` the library, `F4` the contents and `Ctrl+F` search. Actions remain capability-aware, preserve configured keymaps, and scroll with keys or the wheel. The separated status band keeps reading progress visible. `Tab`/`Shift+Tab` move focus between visible controls.
 
-**Settings** is near the top of Menu. `Up`/`Down` move focus between its available controls and scroll them into view; `Tab`/`Shift+Tab` also work. `Enter` activates the focused button. Arrow keys in nested dialogs keep their usual behavior. **Appearance...** opens Auto, Light, Paper, Dark and Midnight with a preview of interface colors. **Apply** updates the book palette and saves the chosen mode when state is enabled; **Cancel** or Escape discards the preview. Both return to Settings. Closing Settings returns to Menu; Escape returns to the book. Reading options invoke the same existing actions as their key bindings. Resizing an open appearance dialog restores it at the committed mode and discards its temporary preview.
+**Settings** is near the top of Menu. Appearance, Controls, Reading, Book typography, Source and Document tools are separate groups. Each value shares one row with its setting name. `Up`/`Down` move between available controls; `Home`/`End` reach the first/last available option, and `Tab`/`Shift+Tab` remain supported. `Left`/`Right` select the previous/next value; `Enter`, Space or a mouse click select the next value. **Theme** chooses Auto, Light, Paper, Dark or Midnight in the same form and saves immediately, like other preferences. Escape or the top-frame close control dismisses Settings; there is no separate bottom Close or Apply step. A resize restores the active option and its current value. Document tools retain their ordinary actions and nested-dialog input. See [grouped settings](settings-panel.md).
 
 To open another book, press `Ctrl+O`. Enter a native path without shell quotes, or browse directories and select a file with Enter, double-click or **Open**. **Up** / `Alt+Up` goes to the parent; **Back** / `Alt+Left` restores recent navigation and selection. **Find** searches names across the whole folder; **First**, **Previous** and **Next** browse bounded pages. The chooser shows all files, including source files without an extension. Unicode paths are supported. Directory metadata is read in the background with bounded listing size; large folders remain reachable through pages rather than a truncated prefix. The selected file is opened only after the chooser closes. If loading fails, the current book stays open. Book navigation and Reader shortcuts are suspended inside the modal; `F10` still exits.
 
-In **Menu → Settings**, choose **One page** or **Two pages**. Text is laid out in reading columns; PDF, DjVu and image books show adjacent pages. If the window is too narrow, Reader temporarily shows one page and restores the selected two-page layout when space permits. The selection is saved when state is enabled.
+In **Menu → Settings → Reading → Pages**, choose **One** or **Two**. Text is laid out in reading columns; PDF, DjVu and image books show adjacent pages. If the window is too narrow, Reader temporarily shows one page and restores the selected two-page layout when space permits. The selection is saved when state is enabled.
 
 Resizing the open file chooser preserves its directory, page, selection, filter, unfinished Path/Find text and focus. Directory metadata is read again after resizing.
 
@@ -130,7 +130,7 @@ On Windows, state is stored under `%LOCALAPPDATA%\Reader\positions`. A saved pos
 
 ## Keymaps
 
-Open **Menu → Settings** and select **Standard**, **Vim** or **Emacs**. The choice takes effect immediately and is saved separately in `keymap-selection.xml` when state is enabled. It does not modify an existing custom `keymap.xml`. On startup, an explicit `--keymap` or `--keymap-file` takes precedence, followed by the saved Settings choice, then the implicit `keymap.xml`, then Standard. A choice made in Settings replaces the active mapping for the current session even when the session started with a command-line override; the saved choice applies on later starts without that override. To use a custom mapping after choosing a Settings profile, pass `--keymap-file` explicitly. `--no-state` makes Settings changes session-only and skips implicit files; an explicit `--keymap-file` still works. Help and inspection neither load keymaps nor create state. F11 reloads the current selected source.
+Open **Menu → Settings → Controls → Keymap** and select **Standard**, **Vim** or **Emacs**. The choice takes effect immediately and is saved separately in `keymap-selection.xml` when state is enabled. It does not modify an existing custom `keymap.xml`. On startup, an explicit `--keymap` or `--keymap-file` takes precedence, followed by the saved Settings choice, then the implicit `keymap.xml`, then Standard. A choice made in Settings replaces the active mapping for the current session even when the session started with a command-line override; the saved choice applies on later starts without that override. To use a custom mapping after choosing a Settings profile, pass `--keymap-file` explicitly. `--no-state` makes Settings changes session-only and skips implicit files; an explicit `--keymap-file` still works. Help and inspection neither load keymaps nor create state. F11 reloads the current selected source.
 
 | Profile | Reading and list navigation | Other shortcuts |
 | --- | --- | --- |
@@ -157,7 +157,7 @@ Press `F11` to reload the same source. Invalid or unreadable configuration produ
 
 ## Appearance
 
-Choose **Auto**, **Light**, **Paper**, **Dark** or **Midnight** in **Menu → Settings → Appearance**. Paper is warm and light; Midnight is near-black. `F12` cycles Auto → Light → Paper → Dark → Midnight.
+Choose **Auto**, **Light**, **Paper**, **Dark** or **Midnight** in **Menu → Settings → Appearance → Theme**. Paper is warm and light; Midnight is near-black. `F12` cycles Auto → Light → Paper → Dark → Midnight.
 
 The theme is shared between books. `--theme` overrides the saved choice for the
 current session; changing the theme with `F12` saves the new choice in
@@ -688,22 +688,17 @@ presentation; their inner-language coloring is not composed yet. This Source
 limitation does not change nested lists and quotations in Reading view.
 
 Source views use the available viewport width and one column, independently of
-reading width and one/two-page layout. **Menu → Settings** offers **Toggle source
-line numbers** and **Toggle reading focus marker**. Both indicators default to Off;
+reading width and one/two-page layout. **Menu → Settings** offers **Source → Line numbers** and **Reading → Focus marker**. Both indicators default to Off;
 the separate display preferences are saved when state is enabled. Disabling the
 focus marker keeps keyboard navigation and link selection active.
 
 
 ### Independent reading and source widths
 
-Settings groups **Reading** and **Source** independently. **Reading column** uses
-its configured column width per page; **Full reading width** uses the available
-pane. **One page / Two pages** remains an independent reading choice in both modes.
+Settings groups **Reading** and **Source** independently. **Reading width: Column** uses its configured column width per page; **Full** uses the available pane. **Pages: One / Two** remains an independent reading choice in both modes.
 The reading focus marker stays in the Reading group.
 
-**Source column** wraps to the configured column width (plus the optional line
-number gutter), **Full source width** wraps to the available pane, and
-**Source without wrapping** keeps long physical lines unwrapped. Use Left/Right
+**Source width: Column** wraps to the configured column width (plus the optional line-number gutter), **Full** wraps to the available pane, and **No wrap** keeps long physical lines unwrapped. Use Left/Right
 in the focused source viewport to pan horizontally without moving the byte
 anchor. Source remains one column regardless of the reading page choice. Syntax
 colors and position are preserved; choices persist when state is enabled.

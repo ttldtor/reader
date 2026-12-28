@@ -733,3 +733,29 @@ RU: `python tests/dialog_appearance_smoke.py --help` проверяет нати
 `--scenario` и `--profile` позволяют не повторять уже проверенные сценарии.
 Результаты — VT, трасса ввода, текст/цвета JSON и сводка; это реконструкция ячеек,
 а не проверка физических пикселей. Справка работает без входных данных и процессов.
+
+### Grouped Settings check
+
+`python tests/settings_panel_smoke.py --help` describes the existing-binary
+Settings check. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIR` and, on
+Windows, optionally `--conpty-dll FILE`. `--profile dark32|dark48|light32|light48`
+selects a palette/width; repeat `--case structure|navigation|values|resize|resume`
+to limit the run to related scenarios. The default checks all profiles/cases.
+Original Markdown and isolated state stay in the new evidence directory, with
+raw VT, input traces and immutable cell/color observations. It checks group
+spacing, same-row values, keyboard focus, inline/persistent choices, resize and
+restart. It does not build, contact catalogues or access user documents/state.
+Only owned hidden child processes are closed. Cell replays do not establish
+physical font pixels or performance. Exit 0 means pass/help, 1 check/runtime/I/O
+failure and 2 invalid arguments. `--help` and `--self-test` need no paths, create
+no files and start no processes; the latter checks deterministic parser contracts
+without claiming runtime UI coverage. See [Settings](settings-panel.md).
+
+RU: `python tests/settings_panel_smoke.py --help` описывает проверку готового
+Reader: группы и значения, стрелки и Tab, сохранение выбора, resize и перезапуск.
+`--profile` и повторяемый `--case` ограничивают проверку связанными сценариями.
+Новые собственные данные и VT/JSON/трасса ввода сохраняются в `--evidence-dir`.
+Сборки, сеть, пользовательские книги и состояние не затрагиваются. Это проверка
+терминальных ячеек, не физических пикселей. `--help` и `--self-test` работают
+без путей, файлов и дочерних процессов; `--self-test` проверяет только парсер.
+Коды: 0 — успех/справка, 1 — ошибка проверки/выполнения/ввода-вывода, 2 — аргументы.

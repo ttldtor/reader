@@ -13,6 +13,7 @@
 #include "opds_service.hpp"
 #include "reading_divider.hpp"
 #include "search_source.hpp"
+#include "settings_options.hpp"
 #include <random>
 #include <sstream>
 
@@ -90,7 +91,7 @@ constexpr unsigned MAX_CONTENTS_DEPTH = 12;
 constexpr std::size_t COMMAND_CAPTION_COLUMNS = 14;
 constexpr std::size_t MAX_HISTORY = 128;
 constexpr SizePolicy SETTINGS_VIEWPORT_POLICY{.width = {.preferred = 38, .maximum = 38},
-                                              .height = {.preferred = 10, .maximum = 10}};
+                                              .height = {.preferred = 18, .maximum = 18}};
 
 /** @brief Presentation of a delimited file; both views retain bounded source access. */
 enum class DelimitedView {
@@ -239,6 +240,16 @@ StyleSheet readerStyleSheet(const ThemePalette &palette) {
   dialogPanel.declarations.shadow.color = RgbColor{0, 0, 0};
   dialogPanel.declarations.shadow.opacity = DIALOG_SHADOW_OPACITY;
   sheet.rules.push_back(std::move(dialogPanel));
+
+  StyleRule settingsSection;
+
+  settingsSection.selector.type = "Label";
+  settingsSection.selector.classes = {"settings-section"};
+  settingsSection.selector.state = StyleState::ANY;
+  settingsSection.declarations.foreground = palette.foreground;
+  settingsSection.declarations.background = palette.background;
+  settingsSection.declarations.bold = true;
+  sheet.rules.push_back(std::move(settingsSection));
 
   StyleRule status;
 
@@ -1620,10 +1631,12 @@ public:
     saveViewOptions();
   }
 
-  void selectGraphicFont(bool formula) {
+  void selectGraphicFont(bool formula, int direction = 1) {
     auto &choice = formula ? viewOptions.formulaFont : viewOptions.labelFont;
 
-    choice = nextGraphicFont(choice);
+    constexpr std::array CHOICES{GraphicFont::SERIF, GraphicFont::SANS, GraphicFont::MONO};
+
+    choice = stepSettingChoice(choice, CHOICES, direction);
     saveViewOptions();
   }
 
@@ -1918,10 +1931,12 @@ public:
       followLink = true;
   }
 
-  void cycleAlignment() {
+  void cycleAlignment(int direction = 1) {
     if (!hasText || textFile)
       return;
-    preference.alignment = static_cast<Alignment>((static_cast<int>(preference.alignment) + 1) % 4);
+    constexpr std::array CHOICES{Alignment::LEFT, Alignment::CENTER, Alignment::RIGHT, Alignment::JUSTIFY};
+
+    preference.alignment = stepSettingChoice(preference.alignment, CHOICES, direction);
     notice.clear();
     dirty = unsaved = true;
   }
@@ -2195,8 +2210,8 @@ public:
   std::optional<ui::FileDialogCheckpoint> bookChooserCheckpoint;   ///< Owning resize checkpoint without scene handles.
   std::optional<ui::FileDialogCheckpoint> folderChooserCheckpoint; ///< Pending folder context across scene retirement.
   std::optional<DocumentInfoRequest> resumeDocumentInfo; ///< Inspector values only; no scene handles survive resize.
+  SettingKey settingsActive{SettingKey::THEME};          ///< Value identity only; no scene handles survive resize.
   bool resumeSettings{};   ///< Pending Settings restoration, consumed only after completed layout.
-  bool resumeAppearance{}; ///< Pending Appearance restoration, retained across interrupted scene recreation.
   std::optional<std::filesystem::path> textEncodingCandidate;
   std::optional<TextEncoding> textEncodingSuggestion;
   std::size_t libraryIndex{};
@@ -3392,18 +3407,115 @@ public:
   std::size_t documentLinkIndex{};                       ///< Current O(1) index into the admitted immutable document.
 
   ui::Ref<Dialog> settingsDialog;            ///< Observes the scene-owned Settings modal.
-  ui::Ref<Dialog> appearanceDialog;          ///< Observes the scene-owned native selector dialog.
-  ui::Ref<ThemeSelector> appearanceSelector; ///< Weak facade for the scene-owned native selector view.
-  ui::ThemeSelectionRef appearanceSelection; ///< Observes the native model to cancel previews after recovery close.
-  ui::Ref<Label> settingsTheme;              ///< Observes the committed-mode label in Settings.
-  ui::Ref<Label> settingsLayout;             ///< Observes the requested one/two-page arrangement.
-  ui::Ref<Label> settingsSourceNumbers, settingsFocusMarker, settingsReadingWidth, settingsSourceWidth;
+  ui::Ref<Button> settingsTheme;             ///< Observes the current committed theme value in Settings.
+  ui::Ref<Button> settingsLayout;            ///< Observes the requested one/two-page arrangement.
+  ui::Ref<Button> settingsSourceNumbers, settingsFocusMarker, settingsReadingWidth, settingsSourceWidth;
+  ui::Ref<Button> settingsAlignment, settingsImages;
   ui::Ref<Button> settingsBookStyle, settingsBookIndent, settingsParagraphGap, settingsHeadingGap;
   ui::Ref<Button> settingsHyphenation, settingsBookAlignment;
   ui::Ref<Button> settingsFormulaFont, settingsLabelFont; ///< Independent, scene-owned raster font choices.
-  ui::Ref<Label> settingsKeymap;                          ///< Observes the effective keymap profile in Settings.
-  bool appearanceRequested{};     ///< Defers native opening until layout and gates input in the meantime.
-  bool appearanceClosedPending{}; ///< Queues preview cleanup and Settings reopening after dismissal.
+  ui::Ref<Button> settingsKeymap;                         ///< Observes the effective keymap profile in Settings.
+
+  struct SettingsOption {
+    SettingKey key;                   ///< Stable in-memory cursor identity.
+    ui::Ref<Button> control;          ///< Weak scene-owned value/action control.
+    std::function<void(int)> changed; ///< Owning synchronous change callback; empty for ordinary commands.
+  };
+
+  std::vector<SettingsOption> settingsOptions; ///< Application order excludes headings and native close chrome.
+
+  /** @brief Recover the currently focused option by stable identity.
+   * @param app Live UI host; no reference is retained.
+   * @return Option ordinal, or the retained requested identity when focus has not yet been published.
+   * @throws ReaderError If the router cannot be inspected.
+   */
+  std::size_t settingsIndex(Application &app) const {
+    const auto focused = app.router().focused();
+
+    if (!focused)
+      throw ReaderError(ErrorCode::IO_ERROR, "Could not inspect Settings focus.");
+
+    for (std::size_t i = 0; i < settingsOptions.size(); ++i)
+      if (*focused == settingsOptions[i].control.node())
+        return i;
+
+    const auto found = std::ranges::find(settingsOptions, model_->settingsActive, &SettingsOption::key);
+
+    return found == settingsOptions.end() ? 0 : static_cast<std::size_t>(found - settingsOptions.begin());
+  }
+
+  /** @brief Focus an eligible option without visiting headings or wrapping at the first row.
+   * @param app Live UI host.
+   * @param direction Negative moves up, positive down; zero restores the retained identity.
+   * @param edge Negative selects the first option; positive the last; zero uses direction.
+   * @throws ReaderError If focus recovery fails for a reason other than eligibility.
+   */
+  void focusSettings(Application &app, int direction = 0, int edge = 0) {
+    if (settingsOptions.empty())
+      return;
+
+    std::size_t index{};
+
+    if (!direction && !edge) {
+      // A reopened modal initially focuses its first control; recover the owning cursor instead.
+      const auto retained = std::ranges::find(settingsOptions, model_->settingsActive, &SettingsOption::key);
+
+      index = retained == settingsOptions.end() ? 0 : static_cast<std::size_t>(retained - settingsOptions.begin());
+    } else {
+      index = settingsIndex(app);
+    }
+
+    if (edge)
+      index = edge < 0 ? 0 : settingsOptions.size() - 1;
+    else if (direction < 0 && index)
+      --index;
+    else if (direction > 0 && index + 1 < settingsOptions.size())
+      ++index;
+
+    const auto advance = direction < 0 || edge > 0 || (!direction && !edge) ? -1 : 1;
+
+    for (std::size_t count = 0; count < settingsOptions.size(); ++count) {
+      auto &option = settingsOptions[index];
+      const auto focused = app.router().setFocus(option.control.node());
+
+      if (focused) {
+        model_->settingsActive = option.key;
+
+        return;
+      }
+
+      if (focused.error() != TreeError::INVALID_ARGUMENT)
+        check(focused);
+
+      if ((advance < 0 && !index) || (advance > 0 && index + 1 == settingsOptions.size()))
+        return;
+
+      index = advance < 0 ? index - 1 : index + 1;
+    }
+  }
+
+  /** @brief Apply one supported change while keeping focus inside Settings.
+   * @param app Live UI host.
+   * @param direction Negative selects the predecessor, positive the successor.
+   * @return Whether the focused option has a value-changing operation.
+   * @throws ReaderError If focus lookup or the owning change callback fails.
+   */
+  bool changeSetting(Application &app, int direction) {
+    if (settingsOptions.empty())
+      return false;
+
+    const auto index = settingsIndex(app);
+    auto &option = settingsOptions[index];
+
+    if (!option.changed)
+      return false;
+
+    model_->settingsActive = option.key;
+    option.changed(direction);
+
+    return true;
+  }
+
   bool settingsRequested{};       ///< Queues Settings opening after the current modal has closed.
   ui::Ref<Menu> encodingMenu;
   ui::Ref<ScrollArea> encodingScroll;
@@ -3544,9 +3656,8 @@ public:
     return bookmarks->opened() || model_->bookmarkUi->requested || renameDialog.opened().value_or(false) ||
            bookChooser.opened() || folderChooser.opened() || textEncodingChooser.opened().value_or(false) ||
            settingsDialog.opened().value_or(false) || documentInfo.opened().value_or(false) ||
-           documentLinks.opened().value_or(false) || appearanceDialog.opened().value_or(false) || appearanceRequested ||
-           model_->resumeBookChooser || model_->resumeFolderChooser || model_->resumeRename ||
-           model_->resumeDocumentInfo.has_value();
+           documentLinks.opened().value_or(false) || model_->resumeBookChooser || model_->resumeFolderChooser ||
+           model_->resumeRename || model_->resumeDocumentInfo.has_value() || model_->resumeSettings;
   }
 
   /** @brief Dismiss Settings if open, preserving its deferred focus return.
@@ -3559,9 +3670,10 @@ public:
   }
 
   /** @brief Restore pending modals after the host has valid arranged geometry.
+   * @param app Live UI host used to recover the retained Settings cursor.
    * @throws ReaderError If a pending modal cannot be restored.
    */
-  void restoreDialogs() {
+  void restoreDialogs(Application &app) {
     if (model_->resumeDocumentInfo) {
       const auto &request = *model_->resumeDocumentInfo;
 
@@ -3609,22 +3721,10 @@ public:
       return;
     }
 
-    if (model_->resumeAppearance || appearanceRequested) {
-      model_->resumeAppearance = false;
-      appearanceRequested = false;
-      chooserFocusPending = false;
-
-      // Dismissing Settings invalidates host geometry. Both a new request and
-      // resize restoration wait for the completed layout before native open.
-      if (!appearanceSelector.open()) {
-        model_->notice = "Appearance needs a larger terminal. Open Menu / Settings to retry.";
-        model_->resumeSettings = true;
-      }
-    }
-
     if (model_->resumeSettings) {
       model_->resumeSettings = false;
       ReadingModel::require(settingsDialog.open().result(), "Could not restore Settings after resize.");
+      focusSettings(app);
     }
   }
 
@@ -3841,24 +3941,11 @@ public:
       }
     }
 
-    if (appearanceClosedPending) {
-      appearanceClosedPending = false;
-      const auto snapshot =
-        ReadingModel::require(appearanceSelection.snapshot(), "Could not inspect appearance preview.");
-
-      if (snapshot->status == ui::ThemeSelectionStatus::ACTIVE) {
-        // The SDK's recovery close can retain a preview. Reader always returns
-        // to the committed mode before returning to its other surfaces.
-        ReadingModel::require(appearanceSelection.cancel(), "Could not restore Reader colors.");
-      }
-
-      settingsRequested = true;
-    }
-
     if (settingsRequested) {
       settingsRequested = false;
       chooserFocusPending = false;
       ReadingModel::require(settingsDialog.open().result(), "Could not open Settings.");
+      focusSettings(app);
 
       return;
     }
@@ -4789,39 +4876,45 @@ public:
 
       if (chrome_->settingsDialog.opened().value_or(false) && settingsKey &&
           settingsKey->action != KeyAction::RELEASE && !settingsKey->modifiers.shift && !settingsKey->modifiers.alt &&
-          !settingsKey->modifiers.control && !settingsKey->modifiers.super &&
-          (settingsKey->key == InputKey::UP || settingsKey->key == InputKey::DOWN)) {
+          !settingsKey->modifiers.control && !settingsKey->modifiers.super) {
         const auto focused = app.router().focused();
 
-        if (!focused) {
+        if (!focused)
           return std::unexpected(focused.error());
-        }
 
-        // The router confines recovered focus to the top modal. Sibling dialogs
-        // keep their own arrow semantics even while Settings remains open.
-        if (*focused == Node<Widget>{}) {
+        if (*focused == Node<Widget>{})
           return managed_.input(app, event);
-        }
 
         const auto inSettings = app.tree().contains(chrome_->settingsDialog.node(), *focused);
 
-        if (!inSettings) {
+        if (!inSettings)
           return std::unexpected(inSettings.error());
-        }
 
         if (*inSettings) {
-          auto traversal = *settingsKey;
-
-          traversal.key = InputKey::TAB;
-          traversal.modifiers.shift = settingsKey->key == InputKey::UP;
-
-          const auto routed = app.router().dispatch(traversal);
-
-          if (!routed) {
-            return std::unexpected(routed.error());
+          switch (settingsKey->key) {
+          case InputKey::UP:
+            chrome_->focusSettings(app, -1);
+            return true;
+          case InputKey::DOWN:
+            chrome_->focusSettings(app, 1);
+            return true;
+          case InputKey::HOME:
+            chrome_->focusSettings(app, 0, -1);
+            return true;
+          case InputKey::END:
+            chrome_->focusSettings(app, 0, 1);
+            return true;
+          case InputKey::LEFT:
+            if (chrome_->changeSetting(app, -1))
+              return true;
+            break;
+          case InputKey::RIGHT:
+            if (chrome_->changeSetting(app, 1))
+              return true;
+            break;
+          default:
+            break;
           }
-
-          return true;
         }
       }
 
@@ -4867,7 +4960,7 @@ public:
         }
       }
 
-      if (chrome_->appearanceRequested || model_->resumeBookChooser || model_->resumeFolderChooser)
+      if (model_->resumeSettings || model_->resumeBookChooser || model_->resumeFolderChooser)
         return true;
 
       // Keep the selected row and viewport together: a generic scroll-only
@@ -5271,7 +5364,7 @@ public:
     if (!result)
       return result;
 
-    chrome_->restoreDialogs();
+    chrome_->restoreDialogs(app);
 
     return chrome_->bookmarks->completedLayout(app);
   }
@@ -5351,18 +5444,17 @@ public:
       }
       require(chrome_->bookHeading.text().set(sanitizeText(heading)).result(), "Could not update book heading.");
     }
-    if (chrome_->settingsTheme.node() != Node<Label>{}) {
-      require(chrome_->settingsTheme.text().set("Theme: " + std::string(themeModeName(model_->themeMode))).result(),
+    if (chrome_->settingsTheme.node() != Node<Button>{}) {
+      require(chrome_->settingsTheme.text().set(std::string(settingThemeName(model_->themeMode))).result(),
               "Could not update the appearance setting.");
     }
 
-    if (chrome_->settingsKeymap.node() != Node<Label>{}) {
-      require(
-        chrome_->settingsKeymap.text().set("Keymap: " + std::string(keymapProfileName(keys_->profile()))).result(),
-        "Could not update the keymap setting.");
+    if (chrome_->settingsKeymap.node() != Node<Button>{}) {
+      require(chrome_->settingsKeymap.text().set(std::string(settingKeymapName(keys_->profile()))).result(),
+              "Could not update the keymap setting.");
     }
 
-    if (chrome_->settingsLayout.node() != Node<Label>{}) {
+    if (chrome_->settingsLayout.node() != Node<Button>{}) {
       bool narrow{};
 
       if (model_->textFile) {
@@ -5381,31 +5473,26 @@ public:
                  readingBounds_.size().width < minimum;
       }
 
-      const auto label = model_->pageLayout == PageLayout::ONE_PAGE ? "Pages: One page"
-                         : narrow                                   ? "Pages: Two (one in this window)"
-                                                                    : "Pages: Two pages";
+      const auto label = model_->pageLayout == PageLayout::ONE_PAGE ? "One" : narrow ? "Two (1 here)" : "Two";
 
       require(chrome_->settingsLayout.text().set(label).result(), "Could not update the reading layout setting.");
     }
 
-    if (chrome_->settingsReadingWidth.node() != Node<Label>{}) {
+    if (chrome_->settingsReadingWidth.node() != Node<Button>{}) {
       require(chrome_->settingsReadingWidth.text()
-                .set(model_->viewOptions.readingWidth == ReadingWidthMode::COLUMN ? "Reading width: Column"
-                                                                                  : "Reading width: Full window")
+                .set(model_->viewOptions.readingWidth == ReadingWidthMode::COLUMN ? "Column" : "Full")
                 .result(),
               "Could not update reading width setting.");
       require(chrome_->settingsSourceWidth.text()
-                .set(model_->viewOptions.sourceWidth == SourceWidthMode::COLUMN       ? "Source width: Column"
-                     : model_->viewOptions.sourceWidth == SourceWidthMode::FULL_WIDTH ? "Source width: Full window"
-                                                                                      : "Source width: No wrap")
+                .set(model_->viewOptions.sourceWidth == SourceWidthMode::COLUMN       ? "Column"
+                     : model_->viewOptions.sourceWidth == SourceWidthMode::FULL_WIDTH ? "Full"
+                                                                                      : "No wrap")
                 .result(),
               "Could not update source width setting.");
     }
 
-    if (chrome_->settingsSourceNumbers.node() != Node<Label>{}) {
-      require(chrome_->settingsSourceNumbers.text()
-                .set(model_->viewOptions.sourceLineNumbers ? "Source line numbers: On" : "Source line numbers: Off")
-                .result(),
+    if (chrome_->settingsSourceNumbers.node() != Node<Button>{}) {
+      require(chrome_->settingsSourceNumbers.text().set(model_->viewOptions.sourceLineNumbers ? "On" : "Off").result(),
               "Could not update source number setting.");
     }
 
@@ -5429,37 +5516,43 @@ public:
       }
     };
 
-    setBookSetting(chrome_->settingsBookStyle, bookStyle.enabled ? "Book style: Book" : "Book style: Compact");
-    setBookSetting(chrome_->settingsBookIndent, "First-line indent: " + std::to_string(bookStyle.firstLineCells));
-    setBookSetting(chrome_->settingsParagraphGap, "Paragraph gap: " + std::to_string(bookStyle.paragraphGapRows));
-    setBookSetting(chrome_->settingsHeadingGap, "Heading gap: " + std::to_string(bookStyle.headingGapRows));
-    setBookSetting(chrome_->settingsHyphenation, "Hyphenation: " + std::string(hyphenationName(bookStyle.hyphenation)));
-    setBookSetting(chrome_->settingsBookAlignment,
-                   "New book alignment: " + std::string(alignmentName(bookStyle.alignment)));
+    setBookSetting(chrome_->settingsBookStyle, bookStyle.enabled ? "Book" : "Compact");
+    setBookSetting(chrome_->settingsBookIndent, std::to_string(bookStyle.firstLineCells) + " cells");
+    setBookSetting(chrome_->settingsParagraphGap, std::to_string(bookStyle.paragraphGapRows) + " rows");
+    setBookSetting(chrome_->settingsHeadingGap, std::to_string(bookStyle.headingGapRows) + " rows");
+    setBookSetting(chrome_->settingsHyphenation, std::string(hyphenationName(bookStyle.hyphenation)));
+    setBookSetting(chrome_->settingsBookAlignment, std::string(alignmentName(bookStyle.alignment)));
 
-    if (chrome_->settingsFocusMarker.node() != Node<Label>{}) {
-      require(chrome_->settingsFocusMarker.text()
-                .set(model_->viewOptions.readingFocusMarker ? "Reading focus marker: On" : "Reading focus marker: Off")
-                .result(),
+    if (chrome_->settingsFocusMarker.node() != Node<Button>{}) {
+      require(chrome_->settingsFocusMarker.text().set(model_->viewOptions.readingFocusMarker ? "On" : "Off").result(),
               "Could not update focus marker setting.");
     }
 
 #if READER_ENABLE_NATIVE_MATH
     if (chrome_->settingsFormulaFont.node() != Node<Button>{}) {
-      require(chrome_->settingsFormulaFont.text()
-                .set("Formula: " + std::string(graphicFontName(model_->viewOptions.formulaFont)))
-                .result(),
-              "Could not update formula font setting.");
+      require(
+        chrome_->settingsFormulaFont.text().set(std::string(settingFontName(model_->viewOptions.formulaFont))).result(),
+        "Could not update formula font setting.");
     }
 #endif
 #if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
     if (chrome_->settingsLabelFont.node() != Node<Button>{}) {
-      require(chrome_->settingsLabelFont.text()
-                .set("Labels: " + std::string(graphicFontName(model_->viewOptions.labelFont)))
-                .result(),
-              "Could not update graphical label font setting.");
+      require(
+        chrome_->settingsLabelFont.text().set(std::string(settingFontName(model_->viewOptions.labelFont))).result(),
+        "Could not update graphical label font setting.");
     }
 #endif
+
+    if (chrome_->settingsAlignment.node() != Node<Button>{}) {
+      require(chrome_->settingsAlignment.text().set(std::string(alignmentName(model_->preference.alignment))).result(),
+              "Could not update current alignment.");
+      require(app.tree().setEnabled(chrome_->settingsAlignment.node(), model_->hasText && !model_->textFile),
+              "Could not update alignment eligibility.");
+      require(chrome_->settingsImages.text().set(model_->preference.images ? "On" : "Off").result(),
+              "Could not update image visibility.");
+      require(app.tree().setEnabled(chrome_->settingsImages.node(), model_->hasIllustrations),
+              "Could not update image eligibility.");
+    }
 
     if (model_->cardVisible) {
       const auto &state = *model_->cardState;
@@ -7212,13 +7305,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                             if (const auto owner = weak.lock())
                                               owner->settingsRequested = true;
                                           }});
-  auto appearance =
-    actions.action("appearance", ui::Action{{.caption = "Appearance..."}, [weak = std::weak_ptr(chrome)] {
-                                              if (const auto owner = weak.lock()) {
-                                                owner->closeSettings();
-                                                owner->appearanceRequested = true;
-                                              }
-                                            }});
+
   auto contents = actions.action("contents", ui::Action{{.caption = commandCaption("Contents"), .shortcut = "F4"}, [&] {
                                                           chrome->showContents(*application);
                                                           refresh();
@@ -7309,22 +7396,25 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                           refresh();
                                         }});
 
-  auto theme = actions.action("theme", ui::Action{{.caption = commandCaption("Theme"), .shortcut = "F12"}, [&] {
-                                                    const auto nextMode = nextThemeMode(model->themeMode);
-                                                    const auto nextPalette = resolveReaderTheme(
-                                                      nextMode, model->terminalForeground, model->terminalBackground);
-                                                    auto sheet = readerStyleSheet(nextPalette);
+  const auto selectTheme = [&, model](ThemeMode selected) {
+    if (model->themeMode == selected)
+      return;
 
-                                                    ReadingModel::require(themeScene->theme(std::move(sheet)),
-                                                                          "Could not change the Reader theme.");
-                                                    // Dispatch completes the document revision before any new frame.
-                                                    // A failed source update ends the session without publishing it.
-                                                    model->themeMode = nextMode;
-                                                    model->palette = nextPalette;
-                                                    model->pendingThemeSave = true;
-                                                    model->notice = "Theme: " + std::string(themeModeName(nextMode));
-                                                    refresh();
-                                                  }});
+    const auto palette = resolveReaderTheme(selected, model->terminalForeground, model->terminalBackground);
+    auto sheet = readerStyleSheet(palette);
+
+    ReadingModel::require(themeScene->theme(std::move(sheet)), "Could not change the Reader theme.");
+    model->themeMode = selected;
+    model->palette = palette;
+    model->pendingThemeSave = true;
+    model->notice = "Theme: " + std::string(themeModeName(selected));
+
+    refresh();
+  };
+  auto theme =
+    actions.action("theme", ui::Action{{.caption = commandCaption("Theme"), .shortcut = "F12"}, [model, selectTheme] {
+                                         selectTheme(nextThemeMode(model->themeMode));
+                                       }});
 
   auto link = [&](bool reverse) {
     model->selectLink = reverse;
@@ -8270,34 +8360,6 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                 }}));
   }
 
-  const auto themeChoice = [model](ThemeMode mode, std::string_view label) {
-    const auto palette = resolveReaderTheme(mode, model->terminalForeground, model->terminalBackground);
-
-    return ui::ThemeChoice(
-      themeModeName(mode), label,
-      [palette] {
-        return readerStyleSheet(palette);
-      },
-      TextValue{"Preview dialog colors. Apply updates the book."});
-  };
-
-  ui::ThemeSelectorOptions appearanceOptions;
-
-  appearanceOptions.title = TextValue{"Appearance"};
-  appearanceOptions.openingShortcut = std::nullopt;
-  appearanceOptions.onCommitted = [model](std::string_view id) -> std::expected<void, ManagedError> {
-    // The catalog owns the ID; this callback consumes the borrow synchronously.
-    // Dispatch updates document presentation before the next rendered frame.
-    const auto mode = parseThemeMode(id).value();
-
-    model->themeMode = mode;
-    model->palette = resolveReaderTheme(mode, model->terminalForeground, model->terminalBackground);
-    model->pendingThemeSave = true;
-    model->notice = "Theme: " + std::string(themeModeName(mode));
-
-    return {};
-  };
-
   ui::SceneOptions sceneOptions;
   ui::ControlSettings dialogAppearance;
 
@@ -8305,8 +8367,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
   dialogAppearance.dialog.frame.pattern = FramePattern::ROUNDED;
   dialogAppearance.dialog.frame.titleDecoration = TitleDecoration::SQUARE;
 
-  for (const auto *type : {"Dialog", "ThemeSelector"})
-    sceneOptions.controls.defaults(type, dialogAppearance);
+  sceneOptions.controls.defaults("Dialog", dialogAppearance);
 
   auto scene = ui::scene(
     [&](ManagedScene &managedScene, Application &app) {
@@ -8478,6 +8539,27 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
       folders.mode = FileDialogMode::SELECT_DIRECTORY;
       folders.initialDirectory = books.initialDirectory;
       folders.homeDirectory = books.homeDirectory;
+      chrome->settingsOptions.clear();
+
+      const auto setting = [chrome, model](SettingKey key, std::string_view name, ui::Ref<Button> reference,
+                                           std::function<void(int)> changed) {
+        chrome->settingsOptions.push_back({key, reference, changed});
+
+        return ui::hbox(LinearOptions{.gap = 1}, ui::label(name).fitWidth(),
+                        ui::button(reference, "", [model, key, changed = std::move(changed)] {
+                          model->settingsActive = key;
+
+                          changed(1);
+                        }));
+      };
+      const auto settingCommand = [chrome](SettingKey key, ui::ActionRef action) {
+        ui::Ref<Button> reference;
+
+        chrome->settingsOptions.push_back({key, reference, {}});
+
+        return ui::button(action).reference(reference);
+      };
+
       return ui::overlayHost(
         std::move(body),
         ui::fileDialog(chrome->bookChooser, std::move(books),
@@ -8606,195 +8688,142 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                        })))),
         ui::dialog(
           chrome->settingsDialog, "Settings",
-          ui::vbox(ui::scrollArea(ui::vbox(ui::label(chrome->settingsTheme,
-                                                     "Theme: " + std::string(themeModeName(model->themeMode))),
-                                           ui::button(appearance),
-                                           ui::label(chrome->settingsKeymap, "Keymap: " + std::string(keymapProfileName(
-                                                                                            keymap.keys.profile()))),
-                                           ui::button("Standard",
-                                                      [&] {
-                                                        selectKeymap(KeymapProfile::STANDARD);
-                                                      }),
-                                           ui::button("Vim",
-                                                      [&] {
-                                                        selectKeymap(KeymapProfile::VIM);
-                                                      }),
-                                           ui::button("Emacs",
-                                                      [&] {
-                                                        selectKeymap(KeymapProfile::EMACS);
-                                                      }),
-                                           ui::label("Reading"),
-                                           ui::label(chrome->settingsLayout, model->pageLayout == PageLayout::TWO_PAGES
-                                                                               ? "Pages: Two pages"
-                                                                               : "Pages: One page"),
-                                           ui::button("One page",
-                                                      [&] {
-                                                        model->selectPageLayout(PageLayout::ONE_PAGE);
-                                                        refresh();
-                                                      }),
-                                           ui::button("Two pages",
-                                                      [&] {
-                                                        model->selectPageLayout(PageLayout::TWO_PAGES);
-                                                        refresh();
-                                                      }),
-                                           ui::label(chrome->settingsReadingWidth, "Reading width"),
-                                           ui::button("Reading column",
-                                                      [model] {
-                                                        model->selectReadingWidth(ReadingWidthMode::COLUMN);
-                                                      }),
-                                           ui::button("Full reading width",
-                                                      [model] {
-                                                        model->selectReadingWidth(ReadingWidthMode::FULL_WIDTH);
-                                                      }),
-                                           ui::label(chrome->settingsFocusMarker, model->viewOptions.readingFocusMarker
-                                                                                    ? "Reading focus marker: On"
-                                                                                    : "Reading focus marker: Off"),
-                                           ui::button("Toggle reading focus marker",
-                                                      [model] {
-                                                        model->viewOptions.readingFocusMarker =
-                                                          !model->viewOptions.readingFocusMarker;
-                                                        model->saveViewOptions();
-                                                      }),
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
-                                           ui::label("Graphics fonts"),
-#endif
+          ui::scrollArea(
+            ui::vbox(ui::label("Appearance").classes("settings-section"),
+                     setting(SettingKey::THEME, "Theme", chrome->settingsTheme,
+                             [model, selectTheme](int direction) {
+                               constexpr std::array CHOICES{ThemeMode::AUTO, ThemeMode::LIGHT, ThemeMode::PAPER,
+                                                            ThemeMode::DARK, ThemeMode::MIDNIGHT};
+                               selectTheme(stepSettingChoice(model->themeMode, CHOICES, direction));
+                             }),
 #if READER_ENABLE_NATIVE_MATH
-                                           ui::button(
-                                             chrome->settingsFormulaFont,
-                                             "Formula: " + std::string(graphicFontName(model->viewOptions.formulaFont)),
-                                             [model] {
-                                               model->selectGraphicFont(true);
-                                             }),
+                     setting(SettingKey::FORMULA_FONT, "Formula font", chrome->settingsFormulaFont,
+                             [model](int direction) {
+                               model->selectGraphicFont(true, direction);
+                             }),
 #endif
 #if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
-                                           ui::button(chrome->settingsLabelFont,
-                                                      "Labels: " +
-                                                        std::string(graphicFontName(model->viewOptions.labelFont)),
-                                                      [model] {
-                                                        model->selectGraphicFont(false);
-                                                      }),
+                     setting(SettingKey::LABEL_FONT, "Label font", chrome->settingsLabelFont,
+                             [model](int direction) {
+                               model->selectGraphicFont(false, direction);
+                             }),
 #endif
-                                           ui::label("Book typography"),
-                                           ui::button(chrome->settingsBookStyle, "Book style",
-                                                      [model] {
-                                                        model->bookStyle.enabled = !model->bookStyle.enabled;
-                                                        model->saveBookStyle();
-                                                      }),
-                                           ui::button(chrome->settingsBookIndent, "First-line indent",
-                                                      [model] {
-                                                        model->bookStyle.firstLineCells =
-                                                          (model->bookStyle.firstLineCells + 1) % 9;
-                                                        model->saveBookStyle();
-                                                      }),
-                                           ui::button(chrome->settingsParagraphGap, "Paragraph gap",
-                                                      [model] {
-                                                        model->bookStyle.paragraphGapRows =
-                                                          (model->bookStyle.paragraphGapRows + 1) % 3;
-                                                        model->saveBookStyle();
-                                                      }),
-                                           ui::button(chrome->settingsHeadingGap, "Heading gap",
-                                                      [model] {
-                                                        model->bookStyle.headingGapRows =
-                                                          (model->bookStyle.headingGapRows + 1) % 4;
-                                                        model->saveBookStyle();
-                                                      }),
-                                           ui::button(chrome->settingsHyphenation, "Hyphenation",
-                                                      [model] {
-                                                        switch (model->bookStyle.hyphenation) {
-                                                        case HyphenationMode::OFF:
-                                                          model->bookStyle.hyphenation = HyphenationMode::AUTO;
-                                                          break;
-                                                        case HyphenationMode::AUTO:
-                                                          model->bookStyle.hyphenation = HyphenationMode::RUSSIAN;
-                                                          break;
-                                                        case HyphenationMode::RUSSIAN:
-                                                          model->bookStyle.hyphenation = HyphenationMode::ENGLISH;
-                                                          break;
-                                                        case HyphenationMode::ENGLISH:
-                                                          model->bookStyle.hyphenation = HyphenationMode::OFF;
-                                                          break;
-                                                        }
-                                                        model->saveBookStyle();
-                                                      }),
-                                           ui::button(chrome->settingsBookAlignment, "New book alignment",
-                                                      [model] {
-                                                        switch (model->bookStyle.alignment) {
-                                                        case Alignment::LEFT:
-                                                          model->bookStyle.alignment = Alignment::CENTER;
-                                                          break;
-                                                        case Alignment::CENTER:
-                                                          model->bookStyle.alignment = Alignment::RIGHT;
-                                                          break;
-                                                        case Alignment::RIGHT:
-                                                          model->bookStyle.alignment = Alignment::JUSTIFY;
-                                                          break;
-                                                        case Alignment::JUSTIFY:
-                                                          model->bookStyle.alignment = Alignment::LEFT;
-                                                          break;
-                                                        }
-                                                        model->saveBookStyle();
-                                                      }),
-                                           ui::label("Source"), ui::label(chrome->settingsSourceWidth, "Source width"),
-                                           ui::button("Source column",
-                                                      [model] {
-                                                        model->selectSourceWidth(SourceWidthMode::COLUMN);
-                                                      }),
-                                           ui::button("Full source width",
-                                                      [model] {
-                                                        model->selectSourceWidth(SourceWidthMode::FULL_WIDTH);
-                                                      }),
-                                           ui::button("Source without wrapping",
-                                                      [model] {
-                                                        model->selectSourceWidth(SourceWidthMode::NO_WRAP);
-                                                      }),
-                                           ui::label(chrome->settingsSourceNumbers,
-                                                     model->viewOptions.sourceLineNumbers ? "Source line numbers: On"
-                                                                                          : "Source line numbers: Off"),
-                                           ui::button("Toggle source line numbers",
-                                                      [model] {
-                                                        model->viewOptions.sourceLineNumbers =
-                                                          !model->viewOptions.sourceLineNumbers;
-                                                        model->saveViewOptions();
-                                                      }),
-                                           ui::label("Reading options"), ui::button(align), ui::button(images),
-                                           ui::button(textEncoding), ui::button(fit), ui::button(zoomIn),
-                                           ui::button(zoomOut)),
-                                  {.horizontal = ScrollBarPolicy::NEVER,
-                                   .vertical = ScrollBarPolicy::AUTO,
-                                   .focusable = false})
-                     .setup([&app](ManagedScene &, Node<ScrollArea> node) -> std::expected<void, ManagedError> {
-                       // A modal's intrinsic measurement needs a finite viewport basis;
-                       // automatic axes still shrink to the available dialog panel.
-                       ReadingModel::require(setSizePolicy(app.tree(), node, SETTINGS_VIEWPORT_POLICY),
-                                             "Could not size the Settings viewport.");
+                     ui::spacing(1), ui::label("Controls").classes("settings-section"),
+                     setting(SettingKey::KEYMAP, "Keymap", chrome->settingsKeymap,
+                             [&, model](int direction) {
+                               constexpr std::array CHOICES{KeymapProfile::STANDARD, KeymapProfile::VIM,
+                                                            KeymapProfile::EMACS};
+                               selectKeymap(stepSettingChoice(keymap.keys.profile(), CHOICES, direction));
+                             }),
+                     ui::spacing(1), ui::label("Reading").classes("settings-section"),
+                     setting(SettingKey::PAGES, "Pages", chrome->settingsLayout,
+                             [model](int) {
+                               model->selectPageLayout(model->pageLayout == PageLayout::ONE_PAGE
+                                                         ? PageLayout::TWO_PAGES
+                                                         : PageLayout::ONE_PAGE);
+                             }),
+                     setting(SettingKey::READING_WIDTH, "Reading width", chrome->settingsReadingWidth,
+                             [model](int) {
+                               model->selectReadingWidth(model->viewOptions.readingWidth == ReadingWidthMode::COLUMN
+                                                           ? ReadingWidthMode::FULL_WIDTH
+                                                           : ReadingWidthMode::COLUMN);
+                             }),
+                     setting(SettingKey::FOCUS_MARKER, "Focus marker", chrome->settingsFocusMarker,
+                             [model](int) {
+                               model->viewOptions.readingFocusMarker = !model->viewOptions.readingFocusMarker;
+                               model->saveViewOptions();
+                             }),
+                     setting(SettingKey::ALIGNMENT, "Alignment", chrome->settingsAlignment,
+                             [model](int direction) {
+                               model->cycleAlignment(direction);
+                             }),
+                     setting(SettingKey::IMAGES, "Images", chrome->settingsImages,
+                             [model](int) {
+                               model->toggleImages();
+                             }),
+                     ui::spacing(1), ui::label("Book typography").classes("settings-section"),
+                     setting(SettingKey::BOOK_STYLE, "Book style", chrome->settingsBookStyle,
+                             [model](int) {
+                               model->bookStyle.enabled = !model->bookStyle.enabled;
+                               model->saveBookStyle();
+                             }),
+                     setting(SettingKey::BOOK_INDENT, "First indent", chrome->settingsBookIndent,
+                             [model](int direction) {
+                               constexpr std::size_t INDENT_CHOICES = 9;
+                               model->bookStyle.firstLineCells = static_cast<std::uint32_t>(stepSettingIndex(
+                                 static_cast<std::size_t>(model->bookStyle.firstLineCells), INDENT_CHOICES, direction));
+                               model->saveBookStyle();
+                             }),
+                     setting(SettingKey::PARAGRAPH_GAP, "Paragraph gap", chrome->settingsParagraphGap,
+                             [model](int direction) {
+                               constexpr std::size_t GAP_CHOICES = 3;
+                               model->bookStyle.paragraphGapRows = static_cast<std::uint32_t>(stepSettingIndex(
+                                 static_cast<std::size_t>(model->bookStyle.paragraphGapRows), GAP_CHOICES, direction));
+                               model->saveBookStyle();
+                             }),
+                     setting(SettingKey::HEADING_GAP, "Heading gap", chrome->settingsHeadingGap,
+                             [model](int direction) {
+                               constexpr std::size_t GAP_CHOICES = 4;
+                               model->bookStyle.headingGapRows = static_cast<std::uint32_t>(stepSettingIndex(
+                                 static_cast<std::size_t>(model->bookStyle.headingGapRows), GAP_CHOICES, direction));
+                               model->saveBookStyle();
+                             }),
+                     setting(SettingKey::HYPHENATION, "Hyphenation", chrome->settingsHyphenation,
+                             [model](int direction) {
+                               constexpr std::array CHOICES{HyphenationMode::OFF, HyphenationMode::AUTO,
+                                                            HyphenationMode::RUSSIAN, HyphenationMode::ENGLISH};
+                               model->bookStyle.hyphenation =
+                                 stepSettingChoice(model->bookStyle.hyphenation, CHOICES, direction);
+                               model->saveBookStyle();
+                             }),
+                     setting(SettingKey::BOOK_ALIGNMENT, "New-book align", chrome->settingsBookAlignment,
+                             [model](int direction) {
+                               constexpr std::array CHOICES{Alignment::LEFT, Alignment::CENTER, Alignment::RIGHT,
+                                                            Alignment::JUSTIFY};
+                               model->bookStyle.alignment =
+                                 stepSettingChoice(model->bookStyle.alignment, CHOICES, direction);
+                               model->saveBookStyle();
+                             }),
+                     ui::spacing(1), ui::label("Source").classes("settings-section"),
+                     setting(SettingKey::SOURCE_WIDTH, "Source width", chrome->settingsSourceWidth,
+                             [model](int direction) {
+                               constexpr std::array CHOICES{SourceWidthMode::COLUMN, SourceWidthMode::FULL_WIDTH,
+                                                            SourceWidthMode::NO_WRAP};
+                               model->selectSourceWidth(
+                                 stepSettingChoice(model->viewOptions.sourceWidth, CHOICES, direction));
+                             }),
+                     setting(SettingKey::SOURCE_NUMBERS, "Line numbers", chrome->settingsSourceNumbers,
+                             [model](int) {
+                               model->viewOptions.sourceLineNumbers = !model->viewOptions.sourceLineNumbers;
+                               model->saveViewOptions();
+                             }),
+                     ui::spacing(1), ui::label("Document tools").classes("settings-section"),
+                     settingCommand(SettingKey::ENCODING, textEncoding), settingCommand(SettingKey::FIT, fit),
+                     settingCommand(SettingKey::ZOOM_IN, zoomIn), settingCommand(SettingKey::ZOOM_OUT, zoomOut)),
+            {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
+            .setup([&app](ManagedScene &, Node<ScrollArea> node) -> std::expected<void, ManagedError> {
+              ReadingModel::require(setSizePolicy(app.tree(), node, SETTINGS_VIEWPORT_POLICY),
+                                    "Could not size the Settings viewport.");
 
-                       return {};
-                     }),
-                   ui::button("Close",
-                              [weak = std::weak_ptr(chrome)] {
-                                if (const auto owner = weak.lock())
-                                  owner->closeSettings();
-                              })))
+              return {};
+            }))
+          .settings({.dialog = {.closeButton = {.enabled = true}}})
+          .setup([chrome](ManagedScene &, Node<Dialog>) -> std::expected<void, ManagedError> {
+            // Description arguments need not be evaluated in visual order.
+            std::ranges::sort(chrome->settingsOptions, {}, &ReaderChrome::SettingsOption::key);
+
+            return {};
+          })
           .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
             if (const auto owner = weak.lock()) {
               owner->chooserFocusPending = true;
               owner->chooserFolderFocus = false;
             }
-          }),
-        ui::themeSelector(chrome->appearanceSelector, chrome->appearanceSelection, std::move(appearanceOptions))
-          .reference(chrome->appearanceDialog)
-          .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
-            if (const auto owner = weak.lock())
-              owner->appearanceClosedPending = true;
           }));
     },
     sceneOptions);
 
   scene | ui::theme(readerStyleSheet(model->palette)) |
-    ui::themeSelection(chrome->appearanceSelection,
-                       {themeChoice(ThemeMode::AUTO, "Auto"), themeChoice(ThemeMode::LIGHT, "Light"),
-                        themeChoice(ThemeMode::PAPER, "Paper"), themeChoice(ThemeMode::DARK, "Dark"),
-                        themeChoice(ThemeMode::MIDNIGHT, "Midnight")}) |
     ui::onEditingFinished(chrome->opdsUrl,
                           [&](const EditingFinishedEvent &event) {
                             if (event.reason == EditingFinishedReason::ENTER && event.result && event.result->commit &&
@@ -8879,8 +8908,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     else
       model->library->start();
     ReadingModel::require(chrome->libraryPane.focus(), "Could not focus library results.");
-  } else if (model->resumeSettings || model->resumeAppearance || model->resumeBookChooser ||
-             model->resumeFolderChooser || model->resumeRename || model->resumeDocumentInfo.has_value()) {
+  } else if (model->resumeSettings || model->resumeBookChooser || model->resumeFolderChooser || model->resumeRename ||
+             model->resumeDocumentInfo.has_value()) {
     // The modal has no focus identity yet. Restore its visible return surface
     // until completedLayout can reopen it with valid host geometry.
     chrome->focusAfterChooser(*application);
@@ -8946,9 +8975,10 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                       focused && *focused == chrome->documentInfoPath.node()};
     }
 
+    if (chrome->settingsDialog.opened().value_or(false) && !chrome->settingsOptions.empty())
+      model->settingsActive = chrome->settingsOptions[chrome->settingsIndex(*application)].key;
+
     model->resumeSettings = model->resumeSettings || chrome->settingsDialog.opened().value_or(false);
-    model->resumeAppearance =
-      model->resumeAppearance || chrome->appearanceDialog.opened().value_or(false) || chrome->appearanceRequested;
     model->libraryRootDraft = chrome->libraryRoot.text().get().value_or("");
     model->opdsUrlDraft = chrome->opdsUrl.text().get().value_or("");
     model->opdsNameDraft = chrome->opdsName.text().get().value_or("");

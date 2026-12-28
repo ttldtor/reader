@@ -36,27 +36,21 @@ def marker(text):
 
 
 def settings_toggle(session, caption, status):
+    from settings_panel_smoke import open_settings, select_setting, close_settings
     label = re.sub(r'[^A-Za-z0-9_-]+', '-', status)
-    activate(session, 'Settings', 'settings-menu-' + label)
-    session.wait(lambda t: 'Settings' in t and '[ Close ]' in t, label + '-settings-open')
-    for _ in range(8):
-        if caption in session.text():
-            break
-        session.send(b'\x1b[6~')
-        session.idle()
-    require(caption in session.text(), 'Settings option unavailable: ' + caption)
-    clickCaption(session, caption)
-    session.wait(lambda t: status in t, 'settings-' + label)
+    name = {'Toggle source line numbers': 'Line numbers',
+            'Toggle reading focus marker': 'Focus marker'}[caption]
+    wanted = status.rsplit(': ', 1)[1]
+    open_settings(session, label + '-settings-open')
+    select_setting(session, name, wanted, label + '-setting')
+    close_settings(session, label + '-settings-dismissed')
     session.send(b'\x1b')
-    session.wait(lambda t: '[ Close ]' not in t, label + '-settings-dismissed')
-    if 'Menu / Tab focus' in session.text():
-        session.send(b'\x1b')
-        session.idle()
+    session.idle()
 
 
 def check_saved(state, lines, focus):
     root = ET.parse(state / 'view-options.xml').getroot()
-    require(root.tag == 'document-view' and root.get('version') in ('1', '2'), 'Invalid view preference root')
+    require(root.tag == 'document-view' and root.get('version') in ('1', '2', '3'), 'Invalid view preference root')
     require(root.get('source-line-numbers') == str(lines).lower(), 'Line-number preference not saved')
     require(root.get('reading-focus-marker') == str(focus).lower(), 'Focus-marker preference not saved')
 

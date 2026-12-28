@@ -7,7 +7,7 @@ Uses original local FB2/Markdown fixtures and isolated state only. Checks rounde
 frame titles without a duplicate heading row, keyboard cancellation, readonly
 paths, editor drafts through resize, and existing overlay shadows in dark/light
 at 32/48 columns. Basic covers Document info, Open book and Settings; remaining
-covers Bookmarks, Appearance, Text encoding, Link addresses, Rename book and
+covers Bookmarks, Text encoding, Link addresses, Rename book and
 Select directory. --scenario defaults to all; library resumes only the library-dialog group.
 --profile narrows a saved profile.
 Requires Python3 and a built Reader. --conpty-dll optionally selects an existing
@@ -114,7 +114,7 @@ def basic(args, out, book, theme, width):
         return_to_reading(s, '08-open-closed')
         require(reading_mark(s.text()) == origin, 'Dialog changed the reading position')
         activate(s, 'Settings', '09-settings-menu')
-        checked_dialog(s, 'Settings', '10-settings', lambda t: 'Pages:' in t)
+        checked_dialog(s, 'Settings', '10-settings', lambda t: 'Pages' in t)
         s.send(b'\x1b[B\x1b[A')
         s.resize(32 if width == 48 else 48, 24)
         checked_dialog(s, 'Settings', '11-settings-resize')
@@ -156,16 +156,6 @@ def remaining(args, out, book, markdown, theme, width):
         close(s,'06-bookmarks-closed')
         after=s.observe()
         require(all(after.colors[y][x][1]==before.colors[y][x][1] for x,y in shadow),'Dismiss left a shadow artifact')
-        activate(s,'Settings','07-settings-menu')
-        checked_dialog(s,'Settings','08-settings')
-        clickCaption(s,'Appearance')
-        checked_dialog(s,'Appearance','09-appearance')
-        s.resize(32, 24)
-        checked_dialog(s, 'Appearance', '09-appearance-narrow')
-        s.resize(width, 24)
-        checked_dialog(s, 'Appearance', '09-appearance-resize-back')
-        s.send(ESCAPE)
-        return_to_reading(s,'10-appearance-closed')
         checks=list(s.checks)
     with Session(args,out,name+'-markdown',markdown,columns=width,rows=24,theme=theme,state=out/(name+'-markdown-state')) as s:
         waitSettled(s,lambda t:reading_mark(t) is not None,'01-markdown')

@@ -37,26 +37,28 @@ def saved(state, reading, source):
     if not path.exists():
         return False
     root = ET.parse(path).getroot()
-    return (root.tag == 'document-view' and root.get('version') == '2' and
+    version = root.get('version')
+    attributes = {'version', 'source-line-numbers', 'reading-focus-marker', 'reading-width', 'source-width'}
+    if version == '3':
+        attributes |= {'formula-font', 'label-font'}
+        if any(root.get(name) not in ('serif', 'sans', 'mono') for name in ('formula-font', 'label-font')):
+            return False
+    return (root.tag == 'document-view' and version in ('2', '3') and set(root.attrib) == attributes and
+            all(root.get(name) in ('true', 'false') for name in ('source-line-numbers', 'reading-focus-marker')) and
             root.get('reading-width') == reading and root.get('source-width') == source)
 
 
 def select(session, state, caption, reading, source, label):
-    activate(session, 'Settings', label + '-menu')
-    session.wait(lambda t: 'Settings' in t and '[ Close ]' in t, label + '-open')
-    for _ in range(10):
-        if caption in session.text():
-            break
-        session.send(b'\x1b[6~')
-        session.idle()
-    require(caption in session.text(), 'Settings option unavailable: ' + caption)
-    clickCaption(session, caption)
+    from settings_panel_smoke import open_settings, select_setting, close_settings
+    choices = {'Full reading width': ('Reading width', 'Full'), 'Reading column': ('Reading width', 'Column'),
+               'Source column': ('Source width', 'Column'), 'Full source width': ('Source width', 'Full'),
+               'Source without wrapping': ('Source width', 'No wrap')}
+    open_settings(session, label + '-open')
+    select_setting(session, *choices[caption], label=label + '-setting')
     session.wait(lambda t: saved(state, reading, source), label + '-saved')
+    close_settings(session, label + '-closed')
     session.send(b'\x1b')
-    session.wait(lambda t: '[ Close ]' not in t, label + '-closed')
-    if 'Menu / Tab focus' in session.text():
-        session.send(b'\x1b')
-        session.idle()
+    session.idle()
 
 
 def run(args, evidence, checks):

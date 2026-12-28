@@ -1,7 +1,7 @@
 # Dialog appearance
 
 Reader selects one native dialog appearance policy through the scene's
-`ControlContext`, for `Dialog` and `ThemeSelector`: a rounded frame, a bracketed
+`ControlContext`, for `Dialog`: a rounded frame, a bracketed
 caption in its top edge, and an overlay shadow. The separate heading row is
 omitted. Open book, document information, Settings and other modals share this
 policy; no application-specific replacement dialog is involved. Document info
@@ -24,3 +24,7 @@ the caption is painted by the native frame without adding a heading control.
 
 This requires native frame-heading support in Portals; the previous heading-row
 presentation remains the SDK default for existing applications.
+
+Settings now uses inline grouped preferences rather than a nested Appearance
+window. The frame gallery above predates that content change; see the current
+[Settings captures](settings-panel.md).

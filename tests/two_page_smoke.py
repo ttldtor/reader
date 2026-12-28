@@ -26,23 +26,19 @@ from reader_ui_smoke import Session, clickCaption, fixtures, menuAction
 
 
 def settings_visible(text):
-    # Scrollable preference rows can be offscreen; the modal footer stays visible.
-    return 'Settings' in text and '[ Close ]' in text
+    return '╭─[ Settings ]' in text
 
 
 def choose_layout(session, state, caption):
-    menuAction(session, 'Settings', 'layout-settings-menu')
-    session.wait(settings_visible, 'layout-settings-open')
-    clickCaption(session, '[ ' + caption + ' ]')
+    from settings_panel_smoke import open_settings, select_setting, close_settings
+    open_settings(session, 'layout-settings-open')
+    select_setting(session, 'Pages', 'Two' if caption == 'Two pages' else 'One', 'layout-setting')
     mode = 'two-pages' if caption == 'Two pages' else 'one-page'
     session.wait(lambda t: (state / 'layout-selection.xml').exists() and
                  ET.parse(state / 'layout-selection.xml').getroot().get('mode') == mode,
                  'layout-settings-persisted-' + mode)
-    session.send(b'\x1b')
-    session.wait(lambda t: not settings_visible(t), 'layout-settings-closed')
-    session.send(b'\x1b')
-    session.wait(lambda t: 'Menu / Tab focus' not in t, 'layout-reading-focus')
-    # Dismiss the setting notice so the committed position becomes observable.
+    close_settings(session, 'layout-settings-closed')
+    # Clear the setting notice so the committed position becomes observable.
     session.send(b'\x1b')
     session.idle()
 

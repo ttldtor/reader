@@ -2,16 +2,16 @@
 
 Reader applies a shared reflow profile to prose in FB2, EPUB, MOBI, HTML/XHTML, supported Office documents and plain text opened in reflow mode. Markdown keeps its own structural spacing. PDF, DjVu, comics and source views retain their separate layout.
 
-Open **Menu → Settings** and use the arrow keys to select:
+Open **Menu → Settings → Book typography**. Up/Down selects a setting and Left/Right changes its current value:
 
 | Setting | Meaning |
 | --- | --- |
 | Book style: Book / Compact | Enable the book profile or keep source geometry without its defaults |
-| First-line indent | 0–8 cells; reduced automatically in narrow reading columns |
+| First indent | 0–8 cells; reduced automatically in narrow reading columns |
 | Paragraph gap | 0–2 blank rows between ordinary prose paragraphs |
 | Heading gap | 0–3 blank rows around headings |
 | Hyphenation | Off, Auto, Russian or English |
-| New book alignment | Default for books without a saved reading position |
+| New-book align | Default for books without a saved reading position |
 
 The initial book default is justified, with its final line left aligned. Existing per-book alignment and an explicit command-line choice keep their priority. F5 changes the current book's alignment. Reading/source widths and one/two-page layout remain independent settings.
 
