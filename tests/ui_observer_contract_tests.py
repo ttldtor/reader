@@ -41,6 +41,13 @@ class ObserverContracts(unittest.TestCase):
         self.assertEqual((screen.columns,screen.rows),(80,12))
         self.assertEqual(subject.appearanceBounds([''.join(r) for r in screen.grid]),(2,6,11,69))
 
+    def test_native_frame_uses_inner_corners_on_shared_outer_border_row(self):
+        rows = ['╭' + '╭─[ Appearance ]'.ljust(29, '─') + '╮╮']
+        rows += ['││' + text.ljust(28) + '││' for text in
+                 ('[ Dark ]', 'Preview dialog colors.', '[ Apply ]', '[ Cancel ]')]
+        rows += ['│╰' + '─'*28 + '╯│']
+        self.assertEqual(subject.appearanceBounds(rows), (0, 4, 2, 30))
+
     def test_choice_uses_current_geometry_and_one_click(self):
         subject.clickAppearanceChoice(self.session,'Dark','dark')
         self.assertEqual(self.events,[b'\x1b[<0;16;4M\x1b[<0;16;4m'])

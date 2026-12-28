@@ -8,9 +8,12 @@ import reader_ui_smoke as ui
 DARK = b'\x1b[38;2;216;222;233;48;2;46;52;64m'
 LIGHT = b'\x1b[38;2;76;79;105;48;2;239;241;245m'
 
-def frame(color, choice='[ Light ]'):
+def frame(color, choice='[ Light ]', native=False):
     rows = ('Appearance', 'Preview dialog colors.', choice, '[ Apply ]', '[ Cancel ]')
-    return color + '\r\n'.join('Light  │' + row.ljust(25) + '│  Light' for row in rows).encode('utf-8')
+    lines = ['Light  │' + row.ljust(25) + '│  Light' for row in rows]
+    if native:
+        lines[0] = 'Light  ╭─[ Appearance ]'.ljust(33, '─') + '╮  Light'
+    return color + '\r\n'.join(lines).encode('utf-8')
 
 class FakeChild:
     def __init__(self, raw=b''):
@@ -67,6 +70,17 @@ class SettingsSmokeContractTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             ui.clickAppearanceChoice(s, 'Light', 'dark')
         self.assertEqual(s.sent, [])
+
+    def test_native_frame_keeps_choice_and_palette_checks_scoped(self):
+        session = FakeSession(frame(DARK, native=True))
+        ui.clickAppearanceChoice(session, 'Light', 'dark')
+        self.assertEqual(session.sent, [b'\x1b[<0;13;3M\x1b[<0;13;3m'])
+        for color, choice in ((DARK, '[ Other ]'), (DARK, '[ Light ] [ Light ]'), (LIGHT, '[ Light ]')):
+            with self.subTest(color=color, choice=choice):
+                session = FakeSession(frame(color, choice, native=True))
+                with self.assertRaises(AssertionError):
+                    ui.clickAppearanceChoice(session, 'Light', 'dark')
+                self.assertEqual(session.sent, [])
 
     def test_preview_pumps_posix_output_before_reading_palette(self):
         s = FakeSession(frame(DARK))

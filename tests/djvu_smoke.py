@@ -149,10 +149,10 @@ def interactive(exe, samples, evidence, state, dll, checks):
         checks.append('Ctrl+O switches DjVu and PDF while restoring DjVu page and zoom')
 
         open_path(session, evidence / 'missing-book.djvu', 'Missing DjVu file chooser')
-        session.wait(lambda text: 'Open file' in text and 'Path unavailable' in text,
+        session.wait(lambda text: '[ Open book ]' in text and 'Path unavailable' in text,
                      'File chooser rejects the missing DjVu path')
         session.send(ESCAPE)
-        session.wait(lambda text: 'Open file' not in text and page_ready(text, 2) and '125%' in text,
+        session.wait(lambda text: '[ Open book ]' not in text and page_ready(text, 2) and '125%' in text,
                      'Cancelling the rejected path preserves the active DjVu page and zoom')
         session.send(F4)
         session.wait(lambda text: contents_visible(text), 'Recover focus through contents after chooser rejection')
