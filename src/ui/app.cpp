@@ -223,7 +223,29 @@ CellStyle navigationSelectionStyle(const ThemePalette &palette) {
 }
 
 StyleSheet readerStyleSheet(const ThemePalette &palette) {
+  constexpr CellPoint DIALOG_SHADOW_OFFSET{2, 1};
+  constexpr std::uint8_t DIALOG_SHADOW_OPACITY = 35;
   auto sheet = themeFromTokens(readerThemeTokens(palette));
+  StyleRule dialogTitle;
+
+  dialogTitle.selector.classes = {"dialog-title"};
+  dialogTitle.declarations.foreground = palette.foreground;
+  dialogTitle.declarations.background = palette.selection;
+  dialogTitle.declarations.bold = true;
+  dialogTitle.sizing = std::make_shared<const StyleSizing>(StyleSizing{.width = StyleAxisSize{.mode = StyleSizeMode::FLEX}});
+  sheet.rules.push_back(std::move(dialogTitle));
+
+  StyleRule dialogPanel;
+
+  dialogPanel.selector.classes = {"dialog-panel"};
+  // Shade the book outside the opaque panel; geometry and input remain unchanged.
+  dialogPanel.declarations.shadow.mode = ShadowMode::OVERLAY;
+  dialogPanel.declarations.shadow.offsetX = DIALOG_SHADOW_OFFSET.x;
+  dialogPanel.declarations.shadow.offsetY = DIALOG_SHADOW_OFFSET.y;
+  dialogPanel.declarations.shadow.color = RgbColor{0, 0, 0};
+  dialogPanel.declarations.shadow.opacity = DIALOG_SHADOW_OPACITY;
+  sheet.rules.push_back(std::move(dialogPanel));
+
   StyleRule status;
 
   status.selector.type = "Label";

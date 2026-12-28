@@ -795,3 +795,5 @@ register the file before moving it, or use the library's explicit Find file flow
 No automatic disk search matches unrelated copies. State is private to the selected
 `--state-dir`; it is not written into the book or archive. The bounded atomic
 `bookmarks/bookmarks.xml` file is separate from the last-read position.
+
+Dialog titles and shadows share the Reader theme; see [dialog appearance](dialog-appearance.md) for captured examples.
