@@ -94,6 +94,7 @@ Replace `C:/SDK/Portals/lib/cmake/Portals` with the directory containing `Portal
 | --- | --- |
 | `F2` | Open the menu and find reading, library and appearance settings. |
 | `Ctrl+O` | Open a book. |
+| `Ctrl+D` / `Alt+B` | Add a named reading bookmark / open its list. |
 | `F1` | Open the local library. |
 | `F4` | Open the table of contents. |
 | `Ctrl+F` | Find text in the current book. |

@@ -742,3 +742,35 @@ FB2 marks are migrated before clamping or byte-boundary lookup; already-current
 marks are not shifted again. Unsupported or malformed versioned marks are preserved
 without autosaving a default position over them. Other formats retain their existing
 addressing revision and position schemas.
+
+## Named reading bookmarks
+
+`BookmarkStore` is a bounded, UI-independent component in `reader_positions`.
+An owning `BookmarkBook` carries the loaded source's size/mtime and, when resolved,
+the exact catalogue/publication identity. Catalogue resolution uses the existing
+library worker before mutation; the request owns its path, book generation and
+captured mark. Stale completions cannot write to another book. A modal stores stable
+bookmark IDs, never row indices as mutation identities. Its jump callback queues
+an owning intent; source replacement happens after dispatch, outside widget borrows.
+
+`BookmarkPresentation` distinguishes reading, source and table views with typed
+encoding/text policies. `ReadingPosition` retains existing versioned text/source/
+page coordinates; table marks additionally use logical record/column. The existing
+bounded CSV worker admits seeks, and explicit selection reveal survives prepared
+frames and scene replacement. Capturing a mark requires accepted presentation,
+not speculative page/source/window targets. Excerpts use bounded in-memory text;
+bookmark operations do not read or hash whole books.
+
+The global XML store limits books, aliases, marks per book, total marks, UTF-8 title/
+excerpt bytes and state bytes. Every mutation takes a nonblocking OS sidecar lease,
+reloads current state, checks the loaded source version and atomically replaces the
+state file. IDs monotonically increase, including after deletion of the last mark.
+Malformed/unknown state is rejected without reset. Managed aliases are explicit
+migration provenance, not path-based routing to a different managed publication;
+ambiguous independent state remains preserved with a visible conflict. File stats
+are version checks, not a lock on subsequent source changes or an authenticity check.
+
+`position_codec` and `state_lease` share the established position format and OS
+lease implementation with `PositionStore`. Named marks use a stricter wrapper to
+reject coordinate/version combinations that could lose data on reserialization;
+legacy last-position compatibility remains unchanged.

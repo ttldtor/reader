@@ -691,3 +691,23 @@ The script records real VT/cell/input evidence, never builds and never accesses
 user books. `--help` needs no inputs and creates no files or processes. Exit 0
 success/help, 1 check/I/O/runtime error, 2 invalid arguments. Ordinary stop/recovery
 and copy failure cases are covered by the focused native catalogue tests.
+
+### Named bookmark checks
+
+`reader_bookmark_tests` (`reader.bookmarks`) checks bounded CRUD, stable IDs,
+UTF-8/XML errors, atomic failure, leases, alias conflicts and managed relocation.
+`reader_portals_host_tests --bookmarks` checks accepted logical positions and
+representation transitions without windows. `reader_keymap_tests` checks defaults
+and nonrepeating commands across the three profiles.
+
+`python tests/bookmarks_smoke.py --help` documents the existing-binary terminal
+check. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIR`; optional Windows
+`--conpty-dll FILE` chooses an installed runtime. `--scenario crud|relocation|all`
+and `--profile dark-48|dark-32|light-48|light-32` isolate a related scenario/profile.
+It creates only original FB2 fixtures, private state and a loopback OPDS server,
+then records actual VT, input traces and text/color JSON. Checks keyboard CRUD,
+restart, resize and local/downloaded book rename/move with stable catalogue and
+bookmark identities. Only owned hidden children are closed. No builds or external
+catalogues; captures reconstruct terminal cells, not physical pixels or FPS.
+Exit 0 pass/help, 1 runtime/check/I/O failure, 2 bad arguments. Help needs no inputs,
+creates no files and starts no processes.

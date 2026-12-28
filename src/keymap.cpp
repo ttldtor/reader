@@ -63,6 +63,8 @@ bool validCommand(std::string_view command) noexcept {
                                        "open",
                                        "recent",
                                        "contents",
+                                       "bookmark-add",
+                                       "bookmarks",
                                        "alignment",
                                        "width-mode",
                                        "images",
@@ -453,6 +455,8 @@ ReaderKeymap::ReaderKeymap(KeymapProfile profile) : profile_(profile) {
   set("open", GLOBAL, profile == KeymapProfile::EMACS ? "Ctrl+X, Ctrl+F" : "Ctrl+O");
   set("recent", GLOBAL, "F9");
   set("contents", GLOBAL, "F4");
+  set("bookmark-add", READING, "Ctrl+D");
+  set("bookmarks", GLOBAL, "Alt+B");
   set("alignment", GLOBAL, "F5");
   set("width-mode", GLOBAL, "Shift+F5");
   set("images", GLOBAL, "F7");

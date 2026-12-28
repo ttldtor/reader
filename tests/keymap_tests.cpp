@@ -136,6 +136,25 @@ void standardProfile() {
   check(map.label("quit", GLOBAL) == "F10 / Ctrl+Q / Ctrl+C", "Quit label omits effective alternatives");
 }
 
+void bookmarks() {
+  for (const auto profile : {KeymapProfile::STANDARD, KeymapProfile::VIM, KeymapProfile::EMACS}) {
+    ReaderKeymap map(profile);
+
+    command(map, character(U'd', false, true), "bookmark-add");
+    unhandled(map, character(U'd', false, true), GLOBAL);
+    const auto repeat = map.feed(character(U'd', false, true, false, KeyAction::REPEAT), READING);
+
+    check(repeat.consumed && repeat.command.empty(), "Holding Ctrl+D must not add duplicate bookmarks");
+    command(map, character(U'b', false, false, true), "bookmarks", GLOBAL);
+    check(map.label("bookmark-add") == "Ctrl+D" && map.label("bookmarks") == "Alt+B",
+          "Bookmark commands must retain discoverable configurable labels");
+  }
+
+  ReaderKeymap vim(KeymapProfile::VIM);
+
+  command(vim, character(U'b', false, true), "previous-page");
+}
+
 void delimitedView(Fixtures &fixtures) {
   const InputEvent toggle = portals::KeyEvent{InputKey::F4, 0, {.shift = true}};
 
@@ -434,6 +453,7 @@ int main() {
     Fixtures fixtures;
 
     standardProfile();
+    bookmarks();
     delimitedView(fixtures);
     widthMode(fixtures);
     vimProfile();
