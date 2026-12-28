@@ -226,18 +226,12 @@ StyleSheet readerStyleSheet(const ThemePalette &palette) {
   constexpr CellPoint DIALOG_SHADOW_OFFSET{2, 1};
   constexpr std::uint8_t DIALOG_SHADOW_OPACITY = 35;
   auto sheet = themeFromTokens(readerThemeTokens(palette));
-  StyleRule dialogTitle;
-
-  dialogTitle.selector.classes = {"dialog-title"};
-  dialogTitle.declarations.foreground = palette.foreground;
-  dialogTitle.declarations.background = palette.selection;
-  dialogTitle.declarations.bold = true;
-  dialogTitle.sizing = std::make_shared<const StyleSizing>(StyleSizing{.width = StyleAxisSize{.mode = StyleSizeMode::FLEX}});
-  sheet.rules.push_back(std::move(dialogTitle));
-
   StyleRule dialogPanel;
 
   dialogPanel.selector.classes = {"dialog-panel"};
+  dialogPanel.declarations.frameTitle = {
+    .foreground = palette.foreground, .background = palette.background, .bold = true};
+  dialogPanel.declarations.frameEnds = {.foreground = palette.accent, .background = palette.background, .bold = false};
   // Shade the book outside the opaque panel; geometry and input remain unchanged.
   dialogPanel.declarations.shadow.mode = ShadowMode::OVERLAY;
   dialogPanel.declarations.shadow.offsetX = DIALOG_SHADOW_OFFSET.x;
@@ -422,6 +416,13 @@ struct BookOpenPolicy {
   std::optional<BookFileVersion> expectedVersion;
   std::optional<ReadingPosition> namedPosition;
   std::optional<TextMode> textMode;
+};
+
+/** @brief Owning inspector intent retained while a resized scene is replaced. */
+struct DocumentInfoRequest {
+  std::string title;            ///< Unprefixed metadata title, never a borrowed widget label.
+  std::filesystem::path source; ///< Absolute selected source; may differ from the currently read book.
+  bool pathFocused{};           ///< Restore the readonly path field rather than the filename field.
 };
 
 struct NamedBookmarkRequest {
@@ -2193,6 +2194,7 @@ public:
   bool resumeBookChooser{}, resumeFolderChooser{};
   std::optional<ui::FileDialogCheckpoint> bookChooserCheckpoint;   ///< Owning resize checkpoint without scene handles.
   std::optional<ui::FileDialogCheckpoint> folderChooserCheckpoint; ///< Pending folder context across scene retirement.
+  std::optional<DocumentInfoRequest> resumeDocumentInfo; ///< Inspector values only; no scene handles survive resize.
   bool resumeSettings{};   ///< Pending Settings restoration, consumed only after completed layout.
   bool resumeAppearance{}; ///< Pending Appearance restoration, retained across interrupted scene recreation.
   std::optional<std::filesystem::path> textEncodingCandidate;
@@ -3382,6 +3384,7 @@ public:
   ui::Ref<Dialog> documentInfo;
   ui::Ref<Label> documentInfoTitle;
   ui::Ref<LineEdit> documentInfoFile, documentInfoPath;
+  std::string documentInfoCaption; ///< Unprefixed metadata title currently shown by the inspector.
   std::filesystem::path documentInfoSource;              ///< Owning path currently shown by the shared inspector.
   ui::Ref<Dialog> documentLinks;                         ///< Scene-owned, display-only document address inspector.
   ui::Ref<Label> documentLinkTitle, documentLinkCounter; ///< Selected label preview and ordinal.
@@ -3542,7 +3545,8 @@ public:
            bookChooser.opened() || folderChooser.opened() || textEncodingChooser.opened().value_or(false) ||
            settingsDialog.opened().value_or(false) || documentInfo.opened().value_or(false) ||
            documentLinks.opened().value_or(false) || appearanceDialog.opened().value_or(false) || appearanceRequested ||
-           model_->resumeBookChooser || model_->resumeFolderChooser || model_->resumeRename;
+           model_->resumeBookChooser || model_->resumeFolderChooser || model_->resumeRename ||
+           model_->resumeDocumentInfo.has_value();
   }
 
   /** @brief Dismiss Settings if open, preserving its deferred focus return.
@@ -3558,6 +3562,18 @@ public:
    * @throws ReaderError If a pending modal cannot be restored.
    */
   void restoreDialogs() {
+    if (model_->resumeDocumentInfo) {
+      const auto &request = *model_->resumeDocumentInfo;
+
+      showDocumentInfo(request.title, request.source);
+      ReadingModel::require(request.pathFocused ? documentInfoPath.focus() : documentInfoFile.focus(),
+                            "Could not restore the inspector field focus.");
+      model_->resumeDocumentInfo.reset();
+      chooserFocusPending = false;
+
+      return;
+    }
+
     if (model_->resumeRename) {
       model_->resumeRename = false;
       ReadingModel::require(renameDialog.open().result(), "Could not restore Rename after resize.");
@@ -3983,6 +3999,7 @@ public:
    * @param source Selected local path, copied for inspection and Copy path without opening the book.
    */
   void showDocumentInfo(const std::string &title, const std::filesystem::path &source) {
+    documentInfoCaption = title;
     documentInfoSource = source.is_absolute() ? source : std::filesystem::absolute(source);
     ReadingModel::require(documentInfoTitle.text().set("Title: " + sanitizeText(title)).result(),
                           "Could not set document title.");
@@ -8281,13 +8298,24 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     return {};
   };
 
-  auto scene = ui::scene([&](ManagedScene &managedScene, Application &app) {
-    application = &app;
-    search->attach(managedScene, app);
-    pane.csv->attach(app);
-    boundedSearch->attach(managedScene, app);
+  ui::SceneOptions sceneOptions;
+  ui::ControlSettings dialogAppearance;
 
-    // clang-format off
+  dialogAppearance.dialog.titlePlacement = DialogTitlePlacement::FRAME;
+  dialogAppearance.dialog.frame.pattern = FramePattern::ROUNDED;
+  dialogAppearance.dialog.frame.titleDecoration = TitleDecoration::SQUARE;
+
+  for (const auto *type : {"Dialog", "ThemeSelector"})
+    sceneOptions.controls.defaults(type, dialogAppearance);
+
+  auto scene = ui::scene(
+    [&](ManagedScene &managedScene, Application &app) {
+      application = &app;
+      search->attach(managedScene, app);
+      pane.csv->attach(app);
+      boundedSearch->attach(managedScene, app);
+
+      // clang-format off
     auto body = ui::vbox(
       ui::hbox(ui::label(chrome->bookHeading, "Reader").flexX(1),
                ui::button(commands).fitWidth()),
@@ -8444,306 +8472,323 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
             .height(2).flexX(1))
           .flexX(1).flexY(1).framed(chrome->readingFrame, "rounded"))
         .flexX(1).flexY(1)).flexX(1).flexY(1);
-    // clang-format on
-    auto books = bookFileDialogOptions(model->sourcePath().parent_path(), readerHomeDirectory());
-    FileDialogOptions folders;
-    folders.mode = FileDialogMode::SELECT_DIRECTORY;
-    folders.initialDirectory = books.initialDirectory;
-    folders.homeDirectory = books.homeDirectory;
-    return ui::overlayHost(
-      std::move(body),
-      ui::fileDialog(chrome->bookChooser, std::move(books),
-                     [weak = std::weak_ptr(chrome), model](FileDialogResult result) {
-                       if (auto owner = weak.lock()) {
-                         model->resumeBookChooser = false;
-                         model->bookChooserCheckpoint.reset();
-                         owner->chooserFocusPending = true;
-                         owner->chooserFolderFocus = false;
-                         if (model->relinkSelection) {
-                           auto selection = std::move(*model->relinkSelection);
+      // clang-format on
+      auto books = bookFileDialogOptions(model->sourcePath().parent_path(), readerHomeDirectory());
+      FileDialogOptions folders;
+      folders.mode = FileDialogMode::SELECT_DIRECTORY;
+      folders.initialDirectory = books.initialDirectory;
+      folders.homeDirectory = books.homeDirectory;
+      return ui::overlayHost(
+        std::move(body),
+        ui::fileDialog(chrome->bookChooser, std::move(books),
+                       [weak = std::weak_ptr(chrome), model](FileDialogResult result) {
+                         if (auto owner = weak.lock()) {
+                           model->resumeBookChooser = false;
+                           model->bookChooserCheckpoint.reset();
+                           owner->chooserFocusPending = true;
+                           owner->chooserFolderFocus = false;
+                           if (model->relinkSelection) {
+                             auto selection = std::move(*model->relinkSelection);
 
-                           model->relinkSelection.reset();
-                           if (result.path && model->libraryState->failed) {
-                             model->notice = model->libraryState->error;
+                             model->relinkSelection.reset();
+                             if (result.path && model->libraryState->failed) {
+                               model->notice = model->libraryState->error;
+                             } else if (result.path) {
+                               model->relinkTicket =
+                                 model->library->requestRelink(selection.book.id, selection.previous, *result.path);
+                               model->notice = "Checking the selected file...";
+                               model->library->start();
+                             }
                            } else if (result.path) {
-                             model->relinkTicket =
-                               model->library->requestRelink(selection.book.id, selection.previous, *result.path);
-                             model->notice = "Checking the selected file...";
-                             model->library->start();
+                             owner->pendingOpen = std::move(*result.path);
                            }
-                         } else if (result.path) {
-                           owner->pendingOpen = std::move(*result.path);
                          }
-                       }
-                     }),
-      ui::fileDialog(chrome->folderChooser, std::move(folders),
-                     [weak = std::weak_ptr(chrome), model](FileDialogResult result) {
-                       if (auto owner = weak.lock()) {
-                         model->resumeFolderChooser = false;
-                         model->folderChooserCheckpoint.reset();
-                         owner->chooserFocusPending = true;
-                         owner->chooserFolderFocus = !model->moveSelection.has_value();
-                         if (model->moveSelection) {
-                           auto selection = std::move(*model->moveSelection);
+                       })
+          .settings({.title = TextValue{"Open book"}}),
+        ui::fileDialog(chrome->folderChooser, std::move(folders),
+                       [weak = std::weak_ptr(chrome), model](FileDialogResult result) {
+                         if (auto owner = weak.lock()) {
+                           model->resumeFolderChooser = false;
+                           model->folderChooserCheckpoint.reset();
+                           owner->chooserFocusPending = true;
+                           owner->chooserFolderFocus = !model->moveSelection.has_value();
+                           if (model->moveSelection) {
+                             auto selection = std::move(*model->moveSelection);
 
-                           model->moveSelection.reset();
-                           if (result.path) {
-                             model->pendingFileMutation = BookFileMutation{
-                               selection.book, selection.previous, *result.path / selection.previous.filename(), false};
+                             model->moveSelection.reset();
+                             if (result.path) {
+                               model->pendingFileMutation =
+                                 BookFileMutation{selection.book, selection.previous,
+                                                  *result.path / selection.previous.filename(), false};
+                             }
+                           } else if (result.path) {
+                             auto display = fileDialogDisplayPath(*result.path);
+                             ReadingModel::require(owner->libraryRoot.text().set(display).result(),
+                                                   "Could not publish the selected library folder.");
+                             model->selectedLibraryRoot = *result.path;
+                             model->selectedLibraryRootDisplay = std::move(display);
                            }
-                         } else if (result.path) {
-                           auto display = fileDialogDisplayPath(*result.path);
-                           ReadingModel::require(owner->libraryRoot.text().set(display).result(),
-                                                 "Could not publish the selected library folder.");
-                           model->selectedLibraryRoot = *result.path;
-                           model->selectedLibraryRootDisplay = std::move(display);
                          }
-                       }
-                     }),
-      ui::dialog(
-        chrome->textEncodingChooser, "Text encoding",
-        ui::vbox(
-          ui::label("Suggested first; Tab for full list."),
-          ui::button(chrome->encodingPreferredButton, chrome->encodingPreferred),
-          ui::scrollArea(chrome->encodingScroll, ui::menu(chrome->encodingMenu, encodingActions),
-                         {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
-            .height(9)
-            .flexX(1),
-          ui::button("Cancel",
-                     [reference = chrome->textEncodingChooser, model] {
-                       if (!reference.dismiss().result())
-                         model->notice = "Could not cancel the encoding chooser. Retry or press Escape.";
-                     })))
-        .onDismiss([model, weak = std::weak_ptr(chrome)](DialogDismissReason) {
-          model->textEncodingCandidate.reset();
-          model->textEncodingSuggestion.reset();
-          model->notice.clear();
+                       }),
+        ui::dialog(
+          chrome->textEncodingChooser, "Text encoding",
+          ui::vbox(ui::label("Suggested first; Tab for full list."),
+                   ui::button(chrome->encodingPreferredButton, chrome->encodingPreferred),
+                   ui::scrollArea(
+                     chrome->encodingScroll, ui::menu(chrome->encodingMenu, encodingActions),
+                     {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
+                     .height(9)
+                     .flexX(1),
+                   ui::button("Cancel",
+                              [reference = chrome->textEncodingChooser, model] {
+                                if (!reference.dismiss().result())
+                                  model->notice = "Could not cancel the encoding chooser. Retry or press Escape.";
+                              })))
+          .onDismiss([model, weak = std::weak_ptr(chrome)](DialogDismissReason) {
+            model->textEncodingCandidate.reset();
+            model->textEncodingSuggestion.reset();
+            model->notice.clear();
 
-          if (const auto owner = weak.lock()) {
-            owner->chooserFocusPending = true;
-            owner->chooserFolderFocus = false;
-          }
-        }),
-      ui::dialog(chrome->renameDialog, "Rename book",
-                 ui::vbox(ui::label("Name"), ui::lineEdit(chrome->renameName, model->renameDraft).flexX(1),
-                          ui::label(chrome->renameDiagnostic, model->renameError).height(3).flexX(1),
-                          ui::hbox(ui::button(renameApply), ui::button("Cancel",
-                                                                       [chrome] {
-                                                                         ReadingModel::require(
-                                                                           chrome->renameDialog.dismiss().result(),
-                                                                           "Could not cancel Rename.");
-                                                                       }))))
-        .onDismiss([model, weak = std::weak_ptr(chrome)](DialogDismissReason) {
-          model->resumeRename = false;
-          if (!model->pendingFileMutation && !model->relocationTicket)
-            model->renameSelection.reset();
-          if (const auto owner = weak.lock()) {
-            owner->chooserFocusPending = true;
-            owner->chooserFolderFocus = false;
-          }
-        }),
-      documentLinksDialog(chrome), chrome->bookmarks->description(),
-      ui::dialog(
-        chrome->documentInfo, "Document info",
-        ui::vbox(
-          ui::label(chrome->documentInfoTitle, "").flexX(1), ui::label("File (Left/Right to scroll)"),
-          ui::lineEdit(chrome->documentInfoFile, "",
-                       ui::LineEditConfig{.options = {.limits = {131072, 131072, 131072, 262144}, .readOnly = true}})
-            .flexX(1),
-          ui::label("Path (Left/Right to scroll)"),
-          ui::lineEdit(chrome->documentInfoPath, "",
-                       ui::LineEditConfig{.options = {.limits = {131072, 131072, 131072, 262144}, .readOnly = true}})
-            .flexX(1),
-          ui::button("Copy path",
-                     [model, weak = std::weak_ptr(chrome)] {
-                       const auto owner = weak.lock();
-                       if (!owner)
-                         return;
-                       const auto copied = copyDocumentPath(pathText(owner->documentInfoSource));
-                       model->notice = copied == PathCopyResult::COPIED ? "Path copied."
-                                       : copied == PathCopyResult::UNAVAILABLE
-                                         ? "Clipboard unavailable; select the path and use terminal Copy."
-                                         : "Could not copy the path.";
-                     }),
-          ui::button("Close",
-                     [weak = std::weak_ptr(chrome)] {
-                       if (const auto owner = weak.lock())
-                         ReadingModel::require(owner->documentInfo.dismiss().result(),
-                                               "Could not close document information.");
-                     }))),
-      ui::dialog(
-        chrome->settingsDialog, "Settings",
-        ui::vbox(
-          ui::scrollArea(
-            ui::vbox(
-              ui::label(chrome->settingsTheme, "Theme: " + std::string(themeModeName(model->themeMode))),
-              ui::button(appearance),
-              ui::label(chrome->settingsKeymap, "Keymap: " + std::string(keymapProfileName(keymap.keys.profile()))),
-              ui::button("Standard",
-                         [&] {
-                           selectKeymap(KeymapProfile::STANDARD);
-                         }),
-              ui::button("Vim",
-                         [&] {
-                           selectKeymap(KeymapProfile::VIM);
-                         }),
-              ui::button("Emacs",
-                         [&] {
-                           selectKeymap(KeymapProfile::EMACS);
-                         }),
-              ui::label("Reading"),
-              ui::label(chrome->settingsLayout,
-                        model->pageLayout == PageLayout::TWO_PAGES ? "Pages: Two pages" : "Pages: One page"),
-              ui::button("One page",
-                         [&] {
-                           model->selectPageLayout(PageLayout::ONE_PAGE);
-                           refresh();
-                         }),
-              ui::button("Two pages",
-                         [&] {
-                           model->selectPageLayout(PageLayout::TWO_PAGES);
-                           refresh();
-                         }),
-              ui::label(chrome->settingsReadingWidth, "Reading width"),
-              ui::button("Reading column",
-                         [model] {
-                           model->selectReadingWidth(ReadingWidthMode::COLUMN);
-                         }),
-              ui::button("Full reading width",
-                         [model] {
-                           model->selectReadingWidth(ReadingWidthMode::FULL_WIDTH);
-                         }),
-              ui::label(chrome->settingsFocusMarker, model->viewOptions.readingFocusMarker
-                                                       ? "Reading focus marker: On"
-                                                       : "Reading focus marker: Off"),
-              ui::button("Toggle reading focus marker",
-                         [model] {
-                           model->viewOptions.readingFocusMarker = !model->viewOptions.readingFocusMarker;
-                           model->saveViewOptions();
-                         }),
+            if (const auto owner = weak.lock()) {
+              owner->chooserFocusPending = true;
+              owner->chooserFolderFocus = false;
+            }
+          }),
+        ui::dialog(chrome->renameDialog, "Rename book",
+                   ui::vbox(ui::label("Name"), ui::lineEdit(chrome->renameName, model->renameDraft).flexX(1),
+                            ui::label(chrome->renameDiagnostic, model->renameError).height(3).flexX(1),
+                            ui::hbox(ui::button(renameApply), ui::button("Cancel",
+                                                                         [chrome] {
+                                                                           ReadingModel::require(
+                                                                             chrome->renameDialog.dismiss().result(),
+                                                                             "Could not cancel Rename.");
+                                                                         }))))
+          .onDismiss([model, weak = std::weak_ptr(chrome)](DialogDismissReason) {
+            model->resumeRename = false;
+            if (!model->pendingFileMutation && !model->relocationTicket)
+              model->renameSelection.reset();
+            if (const auto owner = weak.lock()) {
+              owner->chooserFocusPending = true;
+              owner->chooserFolderFocus = false;
+            }
+          }),
+        documentLinksDialog(chrome), chrome->bookmarks->description(),
+        ui::dialog(
+          chrome->documentInfo, "Document info",
+          ui::vbox(LinearOptions{.gap = 1}, ui::label(chrome->documentInfoTitle, "").flexX(1),
+                   ui::vbox(ui::label("File (Left/Right to scroll)"),
+                            ui::lineEdit(chrome->documentInfoFile, "",
+                                         ui::LineEditConfig{
+                                           .options = {.limits = {131072, 131072, 131072, 262144}, .readOnly = true}})
+                              .flexX(1)),
+                   ui::vbox(ui::label("Path (Left/Right to scroll)"),
+                            ui::lineEdit(chrome->documentInfoPath, "",
+                                         ui::LineEditConfig{
+                                           .options = {.limits = {131072, 131072, 131072, 262144}, .readOnly = true}})
+                              .flexX(1)),
+                   ui::hbox(ui::button("Copy path",
+                                       [model, weak = std::weak_ptr(chrome)] {
+                                         const auto owner = weak.lock();
+                                         if (!owner)
+                                           return;
+                                         const auto copied = copyDocumentPath(pathText(owner->documentInfoSource));
+                                         model->notice =
+                                           copied == PathCopyResult::COPIED ? "Path copied."
+                                           : copied == PathCopyResult::UNAVAILABLE
+                                             ? "Clipboard unavailable; select the path and use terminal Copy."
+                                             : "Could not copy the path.";
+                                       }),
+                            ui::button("Close",
+                                       [weak = std::weak_ptr(chrome)] {
+                                         if (const auto owner = weak.lock())
+                                           ReadingModel::require(owner->documentInfo.dismiss().result(),
+                                                                 "Could not close document information.");
+                                       })))),
+        ui::dialog(
+          chrome->settingsDialog, "Settings",
+          ui::vbox(ui::scrollArea(ui::vbox(ui::label(chrome->settingsTheme,
+                                                     "Theme: " + std::string(themeModeName(model->themeMode))),
+                                           ui::button(appearance),
+                                           ui::label(chrome->settingsKeymap, "Keymap: " + std::string(keymapProfileName(
+                                                                                            keymap.keys.profile()))),
+                                           ui::button("Standard",
+                                                      [&] {
+                                                        selectKeymap(KeymapProfile::STANDARD);
+                                                      }),
+                                           ui::button("Vim",
+                                                      [&] {
+                                                        selectKeymap(KeymapProfile::VIM);
+                                                      }),
+                                           ui::button("Emacs",
+                                                      [&] {
+                                                        selectKeymap(KeymapProfile::EMACS);
+                                                      }),
+                                           ui::label("Reading"),
+                                           ui::label(chrome->settingsLayout, model->pageLayout == PageLayout::TWO_PAGES
+                                                                               ? "Pages: Two pages"
+                                                                               : "Pages: One page"),
+                                           ui::button("One page",
+                                                      [&] {
+                                                        model->selectPageLayout(PageLayout::ONE_PAGE);
+                                                        refresh();
+                                                      }),
+                                           ui::button("Two pages",
+                                                      [&] {
+                                                        model->selectPageLayout(PageLayout::TWO_PAGES);
+                                                        refresh();
+                                                      }),
+                                           ui::label(chrome->settingsReadingWidth, "Reading width"),
+                                           ui::button("Reading column",
+                                                      [model] {
+                                                        model->selectReadingWidth(ReadingWidthMode::COLUMN);
+                                                      }),
+                                           ui::button("Full reading width",
+                                                      [model] {
+                                                        model->selectReadingWidth(ReadingWidthMode::FULL_WIDTH);
+                                                      }),
+                                           ui::label(chrome->settingsFocusMarker, model->viewOptions.readingFocusMarker
+                                                                                    ? "Reading focus marker: On"
+                                                                                    : "Reading focus marker: Off"),
+                                           ui::button("Toggle reading focus marker",
+                                                      [model] {
+                                                        model->viewOptions.readingFocusMarker =
+                                                          !model->viewOptions.readingFocusMarker;
+                                                        model->saveViewOptions();
+                                                      }),
 #if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
-              ui::label("Graphics fonts"),
+                                           ui::label("Graphics fonts"),
 #endif
 #if READER_ENABLE_NATIVE_MATH
-              ui::button(
-                chrome->settingsFormulaFont, "Formula: " + std::string(graphicFontName(model->viewOptions.formulaFont)),
-                [model] {
-                  model->selectGraphicFont(true);
-                }),
+                                           ui::button(
+                                             chrome->settingsFormulaFont,
+                                             "Formula: " + std::string(graphicFontName(model->viewOptions.formulaFont)),
+                                             [model] {
+                                               model->selectGraphicFont(true);
+                                             }),
 #endif
 #if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
-              ui::button(
-                chrome->settingsLabelFont, "Labels: " + std::string(graphicFontName(model->viewOptions.labelFont)),
-                [model] {
-                  model->selectGraphicFont(false);
-                }),
+                                           ui::button(chrome->settingsLabelFont,
+                                                      "Labels: " +
+                                                        std::string(graphicFontName(model->viewOptions.labelFont)),
+                                                      [model] {
+                                                        model->selectGraphicFont(false);
+                                                      }),
 #endif
-              ui::label("Book typography"),
-              ui::button(chrome->settingsBookStyle, "Book style",
-                         [model] {
-                           model->bookStyle.enabled = !model->bookStyle.enabled;
-                           model->saveBookStyle();
-                         }),
-              ui::button(chrome->settingsBookIndent, "First-line indent",
-                         [model] {
-                           model->bookStyle.firstLineCells = (model->bookStyle.firstLineCells + 1) % 9;
-                           model->saveBookStyle();
-                         }),
-              ui::button(chrome->settingsParagraphGap, "Paragraph gap",
-                         [model] {
-                           model->bookStyle.paragraphGapRows = (model->bookStyle.paragraphGapRows + 1) % 3;
-                           model->saveBookStyle();
-                         }),
-              ui::button(chrome->settingsHeadingGap, "Heading gap",
-                         [model] {
-                           model->bookStyle.headingGapRows = (model->bookStyle.headingGapRows + 1) % 4;
-                           model->saveBookStyle();
-                         }),
-              ui::button(chrome->settingsHyphenation, "Hyphenation",
-                         [model] {
-                           switch (model->bookStyle.hyphenation) {
-                           case HyphenationMode::OFF:
-                             model->bookStyle.hyphenation = HyphenationMode::AUTO;
-                             break;
-                           case HyphenationMode::AUTO:
-                             model->bookStyle.hyphenation = HyphenationMode::RUSSIAN;
-                             break;
-                           case HyphenationMode::RUSSIAN:
-                             model->bookStyle.hyphenation = HyphenationMode::ENGLISH;
-                             break;
-                           case HyphenationMode::ENGLISH:
-                             model->bookStyle.hyphenation = HyphenationMode::OFF;
-                             break;
-                           }
-                           model->saveBookStyle();
-                         }),
-              ui::button(chrome->settingsBookAlignment, "New book alignment",
-                         [model] {
-                           switch (model->bookStyle.alignment) {
-                           case Alignment::LEFT:
-                             model->bookStyle.alignment = Alignment::CENTER;
-                             break;
-                           case Alignment::CENTER:
-                             model->bookStyle.alignment = Alignment::RIGHT;
-                             break;
-                           case Alignment::RIGHT:
-                             model->bookStyle.alignment = Alignment::JUSTIFY;
-                             break;
-                           case Alignment::JUSTIFY:
-                             model->bookStyle.alignment = Alignment::LEFT;
-                             break;
-                           }
-                           model->saveBookStyle();
-                         }),
-              ui::label("Source"), ui::label(chrome->settingsSourceWidth, "Source width"),
-              ui::button("Source column",
-                         [model] {
-                           model->selectSourceWidth(SourceWidthMode::COLUMN);
-                         }),
-              ui::button("Full source width",
-                         [model] {
-                           model->selectSourceWidth(SourceWidthMode::FULL_WIDTH);
-                         }),
-              ui::button("Source without wrapping",
-                         [model] {
-                           model->selectSourceWidth(SourceWidthMode::NO_WRAP);
-                         }),
-              ui::label(chrome->settingsSourceNumbers,
-                        model->viewOptions.sourceLineNumbers ? "Source line numbers: On" : "Source line numbers: Off"),
-              ui::button("Toggle source line numbers",
-                         [model] {
-                           model->viewOptions.sourceLineNumbers = !model->viewOptions.sourceLineNumbers;
-                           model->saveViewOptions();
-                         }),
-              ui::label("Reading options"), ui::button(align), ui::button(images), ui::button(textEncoding),
-              ui::button(fit), ui::button(zoomIn), ui::button(zoomOut)),
-            {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
-            .setup([&app](ManagedScene &, Node<ScrollArea> node) -> std::expected<void, ManagedError> {
-              // A modal's intrinsic measurement needs a finite viewport basis;
-              // automatic axes still shrink to the available dialog panel.
-              ReadingModel::require(setSizePolicy(app.tree(), node, SETTINGS_VIEWPORT_POLICY),
-                                    "Could not size the Settings viewport.");
+                                           ui::label("Book typography"),
+                                           ui::button(chrome->settingsBookStyle, "Book style",
+                                                      [model] {
+                                                        model->bookStyle.enabled = !model->bookStyle.enabled;
+                                                        model->saveBookStyle();
+                                                      }),
+                                           ui::button(chrome->settingsBookIndent, "First-line indent",
+                                                      [model] {
+                                                        model->bookStyle.firstLineCells =
+                                                          (model->bookStyle.firstLineCells + 1) % 9;
+                                                        model->saveBookStyle();
+                                                      }),
+                                           ui::button(chrome->settingsParagraphGap, "Paragraph gap",
+                                                      [model] {
+                                                        model->bookStyle.paragraphGapRows =
+                                                          (model->bookStyle.paragraphGapRows + 1) % 3;
+                                                        model->saveBookStyle();
+                                                      }),
+                                           ui::button(chrome->settingsHeadingGap, "Heading gap",
+                                                      [model] {
+                                                        model->bookStyle.headingGapRows =
+                                                          (model->bookStyle.headingGapRows + 1) % 4;
+                                                        model->saveBookStyle();
+                                                      }),
+                                           ui::button(chrome->settingsHyphenation, "Hyphenation",
+                                                      [model] {
+                                                        switch (model->bookStyle.hyphenation) {
+                                                        case HyphenationMode::OFF:
+                                                          model->bookStyle.hyphenation = HyphenationMode::AUTO;
+                                                          break;
+                                                        case HyphenationMode::AUTO:
+                                                          model->bookStyle.hyphenation = HyphenationMode::RUSSIAN;
+                                                          break;
+                                                        case HyphenationMode::RUSSIAN:
+                                                          model->bookStyle.hyphenation = HyphenationMode::ENGLISH;
+                                                          break;
+                                                        case HyphenationMode::ENGLISH:
+                                                          model->bookStyle.hyphenation = HyphenationMode::OFF;
+                                                          break;
+                                                        }
+                                                        model->saveBookStyle();
+                                                      }),
+                                           ui::button(chrome->settingsBookAlignment, "New book alignment",
+                                                      [model] {
+                                                        switch (model->bookStyle.alignment) {
+                                                        case Alignment::LEFT:
+                                                          model->bookStyle.alignment = Alignment::CENTER;
+                                                          break;
+                                                        case Alignment::CENTER:
+                                                          model->bookStyle.alignment = Alignment::RIGHT;
+                                                          break;
+                                                        case Alignment::RIGHT:
+                                                          model->bookStyle.alignment = Alignment::JUSTIFY;
+                                                          break;
+                                                        case Alignment::JUSTIFY:
+                                                          model->bookStyle.alignment = Alignment::LEFT;
+                                                          break;
+                                                        }
+                                                        model->saveBookStyle();
+                                                      }),
+                                           ui::label("Source"), ui::label(chrome->settingsSourceWidth, "Source width"),
+                                           ui::button("Source column",
+                                                      [model] {
+                                                        model->selectSourceWidth(SourceWidthMode::COLUMN);
+                                                      }),
+                                           ui::button("Full source width",
+                                                      [model] {
+                                                        model->selectSourceWidth(SourceWidthMode::FULL_WIDTH);
+                                                      }),
+                                           ui::button("Source without wrapping",
+                                                      [model] {
+                                                        model->selectSourceWidth(SourceWidthMode::NO_WRAP);
+                                                      }),
+                                           ui::label(chrome->settingsSourceNumbers,
+                                                     model->viewOptions.sourceLineNumbers ? "Source line numbers: On"
+                                                                                          : "Source line numbers: Off"),
+                                           ui::button("Toggle source line numbers",
+                                                      [model] {
+                                                        model->viewOptions.sourceLineNumbers =
+                                                          !model->viewOptions.sourceLineNumbers;
+                                                        model->saveViewOptions();
+                                                      }),
+                                           ui::label("Reading options"), ui::button(align), ui::button(images),
+                                           ui::button(textEncoding), ui::button(fit), ui::button(zoomIn),
+                                           ui::button(zoomOut)),
+                                  {.horizontal = ScrollBarPolicy::NEVER,
+                                   .vertical = ScrollBarPolicy::AUTO,
+                                   .focusable = false})
+                     .setup([&app](ManagedScene &, Node<ScrollArea> node) -> std::expected<void, ManagedError> {
+                       // A modal's intrinsic measurement needs a finite viewport basis;
+                       // automatic axes still shrink to the available dialog panel.
+                       ReadingModel::require(setSizePolicy(app.tree(), node, SETTINGS_VIEWPORT_POLICY),
+                                             "Could not size the Settings viewport.");
 
-              return {};
-            }),
-          ui::button("Close",
-                     [weak = std::weak_ptr(chrome)] {
-                       if (const auto owner = weak.lock())
-                         owner->closeSettings();
-                     })))
-        .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
-          if (const auto owner = weak.lock()) {
-            owner->chooserFocusPending = true;
-            owner->chooserFolderFocus = false;
-          }
-        }),
-      ui::themeSelector(chrome->appearanceSelector, chrome->appearanceSelection, std::move(appearanceOptions))
-        .reference(chrome->appearanceDialog)
-        .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
-          if (const auto owner = weak.lock())
-            owner->appearanceClosedPending = true;
-        }));
-  });
+                       return {};
+                     }),
+                   ui::button("Close",
+                              [weak = std::weak_ptr(chrome)] {
+                                if (const auto owner = weak.lock())
+                                  owner->closeSettings();
+                              })))
+          .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
+            if (const auto owner = weak.lock()) {
+              owner->chooserFocusPending = true;
+              owner->chooserFolderFocus = false;
+            }
+          }),
+        ui::themeSelector(chrome->appearanceSelector, chrome->appearanceSelection, std::move(appearanceOptions))
+          .reference(chrome->appearanceDialog)
+          .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
+            if (const auto owner = weak.lock())
+              owner->appearanceClosedPending = true;
+          }));
+    },
+    sceneOptions);
 
   scene | ui::theme(readerStyleSheet(model->palette)) |
     ui::themeSelection(chrome->appearanceSelection,
@@ -8835,7 +8880,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
       model->library->start();
     ReadingModel::require(chrome->libraryPane.focus(), "Could not focus library results.");
   } else if (model->resumeSettings || model->resumeAppearance || model->resumeBookChooser ||
-             model->resumeFolderChooser || model->resumeRename) {
+             model->resumeFolderChooser || model->resumeRename || model->resumeDocumentInfo.has_value()) {
     // The modal has no focus identity yet. Restore its visible return surface
     // until completedLayout can reopen it with valid host geometry.
     chrome->focusAfterChooser(*application);
@@ -8892,6 +8937,13 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     if (chrome->renameDialog.opened().value_or(false)) {
       model->renameDraft = chrome->renameName.text().get().value_or(model->renameDraft);
       model->resumeRename = true;
+    }
+
+    if (chrome->documentInfo.opened().value_or(false)) {
+      const auto focused = application->router().focused();
+
+      model->resumeDocumentInfo = DocumentInfoRequest{chrome->documentInfoCaption, chrome->documentInfoSource,
+                                                      focused && *focused == chrome->documentInfoPath.node()};
     }
 
     model->resumeSettings = model->resumeSettings || chrome->settingsDialog.opened().value_or(false);
