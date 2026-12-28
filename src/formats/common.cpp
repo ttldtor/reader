@@ -1361,7 +1361,31 @@ void appendXml(pugi::xml_node node, BlockWriter &writer, const ResolveImage &ima
     writer.anchor("#" + id);
 
   if (name == "section" && includeContents) {
-    const auto title = nodeText(child(node, "title"));
+    const auto titleNode = child(node, "title");
+    std::string title;
+    bool hasParagraphs{};
+
+    // FB2 title paragraphs form one caption; inline spans remain contiguous.
+    for (const auto paragraph : titleNode.children()) {
+      if (localName(paragraph.name()) != "p")
+        continue;
+
+      hasParagraphs = true;
+
+      const auto text = nodeText(paragraph);
+
+      if (std::ranges::all_of(text, whitespace))
+        continue;
+
+      if (!title.empty())
+        title += " — ";
+
+      title += text;
+    }
+
+    if (!hasParagraphs)
+      title = nodeText(titleNode);
+
     const auto target = id.empty() ? writer.generatedTarget() : "#" + id;
 
     writer.contents(title, target, sectionDepth);

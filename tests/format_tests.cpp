@@ -827,6 +827,23 @@ int main(int argc, char **argv) {
       checkContents(document, 1, "Nested heading", "Nested heading", 1);
     }
 
+    const auto multilineContents = reader::loadBook(samples / "format-fb2-contents-paragraphs.fb2");
+
+    check(multilineContents.contents.size() == 3,
+          "Title paragraphs and blank-only titles must not invent separate chapters");
+    checkContents(multilineContents, 0, "Test Author — THE BOOK", "Test Author", 0);
+    checkContents(multilineContents, 1, "Nested heading — Second line", "Nested heading", 1);
+    checkContents(multilineContents, 2, "Unbroken title", "Unbroken title", 0);
+    check(multilineContents.contents[0].target == "#multi" && multilineContents.contents[2].target == "#single" &&
+            multilineContents.contents[1].target.starts_with("reader:heading:"),
+          "Caption separators must preserve authored and generated navigation targets");
+    check(blockText(multilineContents, multilineContents.anchors.at("#multi") + 2) == "THE BOOK",
+          "Caption joining must leave separate authored title paragraphs unchanged");
+    check(multilineContents.blocks.size() == 10 &&
+            multilineContents.legacyBlockIndices == std::vector<std::size_t>({0, 2, 3, 4, 5, 6, 7, 8, 9}) &&
+            multilineContents.anchors.at("#blank") == 9 && blockText(multilineContents, 9) == "Blank title body.",
+          "Contents captions must preserve every source block and legacy position, including blank titles");
+
     for (const auto *name : {"format-fb2-cover-spacing.fb2", "format-fb2-cover-spacing.fb2.zip"}) {
       const auto document = reader::loadBook(samples / name);
 

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fb:FictionBook xmlns:fb="http://www.gribuser.ru/xml/fictionbook/2.0">
+  <fb:description><fb:title-info><fb:book-title>Contents caption fixture</fb:book-title></fb:title-info></fb:description>
+  <fb:body>
+    <fb:section id="multi">
+      <fb:title><fb:p><![CDATA[ ]]></fb:p><fb:p>Test <fb:emphasis>Author</fb:emphasis></fb:p><fb:empty-line/><fb:p> </fb:p><fb:p><![CDATA[  ]]></fb:p><fb:p>THE<fb:strong> BOOK</fb:strong></fb:p><fb:p><![CDATA[ ]]></fb:p></fb:title>
+      <fb:p>Opening paragraph.</fb:p>
+      <fb:section>
+        <fb:title><fb:p>Nested <fb:emphasis>head</fb:emphasis>ing</fb:p><fb:p>Second line</fb:p></fb:title>
+        <fb:p>Nested paragraph.</fb:p>
+      </fb:section>
+    </fb:section>
+    <fb:section id="single"><fb:title><fb:p>Un<fb:emphasis>broken</fb:emphasis> title</fb:p></fb:title><fb:p>Last paragraph.</fb:p></fb:section>
+    <fb:section id="blank"><fb:title><fb:p> </fb:p><fb:p><![CDATA[ ]]></fb:p></fb:title><fb:p>Blank title body.</fb:p></fb:section>
+  </fb:body>
+</fb:FictionBook>
