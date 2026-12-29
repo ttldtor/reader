@@ -1,6 +1,7 @@
 # Reader expression component
 
-`reader_expression` is a dependency-free C++23 scalar expression component.
+`reader_expression` is a standalone C++23 scalar expression component without
+a Portals/UI dependency.
 `Expression` owns its source and fixed-capacity syntax tree. Compilation,
 evaluation, interval checks and formula serialization do not allocate, perform
 I/O, or retain caller storage. Copies and moves remain independently usable.
@@ -23,7 +24,7 @@ and binds more tightly than unary signs: `-x^2` means `-(x^2)`, `2^-2` is
 `0.25`, and `2^3^2` is `512`. Implicit multiplication, unknown names, assignments,
 multiple arguments, non-ASCII input and trailing tokens are rejected.
 Out-of-range floating-point literals are rejected, including underflow reported
-by `std::from_chars`.
+by the decimal parser.
 
 The bounds are public constants: 512 input bytes including whitespace, 128 AST
 nodes, 24 AST levels and nested parser descents, and 4096 formula bytes.
@@ -90,3 +91,33 @@ malformed syntax, exact capacity bounds, owned copies, formula grouping,
 undefined domains, unsampled reciprocal and tangent poles, and conservative
 overflow rejection. Public API declarations carry Doxygen contracts and are
 included by the parent project's API documentation configuration.
+
+## Apple decimal parsing
+
+Apple libc++ floating-point `std::from_chars` runtime symbols require macOS 26.
+Apple builds privately use the header-only fast_float 9.0.2 implementation pinned
+to commit `59cafef0c72a1d341484d89675eb97ef39efb370`; the grammar, limits,
+rounding and error policies above are unchanged. Windows and Linux continue to
+use their native standard-library parser. No upstream types or include paths
+appear in this component's public API, and no new runtime library is linked.
+
+The Apple-only FetchContent declaration uses the immutable source archive with
+SHA-256 `29478fa10fcfadbba4e5a649d977287ff6a1a0f1f048fb8205c648df3fc93164`.
+It does not configure upstream CMake targets or tests. An existing verified source
+may be reused with `FETCHCONTENT_SOURCE_DIR_READER_EXPRESSION_FAST_FLOAT` pointing
+to its root (containing `include/fast_float` and `LICENSE-MIT`). The ten used files
+are checked against [the pinned manifest](cmake/fast_float-manifest.json) even for
+this override. A private, scoped namespace prefix avoids clashes with other
+fast_float versions without modifying upstream bytes or leaking a macro.
+
+The complete MIT notice, manifest and actual source-mode receipt are copied to
+`licenses/fast_float-LICENSE-MIT.txt`, `licenses/fast_float-manifest.json` and
+`licenses/fast_float-provenance.json` under this component's binary directory.
+Applications distributing an Apple binary must retain the notice. The parent
+Reader macOS pilot reuses the already verified SDK source and keeps that same
+MIT notice with its runtime; standalone builds can fetch the pinned source.
+
+The existing expression test additionally checks exact signed zero, normal and
+subnormal boundaries, maximum double, halfway rounding and rejected range errors.
+The private `READER_EXPRESSION_APPLE_FLOAT_PARSE=1` definition selects the same
+backend for focused compiler tests; it is not a public application setting.

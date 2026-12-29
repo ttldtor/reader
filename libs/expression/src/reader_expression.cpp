@@ -9,11 +9,36 @@
 #include <span>
 #include <system_error>
 
+#if defined(READER_EXPRESSION_APPLE_FLOAT_PARSE)
+#  pragma push_macro("fast_float")
+#  undef fast_float
+#  define fast_float reader_expression_fast_float_v9_0_2
+#  include <fast_float/fast_float.h>
+#  pragma pop_macro("fast_float")
+#endif
+
 namespace reader_expression {
 namespace {
 using detail::Kind;
 using detail::Node;
 using Index = std::uint16_t;
+
+std::from_chars_result parseDecimal(const char *first, const char *last, double &value) noexcept {
+#if defined(READER_EXPRESSION_APPLE_FLOAT_PARSE)
+  double parsedValue{};
+
+  const auto parsed = reader_expression_fast_float_v9_0_2::from_chars(
+    first, last, parsedValue, reader_expression_fast_float_v9_0_2::chars_format::general);
+
+  if (parsed.ec == std::errc{}) {
+    value = parsedValue;
+  }
+
+  return {parsed.ptr, parsed.ec};
+#else
+  return std::from_chars(first, last, value);
+#endif
+}
 
 bool whitespace(char c) noexcept {
   return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v';
@@ -294,7 +319,7 @@ private:
     }
 
     double value{};
-    const auto converted = std::from_chars(input_.data() + start, input_.data() + position_, value);
+    const auto converted = parseDecimal(input_.data() + start, input_.data() + position_, value);
 
     if (converted.ec != std::errc{} || converted.ptr != input_.data() + position_ || !std::isfinite(value))
       return std::unexpected(Error::INVALID_INPUT);

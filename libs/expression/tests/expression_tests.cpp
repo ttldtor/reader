@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: BSL-1.0
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -80,6 +82,30 @@ void arithmetic() {
   value("+.5 + 1. + 2e-2 + 3E+1", 0, 31.52);
   value("pi+e", 0, std::numbers::pi + std::numbers::e);
   value("x^(2+1)", -2, -8);
+}
+
+void decimalLiterals() {
+  const std::array<std::pair<std::string_view, std::uint64_t>, 9> cases{
+    {{"0", 0x0000000000000000ULL},
+     {"-0", 0x8000000000000000ULL},
+     {".125", 0x3fc0000000000000ULL},
+     {"1.e2", 0x4059000000000000ULL},
+     {"2.2250738585072014e-308", 0x0010000000000000ULL},
+     {"4.9406564584124654e-324", 0x0000000000000001ULL},
+     {"1.7976931348623157e308", 0x7fefffffffffffffULL},
+     {"1.00000000000000011102230246251565404236316680908203125", 0x3ff0000000000000ULL},
+     {"1.00000000000000033306690738754696212708950042724609375", 0x3ff0000000000002ULL}}};
+
+  for (const auto &[source, expected] : cases) {
+    const auto parsed = expression(source).evaluate(0);
+
+    check(parsed && std::bit_cast<std::uint64_t>(*parsed) == expected,
+          "decimal literals preserve exact binary rounding and signed zero");
+  }
+
+  for (const auto source : {"1e309", "1e-9999", "2.4703282292062327e-324", "1e+", "1.25tail", "0x1p2"}) {
+    failure(source, subject::Error::INVALID_INPUT);
+  }
 }
 
 void functions() {
@@ -276,6 +302,7 @@ void ownershipAndMath() {
 
 int main() {
   arithmetic();
+  decimalLiterals();
   functions();
   continuity();
   trigonometricContinuity();

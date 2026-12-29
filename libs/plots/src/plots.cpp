@@ -7,11 +7,23 @@
 #include <reader_plots/reader_plots.hpp>
 #include <string>
 
+#if defined(__APPLE__) && defined(_LIBCPP_VERSION)
+#  include <portals/detail/floating_parse.hpp>
+#endif
+
 namespace reader_plots {
 namespace {
 constexpr std::size_t MAX_PLOT_INPUT_BYTES = 4096, MAX_POINTS = 4096, MAX_LABEL = 512, MAX_TICKS = 9;
 constexpr std::size_t FUNCTION_SAMPLES = 513;
 constexpr double DOMAIN_LIMIT = 1000, PADDING = 8;
+
+std::from_chars_result parseDomainNumber(const char *first, const char *last, double &value) noexcept {
+#if defined(__APPLE__) && defined(_LIBCPP_VERSION)
+  return portals::detail::parseFloatingPoint(first, last, value);
+#else
+  return std::from_chars(first, last, value);
+#endif
+}
 
 Error mapSource(portals::SourceError error) {
   if (error == portals::SourceError::WOULD_BLOCK)
@@ -168,8 +180,8 @@ std::expected<FunctionPlot, Error> parsePlot(std::string_view input, std::size_t
         if (comma == std::string_view::npos)
           return std::unexpected(Error::INVALID_INPUT);
 
-        auto left = std::from_chars(value.data() + 2, value.data() + comma, plot.xMin);
-        auto right = std::from_chars(value.data() + comma + 1, value.data() + value.size(), plot.xMax);
+        auto left = parseDomainNumber(value.data() + 2, value.data() + comma, plot.xMin);
+        auto right = parseDomainNumber(value.data() + comma + 1, value.data() + value.size(), plot.xMax);
 
         if (left.ec != std::errc{} || right.ec != std::errc{} || left.ptr != value.data() + comma ||
             right.ptr != value.data() + value.size() || !std::isfinite(plot.xMin) || !std::isfinite(plot.xMax) ||

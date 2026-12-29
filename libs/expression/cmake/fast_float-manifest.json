@@ -1,0 +1,68 @@
+{
+  "component": "fast_float",
+  "version": "9.0.2",
+  "commit": "59cafef0c72a1d341484d89675eb97ef39efb370",
+  "license": "MIT",
+  "files": [
+    {
+      "name": "include/fast_float/ascii_number.h",
+      "sha256": "9db01e447c333cbabd9fb16a3c2cb78b2df4e6f4d6a3dfb2a75cfdfb6b042c6c",
+      "bytes": 37933,
+      "origin": "https://raw.githubusercontent.com/fastfloat/fast_float/59cafef0c72a1d341484d89675eb97ef39efb370/include/fast_float/ascii_number.h"
+    },
+    {
+      "name": "include/fast_float/bigint.h",
+      "sha256": "b1a701f115afe92e18d39ddc847f8d0a14028466fbe5e60f21ff69307ee74298",
+      "bytes": 18876,
+      "origin": "https://raw.githubusercontent.com/fastfloat/fast_float/59cafef0c72a1d341484d89675eb97ef39efb370/include/fast_float/bigint.h"
+    },
+    {
+      "name": "include/fast_float/constexpr_feature_detect.h",
+      "sha256": "2dd2dc5f98a8f1a78813e62d47e82a19ebe42af726356723d60f6eb387c6dd38",
+      "bytes": 1629,
+      "origin": "https://raw.githubusercontent.com/fastfloat/fast_float/59cafef0c72a1d341484d89675eb97ef39efb370/include/fast_float/constexpr_feature_detect.h"
+    },
+    {
+      "name": "include/fast_float/decimal_to_binary.h",
+      "sha256": "d9fdec8e0be092aab9f9dd0d3837ea131b4a4e9ea30facc3841fcb0ca1285ee3",
+      "bytes": 9819,
+      "origin": "https://raw.githubusercontent.com/fastfloat/fast_float/59cafef0c72a1d341484d89675eb97ef39efb370/include/fast_float/decimal_to_binary.h"
+    },
+    {
+      "name": "include/fast_float/digit_comparison.h",
+      "sha256": "6d41d0d43e533e8941e3e20bca865f92d86b0d48adf62677b2c29105eb2430de",
+      "bytes": 15524,
+      "origin": "https://raw.githubusercontent.com/fastfloat/fast_float/59cafef0c72a1d341484d89675eb97ef39efb370/include/fast_float/digit_comparison.h"
+    },
+    {
+      "name": "include/fast_float/fast_float.h",
+      "sha256": "941d20f71dda1ad170fc333a0203f65800d84c946fd06a2263cfe2bd57303c75",
+      "bytes": 6381,
+      "origin": "https://raw.githubusercontent.com/fastfloat/fast_float/59cafef0c72a1d341484d89675eb97ef39efb370/include/fast_float/fast_float.h"
+    },
+    {
+      "name": "include/fast_float/fast_table.h",
+      "sha256": "c18e0a0a2513215730557cc1dd53541cacd72855ddc0287934e78b364f989edb",
+      "bytes": 31278,
+      "origin": "https://raw.githubusercontent.com/fastfloat/fast_float/59cafef0c72a1d341484d89675eb97ef39efb370/include/fast_float/fast_table.h"
+    },
+    {
+      "name": "include/fast_float/float_common.h",
+      "sha256": "22c50556f68cc497a3ecd90bddee4ffc39613db9e9c6f58aedbd6317ef883c82",
+      "bytes": 53625,
+      "origin": "https://raw.githubusercontent.com/fastfloat/fast_float/59cafef0c72a1d341484d89675eb97ef39efb370/include/fast_float/float_common.h"
+    },
+    {
+      "name": "include/fast_float/parse_number.h",
+      "sha256": "12e903dacee31ccc3c49b11dbd807099b8df8d14a343be41c5efd146109a842e",
+      "bytes": 48523,
+      "origin": "https://raw.githubusercontent.com/fastfloat/fast_float/59cafef0c72a1d341484d89675eb97ef39efb370/include/fast_float/parse_number.h"
+    },
+    {
+      "name": "LICENSE-MIT",
+      "sha256": "e562f3f974ced7e69dd1db77b820b36bcf8f30377f1aa105723fba449c53c4e6",
+      "bytes": 1079,
+      "origin": "https://raw.githubusercontent.com/fastfloat/fast_float/59cafef0c72a1d341484d89675eb97ef39efb370/LICENSE-MIT"
+    }
+  ]
+}
