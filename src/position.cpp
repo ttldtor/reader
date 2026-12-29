@@ -4,6 +4,10 @@
 #include "reader/position.hpp"
 #include "state_file.hpp"
 #include <charconv>
+#include <concepts>
+#if defined(__APPLE__) && defined(_LIBCPP_VERSION)
+#  include <portals/detail/floating_parse.hpp>
+#endif
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -86,7 +90,16 @@ template <typename T> bool parseNumber(const char *text, T &value) {
     return false;
 
   auto end = text + std::char_traits<char>::length(text);
-  auto result = std::from_chars(text, end, value);
+  const auto result = [&] {
+#if defined(__APPLE__) && defined(_LIBCPP_VERSION)
+    if constexpr (std::same_as<T, float> || std::same_as<T, double>) {
+      return portals::detail::parseFloatingPoint(text, end, value);
+    } else
+#endif
+    {
+      return std::from_chars(text, end, value);
+    }
+  }();
 
   return result.ec == std::errc{} && result.ptr == end;
 }

@@ -598,3 +598,17 @@ and the [Russian guide](graphic-fonts.ru.md).
 The [qualification matrix](native-graphics-testing.md) and its
 [Russian version](native-graphics-testing.ru.md) describe the existing
 component targets, mixed Reader fixture, evidence and coverage limits.
+
+
+### Decimal position contracts
+
+Build only `reader_position_decimal_tests` and run
+`ctest --test-dir BUILD -R "^reader.position_decimal$" --output-on-failure` to
+check exact fractional-position save/load, signed zero, subnormal values and
+rejection of malformed/out-of-range decimal attributes. The test owns a fresh
+temporary book/state directory and removes it on exit; no user books or state
+are opened. On Apple libc++, float/double state parsing reuses the installed
+SDK floating conversion helper instead of requiring a macOS26 runtime symbol.
+
+RU: целевой тест `reader.position_decimal` проверяет точность сохранения позиции
+и отказ на некорректных дробях, используя только собственные временные данные.
