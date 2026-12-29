@@ -262,8 +262,12 @@ bool CsvTableController::setSource(std::shared_ptr<CsvTableState> state) {
   pending_ = retry_ = false;
   publish_ = columnsChanged_ = true;
 
-  if (state_)
-    request(state_->window ? state_->window->info().firstRecord : 0);
+  if (state_) {
+    const auto bookmark = state_->bookmarkTarget;
+
+    request(bookmark ? bookmark->record : state_->window ? state_->window->info().firstRecord : 0);
+    state_->bookmarkTarget = bookmark;
+  }
 
   candidate_ = state_ ? state_->window : nullptr;
   publish_ = true;
@@ -278,6 +282,7 @@ void CsvTableController::request(std::uint64_t target) {
   if (!state_ || state_->generation == std::numeric_limits<std::uint64_t>::max())
     throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "CSV navigation identity exhausted");
 
+  state_->bookmarkTarget.reset();
   candidate_.reset();
   publish_ = sourceSwitch_;
 
@@ -293,6 +298,7 @@ void CsvTableController::cancel() {
     return;
 
   latest_.cancel();
+  state_->bookmarkTarget.reset();
   pending_ = retry_ = publish_ = false;
   candidate_.reset();
 
@@ -330,6 +336,7 @@ void CsvTableController::accept(std::shared_ptr<const Delivery> delivery) {
     state_->error =
       delivery->result.error().message.empty() ? "Table worker failed." : delivery->result.error().message;
     pending_ = false;
+    state_->bookmarkTarget.reset();
 
     return;
   }
@@ -350,7 +357,11 @@ void CsvTableController::accept(std::shared_ptr<const Delivery> delivery) {
   state_->total = result.totalRecords;
 
   if (result.state == CsvReadState::END) {
-    pending_ = false;
+    pending_ = retry_ = false;
+    if (state_->bookmarkTarget) {
+      state_->bookmarkTarget.reset();
+      state_->error = "Bookmark record is outside the table; bookmark preserved.";
+    }
 
     return;
   }
@@ -394,6 +405,18 @@ void CsvTableController::commit(std::shared_ptr<const CsvWindow> window) {
     columns = std::max(columns, row.cells.size());
 
   state_->column = std::min(state_->column, columns ? columns - 1 : 0);
+  if (state_->bookmarkTarget && state_->window->info().firstRecord == state_->bookmarkTarget->record) {
+    const auto target = *state_->bookmarkTarget;
+
+    state_->bookmarkTarget.reset();
+    if (!state_->window->rows().empty() && state_->window->rows().front().ordinal == target.record &&
+        target.column < state_->window->rows().front().cells.size()) {
+      state_->row = 0;
+      state_->column = static_cast<std::size_t>(target.column);
+    } else {
+      state_->error = "Bookmark record or column is unavailable; the bookmark was preserved.";
+    }
+  }
   selectionDirty_ = columnsChanged_ = true;
 }
 
@@ -722,6 +745,22 @@ void CsvTableController::service(Application &app, int width, const ThemePalette
     selectionDirty_ = false;
   }
 
+  if (state_->bookmarkReveal && tableReady() && state_->window && state_->row < state_->window->rows().size()) {
+    RowRange visible;
+
+    checked(app.tree().read(table_.node(), [&](const auto &table) {
+      visible = table.visibleRange();
+    }));
+    const auto capacity = std::max<std::size_t>(1, visible.count);
+
+    if (state_->row < visible.first)
+      checked(setVirtualTableFirst(app.tree(), table_.node(), state_->row));
+    else if (state_->row >= visible.first + capacity)
+      checked(setVirtualTableFirst(app.tree(), table_.node(), state_->row - capacity + 1));
+
+    state_->bookmarkReveal = false;
+  }
+
   if (restoreTableFocus_ && tableReady()) {
     const auto focused = checked(app.router().focused());
 
@@ -742,6 +781,35 @@ void CsvTableController::focusTableOrRetry(Application &app) {
     checked(app.router().setFocus(retryButton_.node()));
     restoreTableFocus_ = true;
   }
+}
+
+bool CsvTableController::restoreBookmark(TableBookmarkPosition position) {
+  if (!state_ || pendingModel_)
+    return false;
+  if (state_->total && position.record >= *state_->total)
+    throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Bookmark record is outside the table.");
+  if (state_->window && !sourceSwitch_) {
+    const auto &rows = state_->window->rows();
+    const auto found = std::ranges::find(rows, position.record, &CsvFileRecord::ordinal);
+
+    if (found != rows.end()) {
+      if (position.column >= found->cells.size())
+        throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Bookmark column is outside the record.");
+      if (pending_ || retry_)
+        cancel();
+      state_->bookmarkTarget.reset();
+      state_->row = static_cast<std::size_t>(found - rows.begin());
+      state_->column = static_cast<std::size_t>(position.column);
+      state_->cellOffset = 0;
+      state_->bookmarkReveal = true;
+      selectionDirty_ = columnsChanged_ = true;
+      return true;
+    }
+  }
+
+  request(position.record);
+  state_->bookmarkTarget = position;
+  return true;
 }
 
 bool CsvTableController::tableReady() const {

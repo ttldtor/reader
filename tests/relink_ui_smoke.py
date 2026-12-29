@@ -86,10 +86,10 @@ def assert_relinked(before, after, old, new, downloaded):
 
 def find_file(session, new_path, label):
     clickCaption(session, 'Find file')
-    waitSettled(session, lambda t: 'Open file' in t and 'Path' in t, label + '-chooser')
+    waitSettled(session, lambda t: '[ Open book ]' in t and 'Path' in t, label + '-chooser')
     replaceDialogPath(session, new_path)
     session.send(ENTER)
-    waitSettled(session, lambda t: 'Open file' not in t,
+    waitSettled(session, lambda t: '[ Open book ]' not in t,
                 label + '-selected')
 
 

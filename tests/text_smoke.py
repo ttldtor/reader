@@ -154,7 +154,7 @@ def run(args):
     def cancel_encoding(child, screen, wait):
         wait(lambda t: 'OPENING TEXT' in t, 'old-book')
         child.send(b'\x0f')
-        wait(lambda t: 'Open file' in t, 'file-chooser')
+        wait(lambda t: '[ Open book ]' in t, 'file-chooser')
         child.send(b'\x01' + str(dos.resolve()).encode('utf-8') + b'\r')
         wait(lambda t: 'Text encoding' in t, 'encoding-offer')
         child.send(b'\x1b')
@@ -237,11 +237,11 @@ def run(args):
         require(indented.index('A shorter echo,') - base.index('AUTO VERSE opening.') == 4,
                 'Automatic literal indentation changed')
         child.send(b'\x0f')
-        wait(lambda t: 'Open file' in t, 'auto-prose-dialog')
+        wait(lambda t: '[ Open book ]' in t, 'auto-prose-dialog')
         child.send(b'\x01' + str(prose.resolve()).encode('utf-8') + b'\r')
         wait(lambda t: 'PROSE OPENING.' in t and 'literal (auto)' in t, 'auto-prose-opened')
         child.send(b'\x0f')
-        wait(lambda t: 'Open file' in t, 'auto-verse-dialog')
+        wait(lambda t: '[ Open book ]' in t, 'auto-verse-dialog')
         child.send(b'\x01' + str(verse.resolve()).encode('utf-8') + b'\r')
         wait(lambda t: 'AUTO VERSE opening.' in t and 'literal (auto)' in t, 'auto-verse-reopened')
         child.send(b'\x1b[F')

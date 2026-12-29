@@ -420,7 +420,8 @@ struct SceneFixture {
     managed = ReadingModel::require(ManagedScene::create(*app), "fixture managed scene");
     chrome = std::make_shared<ReaderChrome>(book.model);
     // This synthetic scene does not mount file mutation handlers.
-    chrome->serviceFileMutation = [] {};
+    chrome->serviceFileMutation = [] {
+    };
     chrome->pane.csv = std::make_shared<CsvTableController>(book.root, executor);
     chrome->pane.csv->attach(*app);
     chrome->menuActions.push_back(actions.action("fixture", ui::Action{{.caption = "Fixture command"}, [] {
@@ -3070,6 +3071,309 @@ void independentDocumentWidths(const std::filesystem::path &fixture) {
         "Independent width choices must persist");
 }
 
+void namedBookmarks() {
+  constexpr std::string_view CATALOGUE = "0123456789abcdef0123456789abcdef";
+  StateDirectory files;
+  StateDirectory state;
+  const auto markdown = files.path / "named-bookmarks.md";
+  std::string raw;
+
+  for (unsigned index = 0; index < 32; ++index)
+    raw += "Paragraph " + std::to_string(index) + " with **bold** text and an authored ending.\r\n\r\n";
+
+  std::ofstream(markdown, std::ios::binary) << raw;
+
+  const auto readFile = [](const std::filesystem::path &path) {
+    std::ifstream input(path, std::ios::binary);
+
+    check(static_cast<bool>(input), "Bookmark evidence file is missing");
+
+    return std::string(std::istreambuf_iterator<char>(input), {});
+  };
+  const auto rejects = [](auto action) {
+    try {
+      action();
+    } catch (const ReaderError &) {
+      return true;
+    }
+
+    return false;
+  };
+  const auto resolve = [&](ReadingModel &model, bool add, std::uint64_t publication) {
+    model.requestNamedBookmarks(add);
+    check(model.namedBookmarkLookup.has_value(), "Named bookmark request was not queued");
+
+    LibraryState result;
+
+    result.busy = false;
+    result.resolveGeneration = model.namedBookmarkLookup->ticket;
+    result.resolvePath = model.namedBookmarkLookup->book.path;
+    result.catalogueIdentity = CATALOGUE;
+    result.resolvedBook.emplace();
+    result.resolvedBook->id = publication;
+    check(model.completeNamedBookmarkLookup(result) == !add, "Named bookmark completion intent was lost");
+    check(!add || model.notice == "Bookmark added", "Named bookmark add failed after identity lookup");
+    model.bookmarkUi->bookGeneration = model.bookGeneration;
+
+    return model.listNamedBookmarks();
+  };
+
+  ModelFixture book(markdown, state.path);
+  SceneFixture scene(book);
+
+  scene.settle();
+  check(book.model->canNamedBookmarks(true), "Initial accepted Markdown frame must admit bookmark capture");
+  check(book.model->library->snapshot()->resolveGeneration == 0, "Cold fixture unexpectedly resolved a library path");
+
+  // A directly opened book must start its lazy catalogue without first opening Library.
+  book.model->requestNamedBookmarks(false);
+
+  const auto firstTicket = book.model->namedBookmarkLookup->ticket;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  auto worker = book.model->library->snapshot();
+
+  while (!worker->failed && worker->resolveGeneration != firstTicket && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    worker = book.model->library->snapshot();
+  }
+
+  check(!worker->failed && worker->resolveGeneration == firstTicket,
+        "First bookmark lookup on a directly opened book did not start the catalogue worker");
+  check(book.model->completeNamedBookmarkLookup(*worker), "Cold missing-match lookup did not prepare a path context");
+  book.model->bookmarkUi->bookGeneration = book.model->bookGeneration;
+
+  const auto saved = state.path / "bookmarks" / "bookmarks.xml";
+
+  check(book.model->listNamedBookmarks().empty() && !std::filesystem::exists(saved),
+        "Opening a missing bookmark list must not create or invent bookmark records");
+  book.model->requestNamedBookmarks(true);
+
+  LibraryState failed;
+
+  failed.resolveGeneration = book.model->namedBookmarkLookup->ticket + 1;
+  failed.resolvePath = book.model->sourcePath();
+  check(!book.model->completeNamedBookmarkLookup(failed) && book.model->namedBookmarkLookup,
+        "A mismatched catalogue ticket must not consume the pending bookmark request");
+  --failed.resolveGeneration;
+  failed.resolveError = "Fixture lookup unavailable";
+  check(!book.model->completeNamedBookmarkLookup(failed) && !book.model->namedBookmarkLookup &&
+          !std::filesystem::exists(saved),
+        "Failed identity lookup must not write a captured bookmark");
+
+  book.model->pendingReveal = ReadingModel::require(book.model->sdk->verifiedAnchor(5, 0), "Bookmark reading target");
+  scene.settle();
+  check(book.model->canNamedBookmarks(true), "Reading reveal must settle before capture");
+
+  const auto reading = book.model->captureNamedBookmark();
+  auto marks = resolve(*book.model, true, 11);
+
+  check(marks.size() == 1 && reading.presentation.view == BookmarkView::READING && reading.position.textByteOffset &&
+          !reading.position.sourceByteOffset && !reading.excerpt.empty(),
+        "Named reading capture must preserve accepted canonical bytes and a bounded excerpt");
+
+  const auto readingId = marks.front().id;
+
+  book.model->open(markdown, TextEncoding::UTF8, DelimitedView::TEXT);
+  scene.settle();
+
+  const auto sourceByte = raw.find("Paragraph 12 ");
+
+  check(book.model->textFile && sourceByte != std::string::npos &&
+          boundedSeek(*book.model, scene.chrome->pane.bounded, sourceByte),
+        "Named bookmark source target rejected");
+  scene.settle();
+  check(book.model->canNamedBookmarks(true) && book.model->currentSourceByte == sourceByte,
+        "Source capture must use a real accepted byte seek");
+  marks = resolve(*book.model, true, 11);
+  check(marks.size() == 2 && marks.back().presentation.view == BookmarkView::SOURCE &&
+          marks.back().position.sourceByteOffset == sourceByte && !marks.back().position.textByteOffset &&
+          marks.back().presentation.encoding == TextEncoding::UTF8,
+        "Named source capture lost representation or codec");
+
+  const auto sourceId = marks.back().id;
+  const auto beforeJumps = readFile(saved);
+
+  book.model->jumpNamedBookmark(readingId);
+  check(!book.model->textFile && book.model->document->format == BookFormat::MARKDOWN,
+        "Reading bookmark must reopen the authored reading representation");
+  scene.settle();
+
+  const auto restoredReading = book.model->bookmark();
+
+  check(restoredReading.anchor.block == reading.position.anchor.block &&
+          restoredReading.textByteOffset == reading.position.textByteOffset && book.model->canNamedBookmarks(true),
+        "Cross-representation reading restore must recover the accepted canonical mark");
+  book.model->jumpNamedBookmark(sourceId);
+  check(book.model->textFile && book.model->pendingSourceSeek == sourceByte,
+        "Source bookmark must reopen source and queue its original byte target");
+  scene.settle();
+  check(book.model->currentSourceByte == sourceByte && book.model->canNamedBookmarks(true),
+        "Cross-representation source target was not accepted");
+  check(boundedSeek(*book.model, scene.chrome->pane.bounded, 0), "Named bookmark source origin rejected");
+  scene.settle();
+  book.model->jumpNamedBookmark(sourceId);
+  scene.settle();
+  check(book.model->currentSourceByte == sourceByte && readFile(saved) == beforeJumps,
+        "Same-representation source restore must not rewrite saved bookmark records");
+
+  const auto currentGeneration = book.model->bookGeneration;
+
+  --book.model->bookmarkUi->bookGeneration;
+  check(rejects([&] {
+          book.model->renameNamedBookmark(sourceId, "Wrong generation");
+        }) &&
+          rejects([&] {
+            book.model->eraseNamedBookmark(readingId);
+          }) &&
+          rejects([&] {
+            book.model->jumpNamedBookmark(sourceId);
+          }) &&
+          readFile(saved) == beforeJumps,
+        "Stale modal generation must reject mutation and restoration without writing");
+  book.model->bookmarkUi->bookGeneration = currentGeneration;
+  book.model->requestNamedBookmarks(true);
+
+  LibraryState stale;
+
+  stale.resolveGeneration = book.model->namedBookmarkLookup->ticket;
+  stale.resolvePath = book.model->sourcePath();
+
+  const auto other = files.path / "other.md";
+
+  std::ofstream(other) << "A different publication.\n";
+  book.model->open(other);
+  scene.settle();
+  check(book.model->bookGeneration != currentGeneration && !book.model->completeNamedBookmarkLookup(stale) &&
+          readFile(saved) == beforeJumps,
+        "A completion for the previous open book must not add its captured mark");
+
+  const auto tableFile = files.path / "bookmarks.csv";
+
+  {
+    std::ofstream output(tableFile);
+
+    for (unsigned index = 0; index < 80; ++index)
+      output << "record" << index << ",value" << index << ",detail" << index << '\n';
+  }
+
+  StateDirectory tableState;
+  ModelFixture tableBook(tableFile, tableState.path);
+  SceneFixture tableScene(tableBook);
+
+  tableScene.settle();
+  check(tableBook.model->canNamedBookmarks(true), "Accepted table must admit bookmark capture");
+
+  for (unsigned row = 0; row < 50; ++row)
+    check(tableScene.chrome->pane.csv->input(*tableScene.app, KeyEvent{.key = InputKey::DOWN}),
+          "Select bookmark record50");
+
+  tableScene.settle();
+  auto tableMarks = resolve(*tableBook.model, true, 22);
+
+  check(tableMarks.size() == 1 && tableMarks[0].presentation.table && tableMarks[0].presentation.table->record == 50,
+        "Table capture must store the selected logical record");
+
+  const auto inWindowId = tableMarks.front().id;
+
+  for (unsigned row = 0; row < 50; ++row)
+    check(tableScene.chrome->pane.csv->input(*tableScene.app, KeyEvent{.key = InputKey::UP}), "Reset table selection");
+
+  tableScene.settle();
+
+  RowRange beforeReveal;
+
+  ReadingModel::require(tableScene.app->tree().read(tableScene.chrome->pane.csv->view(),
+                                                    [&](const auto &table) {
+                                                      beforeReveal = table.visibleRange();
+                                                    }),
+                        "Named bookmark viewport before reveal");
+  check(tableBook.model->csv->row == 0 && beforeReveal.first == 0 && beforeReveal.count < 51,
+        "In-window bookmark must begin outside the accepted viewport");
+  tableBook.model->jumpNamedBookmark(inWindowId);
+  check(tableBook.model->pendingTableBookmark && tableBook.model->pendingTableBookmark->record == 50,
+        "Table bookmark must be queued outside the widget borrow");
+  tableScene.settle();
+
+  RowRange visible;
+
+  ReadingModel::require(tableScene.app->tree().read(tableScene.chrome->pane.csv->view(),
+                                                    [&](const auto &table) {
+                                                      visible = table.visibleRange();
+                                                    }),
+                        "Named table bookmark viewport");
+  check(tableBook.model->csv->row == 50 && visible.first <= 50 && 50 - visible.first < visible.count,
+        "An in-window bookmark outside the old viewport must reveal its selected row");
+  check(tableScene.chrome->pane.csv->command(*tableScene.app, "next-page"), "Seek later bookmark window");
+  tableScene.settle();
+
+  for (unsigned row = 0; row < 6; ++row)
+    check(tableScene.chrome->pane.csv->input(*tableScene.app, KeyEvent{.key = InputKey::DOWN}), "Select record70");
+
+  for (unsigned column = 0; column < 2; ++column)
+    check(tableScene.chrome->pane.csv->input(*tableScene.app, KeyEvent{.key = InputKey::RIGHT}),
+          "Select table column2");
+
+  tableScene.settle();
+  tableMarks = resolve(*tableBook.model, true, 22);
+  check(tableMarks.back().presentation.table && tableMarks.back().presentation.table->record == 70 &&
+          tableMarks.back().presentation.table->column == 2,
+        "Table capture lost its record/column identity");
+
+  const auto tableId = tableMarks.back().id;
+
+  tableBook.model->open(tableFile, TextEncoding::UTF8, DelimitedView::TEXT);
+  tableScene.settle();
+  (void)resolve(*tableBook.model, false, 22);
+  tableBook.model->jumpNamedBookmark(tableId);
+  check(tableBook.model->csv && !tableBook.model->textFile && tableBook.model->pendingTableBookmark &&
+          tableBook.model->pendingTableBookmark->record == 70,
+        "Table bookmark must reopen table and defer the target");
+  tableScene.settle();
+
+  const auto table = tableBook.model->csv;
+
+  check(!tableBook.model->pendingTableBookmark && !table->bookmarkTarget && table->window &&
+          table->row < table->window->rows().size() && table->window->rows()[table->row].ordinal == 70 &&
+          table->column == 2,
+        "Deferred table target must finish on its saved record and column");
+
+  StateDirectory invalidState;
+  ModelFixture invalidBook(tableFile, invalidState.path);
+  SceneFixture invalidScene(invalidBook);
+
+  invalidScene.settle();
+  check(!invalidBook.model->csv->total, "Unknown EOF fixture must begin without an exact total");
+  (void)resolve(*invalidBook.model, false, 33);
+
+  BookmarkBook invalidContext;
+  BookmarkPresentation invalidTarget;
+
+  invalidContext.path = tableFile;
+  invalidContext.managed = BookmarkManagedIdentity{std::string(CATALOGUE), 33};
+  invalidContext.expectedSize = std::filesystem::file_size(tableFile);
+  invalidContext.expectedModified = std::filesystem::last_write_time(tableFile).time_since_epoch().count();
+  invalidTarget.view = BookmarkView::TABLE;
+  invalidTarget.table = TableBookmarkPosition{10000, 0};
+
+  const BookmarkStore invalidStore(invalidState.path / "bookmarks");
+  const auto invalidId = invalidStore.add(invalidContext, "Beyond unknown EOF", "", {}, invalidTarget);
+  const auto invalidFile = invalidState.path / "bookmarks" / "bookmarks.xml";
+  const auto preserved = readFile(invalidFile);
+
+  const auto priorWindow = invalidBook.model->csv->window;
+
+  invalidBook.model->jumpNamedBookmark(invalidId);
+  invalidScene.settle();
+  check(!invalidBook.model->pendingTableBookmark && !invalidBook.model->csv->bookmarkTarget &&
+          !invalidBook.model->csv->error.empty() && invalidBook.model->csv->window == priorWindow &&
+          readFile(invalidFile) == preserved,
+        "A bookmark beyond previously unknown EOF must retire its target, report failure and preserve saved state");
+  invalidScene.settle();
+  check(!invalidBook.model->csv->bookmarkTarget && readFile(invalidFile) == preserved,
+        "Failed EOF bookmark must not retry or overwrite its saved record on later frames");
+  std::cout << "Named bookmark lookup, logical restoration, generation and table target checks passed.\n";
+}
+
 void markdownRepresentations(const std::filesystem::path &fixture) {
   StateDirectory files;
   StateDirectory state;
@@ -3652,14 +3956,16 @@ void csvWindowsAndColumns() {
 int main(int argc, char **argv) {
   try {
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
-      std::cout << "Usage: reader_portals_host_tests DEMO_FB2 | --raster-profile | --markdown-progress FILE | "
-                   "--reading-navigation | --link-addresses | --help\n"
-                   "DEMO_FB2 runs host contracts with an original local fixture.\n"
-                   "--raster-profile runs only palette, work and writer contracts without files or windows.\n"
-                   "--markdown-progress FILE checks page progress through a local Markdown fixture without windows.\n"
-                   "--reading-navigation runs existing page geometry, spread and theme navigation checks.\n"
-                   "--link-addresses checks the readonly address inspector with an owned Markdown fixture.\n"
-                   "Exit 0: pass/help; 1: assertion, invalid arguments or setup failure.\n";
+      std::cout
+        << "Usage: reader_portals_host_tests DEMO_FB2 | --raster-profile | --markdown-progress FILE | "
+           "--reading-navigation | --link-addresses | --bookmarks | --help\n"
+           "DEMO_FB2 runs host contracts with an original local fixture.\n"
+           "--raster-profile runs only palette, work and writer contracts without files or windows.\n"
+           "--markdown-progress FILE checks page progress through a local Markdown fixture without windows.\n"
+           "--reading-navigation runs existing page geometry, spread and theme navigation checks.\n"
+           "--link-addresses checks the readonly address inspector with an owned Markdown fixture.\n"
+           "--bookmarks checks named logical marks and lookup/restore failures with owned fixtures, without windows.\n"
+           "Exit 0: pass/help; 1: assertion, invalid arguments or setup failure.\n";
       return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--raster-profile") {
@@ -3689,6 +3995,11 @@ int main(int argc, char **argv) {
       return 0;
     }
 
+    if (argc == 2 && std::string_view(argv[1]) == "--bookmarks") {
+      namedBookmarks();
+      return 0;
+    }
+
     check(argc == 2, "Expected the original demo FB2 fixture path");
     csvControlLayout();
     csvLiteralView();
@@ -3715,6 +4026,7 @@ int main(int argc, char **argv) {
     chooserBatchIntents(argv[1]);
     documentInfoEscape(argv[1]);
     documentLinkAddresses();
+    namedBookmarks();
     optionalGraphicFontControls(argv[1]);
     settingsArrowFocus(argv[1]);
     widthModeKeyboard(argv[1]);

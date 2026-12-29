@@ -691,3 +691,45 @@ The script records real VT/cell/input evidence, never builds and never accesses
 user books. `--help` needs no inputs and creates no files or processes. Exit 0
 success/help, 1 check/I/O/runtime error, 2 invalid arguments. Ordinary stop/recovery
 and copy failure cases are covered by the focused native catalogue tests.
+
+### Named bookmark checks
+
+`reader_bookmark_tests` (`reader.bookmarks`) checks bounded CRUD, stable IDs,
+UTF-8/XML errors, atomic failure, leases, alias conflicts and managed relocation.
+`reader_portals_host_tests --bookmarks` checks accepted logical positions and
+representation transitions without windows. `reader_keymap_tests` checks defaults
+and nonrepeating commands across the three profiles.
+
+`python tests/bookmarks_smoke.py --help` documents the existing-binary terminal
+check. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIR`; optional Windows
+`--conpty-dll FILE` chooses an installed runtime. `--scenario crud|relocation|all`
+and `--profile dark-48|dark-32|light-48|light-32` isolate a related scenario/profile.
+It creates only original FB2 fixtures, private state and a loopback OPDS server,
+then records actual VT, input traces and text/color JSON. Checks keyboard CRUD,
+restart, resize and local/downloaded book rename/move with stable catalogue and
+bookmark identities. Only owned hidden children are closed. No builds or external
+catalogues; captures reconstruct terminal cells, not physical pixels or FPS.
+Exit 0 pass/help, 1 runtime/check/I/O failure, 2 bad arguments. Help needs no inputs,
+creates no files and starts no processes.
+
+### Shared native dialog appearance checks
+
+`tests/dialog_appearance_smoke.py` checks the existing Reader binary
+through owned Windows ConPTY or Linux PTY. Use `--exe BUILD/reader[.exe]
+--evidence-dir NEW_DIR`; optional Windows `--conpty-dll FILE` selects an installed
+runtime. `--scenario basic|remaining|library|all` separates Document info/Open book/Settings
+from the remaining native dialogs; `--profile dark-48|dark-32|light-48|light-32`
+selects one profile without repeating already verified profiles. Original local
+FB2/Markdown, temporary library/state, raw VT/input and cell/color JSON stay in the
+new output directory. Checks rounded bracketed frame captions without a duplicate
+heading row, editor/readonly behavior, resize, cancellation and shared shadows.
+No external resources, clipboard copies, builds or user state/books. Only owned
+hidden children are closed. Cell replays do not establish physical pixels/FPS.
+Exit 0 pass/help, 1 check/runtime/I/O failure, 2 invalid arguments. Help requires
+no executable, starts no process and creates no files.
+
+RU: `python tests/dialog_appearance_smoke.py --help` проверяет нативные диалоги
+готовой сборки на собственных FB2/Markdown и отдельном состоянии. Параметры
+`--scenario` и `--profile` позволяют не повторять уже проверенные сценарии.
+Результаты — VT, трасса ввода, текст/цвета JSON и сводка; это реконструкция ячеек,
+а не проверка физических пикселей. Справка работает без входных данных и процессов.

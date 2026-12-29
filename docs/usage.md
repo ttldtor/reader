@@ -765,3 +765,35 @@ After confirmation, closing the dialog does not undo a filesystem operation that
 has already been submitted. Cancel before confirmation to leave the file in place.
 
 [Book typography](book-typography.md) describes paragraph defaults, authored styles, hyphenation and persisted settings.
+
+## Named reading bookmarks
+
+Press **Ctrl+D** while the reading pane is focused to save the current position.
+**Alt+B**, or **Bookmarks** in the menu, opens this book's list. These defaults
+apply to Standard, Vim and Emacs; Vim's Ctrl+B remains Previous page. The commands
+`bookmark-add` (reading context) and `bookmarks` (global context) are configurable
+in the existing keymap. Holding a key does not create repeated marks.
+
+Use Up/Down, Home/End or PageUp/PageDown to select a mark, then Enter or **Open**
+to jump. **F2 / Rename** edits its name; Enter saves, Escape cancels the edit.
+**Delete** asks for confirmation; Escape keeps the mark. **Add** in the list saves
+another mark and offers a name. Cancelling that name editor keeps the new mark
+under its default name. Each row has a title and a bounded excerpt or view label.
+The list scrolls in narrow windows; controls and draft names survive resize.
+
+Marks retain logical text positions, original source bytes, table record/column,
+or fixed-page identity and viewport. Opening a mark restores its representation
+and decoding policy, without changing the separately saved width/layout choices.
+Named marks require saved state; `--no-state` disables them. A pending source seek
+or page load must finish before adding a mark. Changed files and unavailable
+coordinates report an error and keep the stored mark.
+
+For registered books, marks follow the catalogue publication ID through **Rename**,
+**Move** and **Find file**, including downloaded books, without another download.
+Unregistered files are identified by path and the version observed when opened;
+register the file before moving it, or use the library's explicit Find file flow.
+No automatic disk search matches unrelated copies. State is private to the selected
+`--state-dir`; it is not written into the book or archive. The bounded atomic
+`bookmarks/bookmarks.xml` file is separate from the last-read position.
+
+Native dialogs use rounded frames with a bracketed title in the top edge and a shared shadow. Document info groups readonly filename/path fields with Copy path and Close actions. Open book uses the same native chooser frame. See [dialog appearance](dialog-appearance.md).

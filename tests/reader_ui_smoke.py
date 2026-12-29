@@ -234,7 +234,7 @@ def menuAction(session, caption, label):
 
 def openFileDialog(session, label):
     session.send(b'\x0f')
-    session.wait(lambda t: 'Open file' in t and 'Up' in t, label)
+    session.wait(lambda t: '[ Open book ]' in t and 'Up' in t, label)
 
 
 def replaceDialogPath(session, path):
@@ -279,25 +279,25 @@ def commands(args, evidence, plain, toc):
         s.capture('irrelevant-shortcuts')
         missing = evidence / 'missing.fb2'
         openBook(s, missing, 'missing-open')
-        s.wait(lambda t: 'Open file' in t and 'Path unavailable' in t, 'open-error')
+        s.wait(lambda t: '[ Open book ]' in t and 'Path unavailable' in t, 'open-error')
         replaceDialogPath(s, 'EDITED PATH')
         s.wait(lambda t: 'EDITED PATH' in t, 'edit-during-notice')
         s.send(b'\x1b')
-        s.wait(lambda t: 'Open file' not in t and reading_mark(t) == (1, 0) and 'TEXT START' in t,
+        s.wait(lambda t: '[ Open book ]' not in t and reading_mark(t) == (1, 0) and 'TEXT START' in t,
                'dismiss-error')
         require('EDITED PATH' not in s.text(), 'Escape left the dialog visible')
         s.send(b'\x1b[B')
         s.wait(lambda t: (reading_mark(t) or (0, 0)) > (1, 0), 'editor-cancel-returns-reading-focus')
         before_error = reading_mark(s.text())
         openBook(s, missing, 'second-missing-open')
-        s.wait(lambda t: 'Open file' in t and 'Path unavailable' in t, 'second-open-error')
+        s.wait(lambda t: '[ Open book ]' in t and 'Path unavailable' in t, 'second-open-error')
         s.send(b'\x1b')
-        s.wait(lambda t: 'Open file' not in t and reading_mark(t) == before_error,
+        s.wait(lambda t: '[ Open book ]' not in t and reading_mark(t) == before_error,
                'second-error-cancel-restores-reading')
         s.send(b'\x1b[B')
         s.wait(lambda t: (reading_mark(t) or (0, 0)) > before_error, 'navigation-after-cancel')
         openBook(s, plain, 'reopen')
-        s.wait(lambda t: 'Open file' not in t and reading_mark(t) == (1, 0) and 'TEXT START' in t, 'reopen')
+        s.wait(lambda t: '[ Open book ]' not in t and reading_mark(t) == (1, 0) and 'TEXT START' in t, 'reopen')
         s.send(b'\x1b[6~')
         s.wait(lambda t: (reading_mark(t) or (0, 0)) > (1, 0), 'page-down')
         checks += s.checks
@@ -466,9 +466,9 @@ def themes(args, evidence, plain):
                 openFileDialog(s, 'theme-open-dialog')
                 replaceDialogPath(s, 'UNSAVED PATH')
                 s.send(b'\x1b[24~x')
-                s.wait(lambda t: 'UNSAVED PATHx' in t and 'Open file' in t, 'theme-preserves-editor-focus')
+                s.wait(lambda t: 'UNSAVED PATHx' in t and '[ Open book ]' in t, 'theme-preserves-editor-focus')
                 s.send(b'\x1b')
-                s.wait(lambda t: 'Open file' not in t, 'theme-cancel-dialog')
+                s.wait(lambda t: '[ Open book ]' not in t, 'theme-cancel-dialog')
                 s.send(b'\x06\x01UNIQUE-THEME-QUERY')
                 s.wait(lambda t: 'UNIQUE-THEME-QUERY' in t, 'theme-search-open')
                 s.send(b'\x1b[24~x')
@@ -558,7 +558,7 @@ def keymaps(args, evidence, plain, toc):
         s.send(b'\x10')
         s.wait(lambda t: reading_mark(t) == (1, 0), 'emacs-up')
         s.send(b'\x18\x06')
-        s.wait(lambda t: 'Open file' in t and 'Up' in t, 'emacs-open-dialog')
+        s.wait(lambda t: '[ Open book ]' in t and 'Up' in t, 'emacs-open-dialog')
         replaceDialogPath(s, 'jkgG')
         s.wait(lambda t: 'jkgG' in t, 'emacs-path-literal')
         s.send(b'\x1b[DZ')
@@ -887,8 +887,12 @@ def appearanceBounds(rows):
     if len(titles) != 1:
         raise AssertionError('Appearance dialog is missing or ambiguous')
     start, title_column = titles[0]
-    left = rows[start].rfind('│', 0, title_column)
-    right = rows[start].find('│', title_column + len('Appearance'))
+    if '[ Appearance ]' in rows[start]:
+        left = rows[start].rfind('╭', 0, title_column)
+        right = rows[start].find('╮', title_column + len('Appearance'))
+    else:
+        left = rows[start].rfind('│', 0, title_column)
+        right = rows[start].find('│', title_column + len('Appearance'))
     if left < 0 or right <= left + 1:
         raise AssertionError('Appearance dialog horizontal bounds are missing')
     ends = [y for y in range(start + 1, len(rows)) if '[ Cancel ]' in rows[y][left + 1:right]]
@@ -947,7 +951,7 @@ def clickDialogControl(session, caption, line_contains=None):
     session.idle()
     rows = session.text().splitlines()
     start = next((index for index, row in enumerate(rows)
-                  if 'Open file' in row or 'Select directory' in row), None)
+                  if '[ Open book ]' in row or 'Select directory' in row), None)
     if start is None:
         raise AssertionError('Chooser title is missing\n' + session.text())
     end = next((index for index in range(start + 1, len(rows)) if 'Cancel' in rows[index]), None)
@@ -1381,34 +1385,34 @@ def ux(args, evidence, plain, toc):
             s.send(b'\x1bOQ')
             s.wait(lambda t: 'Menu / Tab focus' not in t and reading_mark(t) == (1, 0), 'ux-command-return')
             menuAction(s, 'Open book', 'ux-menu-open')
-            s.wait(lambda t: 'Open file' in t and 'Up' in t, 'ux-mouse-open')
+            s.wait(lambda t: '[ Open book ]' in t and 'Up' in t, 'ux-mouse-open')
             before = reading_mark(s.text())
             # Reader shortcuts and mouse wheel must stay inside the modal.
             s.send(b'\x1bOS\x1b[20~\x1bOP\x1b[<65;2;10M')
             s.idle()
-            require('Open file' in s.text() and reading_mark(s.text()) == before,
+            require('[ Open book ]' in s.text() and reading_mark(s.text()) == before,
                     'Modal allowed background navigation or library shortcuts')
             replaceDialogPath(s, 'UNSAVED UX PATH')
             s.wait(lambda t: 'UNSAVED UX PATH' in t, 'ux-path-draft')
             s.send(b'\x1b')
-            s.wait(lambda t: 'Open file' not in t and reading_mark(t) == (1, 0), 'ux-path-cancel')
+            s.wait(lambda t: '[ Open book ]' not in t and reading_mark(t) == (1, 0), 'ux-path-cancel')
             s.send(b'\x1b[B')
             s.wait(lambda t: (reading_mark(t) or (0, 0)) > (1, 0), 'ux-cancel-restores-reading-focus')
             before = reading_mark(s.text())
             s.send(b'\x0f')
-            s.wait(lambda t: 'Open file' in t and 'Up' in t, 'ux-reopen-dialog')
+            s.wait(lambda t: '[ Open book ]' in t and 'Up' in t, 'ux-reopen-dialog')
             s.resize(144 if columns < 144 else 80, rows)
-            s.wait(lambda t: 'Open file' in t, 'ux-resize-open-dialog')
+            s.wait(lambda t: '[ Open book ]' in t, 'ux-resize-open-dialog')
             s.send(b'\x1b')
-            s.wait(lambda t: 'Open file' not in t and reading_mark(t) == before, 'ux-cancel-preserves-position')
+            s.wait(lambda t: '[ Open book ]' not in t and reading_mark(t) == before, 'ux-cancel-preserves-position')
             s.send(b'\x0f')
-            waitSettled(s, lambda t: 'Open file' in t and 'Up' in t, 'ux-reopen-for-selection')
+            waitSettled(s, lambda t: '[ Open book ]' in t and 'Up' in t, 'ux-reopen-for-selection')
             replaceDialogPath(s, second.resolve())
             # Observe the typed native path before committing the modal.
             waitSettled(s, lambda t: any('Path' in row and second.name in row
                                         for row in t.splitlines()), 'ux-unicode-path-entry-ready')
             s.send(b'\r')
-            s.wait(lambda t: 'UX SECOND BOOK' in t and 'Open file' not in t,
+            s.wait(lambda t: 'UX SECOND BOOK' in t and '[ Open book ]' not in t,
                    'ux-open-unicode-native-path')
             s.resize(columns, rows)
             s.wait(lambda t: 'UX SECOND BOOK' in t and 'Menu / Tab focus' not in t,
@@ -1418,17 +1422,17 @@ def ux(args, evidence, plain, toc):
     with Session(args, evidence, 'ux-filesystem-roots', plain, columns=80, rows=24) as s:
         s.wait(lambda t: 'TEXT START' in t, 'ux-roots-start')
         s.send(b'\x0f')
-        s.wait(lambda t: 'Open file' in t and 'Up' in t, 'ux-roots-open')
+        s.wait(lambda t: '[ Open book ]' in t and 'Up' in t, 'ux-roots-open')
         clickDialogControl(s, 'Drives' if os.name == 'nt' else 'Root')
         root_label = '+ ' + (plain.resolve().anchor if os.name == 'nt' else '/')
         s.wait(lambda t: root_label in t, 'ux-roots-listed')
         clickCaption(s, root_label)
         s.send(b'\r')
-        s.wait(lambda t: root_label not in t and 'Open file' in t, 'ux-root-entered')
+        s.wait(lambda t: root_label not in t and '[ Open book ]' in t, 'ux-root-entered')
         clickDialogControl(s, 'Up')
         s.wait(lambda t: root_label in t, 'ux-root-parent-locations')
         s.send(b'\x1b')
-        s.wait(lambda t: 'Open file' not in t and 'TEXT START' in t, 'ux-roots-cancel-keeps-book')
+        s.wait(lambda t: '[ Open book ]' not in t and 'TEXT START' in t, 'ux-roots-cancel-keeps-book')
         checks += s.checks
 
     with Session(args, evidence, 'ux-narrow-contents-path', toc, columns=48, rows=20) as s:
@@ -1436,9 +1440,9 @@ def ux(args, evidence, plain, toc):
         s.send(b'\x1bOS')
         s.wait(lambda t: '1/35 | Enter read' in t and 'READING CHAPTER' not in t, 'ux-narrow-contents-visible')
         s.send(b'\x0f')
-        s.wait(lambda t: 'Open file' in t, 'ux-narrow-contents-path')
+        s.wait(lambda t: '[ Open book ]' in t, 'ux-narrow-contents-path')
         s.send(b'\x1b')
-        s.wait(lambda t: '1/35 | Enter read' in t and 'Open file' not in t,
+        s.wait(lambda t: '1/35 | Enter read' in t and '[ Open book ]' not in t,
                'ux-narrow-path-restores-visible-contents')
         s.send(b'\x1b[B\r')
         s.wait(lambda t: 'READING CHAPTER 01' in t, 'ux-narrow-restored-contents-activates')
@@ -1453,10 +1457,10 @@ def ux(args, evidence, plain, toc):
     with Session(args, evidence, 'ux-list-selection', list_plain, columns=80, rows=32) as s:
         s.wait(lambda t: 'TEXT START' in t, 'ux-list-start')
         s.send(b'\x0f')
-        s.wait(lambda t: 'Open file' in t and list_second.name in t, 'ux-list-visible')
+        s.wait(lambda t: '[ Open book ]' in t and list_second.name in t, 'ux-list-visible')
         clickCaption(s, list_second.name)
         clickDialogControl(s, 'Open', line_contains='Cancel')
-        s.wait(lambda t: 'UX SECOND BOOK' in t and 'Open file' not in t, 'ux-list-open')
+        s.wait(lambda t: 'UX SECOND BOOK' in t and '[ Open book ]' not in t, 'ux-list-open')
         checks += s.checks
 
     browse_folder = evidence / 'Каталог книг'
@@ -1938,7 +1942,7 @@ def chooser(args, evidence, plain):
             session.wait(lambda t: draft + 'x' in t and 'folder-' in t and 'Page 2' in t,
                          'chooser-rapid-resize-retains-pending-context')
             session.send(b'\x1b')
-            session.wait(lambda t: 'Open file' not in t and reading_mark(t) == original,
+            session.wait(lambda t: '[ Open book ]' not in t and reading_mark(t) == original,
                          'chooser-resize-cancel-keeps-book')
             openFileDialog(session, 'chooser-open-after-resize-cancel')
             replaceDialogPath(session, folder.resolve())
@@ -1953,7 +1957,7 @@ def chooser(args, evidence, plain):
             session.wait(lambda t: target.name in t and 'folder-00000' not in t,
                          'chooser-unicode-filter-scans-whole-folder')
             session.send(b'\x1b')
-            session.wait(lambda t: 'Open file' not in t and reading_mark(t) == original,
+            session.wait(lambda t: '[ Open book ]' not in t and reading_mark(t) == original,
                          'chooser-cancel-preserves-reading')
             session.send(b'\x1b[B')
             session.wait(lambda t: (reading_mark(t) or (0, 0)) > original,
@@ -1967,12 +1971,12 @@ def chooser(args, evidence, plain):
             session.wait(lambda t: target.name in t and 'folder-00000' not in t, 'chooser-target-found')
             clickCaption(session, target.name)
             session.send(b'\r')
-            session.wait(lambda t: 'CHOOSER TARGET BOOK' in t and 'Open file' not in t,
+            session.wait(lambda t: 'CHOOSER TARGET BOOK' in t and '[ Open book ]' not in t,
                          'chooser-opens-filtered-native-path')
             openFileDialog(session, 'chooser-open-source')
             replaceDialogPath(session, folder.resolve())
             session.send(b'\r')
-            session.wait(lambda t: 'Open file' in t and 'folder-00000' in t, 'chooser-source-folder')
+            session.wait(lambda t: '[ Open book ]' in t and 'folder-00000' in t, 'chooser-source-folder')
             field(session, 'Find', 'Makefile')
             session.wait(lambda t: any('Makefile' in row and 'Find' not in row and 'Path' not in row
                                        for row in t.splitlines()), 'chooser-finds-extensionless-source')
@@ -1982,7 +1986,7 @@ def chooser(args, evidence, plain):
             session.send(f'\x1b[<0;{column + 1};{row + 1}M\x1b[<0;{column + 1};{row + 1}m'.encode())
             session.idle()
             session.send(b'\r')
-            session.wait(lambda t: 'CHOOSER_SOURCE_MARKER' in t and 'Open file' not in t,
+            session.wait(lambda t: 'CHOOSER_SOURCE_MARKER' in t and '[ Open book ]' not in t,
                          'chooser-opens-extensionless-source')
             require(hashlib.sha256(target.read_bytes()).hexdigest() == before, 'Chooser modified a book fixture')
             checks += session.checks
@@ -2022,7 +2026,7 @@ def source(args, evidence):
             session.wait(lambda t: (source_byte(t) or 0) > 0, 'source-page-navigation')
             saved = source_byte(session.text())
             openBook(session, data.resolve(), 'source-chooser-json')
-            session.wait(lambda t: 'SOURCE JSON' in t and 'Open file' not in t, 'source-json-opened')
+            session.wait(lambda t: 'SOURCE JSON' in t and '[ Open book ]' not in t, 'source-json-opened')
             screen = session.capture('source-json-colors')
             row = next(y for y, cells in enumerate(screen.grid) if '"enabled": true' in ''.join(cells))
             line = ''.join(screen.grid[row])

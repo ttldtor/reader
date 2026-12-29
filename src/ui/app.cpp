@@ -3,6 +3,7 @@
 
 #include "../state_file.hpp"
 #include "book_card_service.hpp"
+#include "bookmarks_dialog.hpp"
 #include "bounded_text_view.hpp"
 #include "catalogue_frame.hpp"
 #include "csv_table.hpp"
@@ -222,7 +223,23 @@ CellStyle navigationSelectionStyle(const ThemePalette &palette) {
 }
 
 StyleSheet readerStyleSheet(const ThemePalette &palette) {
+  constexpr CellPoint DIALOG_SHADOW_OFFSET{2, 1};
+  constexpr std::uint8_t DIALOG_SHADOW_OPACITY = 35;
   auto sheet = themeFromTokens(readerThemeTokens(palette));
+  StyleRule dialogPanel;
+
+  dialogPanel.selector.classes = {"dialog-panel"};
+  dialogPanel.declarations.frameTitle = {
+    .foreground = palette.foreground, .background = palette.background, .bold = true};
+  dialogPanel.declarations.frameEnds = {.foreground = palette.accent, .background = palette.background, .bold = false};
+  // Shade the book outside the opaque panel; geometry and input remain unchanged.
+  dialogPanel.declarations.shadow.mode = ShadowMode::OVERLAY;
+  dialogPanel.declarations.shadow.offsetX = DIALOG_SHADOW_OFFSET.x;
+  dialogPanel.declarations.shadow.offsetY = DIALOG_SHADOW_OFFSET.y;
+  dialogPanel.declarations.shadow.color = RgbColor{0, 0, 0};
+  dialogPanel.declarations.shadow.opacity = DIALOG_SHADOW_OPACITY;
+  sheet.rules.push_back(std::move(dialogPanel));
+
   StyleRule status;
 
   status.selector.type = "Label";
@@ -369,10 +386,50 @@ std::optional<BookFileVersion> bookFileVersion(const std::filesystem::path &path
   return BookFileVersion{size, static_cast<std::int64_t>(modified.time_since_epoch().count())};
 }
 
+std::optional<BookFileVersion> bookmarkFileVersion(const std::filesystem::path &path) {
+  if (auto regular = bookFileVersion(path))
+    return regular;
+
+  std::error_code error;
+
+  if (path.empty() || !std::filesystem::is_directory(path, error) || error)
+    return {};
+
+  const auto modified = std::filesystem::last_write_time(path, error);
+
+  return error ? std::nullopt : std::optional(BookFileVersion{0, modified.time_since_epoch().count()});
+}
+
+// A display excerpt must never assemble a complete large source paragraph.
+std::string bookmarkTextPrefix(std::string_view text, std::size_t limit) {
+  auto bytes = std::min(text.size(), limit);
+
+  while (bytes && bytes < text.size() && (static_cast<unsigned char>(text[bytes]) & 0xc0) == 0x80)
+    --bytes;
+
+  return sanitizeText(text.substr(0, bytes));
+}
+
 struct BookOpenPolicy {
   bool restoringMarkdownSource{};
   bool recordRecent{true};
   std::optional<BookFileVersion> expectedVersion;
+  std::optional<ReadingPosition> namedPosition;
+  std::optional<TextMode> textMode;
+};
+
+/** @brief Owning inspector intent retained while a resized scene is replaced. */
+struct DocumentInfoRequest {
+  std::string title;            ///< Unprefixed metadata title, never a borrowed widget label.
+  std::filesystem::path source; ///< Absolute selected source; may differ from the currently read book.
+  bool pathFocused{};           ///< Restore the readonly path field rather than the filename field.
+};
+
+struct NamedBookmarkRequest {
+  std::uint64_t ticket{}, generation{};
+  bool add{};
+  BookmarkBook book;
+  Bookmark mark;
 };
 
 struct BookFileMutation {
@@ -410,6 +467,7 @@ public:
 
     if (options.state) {
       store_.emplace(options.stateDirectory);
+      namedBookmarkStore_.emplace(store_->directory() / "bookmarks");
       recentStore_.emplace(options.stateDirectory);
       preferencesStore_.emplace(options.stateDirectory);
       layoutStore_.emplace(options.stateDirectory);
@@ -551,6 +609,7 @@ public:
             std::optional<DelimitedView> view = {}, std::optional<ManagedBookPosition> managed = {},
             BookOpenPolicy policy = {}) {
     const auto nextFileVersion = bookFileVersion(path);
+    const auto nextBookmarkVersion = bookmarkFileVersion(path);
 
     if (policy.expectedVersion && nextFileVersion != policy.expectedVersion) {
       throw ReaderError(ErrorCode::IO_ERROR, "Book changed during the operation; saved position was preserved.");
@@ -565,6 +624,8 @@ public:
 
     if (encoding)
       nextLoad.textEncoding = *encoding;
+    if (policy.textMode)
+      nextLoad.textMode = *policy.textMode;
 
     std::shared_ptr<const PageSource> nextComic;
     std::shared_ptr<CsvTableState> nextCsv;
@@ -710,6 +771,9 @@ public:
       }
     }
 
+    if (policy.namedPosition)
+      restored = policy.namedPosition;
+
     if (restored) {
       try {
         // A rejected numbering revision must stop opening before clamping, byte lookup or autosave.
@@ -724,11 +788,13 @@ public:
     }
 
     if (nextComic && restored && restored->comicFingerprint != nextComic->fingerprint()) {
+      if (policy.namedPosition)
+        throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Bookmark pages changed; the bookmark was preserved.");
       restored.reset();
     }
 
-    const bool markdownSwitch =
-      view && document && sourcePath() == path && document->format == BookFormat::MARKDOWN && nextView != delimitedView;
+    const bool markdownSwitch = !policy.namedPosition && view && document && sourcePath() == path &&
+                                document->format == BookFormat::MARKDOWN && nextView != delimitedView;
     auto nextPreference = restored.value_or(ReadingPosition{});
 
     if (!restored) {
@@ -784,10 +850,25 @@ public:
       nextPreference.textByteOffset.reset();
     }
 
+    if (policy.namedPosition && nextTextFile &&
+        (!nextPreference.sourceByteOffset || !nextFileVersion ||
+         *nextPreference.sourceByteOffset > nextFileVersion->size)) {
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Bookmark source byte is unavailable; bookmark preserved.");
+    }
+    if (policy.namedPosition && !nextComic && !nextTextFile && !nextCsv &&
+        (nextPreference.anchor.block >= next->blocks.size() || nextPreference.sourceByteOffset ||
+         !nextPreference.pageId.empty())) {
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Bookmark text block is unavailable; bookmark preserved.");
+    }
+
     std::size_t nextPage{};
     if (nextComic && restored) {
       const auto entries = nextComic->pages();
       const auto found = std::ranges::find(entries, restored->pageId, &PageInfo::id);
+
+      if (policy.namedPosition && found == entries.end())
+        throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Bookmark page is unavailable; bookmark preserved.");
+
       nextPage = found != entries.end() ? static_cast<std::size_t>(found - entries.begin())
                                         : std::min(restored->anchor.block, entries.size() - 1);
     }
@@ -843,6 +924,8 @@ public:
         if (exact) {
           nextAnchor = *exact;
         } else if (exact.error() == SourceError::INVALID_CURSOR || exact.error() == SourceError::ROW_NOT_FOUND) {
+          if (policy.namedPosition)
+            throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Bookmark text byte is unavailable; bookmark preserved.");
           nextPreference.textByteOffset.reset();
           warning = "Saved text position was invalid; restored the legacy position.";
         } else {
@@ -859,6 +942,11 @@ public:
     }
     save();
     loadedFileVersion_ = nextFileVersion;
+    loadedBookmarkVersion_ = nextBookmarkVersion;
+    namedBookmarkContext_.reset();
+    namedBookmarkLookup.reset();
+    namedBookmarkJump.reset();
+    pendingTableBookmark.reset();
     managedPosition_ = std::move(managed);
     relocatedSource_.clear();
     activeLoad_ = nextLoad;
@@ -1037,6 +1125,283 @@ public:
   void dismissContents() {
     notice.clear();
     contents = contents && contentsSidebar;
+  }
+
+  /** @brief Check eligibility without source I/O.
+   * @param capture Require a committed viewport mark as well as an open book.
+   * @return Whether named-bookmark operations are eligible, without filesystem work.
+   */
+  bool canNamedBookmarks(bool capture = false) const {
+    if (!namedBookmarkStore_ || !document || sourcePath().empty() || !loadedBookmarkVersion_ || libraryVisible ||
+        positionPersistenceBlocked_ || activePositionRestoreRejected_ || pendingFileMutation || inFlightFileMutation ||
+        relocationTicket)
+      return false;
+    if (!capture)
+      return true;
+    if (namedBookmarkLookup || libraryOpenRequest || resolvedLibraryOpen)
+      return false;
+    if (csv)
+      return csv->window && csv->row < csv->window->rows().size() &&
+             csv->window->info().navigationGeneration == csv->generation;
+    if (textFile)
+      return boundedSourceGeneration == bookGeneration && !pendingSourceSeek && pendingRows == 0;
+    if (comic)
+      return !comic->pages().empty() && (!preference.images || comicReady) && !pageChanged && !settingsChanged &&
+             !layoutChanged && !pendingPan.x && !pendingPan.y;
+
+    return currentText && !pendingReveal && pendingTextPages == 0;
+  }
+
+  /** @brief Capture the active representation policy.
+   * @return Owning presentation context; source bytes never depend on wrapping.
+   */
+  BookmarkPresentation namedPresentation() const {
+    BookmarkPresentation value;
+
+    value.view = csv ? BookmarkView::TABLE : textFile ? BookmarkView::SOURCE : BookmarkView::READING;
+    value.encoding = viewEncoding();
+    value.textMode = document && document->textLayout ? document->textLayout->mode : activeLoad_.textMode;
+    if (csv && csv->window && csv->row < csv->window->rows().size())
+      value.table = TableBookmarkPosition{csv->window->rows()[csv->row].ordinal, csv->column};
+
+    return value;
+  }
+
+  /** @brief Capture a committed location without scanning the source.
+   * @return Bounded owning mark/excerpt for the last accepted reading location.
+   */
+  Bookmark captureNamedBookmark() const {
+    if (!canNamedBookmarks(true))
+      throw ReaderError(ErrorCode::IO_ERROR, "Wait for the reading position before adding a bookmark.");
+
+    Bookmark result;
+
+    result.position = bookmark();
+    result.presentation = namedPresentation();
+    if (csv) {
+      result.title = std::format("Record {}, column {}", result.presentation.table->record + 1,
+                                 result.presentation.table->column + 1);
+    } else if (textFile) {
+      result.title = std::format("Byte {}", currentSourceByte);
+    } else if (comic) {
+      result.title = std::format("Page {}", comicPage + 1);
+    } else {
+      const auto block = result.position.anchor.block;
+      std::size_t preceding{};
+
+      for (const auto &entry : document->contents) {
+        const auto found = document->anchors.find(entry.target);
+
+        if (found != document->anchors.end() && found->second <= block && found->second >= preceding) {
+          preceding = found->second;
+          result.title = bookmarkTextPrefix(entry.title, 180);
+        }
+      }
+
+      if (block < document->blocks.size()) {
+        if (const auto *paragraph = std::get_if<Paragraph>(&document->blocks[block])) {
+          auto skip = result.position.textByteOffset.value_or(0);
+          std::string preview;
+
+          for (const auto &span : paragraph->spans) {
+            if (skip >= span.text.size()) {
+              skip -= span.text.size();
+              continue;
+            }
+
+            const auto bytes = std::string_view(span.text).substr(static_cast<std::size_t>(skip));
+
+            preview.append(bytes.substr(0, std::min<std::size_t>(240 - preview.size(), bytes.size())));
+            skip = 0;
+            if (preview.size() == 240)
+              break;
+          }
+
+          result.excerpt = bookmarkTextPrefix(preview, 236);
+        } else if (const auto *image = std::get_if<ImageBlock>(&document->blocks[block])) {
+          result.excerpt = bookmarkTextPrefix(image->alternative, 236);
+        }
+      }
+
+      if (result.title.find_first_not_of(" \t\r\n") == std::string::npos)
+        result.title =
+          !result.excerpt.empty() ? bookmarkTextPrefix(result.excerpt, 180) : std::format("Block {}", block + 1);
+    }
+
+    return result;
+  }
+
+  /** @brief Queue catalogue identity resolution for a captured bookmark intent.
+   * @param add Capture a new mark; otherwise prepare the current book's list.
+   * Library identity is resolved by its existing worker before any bookmark mutation.
+   */
+  void requestNamedBookmarks(bool add) {
+    if (!canNamedBookmarks(add) || libraryOpenRequest || resolvedLibraryOpen || namedBookmarkLookup)
+      throw ReaderError(ErrorCode::IO_ERROR, "Bookmarks are unavailable while the book is changing.");
+
+    NamedBookmarkRequest request;
+
+    request.generation = bookGeneration;
+    request.add = add;
+    request.book.path = sourcePath();
+    request.book.expectedSize = loadedBookmarkVersion_->size;
+    request.book.expectedModified = loadedBookmarkVersion_->modified;
+    if (add)
+      request.mark = captureNamedBookmark();
+    request.ticket = library->requestResolve(request.book.path);
+    namedBookmarkLookup = std::move(request);
+    library->start();
+    notice = add ? "Adding bookmark..." : "Opening bookmarks...";
+  }
+
+  /** @brief Admit only the matching book and catalogue completion.
+   * @param state Latest library worker result.
+   * @return Whether the bookmark modal should open.
+   */
+  bool completeNamedBookmarkLookup(const LibraryState &state) {
+    if (!namedBookmarkLookup || (!state.failed && state.resolveGeneration != namedBookmarkLookup->ticket))
+      return false;
+
+    auto request = std::move(*namedBookmarkLookup);
+
+    namedBookmarkLookup.reset();
+    try {
+      if (state.failed || !state.resolveError.empty())
+        throw ReaderError(ErrorCode::IO_ERROR, state.failed ? state.error : state.resolveError);
+      if (request.generation != bookGeneration || request.book.path != sourcePath() ||
+          state.resolvePath != request.book.path)
+        throw ReaderError(ErrorCode::IO_ERROR, "Book changed before bookmarks were ready.");
+      if (state.resolvedBook) {
+        request.book.managed = BookmarkManagedIdentity{state.catalogueIdentity, state.resolvedBook->id};
+        request.book.legacyPaths = state.resolvedBook->positionAliases;
+      }
+
+      namedBookmarkContext_ = std::move(request.book);
+      if (request.add) {
+        (void)namedBookmarkStore_->add(*namedBookmarkContext_, request.mark.title, request.mark.excerpt,
+                                       request.mark.position, request.mark.presentation);
+        notice = "Bookmark added";
+        return false;
+      }
+
+      notice.clear();
+      return true;
+    } catch (const ReaderError &error) {
+      notice = "Bookmarks: " + std::string(error.what());
+      return false;
+    }
+  }
+
+  /** @brief Read marks using the admitted current book identity.
+   * @return Checked owning list for the already resolved current source.
+   */
+  std::vector<Bookmark> listNamedBookmarks() const {
+    if (!canNamedBookmarks() || !namedBookmarkContext_ || bookmarkUi->bookGeneration != bookGeneration)
+      throw ReaderError(ErrorCode::IO_ERROR, "Book changed; reopen Bookmarks.");
+
+    return namedBookmarkStore_->list(*namedBookmarkContext_);
+  }
+
+  /** @brief Add the last committed location from the bookmark modal.
+   * @return New globally stable ID; the modal's existing book context is retained.
+   */
+  BookmarkId addNamedBookmark() {
+    const auto mark = captureNamedBookmark();
+
+    if (!namedBookmarkContext_ || bookmarkUi->bookGeneration != bookGeneration)
+      throw ReaderError(ErrorCode::IO_ERROR, "Book changed; reopen Bookmarks.");
+
+    return namedBookmarkStore_->add(*namedBookmarkContext_, mark.title, mark.excerpt, mark.position, mark.presentation);
+  }
+
+  /** @brief Rename one stable mark without replacing its location.
+   * @param id Stable ID from the visible snapshot.
+   * @param title Owning caller's chosen name.
+   */
+  void renameNamedBookmark(BookmarkId id, const std::string &title) {
+    if (!namedBookmarkContext_ || bookmarkUi->bookGeneration != bookGeneration)
+      throw ReaderError(ErrorCode::IO_ERROR, "Book changed; reopen Bookmarks.");
+    if (!namedBookmarkStore_->rename(*namedBookmarkContext_, id, title))
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Bookmark no longer exists; reopen the list.");
+  }
+
+  /** @brief Remove one mark by its stable identity.
+   * @param id Stable ID; an outdated row can never remove another bookmark.
+   */
+  void eraseNamedBookmark(BookmarkId id) {
+    if (!namedBookmarkContext_ || bookmarkUi->bookGeneration != bookGeneration)
+      throw ReaderError(ErrorCode::IO_ERROR, "Book changed; reopen Bookmarks.");
+    if (!namedBookmarkStore_->erase(*namedBookmarkContext_, id))
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Bookmark no longer exists; reopen the list.");
+  }
+
+  /** @brief Restore a checked mark outside widget dispatch borrows.
+   * @param id Existing mark, resolved again under the store's source/version checks.
+   */
+  void jumpNamedBookmark(BookmarkId id) {
+    const auto marks = listNamedBookmarks();
+    const auto found = std::ranges::find(marks, id, &Bookmark::id);
+
+    if (found == marks.end())
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Bookmark no longer exists; reopen the list.");
+
+    const Bookmark mark = *found;
+    auto position = mark.position;
+    const auto current = namedPresentation();
+    const bool sameView = current.view == mark.presentation.view &&
+                          (comic || current.encoding == mark.presentation.encoding) &&
+                          (document->format != BookFormat::TEXT || current.textMode == mark.presentation.textMode);
+
+    if (mark.presentation.view == BookmarkView::TABLE && (!isDelimited() || !mark.presentation.table))
+      throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Bookmark needs a CSV/TSV table.");
+
+    if (!sameView) {
+      const auto context = *namedBookmarkContext_;
+      const auto identity = managedPosition_;
+
+      position.alignment = preference.alignment;
+      position.columns = preference.columns;
+      position.images = preference.images;
+      open(sourcePath(), mark.presentation.encoding,
+           mark.presentation.view == BookmarkView::SOURCE ? DelimitedView::TEXT : DelimitedView::TABLE, identity,
+           {.restoringMarkdownSource =
+              mark.presentation.view == BookmarkView::SOURCE && document->format == BookFormat::MARKDOWN,
+            .recordRecent = false,
+            .expectedVersion = loadedFileVersion_,
+            .namedPosition = position,
+            .textMode = mark.presentation.textMode});
+      namedBookmarkContext_ = context;
+      bookmarkUi->bookGeneration = bookGeneration;
+    } else if (csv) {
+      // Finite table navigation is admitted by the scene-owned controller after dispatch.
+    } else if (textFile) {
+      if (!position.sourceByteOffset || *position.sourceByteOffset > loadedBookmarkVersion_->size)
+        throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Bookmark source byte is unavailable.");
+      remember();
+      restoreBookmark(position);
+    } else if (comic) {
+      const auto page = std::ranges::find(comic->pages(), position.pageId, &PageInfo::id);
+
+      if (position.comicFingerprint != comic->fingerprint() || page == comic->pages().end())
+        throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Bookmark pages changed; bookmark preserved.");
+      position.anchor.block = static_cast<std::size_t>(page - comic->pages().begin());
+      remember();
+      restoreBookmark(position);
+    } else {
+      position = migrateReadingPosition(std::move(position), *document);
+      if (position.anchor.block >= document->blocks.size() || position.sourceByteOffset || !position.pageId.empty())
+        throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Bookmark text block is unavailable.");
+      if (position.textByteOffset)
+        (void)require(sdk->verifiedAnchor(position.anchor.block, *position.textByteOffset),
+                      "Bookmark text byte is unavailable.");
+      remember();
+      restoreBookmark(position);
+    }
+
+    if (mark.presentation.view == BookmarkView::TABLE)
+      pendingTableBookmark = mark.presentation.table;
+    contents = contentsSidebar = recentVisible = false;
+    notice = "Bookmark opened";
   }
 
   int wheelLines() const noexcept {
@@ -1675,6 +2040,11 @@ public:
   bool textPageIntentChanged{};
   std::optional<bool> selectLink;
   bool followLink{};
+  std::shared_ptr<BookmarkDialogState> bookmarkUi{std::make_shared<BookmarkDialogState>()};
+  std::optional<NamedBookmarkRequest> namedBookmarkLookup;
+  bool namedBookmarkClosed{};
+  std::optional<std::pair<std::uint64_t, BookmarkId>> namedBookmarkJump;
+  std::optional<TableBookmarkPosition> pendingTableBookmark;
   std::uint64_t bookGeneration{}, presentation{};
   bool contents{}, contentsSidebar{}, dirty{true}, unsaved{}, recentVisible{};
   bool hasText{}, hasIllustrations{}, hasInternalLinks{}, hasTables{};
@@ -1824,6 +2194,7 @@ public:
   bool resumeBookChooser{}, resumeFolderChooser{};
   std::optional<ui::FileDialogCheckpoint> bookChooserCheckpoint;   ///< Owning resize checkpoint without scene handles.
   std::optional<ui::FileDialogCheckpoint> folderChooserCheckpoint; ///< Pending folder context across scene retirement.
+  std::optional<DocumentInfoRequest> resumeDocumentInfo; ///< Inspector values only; no scene handles survive resize.
   bool resumeSettings{};   ///< Pending Settings restoration, consumed only after completed layout.
   bool resumeAppearance{}; ///< Pending Appearance restoration, retained across interrupted scene recreation.
   std::optional<std::filesystem::path> textEncodingCandidate;
@@ -2098,6 +2469,9 @@ private:
   ReaderOptions options_;
   LoadOptions activeLoad_;
   std::optional<BookFileVersion> loadedFileVersion_;
+  std::optional<BookFileVersion> loadedBookmarkVersion_;
+  std::optional<BookmarkStore> namedBookmarkStore_;
+  std::optional<BookmarkBook> namedBookmarkContext_;
   bool positionPersistenceBlocked_{};
   bool activePositionRestoreRejected_{}; ///< Write barrier for this view after rejection of its exact saved record.
   std::string initialIdentityWarning_;
@@ -2873,8 +3247,48 @@ public:
   explicit ReaderChrome(std::shared_ptr<ReadingModel> model) : pane(model), model_(std::move(model)) {
     sidebar = model_->commandSidebar;
     compactCommands = model_->compactCommands;
+    const auto current = [weak = std::weak_ptr(model_)] {
+      auto owner = weak.lock();
+
+      if (!owner)
+        throw ReaderError(ErrorCode::IO_ERROR, "Book is no longer available.");
+
+      return owner;
+    };
+    bookmarks = std::make_shared<BookmarkDialogController>(
+      model_->bookmarkUi, BookmarkDialogCallbacks{.load =
+                                                    [current] {
+                                                      return current()->listNamedBookmarks();
+                                                    },
+                                                  .add =
+                                                    [current] {
+                                                      return current()->addNamedBookmark();
+                                                    },
+                                                  .jump =
+                                                    [current](BookmarkId id) {
+                                                      const auto owner = current();
+
+                                                      if (owner->bookmarkUi->bookGeneration != owner->bookGeneration)
+                                                        throw ReaderError(ErrorCode::IO_ERROR,
+                                                                          "Book changed; reopen Bookmarks.");
+                                                      owner->namedBookmarkJump = std::pair(owner->bookGeneration, id);
+                                                    },
+                                                  .rename =
+                                                    [current](BookmarkId id, const std::string &title) {
+                                                      current()->renameNamedBookmark(id, title);
+                                                    },
+                                                  .erase =
+                                                    [current](BookmarkId id) {
+                                                      current()->eraseNamedBookmark(id);
+                                                    },
+                                                  .closed =
+                                                    [weak = std::weak_ptr(model_)] {
+                                                      if (auto owner = weak.lock())
+                                                        owner->namedBookmarkClosed = true;
+                                                    }});
   }
 
+  std::shared_ptr<BookmarkDialogController> bookmarks;
   ui::Ref<portals::Row> pathEntry;
   ui::Ref<Label> bookHeading;
   ui::Ref<Column> folderPanel, catalogueForm;
@@ -2970,6 +3384,7 @@ public:
   ui::Ref<Dialog> documentInfo;
   ui::Ref<Label> documentInfoTitle;
   ui::Ref<LineEdit> documentInfoFile, documentInfoPath;
+  std::string documentInfoCaption; ///< Unprefixed metadata title currently shown by the inspector.
   std::filesystem::path documentInfoSource;              ///< Owning path currently shown by the shared inspector.
   ui::Ref<Dialog> documentLinks;                         ///< Scene-owned, display-only document address inspector.
   ui::Ref<Label> documentLinkTitle, documentLinkCounter; ///< Selected label preview and ordinal.
@@ -3126,11 +3541,12 @@ public:
   }
 
   bool chooserOpened() const {
-    return renameDialog.opened().value_or(false) || bookChooser.opened() || folderChooser.opened() ||
-           textEncodingChooser.opened().value_or(false) || settingsDialog.opened().value_or(false) ||
-           documentInfo.opened().value_or(false) || documentLinks.opened().value_or(false) ||
-           appearanceDialog.opened().value_or(false) || appearanceRequested || model_->resumeBookChooser ||
-           model_->resumeFolderChooser || model_->resumeRename;
+    return bookmarks->opened() || model_->bookmarkUi->requested || renameDialog.opened().value_or(false) ||
+           bookChooser.opened() || folderChooser.opened() || textEncodingChooser.opened().value_or(false) ||
+           settingsDialog.opened().value_or(false) || documentInfo.opened().value_or(false) ||
+           documentLinks.opened().value_or(false) || appearanceDialog.opened().value_or(false) || appearanceRequested ||
+           model_->resumeBookChooser || model_->resumeFolderChooser || model_->resumeRename ||
+           model_->resumeDocumentInfo.has_value();
   }
 
   /** @brief Dismiss Settings if open, preserving its deferred focus return.
@@ -3146,6 +3562,18 @@ public:
    * @throws ReaderError If a pending modal cannot be restored.
    */
   void restoreDialogs() {
+    if (model_->resumeDocumentInfo) {
+      const auto &request = *model_->resumeDocumentInfo;
+
+      showDocumentInfo(request.title, request.source);
+      ReadingModel::require(request.pathFocused ? documentInfoPath.focus() : documentInfoFile.focus(),
+                            "Could not restore the inspector field focus.");
+      model_->resumeDocumentInfo.reset();
+      chooserFocusPending = false;
+
+      return;
+    }
+
     if (model_->resumeRename) {
       model_->resumeRename = false;
       ReadingModel::require(renameDialog.open().result(), "Could not restore Rename after resize.");
@@ -3382,10 +3810,36 @@ public:
 
   void serviceInput(Application &app) {
     serviceFileMutation();
+    if (bookmarks->opened() && model_->bookmarkUi->bookGeneration != model_->bookGeneration)
+      bookmarks->close();
+    bookmarks->service(app, model_->palette, viewport_);
+    if (model_->namedBookmarkClosed) {
+      model_->namedBookmarkClosed = false;
+      chooserFocusPending = true;
+      chooserFolderFocus = false;
+    }
+    // The catalogue intentionally coalesces pending path lookups. Complete this
+    // short identity lookup before dispatching any competing book-open lookup.
+    if (model_->namedBookmarkLookup)
+      return;
     // A close and another open can share one input batch. Domain/focus intents
     // must wait until the currently mounted modal has actually closed.
     if (chooserOpened())
       return;
+
+    if (model_->namedBookmarkJump) {
+      const auto [generation, id] = *model_->namedBookmarkJump;
+
+      model_->namedBookmarkJump.reset();
+      try {
+        if (generation != model_->bookGeneration)
+          throw ReaderError(ErrorCode::IO_ERROR, "Book changed; reopen Bookmarks.");
+        model_->jumpNamedBookmark(id);
+        returnToBook = true;
+      } catch (const ReaderError &error) {
+        model_->notice = "Bookmark not opened: " + std::string(error.what());
+      }
+    }
 
     if (appearanceClosedPending) {
       appearanceClosedPending = false;
@@ -3545,6 +3999,7 @@ public:
    * @param source Selected local path, copied for inspection and Copy path without opening the book.
    */
   void showDocumentInfo(const std::string &title, const std::filesystem::path &source) {
+    documentInfoCaption = title;
     documentInfoSource = source.is_absolute() ? source : std::filesystem::absolute(source);
     ReadingModel::require(documentInfoTitle.text().set("Title: " + sanitizeText(title)).result(),
                           "Could not set document title.");
@@ -4311,7 +4766,23 @@ public:
                            !model_->layoutChanged && !model_->pendingPan.x && !model_->pendingPan.y;
     }
 
+    if (model_->namedBookmarkLookup) {
+      const auto *key = std::get_if<KeyEvent>(&event);
+
+      if (key && key->action != KeyAction::RELEASE && key->key == InputKey::ESCAPE) {
+        model_->namedBookmarkLookup.reset();
+        model_->notice = "Bookmark request cancelled";
+        return true;
+      }
+      if (!key || key->key != InputKey::F10)
+        return true;
+    }
+
     if (chrome_->chooserOpened()) {
+      if (auto handled = chrome_->bookmarks->input(app, event); !handled)
+        return std::unexpected(handled.error());
+      else if (*handled)
+        return true;
       keys_->reset();
 
       const auto *settingsKey = std::get_if<KeyEvent>(&event);
@@ -4767,6 +5238,9 @@ public:
       return result;
     search_->validate();
 
+    if (auto prepared = chrome_->bookmarks->prepare(app, snapshot); !prepared)
+      return prepared;
+
     for (const auto node : {chrome_->recentPane.node(), chrome_->contentsPane.node(), chrome_->libraryPane.node()}) {
       if (node == Node<ContentsPane>{})
         continue;
@@ -4799,7 +5273,7 @@ public:
 
     chrome_->restoreDialogs();
 
-    return {};
+    return chrome_->bookmarks->completedLayout(app);
   }
 
   std::expected<void, TreeError> afterDispatch(Application &app) override try {
@@ -5359,6 +5833,15 @@ private:
       const auto changed = pane_.csv->setSource(model_->csv);
 
       pane_.csv->service(app, std::max(1, readingBounds_.size().width), model_->palette);
+      if (model_->pendingTableBookmark && model_->csv) {
+        try {
+          if (pane_.csv->restoreBookmark(*model_->pendingTableBookmark))
+            model_->pendingTableBookmark.reset();
+        } catch (const ReaderError &error) {
+          model_->pendingTableBookmark.reset();
+          model_->notice = "Bookmark not opened: " + std::string(error.what());
+        }
+      }
 
       if (changed)
         require(app.tree().setVisible(pane_.csv->body.node(), static_cast<bool>(model_->csv)),
@@ -6203,6 +6686,9 @@ public:
             model->relocationTicket = 0;
           }
 
+          if (model->completeNamedBookmarkLookup(current))
+            chrome->bookmarks->request(model->bookGeneration, pathText(model->sourcePath().filename()));
+
           if (current.failed) {
             model->libraryOpenRequest.reset();
             model->relinkTicket = 0;
@@ -6788,6 +7274,23 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                    owner->pendingDelimitedView = model->textFile ? DelimitedView::TABLE : DelimitedView::TEXT;
                  }
                }});
+
+  const auto bookmarkCommand = [model, &refresh](bool add) {
+    try {
+      model->requestNamedBookmarks(add);
+    } catch (const ReaderError &error) {
+      model->notice = "Bookmarks: " + std::string(error.what());
+    }
+    refresh();
+  };
+  auto addBookmark =
+    actions.action("bookmark-add", ui::Action{{.caption = commandCaption("Add bookmark")}, [bookmarkCommand] {
+                                                bookmarkCommand(true);
+                                              }});
+  auto bookmarkList =
+    actions.action("bookmarks", ui::Action{{.caption = commandCaption("Bookmarks")}, [bookmarkCommand] {
+                                             bookmarkCommand(false);
+                                           }});
 
   auto documentInfo =
     actions.action("document-info", ui::Action{{.caption = commandCaption("Document info")}, [&] {
@@ -7470,6 +7973,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                                            {"library-previous", libraryPrevious},
                                                                            {"recent", recent},
                                                                            {"contents", contents},
+                                                                           {"bookmark-add", addBookmark},
+                                                                           {"bookmarks", bookmarkList},
                                                                            {"alignment", align},
                                                                            {"width-mode", widthMode},
                                                                            {"images", images},
@@ -7546,12 +8051,12 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     }
   };
 
-  chrome->menuActions = {read,         settings,     open,         library,       downloads,    recent,
-                         contents,     find,         findNext,     findPrevious,  align,        widthMode,
-                         images,       theme,        textEncoding, delimitedView, documentInfo, documentLinks,
-                         nextLink,     previousLink, follow,       back,          up,           down,
-                         previousPage, nextPage,     beginning,    ending,        fit,          zoomIn,
-                         zoomOut,      reloadKeys,   quit};
+  chrome->menuActions = {read,         settings,      open,         library,      downloads,    recent,
+                         contents,     addBookmark,   bookmarkList, find,         findNext,     findPrevious,
+                         align,        widthMode,     images,       theme,        textEncoding, delimitedView,
+                         documentInfo, documentLinks, nextLink,     previousLink, follow,       back,
+                         up,           down,          previousPage, nextPage,     beginning,    ending,
+                         fit,          zoomIn,        zoomOut,      reloadKeys,   quit};
 
   updateKeyLabels();
 
@@ -7598,6 +8103,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     const bool comic = static_cast<bool>(model->comic);
     update(textEncoding, model->csv || model->document->textDecoding.has_value() || model->textFile.has_value(),
            !model->sourcePath().empty());
+    update(addBookmark, !model->libraryVisible && !model->sourcePath().empty(), model->canNamedBookmarks(true));
+    update(bookmarkList, !model->libraryVisible && !model->sourcePath().empty(), model->canNamedBookmarks());
     update(documentInfo, !model->libraryVisible && !model->sourcePath().empty());
     update(documentLinks, !model->libraryVisible && model->sdk && model->sdk->linkCount() != 0);
     update(delimitedView, model->isDelimited() || model->document->format == BookFormat::MARKDOWN);
@@ -7791,13 +8298,24 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     return {};
   };
 
-  auto scene = ui::scene([&](ManagedScene &managedScene, Application &app) {
-    application = &app;
-    search->attach(managedScene, app);
-    pane.csv->attach(app);
-    boundedSearch->attach(managedScene, app);
+  ui::SceneOptions sceneOptions;
+  ui::ControlSettings dialogAppearance;
 
-    // clang-format off
+  dialogAppearance.dialog.titlePlacement = DialogTitlePlacement::FRAME;
+  dialogAppearance.dialog.frame.pattern = FramePattern::ROUNDED;
+  dialogAppearance.dialog.frame.titleDecoration = TitleDecoration::SQUARE;
+
+  for (const auto *type : {"Dialog", "ThemeSelector"})
+    sceneOptions.controls.defaults(type, dialogAppearance);
+
+  auto scene = ui::scene(
+    [&](ManagedScene &managedScene, Application &app) {
+      application = &app;
+      search->attach(managedScene, app);
+      pane.csv->attach(app);
+      boundedSearch->attach(managedScene, app);
+
+      // clang-format off
     auto body = ui::vbox(
       ui::hbox(ui::label(chrome->bookHeading, "Reader").flexX(1),
                ui::button(commands).fitWidth()),
@@ -7954,306 +8472,323 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
             .height(2).flexX(1))
           .flexX(1).flexY(1).framed(chrome->readingFrame, "rounded"))
         .flexX(1).flexY(1)).flexX(1).flexY(1);
-    // clang-format on
-    auto books = bookFileDialogOptions(model->sourcePath().parent_path(), readerHomeDirectory());
-    FileDialogOptions folders;
-    folders.mode = FileDialogMode::SELECT_DIRECTORY;
-    folders.initialDirectory = books.initialDirectory;
-    folders.homeDirectory = books.homeDirectory;
-    return ui::overlayHost(
-      std::move(body),
-      ui::fileDialog(chrome->bookChooser, std::move(books),
-                     [weak = std::weak_ptr(chrome), model](FileDialogResult result) {
-                       if (auto owner = weak.lock()) {
-                         model->resumeBookChooser = false;
-                         model->bookChooserCheckpoint.reset();
-                         owner->chooserFocusPending = true;
-                         owner->chooserFolderFocus = false;
-                         if (model->relinkSelection) {
-                           auto selection = std::move(*model->relinkSelection);
+      // clang-format on
+      auto books = bookFileDialogOptions(model->sourcePath().parent_path(), readerHomeDirectory());
+      FileDialogOptions folders;
+      folders.mode = FileDialogMode::SELECT_DIRECTORY;
+      folders.initialDirectory = books.initialDirectory;
+      folders.homeDirectory = books.homeDirectory;
+      return ui::overlayHost(
+        std::move(body),
+        ui::fileDialog(chrome->bookChooser, std::move(books),
+                       [weak = std::weak_ptr(chrome), model](FileDialogResult result) {
+                         if (auto owner = weak.lock()) {
+                           model->resumeBookChooser = false;
+                           model->bookChooserCheckpoint.reset();
+                           owner->chooserFocusPending = true;
+                           owner->chooserFolderFocus = false;
+                           if (model->relinkSelection) {
+                             auto selection = std::move(*model->relinkSelection);
 
-                           model->relinkSelection.reset();
-                           if (result.path && model->libraryState->failed) {
-                             model->notice = model->libraryState->error;
+                             model->relinkSelection.reset();
+                             if (result.path && model->libraryState->failed) {
+                               model->notice = model->libraryState->error;
+                             } else if (result.path) {
+                               model->relinkTicket =
+                                 model->library->requestRelink(selection.book.id, selection.previous, *result.path);
+                               model->notice = "Checking the selected file...";
+                               model->library->start();
+                             }
                            } else if (result.path) {
-                             model->relinkTicket =
-                               model->library->requestRelink(selection.book.id, selection.previous, *result.path);
-                             model->notice = "Checking the selected file...";
-                             model->library->start();
+                             owner->pendingOpen = std::move(*result.path);
                            }
-                         } else if (result.path) {
-                           owner->pendingOpen = std::move(*result.path);
                          }
-                       }
-                     }),
-      ui::fileDialog(chrome->folderChooser, std::move(folders),
-                     [weak = std::weak_ptr(chrome), model](FileDialogResult result) {
-                       if (auto owner = weak.lock()) {
-                         model->resumeFolderChooser = false;
-                         model->folderChooserCheckpoint.reset();
-                         owner->chooserFocusPending = true;
-                         owner->chooserFolderFocus = !model->moveSelection.has_value();
-                         if (model->moveSelection) {
-                           auto selection = std::move(*model->moveSelection);
+                       })
+          .settings({.title = TextValue{"Open book"}}),
+        ui::fileDialog(chrome->folderChooser, std::move(folders),
+                       [weak = std::weak_ptr(chrome), model](FileDialogResult result) {
+                         if (auto owner = weak.lock()) {
+                           model->resumeFolderChooser = false;
+                           model->folderChooserCheckpoint.reset();
+                           owner->chooserFocusPending = true;
+                           owner->chooserFolderFocus = !model->moveSelection.has_value();
+                           if (model->moveSelection) {
+                             auto selection = std::move(*model->moveSelection);
 
-                           model->moveSelection.reset();
-                           if (result.path) {
-                             model->pendingFileMutation = BookFileMutation{
-                               selection.book, selection.previous, *result.path / selection.previous.filename(), false};
+                             model->moveSelection.reset();
+                             if (result.path) {
+                               model->pendingFileMutation =
+                                 BookFileMutation{selection.book, selection.previous,
+                                                  *result.path / selection.previous.filename(), false};
+                             }
+                           } else if (result.path) {
+                             auto display = fileDialogDisplayPath(*result.path);
+                             ReadingModel::require(owner->libraryRoot.text().set(display).result(),
+                                                   "Could not publish the selected library folder.");
+                             model->selectedLibraryRoot = *result.path;
+                             model->selectedLibraryRootDisplay = std::move(display);
                            }
-                         } else if (result.path) {
-                           auto display = fileDialogDisplayPath(*result.path);
-                           ReadingModel::require(owner->libraryRoot.text().set(display).result(),
-                                                 "Could not publish the selected library folder.");
-                           model->selectedLibraryRoot = *result.path;
-                           model->selectedLibraryRootDisplay = std::move(display);
                          }
-                       }
-                     }),
-      ui::dialog(
-        chrome->textEncodingChooser, "Text encoding",
-        ui::vbox(
-          ui::label("Suggested first; Tab for full list."),
-          ui::button(chrome->encodingPreferredButton, chrome->encodingPreferred),
-          ui::scrollArea(chrome->encodingScroll, ui::menu(chrome->encodingMenu, encodingActions),
-                         {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
-            .height(9)
-            .flexX(1),
-          ui::button("Cancel",
-                     [reference = chrome->textEncodingChooser, model] {
-                       if (!reference.dismiss().result())
-                         model->notice = "Could not cancel the encoding chooser. Retry or press Escape.";
-                     })))
-        .onDismiss([model, weak = std::weak_ptr(chrome)](DialogDismissReason) {
-          model->textEncodingCandidate.reset();
-          model->textEncodingSuggestion.reset();
-          model->notice.clear();
+                       }),
+        ui::dialog(
+          chrome->textEncodingChooser, "Text encoding",
+          ui::vbox(ui::label("Suggested first; Tab for full list."),
+                   ui::button(chrome->encodingPreferredButton, chrome->encodingPreferred),
+                   ui::scrollArea(
+                     chrome->encodingScroll, ui::menu(chrome->encodingMenu, encodingActions),
+                     {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
+                     .height(9)
+                     .flexX(1),
+                   ui::button("Cancel",
+                              [reference = chrome->textEncodingChooser, model] {
+                                if (!reference.dismiss().result())
+                                  model->notice = "Could not cancel the encoding chooser. Retry or press Escape.";
+                              })))
+          .onDismiss([model, weak = std::weak_ptr(chrome)](DialogDismissReason) {
+            model->textEncodingCandidate.reset();
+            model->textEncodingSuggestion.reset();
+            model->notice.clear();
 
-          if (const auto owner = weak.lock()) {
-            owner->chooserFocusPending = true;
-            owner->chooserFolderFocus = false;
-          }
-        }),
-      ui::dialog(chrome->renameDialog, "Rename book",
-                 ui::vbox(ui::label("Name"), ui::lineEdit(chrome->renameName, model->renameDraft).flexX(1),
-                          ui::label(chrome->renameDiagnostic, model->renameError).height(3).flexX(1),
-                          ui::hbox(ui::button(renameApply), ui::button("Cancel",
-                                                                       [chrome] {
-                                                                         ReadingModel::require(
-                                                                           chrome->renameDialog.dismiss().result(),
-                                                                           "Could not cancel Rename.");
-                                                                       }))))
-        .onDismiss([model, weak = std::weak_ptr(chrome)](DialogDismissReason) {
-          model->resumeRename = false;
-          if (!model->pendingFileMutation && !model->relocationTicket)
-            model->renameSelection.reset();
-          if (const auto owner = weak.lock()) {
-            owner->chooserFocusPending = true;
-            owner->chooserFolderFocus = false;
-          }
-        }),
-      documentLinksDialog(chrome),
-      ui::dialog(
-        chrome->documentInfo, "Document info",
-        ui::vbox(
-          ui::label(chrome->documentInfoTitle, "").flexX(1), ui::label("File (Left/Right to scroll)"),
-          ui::lineEdit(chrome->documentInfoFile, "",
-                       ui::LineEditConfig{.options = {.limits = {131072, 131072, 131072, 262144}, .readOnly = true}})
-            .flexX(1),
-          ui::label("Path (Left/Right to scroll)"),
-          ui::lineEdit(chrome->documentInfoPath, "",
-                       ui::LineEditConfig{.options = {.limits = {131072, 131072, 131072, 262144}, .readOnly = true}})
-            .flexX(1),
-          ui::button("Copy path",
-                     [model, weak = std::weak_ptr(chrome)] {
-                       const auto owner = weak.lock();
-                       if (!owner)
-                         return;
-                       const auto copied = copyDocumentPath(pathText(owner->documentInfoSource));
-                       model->notice = copied == PathCopyResult::COPIED ? "Path copied."
-                                       : copied == PathCopyResult::UNAVAILABLE
-                                         ? "Clipboard unavailable; select the path and use terminal Copy."
-                                         : "Could not copy the path.";
-                     }),
-          ui::button("Close",
-                     [weak = std::weak_ptr(chrome)] {
-                       if (const auto owner = weak.lock())
-                         ReadingModel::require(owner->documentInfo.dismiss().result(),
-                                               "Could not close document information.");
-                     }))),
-      ui::dialog(
-        chrome->settingsDialog, "Settings",
-        ui::vbox(
-          ui::scrollArea(
-            ui::vbox(
-              ui::label(chrome->settingsTheme, "Theme: " + std::string(themeModeName(model->themeMode))),
-              ui::button(appearance),
-              ui::label(chrome->settingsKeymap, "Keymap: " + std::string(keymapProfileName(keymap.keys.profile()))),
-              ui::button("Standard",
-                         [&] {
-                           selectKeymap(KeymapProfile::STANDARD);
-                         }),
-              ui::button("Vim",
-                         [&] {
-                           selectKeymap(KeymapProfile::VIM);
-                         }),
-              ui::button("Emacs",
-                         [&] {
-                           selectKeymap(KeymapProfile::EMACS);
-                         }),
-              ui::label("Reading"),
-              ui::label(chrome->settingsLayout,
-                        model->pageLayout == PageLayout::TWO_PAGES ? "Pages: Two pages" : "Pages: One page"),
-              ui::button("One page",
-                         [&] {
-                           model->selectPageLayout(PageLayout::ONE_PAGE);
-                           refresh();
-                         }),
-              ui::button("Two pages",
-                         [&] {
-                           model->selectPageLayout(PageLayout::TWO_PAGES);
-                           refresh();
-                         }),
-              ui::label(chrome->settingsReadingWidth, "Reading width"),
-              ui::button("Reading column",
-                         [model] {
-                           model->selectReadingWidth(ReadingWidthMode::COLUMN);
-                         }),
-              ui::button("Full reading width",
-                         [model] {
-                           model->selectReadingWidth(ReadingWidthMode::FULL_WIDTH);
-                         }),
-              ui::label(chrome->settingsFocusMarker, model->viewOptions.readingFocusMarker
-                                                       ? "Reading focus marker: On"
-                                                       : "Reading focus marker: Off"),
-              ui::button("Toggle reading focus marker",
-                         [model] {
-                           model->viewOptions.readingFocusMarker = !model->viewOptions.readingFocusMarker;
-                           model->saveViewOptions();
-                         }),
+            if (const auto owner = weak.lock()) {
+              owner->chooserFocusPending = true;
+              owner->chooserFolderFocus = false;
+            }
+          }),
+        ui::dialog(chrome->renameDialog, "Rename book",
+                   ui::vbox(ui::label("Name"), ui::lineEdit(chrome->renameName, model->renameDraft).flexX(1),
+                            ui::label(chrome->renameDiagnostic, model->renameError).height(3).flexX(1),
+                            ui::hbox(ui::button(renameApply), ui::button("Cancel",
+                                                                         [chrome] {
+                                                                           ReadingModel::require(
+                                                                             chrome->renameDialog.dismiss().result(),
+                                                                             "Could not cancel Rename.");
+                                                                         }))))
+          .onDismiss([model, weak = std::weak_ptr(chrome)](DialogDismissReason) {
+            model->resumeRename = false;
+            if (!model->pendingFileMutation && !model->relocationTicket)
+              model->renameSelection.reset();
+            if (const auto owner = weak.lock()) {
+              owner->chooserFocusPending = true;
+              owner->chooserFolderFocus = false;
+            }
+          }),
+        documentLinksDialog(chrome), chrome->bookmarks->description(),
+        ui::dialog(
+          chrome->documentInfo, "Document info",
+          ui::vbox(LinearOptions{.gap = 1}, ui::label(chrome->documentInfoTitle, "").flexX(1),
+                   ui::vbox(ui::label("File (Left/Right to scroll)"),
+                            ui::lineEdit(chrome->documentInfoFile, "",
+                                         ui::LineEditConfig{
+                                           .options = {.limits = {131072, 131072, 131072, 262144}, .readOnly = true}})
+                              .flexX(1)),
+                   ui::vbox(ui::label("Path (Left/Right to scroll)"),
+                            ui::lineEdit(chrome->documentInfoPath, "",
+                                         ui::LineEditConfig{
+                                           .options = {.limits = {131072, 131072, 131072, 262144}, .readOnly = true}})
+                              .flexX(1)),
+                   ui::hbox(ui::button("Copy path",
+                                       [model, weak = std::weak_ptr(chrome)] {
+                                         const auto owner = weak.lock();
+                                         if (!owner)
+                                           return;
+                                         const auto copied = copyDocumentPath(pathText(owner->documentInfoSource));
+                                         model->notice =
+                                           copied == PathCopyResult::COPIED ? "Path copied."
+                                           : copied == PathCopyResult::UNAVAILABLE
+                                             ? "Clipboard unavailable; select the path and use terminal Copy."
+                                             : "Could not copy the path.";
+                                       }),
+                            ui::button("Close",
+                                       [weak = std::weak_ptr(chrome)] {
+                                         if (const auto owner = weak.lock())
+                                           ReadingModel::require(owner->documentInfo.dismiss().result(),
+                                                                 "Could not close document information.");
+                                       })))),
+        ui::dialog(
+          chrome->settingsDialog, "Settings",
+          ui::vbox(ui::scrollArea(ui::vbox(ui::label(chrome->settingsTheme,
+                                                     "Theme: " + std::string(themeModeName(model->themeMode))),
+                                           ui::button(appearance),
+                                           ui::label(chrome->settingsKeymap, "Keymap: " + std::string(keymapProfileName(
+                                                                                            keymap.keys.profile()))),
+                                           ui::button("Standard",
+                                                      [&] {
+                                                        selectKeymap(KeymapProfile::STANDARD);
+                                                      }),
+                                           ui::button("Vim",
+                                                      [&] {
+                                                        selectKeymap(KeymapProfile::VIM);
+                                                      }),
+                                           ui::button("Emacs",
+                                                      [&] {
+                                                        selectKeymap(KeymapProfile::EMACS);
+                                                      }),
+                                           ui::label("Reading"),
+                                           ui::label(chrome->settingsLayout, model->pageLayout == PageLayout::TWO_PAGES
+                                                                               ? "Pages: Two pages"
+                                                                               : "Pages: One page"),
+                                           ui::button("One page",
+                                                      [&] {
+                                                        model->selectPageLayout(PageLayout::ONE_PAGE);
+                                                        refresh();
+                                                      }),
+                                           ui::button("Two pages",
+                                                      [&] {
+                                                        model->selectPageLayout(PageLayout::TWO_PAGES);
+                                                        refresh();
+                                                      }),
+                                           ui::label(chrome->settingsReadingWidth, "Reading width"),
+                                           ui::button("Reading column",
+                                                      [model] {
+                                                        model->selectReadingWidth(ReadingWidthMode::COLUMN);
+                                                      }),
+                                           ui::button("Full reading width",
+                                                      [model] {
+                                                        model->selectReadingWidth(ReadingWidthMode::FULL_WIDTH);
+                                                      }),
+                                           ui::label(chrome->settingsFocusMarker, model->viewOptions.readingFocusMarker
+                                                                                    ? "Reading focus marker: On"
+                                                                                    : "Reading focus marker: Off"),
+                                           ui::button("Toggle reading focus marker",
+                                                      [model] {
+                                                        model->viewOptions.readingFocusMarker =
+                                                          !model->viewOptions.readingFocusMarker;
+                                                        model->saveViewOptions();
+                                                      }),
 #if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
-              ui::label("Graphics fonts"),
+                                           ui::label("Graphics fonts"),
 #endif
 #if READER_ENABLE_NATIVE_MATH
-              ui::button(
-                chrome->settingsFormulaFont, "Formula: " + std::string(graphicFontName(model->viewOptions.formulaFont)),
-                [model] {
-                  model->selectGraphicFont(true);
-                }),
+                                           ui::button(
+                                             chrome->settingsFormulaFont,
+                                             "Formula: " + std::string(graphicFontName(model->viewOptions.formulaFont)),
+                                             [model] {
+                                               model->selectGraphicFont(true);
+                                             }),
 #endif
 #if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
-              ui::button(
-                chrome->settingsLabelFont, "Labels: " + std::string(graphicFontName(model->viewOptions.labelFont)),
-                [model] {
-                  model->selectGraphicFont(false);
-                }),
+                                           ui::button(chrome->settingsLabelFont,
+                                                      "Labels: " +
+                                                        std::string(graphicFontName(model->viewOptions.labelFont)),
+                                                      [model] {
+                                                        model->selectGraphicFont(false);
+                                                      }),
 #endif
-              ui::label("Book typography"),
-              ui::button(chrome->settingsBookStyle, "Book style",
-                         [model] {
-                           model->bookStyle.enabled = !model->bookStyle.enabled;
-                           model->saveBookStyle();
-                         }),
-              ui::button(chrome->settingsBookIndent, "First-line indent",
-                         [model] {
-                           model->bookStyle.firstLineCells = (model->bookStyle.firstLineCells + 1) % 9;
-                           model->saveBookStyle();
-                         }),
-              ui::button(chrome->settingsParagraphGap, "Paragraph gap",
-                         [model] {
-                           model->bookStyle.paragraphGapRows = (model->bookStyle.paragraphGapRows + 1) % 3;
-                           model->saveBookStyle();
-                         }),
-              ui::button(chrome->settingsHeadingGap, "Heading gap",
-                         [model] {
-                           model->bookStyle.headingGapRows = (model->bookStyle.headingGapRows + 1) % 4;
-                           model->saveBookStyle();
-                         }),
-              ui::button(chrome->settingsHyphenation, "Hyphenation",
-                         [model] {
-                           switch (model->bookStyle.hyphenation) {
-                           case HyphenationMode::OFF:
-                             model->bookStyle.hyphenation = HyphenationMode::AUTO;
-                             break;
-                           case HyphenationMode::AUTO:
-                             model->bookStyle.hyphenation = HyphenationMode::RUSSIAN;
-                             break;
-                           case HyphenationMode::RUSSIAN:
-                             model->bookStyle.hyphenation = HyphenationMode::ENGLISH;
-                             break;
-                           case HyphenationMode::ENGLISH:
-                             model->bookStyle.hyphenation = HyphenationMode::OFF;
-                             break;
-                           }
-                           model->saveBookStyle();
-                         }),
-              ui::button(chrome->settingsBookAlignment, "New book alignment",
-                         [model] {
-                           switch (model->bookStyle.alignment) {
-                           case Alignment::LEFT:
-                             model->bookStyle.alignment = Alignment::CENTER;
-                             break;
-                           case Alignment::CENTER:
-                             model->bookStyle.alignment = Alignment::RIGHT;
-                             break;
-                           case Alignment::RIGHT:
-                             model->bookStyle.alignment = Alignment::JUSTIFY;
-                             break;
-                           case Alignment::JUSTIFY:
-                             model->bookStyle.alignment = Alignment::LEFT;
-                             break;
-                           }
-                           model->saveBookStyle();
-                         }),
-              ui::label("Source"), ui::label(chrome->settingsSourceWidth, "Source width"),
-              ui::button("Source column",
-                         [model] {
-                           model->selectSourceWidth(SourceWidthMode::COLUMN);
-                         }),
-              ui::button("Full source width",
-                         [model] {
-                           model->selectSourceWidth(SourceWidthMode::FULL_WIDTH);
-                         }),
-              ui::button("Source without wrapping",
-                         [model] {
-                           model->selectSourceWidth(SourceWidthMode::NO_WRAP);
-                         }),
-              ui::label(chrome->settingsSourceNumbers,
-                        model->viewOptions.sourceLineNumbers ? "Source line numbers: On" : "Source line numbers: Off"),
-              ui::button("Toggle source line numbers",
-                         [model] {
-                           model->viewOptions.sourceLineNumbers = !model->viewOptions.sourceLineNumbers;
-                           model->saveViewOptions();
-                         }),
-              ui::label("Reading options"), ui::button(align), ui::button(images), ui::button(textEncoding),
-              ui::button(fit), ui::button(zoomIn), ui::button(zoomOut)),
-            {.horizontal = ScrollBarPolicy::NEVER, .vertical = ScrollBarPolicy::AUTO, .focusable = false})
-            .setup([&app](ManagedScene &, Node<ScrollArea> node) -> std::expected<void, ManagedError> {
-              // A modal's intrinsic measurement needs a finite viewport basis;
-              // automatic axes still shrink to the available dialog panel.
-              ReadingModel::require(setSizePolicy(app.tree(), node, SETTINGS_VIEWPORT_POLICY),
-                                    "Could not size the Settings viewport.");
+                                           ui::label("Book typography"),
+                                           ui::button(chrome->settingsBookStyle, "Book style",
+                                                      [model] {
+                                                        model->bookStyle.enabled = !model->bookStyle.enabled;
+                                                        model->saveBookStyle();
+                                                      }),
+                                           ui::button(chrome->settingsBookIndent, "First-line indent",
+                                                      [model] {
+                                                        model->bookStyle.firstLineCells =
+                                                          (model->bookStyle.firstLineCells + 1) % 9;
+                                                        model->saveBookStyle();
+                                                      }),
+                                           ui::button(chrome->settingsParagraphGap, "Paragraph gap",
+                                                      [model] {
+                                                        model->bookStyle.paragraphGapRows =
+                                                          (model->bookStyle.paragraphGapRows + 1) % 3;
+                                                        model->saveBookStyle();
+                                                      }),
+                                           ui::button(chrome->settingsHeadingGap, "Heading gap",
+                                                      [model] {
+                                                        model->bookStyle.headingGapRows =
+                                                          (model->bookStyle.headingGapRows + 1) % 4;
+                                                        model->saveBookStyle();
+                                                      }),
+                                           ui::button(chrome->settingsHyphenation, "Hyphenation",
+                                                      [model] {
+                                                        switch (model->bookStyle.hyphenation) {
+                                                        case HyphenationMode::OFF:
+                                                          model->bookStyle.hyphenation = HyphenationMode::AUTO;
+                                                          break;
+                                                        case HyphenationMode::AUTO:
+                                                          model->bookStyle.hyphenation = HyphenationMode::RUSSIAN;
+                                                          break;
+                                                        case HyphenationMode::RUSSIAN:
+                                                          model->bookStyle.hyphenation = HyphenationMode::ENGLISH;
+                                                          break;
+                                                        case HyphenationMode::ENGLISH:
+                                                          model->bookStyle.hyphenation = HyphenationMode::OFF;
+                                                          break;
+                                                        }
+                                                        model->saveBookStyle();
+                                                      }),
+                                           ui::button(chrome->settingsBookAlignment, "New book alignment",
+                                                      [model] {
+                                                        switch (model->bookStyle.alignment) {
+                                                        case Alignment::LEFT:
+                                                          model->bookStyle.alignment = Alignment::CENTER;
+                                                          break;
+                                                        case Alignment::CENTER:
+                                                          model->bookStyle.alignment = Alignment::RIGHT;
+                                                          break;
+                                                        case Alignment::RIGHT:
+                                                          model->bookStyle.alignment = Alignment::JUSTIFY;
+                                                          break;
+                                                        case Alignment::JUSTIFY:
+                                                          model->bookStyle.alignment = Alignment::LEFT;
+                                                          break;
+                                                        }
+                                                        model->saveBookStyle();
+                                                      }),
+                                           ui::label("Source"), ui::label(chrome->settingsSourceWidth, "Source width"),
+                                           ui::button("Source column",
+                                                      [model] {
+                                                        model->selectSourceWidth(SourceWidthMode::COLUMN);
+                                                      }),
+                                           ui::button("Full source width",
+                                                      [model] {
+                                                        model->selectSourceWidth(SourceWidthMode::FULL_WIDTH);
+                                                      }),
+                                           ui::button("Source without wrapping",
+                                                      [model] {
+                                                        model->selectSourceWidth(SourceWidthMode::NO_WRAP);
+                                                      }),
+                                           ui::label(chrome->settingsSourceNumbers,
+                                                     model->viewOptions.sourceLineNumbers ? "Source line numbers: On"
+                                                                                          : "Source line numbers: Off"),
+                                           ui::button("Toggle source line numbers",
+                                                      [model] {
+                                                        model->viewOptions.sourceLineNumbers =
+                                                          !model->viewOptions.sourceLineNumbers;
+                                                        model->saveViewOptions();
+                                                      }),
+                                           ui::label("Reading options"), ui::button(align), ui::button(images),
+                                           ui::button(textEncoding), ui::button(fit), ui::button(zoomIn),
+                                           ui::button(zoomOut)),
+                                  {.horizontal = ScrollBarPolicy::NEVER,
+                                   .vertical = ScrollBarPolicy::AUTO,
+                                   .focusable = false})
+                     .setup([&app](ManagedScene &, Node<ScrollArea> node) -> std::expected<void, ManagedError> {
+                       // A modal's intrinsic measurement needs a finite viewport basis;
+                       // automatic axes still shrink to the available dialog panel.
+                       ReadingModel::require(setSizePolicy(app.tree(), node, SETTINGS_VIEWPORT_POLICY),
+                                             "Could not size the Settings viewport.");
 
-              return {};
-            }),
-          ui::button("Close",
-                     [weak = std::weak_ptr(chrome)] {
-                       if (const auto owner = weak.lock())
-                         owner->closeSettings();
-                     })))
-        .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
-          if (const auto owner = weak.lock()) {
-            owner->chooserFocusPending = true;
-            owner->chooserFolderFocus = false;
-          }
-        }),
-      ui::themeSelector(chrome->appearanceSelector, chrome->appearanceSelection, std::move(appearanceOptions))
-        .reference(chrome->appearanceDialog)
-        .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
-          if (const auto owner = weak.lock())
-            owner->appearanceClosedPending = true;
-        }));
-  });
+                       return {};
+                     }),
+                   ui::button("Close",
+                              [weak = std::weak_ptr(chrome)] {
+                                if (const auto owner = weak.lock())
+                                  owner->closeSettings();
+                              })))
+          .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
+            if (const auto owner = weak.lock()) {
+              owner->chooserFocusPending = true;
+              owner->chooserFolderFocus = false;
+            }
+          }),
+        ui::themeSelector(chrome->appearanceSelector, chrome->appearanceSelection, std::move(appearanceOptions))
+          .reference(chrome->appearanceDialog)
+          .onDismiss([weak = std::weak_ptr(chrome)](DialogDismissReason) {
+            if (const auto owner = weak.lock())
+              owner->appearanceClosedPending = true;
+          }));
+    },
+    sceneOptions);
 
   scene | ui::theme(readerStyleSheet(model->palette)) |
     ui::themeSelection(chrome->appearanceSelection,
@@ -8345,7 +8880,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
       model->library->start();
     ReadingModel::require(chrome->libraryPane.focus(), "Could not focus library results.");
   } else if (model->resumeSettings || model->resumeAppearance || model->resumeBookChooser ||
-             model->resumeFolderChooser || model->resumeRename) {
+             model->resumeFolderChooser || model->resumeRename || model->resumeDocumentInfo.has_value()) {
     // The modal has no focus identity yet. Restore its visible return surface
     // until completedLayout can reopen it with valid host geometry.
     chrome->focusAfterChooser(*application);
@@ -8385,6 +8920,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     }
 
   auto checkpoint = [&] {
+    chrome->bookmarks->checkpoint();
     // Keep an earlier intent if another resize retires this scene before its modal opens.
     if (chrome->bookChooser.opened()) {
       model->bookChooserCheckpoint =
@@ -8401,6 +8937,13 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
     if (chrome->renameDialog.opened().value_or(false)) {
       model->renameDraft = chrome->renameName.text().get().value_or(model->renameDraft);
       model->resumeRename = true;
+    }
+
+    if (chrome->documentInfo.opened().value_or(false)) {
+      const auto focused = application->router().focused();
+
+      model->resumeDocumentInfo = DocumentInfoRequest{chrome->documentInfoCaption, chrome->documentInfoSource,
+                                                      focused && *focused == chrome->documentInfoPath.node()};
     }
 
     model->resumeSettings = model->resumeSettings || chrome->settingsDialog.opened().value_or(false);

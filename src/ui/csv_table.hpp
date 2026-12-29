@@ -4,6 +4,7 @@
 
 #include <portals/background.hpp>
 #include <portals/ui.hpp>
+#include <reader/bookmarks.hpp>
 #include <reader/csv_window_model.hpp>
 #include <reader/theme.hpp>
 
@@ -24,8 +25,11 @@ struct CsvTableState {
   TextEncoding encoding{TextEncoding::AUTO};     ///< Requested policy; AUTO remains provisional.
   std::size_t row{}, column{}, cellOffset{};     ///< Local selection and bounded full-cell detail cursor.
   std::vector<std::uint64_t> previous;           ///< At most 128 previous accepted window starts.
-  std::optional<std::uint64_t> total;            ///< Exact EOF proof only; absent while total is unknown.
-  std::string error; ///< Bounded diagnostic; the old accepted window remains readable on failure.
+  std::optional<TableBookmarkPosition>
+    bookmarkTarget;      ///< Unaccepted explicit target retained across scene replacement.
+  bool bookmarkReveal{}; ///< Explicit selection still needs viewport admission after the next prepared frame.
+  std::optional<std::uint64_t> total; ///< Exact EOF proof only; absent while total is unknown.
+  std::string error;                  ///< Bounded diagnostic; the old accepted window remains readable on failure.
 };
 
 /** @brief Scene-owned table binding. All methods and destruction belong to the UI thread.
@@ -54,6 +58,12 @@ public:
    * @return Whether finite table navigation handled it; no shortcut binding is inferred.
    */
   bool command(portals::Application &app, std::string_view command);
+  /** @brief Admit a bounded logical bookmark target and reveal its selection.
+   * @param position Logical record/column of an explicit named bookmark.
+   * @return True once a bounded seek/selection is admitted; false while a model publication must finish.
+   * Supersedes unfinished bookmark seeks without scanning on the UI thread. Invalid known coordinates throw.
+   */
+  bool restoreBookmark(TableBookmarkPosition position);
   /** @brief Cancel unaccepted worker/model work, retaining the displayed window.
    * A model publication already accepted by the scheduler completes its transaction first.
    */
