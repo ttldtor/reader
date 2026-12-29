@@ -90,6 +90,8 @@ constexpr int TEXT_WHEEL_LINES = 3;
 constexpr unsigned MAX_CONTENTS_DEPTH = 12;
 constexpr std::size_t COMMAND_CAPTION_COLUMNS = 14;
 constexpr std::size_t MAX_HISTORY = 128;
+constexpr int READER_DIALOG_COLUMNS = 82;
+constexpr DialogOptions READABLE_DIALOG_OPTIONS{.maximumPanelSize = {READER_DIALOG_COLUMNS, 20}};
 constexpr SizePolicy SETTINGS_VIEWPORT_POLICY{.width = {.preferred = 38, .maximum = 38},
                                               .height = {.preferred = 18, .maximum = 18}};
 
@@ -4304,10 +4306,14 @@ auto documentLinksDialog(const std::shared_ptr<ReaderChrome> &chrome) {
                             if (const auto owner = weak.lock())
                               owner->stepDocumentLink(1);
                           }),
-               ui::button("Close", [weak = std::weak_ptr(chrome)] {
-                 if (const auto owner = weak.lock())
-                   ReadingModel::require(owner->documentLinks.dismiss().result(), "Could not close link addresses.");
-               }))));
+               ui::button("Close",
+                          [weak = std::weak_ptr(chrome)] {
+                            if (const auto owner = weak.lock())
+                              ReadingModel::require(owner->documentLinks.dismiss().result(),
+                                                    "Could not close link addresses.");
+                          })))
+      .flexX(1),
+    READABLE_DIALOG_OPTIONS);
 }
 
 // Search owns immutable model pins; its callbacks stay on the application's UI thread.
@@ -8625,7 +8631,8 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                               [reference = chrome->textEncodingChooser, model] {
                                 if (!reference.dismiss().result())
                                   model->notice = "Could not cancel the encoding chooser. Retry or press Escape.";
-                              })))
+                              }))
+            .flexX(1))
           .onDismiss([model, weak = std::weak_ptr(chrome)](DialogDismissReason) {
             model->textEncodingCandidate.reset();
             model->textEncodingSuggestion.reset();
@@ -8644,7 +8651,9 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                                            ReadingModel::require(
                                                                              chrome->renameDialog.dismiss().result(),
                                                                              "Could not cancel Rename.");
-                                                                         }))))
+                                                                         })))
+                     .flexX(1),
+                   READABLE_DIALOG_OPTIONS)
           .onDismiss([model, weak = std::weak_ptr(chrome)](DialogDismissReason) {
             model->resumeRename = false;
             if (!model->pendingFileMutation && !model->relocationTicket)
@@ -8685,7 +8694,9 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                          if (const auto owner = weak.lock())
                                            ReadingModel::require(owner->documentInfo.dismiss().result(),
                                                                  "Could not close document information.");
-                                       })))),
+                                       })))
+            .flexX(1),
+          READABLE_DIALOG_OPTIONS),
         ui::dialog(
           chrome->settingsDialog, "Settings",
           ui::scrollArea(

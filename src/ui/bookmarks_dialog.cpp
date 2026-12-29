@@ -16,6 +16,8 @@ constexpr int MAX_LIST_LINES = 8;
 constexpr int MIN_LIST_LINES = 2;
 constexpr int RESERVED_PANEL_LINES = 14;
 constexpr int PANEL_HORIZONTAL_INSET = 6;
+constexpr int MAX_LIST_COLUMNS = 96;
+constexpr int PANEL_FRAME_COLUMNS = 2;
 constexpr std::size_t NAME_BYTES = BookmarkLimits{}.maxTitleBytes;
 
 template <typename Value, typename Error> Value checked(std::expected<Value, Error> result, const char *message) {
@@ -229,8 +231,10 @@ portals::ui::Description<portals::Dialog> BookmarkDialogController::description(
                                  portals::ui::button(keep_, "Keep", action(&BookmarkDialogController::cancelEdit))))
                .visible(false),
              portals::ui::label(error_, "").height(1).flexX(1).visible(false),
-             portals::ui::label(errorDetail_, "").height(1).flexX(1).visible(false)),
-           portals::DialogOptions{.maximumPanelSize = {78, 24}, .closeOnEscape = false})
+             portals::ui::label(errorDetail_, "").height(1).flexX(1).visible(false))
+             .flexX(1),
+           portals::DialogOptions{.maximumPanelSize = {MAX_LIST_COLUMNS + PANEL_FRAME_COLUMNS, 24},
+                                  .closeOnEscape = false})
     .onDismiss([weak](portals::DialogDismissReason) {
       if (const auto self = weak.lock(); self && !self->retiring_) {
         self->state_->visible = self->state_->requested = false;
@@ -291,7 +295,7 @@ void BookmarkDialogController::service(portals::Application &app, const ThemePal
     focus_ = state_->editing ? Focus::NAME : state_->confirmingDelete ? Focus::DELETE_BUTTON : Focus::LIST;
   }
 
-  const auto columns = std::max(1, viewport.width - PANEL_HORIZONTAL_INSET);
+  const auto columns = std::clamp(viewport.width - PANEL_HORIZONTAL_INSET, 1, MAX_LIST_COLUMNS);
   const auto heading = clipped(state_->bookTitle, columns, app.widthPolicy());
   const auto count = state_->entries.size();
 

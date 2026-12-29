@@ -717,9 +717,12 @@ creates no files and starts no processes.
 `tests/dialog_appearance_smoke.py` checks the existing Reader binary
 through owned Windows ConPTY or Linux PTY. Use `--exe BUILD/reader[.exe]
 --evidence-dir NEW_DIR`; optional Windows `--conpty-dll FILE` selects an installed
-runtime. `--scenario basic|remaining|library|all` separates Document info/Open book/Settings
+runtime. `--scenario basic|remaining|library|all|sizing` separates Document info/Open book/Settings
 from the remaining native dialogs; `--profile dark-48|dark-32|light-48|light-32`
-selects one profile without repeating already verified profiles. Original local
+selects one profile without repeating already verified profiles. The separate
+`sizing` scenario uses `--profile dark-80|light-80` (both by default), audits all
+eight modal kinds and checks bookmark/document-info width, selection, drafts and
+readonly paths through 80x25, 160-column and 32-column viewports. Original local
 FB2/Markdown, temporary library/state, raw VT/input and cell/color JSON stay in the
 new output directory. Checks rounded bracketed frame captions without a duplicate
 heading row, editor/readonly behavior, resize, cancellation and shared shadows.
@@ -731,6 +734,8 @@ no executable, starts no process and creates no files.
 RU: `python tests/dialog_appearance_smoke.py --help` проверяет нативные диалоги
 готовой сборки на собственных FB2/Markdown и отдельном состоянии. Параметры
 `--scenario` и `--profile` позволяют не повторять уже проверенные сценарии.
+Сценарий `sizing` проверяет размеры диалогов при 80×25, 160 и 32 колонках;
+для него доступны профили `dark-80` и `light-80`.
 Результаты — VT, трасса ввода, текст/цвета JSON и сводка; это реконструкция ячеек,
 а не проверка физических пикселей. Справка работает без входных данных и процессов.
 
