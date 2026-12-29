@@ -86,7 +86,7 @@ CASE SOURCE-01
 ~~~mermaid
 flowchart LR
 A --> B
-A --> C
+B --> A
 ~~~
 
 CASE SOURCE-02

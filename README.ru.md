@@ -46,7 +46,7 @@ EPUB и документы Office поддерживают ограниченн�
 - Поиск по тексту и сохранение места чтения.
 - Две светлые и две тёмные палитры, а также автоматическое оформление; раскладки Standard, Vim и Emacs.
 - Иллюстрации SIXEL в терминале рядом с текстом книги.
-- Нативные [формулы и линейные схемы Mermaid](docs/markdown.md#optional-native-graphics-experimental), а также отключаемые [графики](docs/markdown.md#optional-sampled-plots-experimental) в Markdown; неподдерживаемая запись остаётся исходником.
+- Нативные [формулы и деревья Mermaid](docs/markdown.md#optional-native-graphics-experimental), а также отключаемые [графики](docs/markdown.md#optional-sampled-plots-experimental) в Markdown; неподдерживаемая запись остаётся исходником.
 - Самостоятельное ядро MOBI6/KF8 на C++23: [MOBI core](libs/mobi/README.md).
 
 ### Двухстраничный режим
@@ -74,7 +74,7 @@ DjVu и комиксами. В узком окне временно показы
 
 В Markdown **Shift+F4** переключает чтение и подсвеченный исходник с сохранением позиции. Для чтения и исходника отдельно настраивается ширина; номера строк и маркер фокуса необязательны. Для формул и подписей диаграмм доступны независимые настройки встроенных шрифтов Serif, Sans и Mono.
 
-[Формулы и линейные диаграммы Mermaid](docs/markdown.md#optional-native-graphics-experimental) и [графики](docs/markdown.md#optional-sampled-plots-experimental) — ограниченные экспериментальные расширения Markdown. Для сборки из исходников их нужно включить отдельно; неподдерживаемые конструкции остаются читаемым исходником.
+[Формулы и деревья Mermaid](docs/markdown.md#optional-native-graphics-experimental) и [графики](docs/markdown.md#optional-sampled-plots-experimental) — ограниченные экспериментальные расширения Markdown. Для сборки из исходников их нужно включить отдельно; неподдерживаемые конструкции остаются читаемым исходником.
 
 ## Сборка и запуск примера
 

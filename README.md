@@ -44,7 +44,7 @@ Keep the same library entry and reading position when a registered book changes 
 - Literal text search and saved reading positions.
 - Two light and two dark palettes, plus automatic appearance; Standard, Vim and Emacs keymaps.
 - SIXEL illustrations rendered in the terminal beside the book text.
-- Native [math and linear Mermaid diagrams](docs/markdown.md#optional-native-graphics-experimental), plus optional [sampled plots](docs/markdown.md#optional-sampled-plots-experimental) in Markdown, with readable source fallback.
+- Native [math and Mermaid trees](docs/markdown.md#optional-native-graphics-experimental), plus optional [sampled plots](docs/markdown.md#optional-sampled-plots-experimental) in Markdown, with readable source fallback.
 - A standalone C++23 [MOBI6/KF8 core](libs/mobi/README.md).
 
 ### Two-page reading
@@ -70,7 +70,7 @@ desktop screenshots.*
 
 In Markdown, **Shift+F4** switches between reading and highlighted source while preserving position. Reading and source widths are configured separately; line numbers and the reading focus marker are optional. Formula and diagram-label fonts can be selected independently from the bundled Serif, Sans and Mono faces.
 
-[Formulas and linear Mermaid diagrams](docs/markdown.md#optional-native-graphics-experimental) and [plots](docs/markdown.md#optional-sampled-plots-experimental) are limited experimental Markdown extensions. Enable them separately when building from source; unsupported constructs remain readable as source.
+[Formulas and Mermaid trees](docs/markdown.md#optional-native-graphics-experimental) and [plots](docs/markdown.md#optional-sampled-plots-experimental) are limited experimental Markdown extensions. Enable them separately when building from source; unsupported constructs remain readable as source.
 
 ## Build and open a sample
 

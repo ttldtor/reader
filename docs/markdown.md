@@ -94,6 +94,8 @@ A `math` fence accepts a bounded formula grammar with ASCII atoms and these cons
 | Upper and lower indices | `x^2`, `I_1`, `x_1^2`, `x^{n+1}_{12}` |
 | Grouped or nested expressions | `{ab}_{12}`, `a^{b^2}` |
 | Fractions, including nested fractions | `\frac{1}{2}`, `\frac{1}{1+\frac{1}{x^2}}` |
+| Square roots | `\sqrt{1+x^2}`, `\sqrt{\frac{1}{2}}` |
+| Matrices | `\begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}` |
 | Left and four-corner indices | `\prescript{a}{b}{X}_c^d`, `\prescript{}{b}{X}` |
 | Integral with side limits | `\int_{-\infty}^{\infty}\frac{1}{1+x^2}\,dx=\pi` |
 | Explicit thin space | `\,` |
@@ -137,23 +139,37 @@ This is not a full LaTeX implementation.
 
 [Fractions and indices](../samples/math-fractions.md) is a complete Markdown example.
 
-A `mermaid` fence accepts a deliberately limited flowchart subset: a single
-linear chain with unique ASCII IDs, rectangular nodes and `-->` links.
-Start with `flowchart LR` (or `graph LR`); `TB`/`TD` requests a vertical
-chain. Labels can be ASCII text in square brackets or quoted UTF-8 text.
-For example:
+A `mermaid` fence accepts rectangular rooted trees and linear chains with ASCII
+IDs and `-->` links. Start with `flowchart LR` (or `graph LR`); `TB`/`TD`
+requests top-to-bottom layout. Labels can be ASCII text in square brackets or
+quoted UTF-8 text. An ID can be reused to connect existing nodes; conflicting
+labels are invalid. For example:
 
 ```mermaid
 flowchart LR
-    A[Input] --> B[Process] --> C[Output]
+    A[Book] --> B[Text]
+    A --> C[Images]
 ```
 
 The native C++ parser follows this subset of the
 [Mermaid flowchart syntax](https://mermaid.js.org/syntax/flowchart.html);
-it does not run Mermaid JavaScript. LR chains can stack vertically in a narrow
-reading column. Branches, cycles, other node shapes, styles, directives and other
-diagram types remain readable source. The earlier prototype `diagram` fence
-has no special rendering. Matrices, multiple integrals and chemistry remain future work.
+it does not run Mermaid JavaScript. Trees have one root and one parent per
+non-root node. Cycles, shared children, disconnected components, other node
+shapes, edge labels, styles, directives and other diagram types remain readable
+source. LR layouts adapt vertically when width is limited; trees can use a
+compact indented layout rather than dropping branches. If the measured content
+still cannot fit, the source remains visible. Labels remain single-line.
+
+Square roots require a nonempty braced argument. Matrices use `matrix` (no
+outer delimiter), `pmatrix` (parentheses) or `bmatrix` (square brackets).
+Separate columns with `&` and rows with `\\`; all rows must have the same
+number of nonempty cells. Cells can contain supported formulas, including
+fractions, indices and square roots. Malformed or oversized expressions retain
+their source. Indexed roots, aligned derivations, chemistry and full LaTeX
+remain outside this subset.
+
+See [roots and matrices](../samples/roots-matrices.md) and
+[branching trees](../samples/mermaid-trees.md) for complete examples.
 
 [The native graphics sample](../samples/native-graphics.md) contains both blocks.
 Their geometry uses the negotiated terminal cell dimensions and current reading

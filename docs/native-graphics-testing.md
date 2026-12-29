@@ -11,8 +11,8 @@ Use a matching installed Portals and PortalsDrawing SDK as described in the [bui
 
 | CTest name | Coverage |
 | --- | --- |
-| `reader.math_component` | 180 face, size (12/24/48), palette and formula cases. Widths 160/300/720 preserve measured geometry and pixels when they fit; otherwise the result is LIMIT. Check for ink at raster edges. |
-| `reader.diagrams_component` | 54 face, palette, label-family and width combinations. Chains have 2/3/6 nodes, unequal widths and quoted UTF-8 labels. Check measured ink and interior spacing, TB/TD and graph/flowchart equivalence, and the existing 44-node chain. |
+| `reader.math_component` | 252 face, size (12/24/48), palette and formula cases, including roots and matrices. Widths 160/300/720 preserve measured geometry and pixels when they fit; otherwise the result is LIMIT. Check for ink at raster edges. |
+| `reader.diagrams_component` | 54 face, palette, label-family and width combinations. Chains have 2/3/6 nodes, unequal widths and quoted UTF-8 labels. Check measured ink and interior spacing, TB/TD and graph/flowchart equivalence, and the existing 44-node chain. Another 54 combinations cover branching trees; large fanout and deep-tree cases check complete measured output. |
 | `reader.plots_component` | 192 cases across tan(x), 1/(x-0.125), sqrt(x) and log(x), three faces, two palettes, widths 300/720, shading on/off and point limits 17/default. Check antialiased style layers, omitted spans, domain and warning annotations. |
 | `reader.plot_math_component` | Compare complex mathematical titles against independently prepared expected pixels with separate label and math faces. Oversized titles must return LIMIT. |
 
@@ -35,6 +35,7 @@ ctest --test-dir $build -R '^reader\.(math|diagrams|plots|plot_math)_component$'
 ```powershell
 python tests/native_graphics_smoke.py --help
 python tests/native_graphics_smoke.py --scenario matrix --exe BUILD/reader.exe --evidence-dir NEW_DIRECTORY --theme both
+python tests/native_graphics_smoke.py --scenario expanded --exe BUILD/reader.exe --evidence-dir NEW_EXPANDED_DIRECTORY --theme both
 python tests/native_graphics_contract_tests.py
 ```
 
@@ -49,14 +50,52 @@ Synthetic transport captures do not establish physical Windows Terminal pixels.
 
 ## Boundaries
 
-Diagrams support linear rectangular chains in LR/TB/TD. Branches, cycles and
-other shapes fall back to source. Matrices, chemistry, multiple curves and full
-LaTeX/Mermaid are outside this qualification. Fallback does not implement them.
+The [expanded fixture](../tests/fixtures/native-graphics/expanded.md) checks roots,
+nested fractions, parenthesized/bracketed matrices and branching trees. Each case
+is observed at 80 and 32 columns in both themes; the combined document is paged
+at 32 columns and checked through Home, source switching and resize. Ragged
+matrices, cycles and unknown commands must remain readable source without SIXEL.
+Component tests provide geometry and parser oracles; terminal checks establish
+transport and navigation rather than mathematical correctness by appearance.
+
+Diagrams support rectangular rooted trees and chains in LR/TB/TD. Cycles,
+shared children and other shapes fall back to source. Chemistry, multiple curves
+and full LaTeX/Mermaid are outside this qualification. Fallback does not implement them.
 Existing pre-cancel checks do not prove deterministic cancellation
-during an operation. Limits remain unchanged.
+during an operation. Input, distinct-node, pixel and shared-memory limits remain
+unchanged. Orthogonal tree connectors use a separate proportional command
+allowance within the same shared budget; the chain allowance is unchanged.
 
 ## Diagram label centering
 
 The component oracle checks visible ink centers independently of layout origins: three bundled faces, three font sizes, both palettes, three label families (short/long, ascenders/descenders, leading spaces and Cyrillic), three widths and LR/TB directions. Width limits are checked explicitly. A retained pre-fix library must fail the same centering oracle.
 
 The [centering fixture](../tests/fixtures/native-graphics/centering.md) is exercised with `--scenario diagram-centering`: three label faces in both themes, wide horizontal and 32-column vertical layouts, scrolling, Home, source switching and resize. Decoded SIXEL borders and glyph ink are checked with a two-pixel transport tolerance. Component checks use a 1.5-pixel tolerance and exclude only the connector fringe within the unchanged padding.
+
+
+## Roots, matrices and branching-tree examples
+
+The following crops contain native XTerm pixels replayed from actual Reader
+output. No text or graphics were redrawn. Dark is on the left, light on the
+right. The captures use a fixed 10×20 terminal cell for repeatability; they do
+not establish physical Windows Terminal font or pixel fidelity.
+
+![Matrices with indices, fractions and a square root in both themes](images/markdown-matrices-themes.png)
+
+![A branching tree in both themes at 80 columns](images/markdown-trees-themes.png)
+
+![The same complete tree in both themes at 32 columns](images/markdown-trees-narrow.png)
+
+The animation shows actual initial, one-row scroll, text-only tail and Home
+frames, first dark then light. It is cropped; display durations aid inspection
+and do not measure scrolling speed. Colors are preserved without interpolation.
+
+![Scroll away from a tree and return without stale graphics](images/markdown-trees-scroll.gif)
+
+The expanded transport scenario checks 24 supported presentations and 12 source
+fallbacks across two widths and two themes, plus mixed-document paging, source
+round trips and resize. Selected retained streams were additionally replayed
+in native XTerm: painted pixels were compared with the emitted SIXEL, and blank
+text-tail cells were checked exactly for stale graphics. Integer-percent SIXEL
+palette conversion uses the existing two-channel-unit reference tolerance for
+painted colors; page backgrounds are checked without that tolerance.
