@@ -400,7 +400,7 @@ struct SceneFixture {
   std::int32_t boundedWidth{}, readingWidth{};
   CellSize size{80, 24};
   std::string imageGeometry;
-  ui::Ref<Button> settingsFirst, settingsSecond, settingsLast, settingsClose;
+  ui::Ref<Button> settingsFirst, settingsDisabled, settingsSecond, settingsLast, settingsClose;
   ui::Ref<ScrollArea> settingsScroll;
   unsigned settingsActivations{};
 
@@ -518,7 +518,8 @@ struct SceneFixture {
                                                                               ui::button("Disabled",
                                                                                          [] {
                                                                                          })
-                                                                                .enabled(false),
+                                                                                .enabled(false)
+                                                                                .reference(settingsDisabled),
                                                                               ui::label("Not a control"),
                                                                               ui::button("Second",
                                                                                          [this] {
@@ -548,6 +549,10 @@ struct SceneFixture {
                                                                  [] {
                                                                  }))))),
         "fixture Settings layer");
+      chrome->settingsOptions = {{SettingKey::THEME, settingsFirst, {}},
+                                 {SettingKey::KEYMAP, settingsDisabled, {}},
+                                 {SettingKey::PAGES, settingsSecond, {}},
+                                 {SettingKey::SOURCE_WIDTH, settingsLast, {}}};
     } else if (withInfo) {
       ReadingModel::require(
         ui::mount(*managed,
@@ -2737,22 +2742,22 @@ void optionalGraphicFontControls(const std::filesystem::path &fixture) {
     scene.afterDispatch();
 #if READER_ENABLE_NATIVE_MATH
     if (formula)
-      check(scene.settingsFirst.text().get().value_or("") == "Formula: Noto Sans", "Formula font caption must update");
+      check(scene.settingsFirst.text().get().value_or("") == "Sans", "Formula font caption must update");
 #endif
 #if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
     if (labels)
-      check(scene.settingsSecond.text().get().value_or("") == "Labels: Noto Sans Mono", "Label font caption must update");
+      check(scene.settingsSecond.text().get().value_or("") == "Mono", "Label font caption must update");
 #endif
     book.model->viewOptions.formulaFont = GraphicFont::MONO;
     book.model->viewOptions.labelFont = GraphicFont::SANS;
     scene.afterDispatch();
 #if READER_ENABLE_NATIVE_MATH
     if (formula)
-      check(scene.settingsFirst.text().get().value_or("") == "Formula: Noto Sans Mono", "Formula font caption must refresh");
+      check(scene.settingsFirst.text().get().value_or("") == "Mono", "Formula font caption must refresh");
 #endif
 #if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
     if (labels)
-      check(scene.settingsSecond.text().get().value_or("") == "Labels: Noto Sans", "Label font caption must refresh");
+      check(scene.settingsSecond.text().get().value_or("") == "Sans", "Label font caption must refresh");
 #endif
   };
   checkControls(false, false);
