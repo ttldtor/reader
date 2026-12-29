@@ -34,7 +34,11 @@ void complexityMatrix(const std::shared_ptr<portals::SourceBudget> &budget, cons
                              Case{"composed-corners-and-fraction", R"(\prescript{a}{b}{X}_c^d+\frac{1}{1+x^2})"},
                              Case{"bounded-integral", R"(\int_0^{\frac{1}{2}} x^2\,dx)"},
                              Case{"whole-line-integral", R"(\int_{-\infty}^{\infty}\frac{1}{1+x^2}\,dx=\pi)"},
-                             Case{"function-in-fraction", R"(\frac{\sin(x)}{1+x^2})"}};
+                             Case{"function-in-fraction", R"(\frac{\sin(x)}{1+x^2})"},
+                             Case{"square-root", R"(\sqrt{1+x^2})"},
+                             Case{"nested-root-fraction", R"(\sqrt{\frac{1}{1+\sqrt{x_2}}})"},
+                             Case{"bracket-matrix", R"(\begin{bmatrix}1&x_2\\\frac{1}{2}&\sqrt{y}\end{bmatrix})"},
+                             Case{"nested-matrix", R"(\begin{pmatrix}x&\begin{matrix}1\\2\end{matrix}\end{pmatrix})"}};
   std::size_t combinations{};
   const auto initial = budget->usage().bytes;
 
@@ -430,6 +434,82 @@ int main() {
   const auto tooWide = subject::prepareFormula(R"(\frac{1}{2})", *font, *budget, widthLimit);
   check(!tooWide && tooWide.error() == subject::Error::LIMIT, "fraction width limit");
 
+  for (const auto *valid :
+       {R"(\sqrt{x})", R"(\sqrt{1+x^2})", R"(\sqrt{\frac{1}{\sqrt{x}}})", R"(\begin{matrix}x\end{matrix})",
+        R"(\begin{matrix}a&b\\c&d\end{matrix})", R"(\begin{pmatrix}1&x_2\\\frac{1}{2}&\sqrt{y}\end{pmatrix})",
+        R"(\begin{bmatrix}1\\2\\3\end{bmatrix}^2)", R"(\sqrt{\begin{matrix}1&2\end{matrix}})",
+        R"(\begin{matrix}\begin{bmatrix}x\end{bmatrix}&y\end{matrix})"}) {
+    check(subject::validateFormula(valid, 4096, 128).has_value(), valid);
+    render(valid);
+  }
+
+  for (const auto *invalid :
+       {R"(\sqrt)", R"(\sqrt x)", R"(\sqrt{})", R"(\sqrt{x)", R"(\begin{matrix}\end{matrix})",
+        R"(\begin{matrix}&x\end{matrix})", R"(\begin{matrix}x&\end{matrix})", R"(\begin{matrix}x&&y\end{matrix})",
+        R"(\begin{matrix}x\\\end{matrix})", R"(\begin{matrix}x&y\\z\end{matrix})", R"(\begin{matrix}x\end{bmatrix})",
+        R"(\begin{matrix}x)", R"(\begin matrix)"}) {
+    const auto result = subject::validateFormula(invalid, 4096, 128);
+    check(!result && result.error() == subject::Error::INVALID_INPUT, "malformed root/matrix rejected");
+  }
+
+  for (const auto *unsupported : {R"(\sqrt[3]{x})", R"(\begin{vmatrix}x\end{vmatrix})"}) {
+    check(!subject::validateFormula(unsupported, 4096, 128), "unsupported root/matrix remains source");
+  }
+
+  check(subject::validateFormula(R"(\sqrt{x})", 4096, 4).has_value(), "root exact node admission");
+  const auto rootNodes = subject::validateFormula(R"(\sqrt{x})", 4096, 3);
+  check(!rootNodes && rootNodes.error() == subject::Error::LIMIT, "root nodes charged");
+  check(subject::validateFormula(R"(\begin{matrix}x\end{matrix})", 4096, 5).has_value(), "matrix exact node admission");
+  const auto matrixNodes = subject::validateFormula(R"(\begin{matrix}x\end{matrix})", 4096, 4);
+  check(!matrixNodes && matrixNodes.error() == subject::Error::LIMIT, "matrix row and cell nodes charged");
+  std::string deepRoots = "x";
+
+  for (int depth = 0; depth < 32; ++depth)
+    deepRoots = R"(\sqrt{)" + deepRoots + "}";
+
+  check(subject::validateFormula(deepRoots, 4096, 128).has_value(), "root exact depth admission");
+  deepRoots = R"(\sqrt{)" + deepRoots + "}";
+  const auto rootDepth = subject::validateFormula(deepRoots, 4096, 128);
+  check(!rootDepth && rootDepth.error() == subject::Error::LIMIT, "root nesting bounded");
+
+  const auto rootGeometry = subject::prepareFormula(R"(\sqrt{x})", *font, *budget);
+  const auto xGeometry = subject::prepareFormula("x", *font, *budget);
+  check(rootGeometry && xGeometry && rootGeometry->extent.width > xGeometry->extent.width &&
+          rootGeometry->extent.height > xGeometry->extent.height,
+        "root sign and overbar surround visible radicand");
+  const auto matrixA = subject::prepareFormula(R"(\begin{matrix}i&WWW\\WW&i\end{matrix})", *font, *budget);
+  const auto matrixB = subject::prepareFormula(R"(\begin{matrix}WW&i\\i&WWW\end{matrix})", *font, *budget);
+  check(matrixA && matrixB && matrixA->extent == matrixB->extent,
+        "matrix column widths are independent of row ordering");
+  const auto matrixPlain = subject::prepareFormula(R"(\begin{matrix}1&2\\3&4\end{matrix})", *font, *budget);
+  const auto matrixBrackets = subject::prepareFormula(R"(\begin{bmatrix}1&2\\3&4\end{bmatrix})", *font, *budget);
+  const auto matrixParentheses = subject::prepareFormula(R"(\begin{pmatrix}1&2\\3&4\end{pmatrix})", *font, *budget);
+  check(matrixPlain && matrixBrackets && matrixParentheses && matrixBrackets->extent == matrixParentheses->extent &&
+          matrixBrackets->extent.width > matrixPlain->extent.width &&
+          matrixBrackets->extent.height > matrixPlain->extent.height,
+        "scaled matrix delimiters enclose the entire grid");
+  auto matrixWidthLimit = subject::Options{};
+  matrixWidthLimit.maxWidth = matrixBrackets->extent.width - 1;
+  const auto clippedMatrix =
+    subject::prepareFormula(R"(\begin{bmatrix}1&2\\3&4\end{bmatrix})", *font, *budget, matrixWidthLimit);
+  check(!clippedMatrix && clippedMatrix.error() == subject::Error::LIMIT,
+        "narrow matrix reports fallback instead of clipping cells");
+
+  check(subject::validateFormula("x&y", 4096, 128).has_value(),
+        "ampersands outside a matrix retain the existing ASCII atom grammar");
+  auto matrixHeightLimit = subject::Options{};
+  matrixHeightLimit.maxHeight = matrixBrackets->extent.height - 1;
+  const auto tooHighMatrix =
+    subject::prepareFormula(R"(\begin{bmatrix}1&2\\3&4\end{bmatrix})", *font, *budget, matrixHeightLimit);
+  check(!tooHighMatrix && tooHighMatrix.error() == subject::Error::LIMIT,
+        "matrix height bound returns fallback without partial grid");
+  const auto beforeRejected = (*budget)->usage().bytes;
+  auto rootWidthLimit = subject::Options{};
+  rootWidthLimit.maxWidth = 1;
+  check(!subject::prepareFormula(R"(\sqrt{\begin{matrix}x&y\end{matrix}})", *font, *budget, rootWidthLimit),
+        "rejected nested matrix/root obeys output budget");
+  check((*budget)->usage().bytes == beforeRejected, "rejected matrix/root releases transient columns and nodes");
+
   std::string source = "E=mc^2";
   auto prepared = subject::prepareFormula(source, *font, *budget);
   check(prepared.has_value() && prepared->baseline > 0, "formula layout");
@@ -446,6 +526,11 @@ int main() {
   auto limited = portals::SourceBudget::create(limitedOptions);
   check(limited.has_value(), "small budget");
   check(!subject::prepareFormula("E=mc^2", *font, *limited), "budget rejection");
+  std::string matrixSource = R"(\sqrt{\begin{pmatrix}1&x_2\\\frac{1}{2}&y\end{pmatrix}})";
+  auto ownedMatrix = subject::prepareFormula(matrixSource, *font, *budget);
+  check(ownedMatrix.has_value(), "owned matrix/root scene");
+  matrixSource.clear();
+  matrixSource.shrink_to_fit();
   std::string ownedSource = R"(\prescript{a}{b}{X}_c^d)";
   auto ownedCorners = subject::prepareFormula(ownedSource, *font, *budget);
   check(ownedCorners.has_value(), "owned prescript scene");
@@ -460,6 +545,8 @@ int main() {
   font = std::unexpected(portals::drawing::Error::INVALID_ARGUMENT);
   auto image = prepared->scene.render(*raster, prepared->extent, {0, 0, 0});
   check(image.has_value(), "scene retains font and source");
+  check(ownedMatrix->scene.render(*raster, ownedMatrix->extent, {0, 0, 0}).has_value(),
+        "matrix/root scene retains dynamic source and font after release");
   check(ownedCorners->scene.render(*raster, ownedCorners->extent, {0, 0, 0}).has_value(),
         "prescript scene retains dynamic source and font");
   check(ownedIntegral->scene.render(*raster, ownedIntegral->extent, {0, 0, 0}).has_value(),

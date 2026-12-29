@@ -61,6 +61,9 @@ enum class Kind {
   INTEGRAL,
   INFINITY_SIGN,
   FRACTION,
+  ROOT,
+  MATRIX,
+  MATRIX_ROW,
   SCRIPTS,
   PRESCRIPTS
 };
@@ -75,8 +78,10 @@ struct Node {
   Kind kind{};
   std::string_view text;
   std::size_t first{NONE}, next{NONE}, upper{NONE}, lower{NONE};
+  std::size_t columns{};
   Box box;
   double x{}, y{}, fontHeight{}, axis{}, stroke{};
+  double decorationTop{}, decorationBottom{}, decorationWidth{};
 };
 
 class Parser {
@@ -176,6 +181,105 @@ private:
     return node;
   }
 
+  std::expected<std::string_view, Error> environment() {
+    whitespace();
+
+    if (position_ == input_.size() || input_[position_] != '{')
+      return std::unexpected(Error::INVALID_INPUT);
+
+    const auto start = ++position_;
+
+    while (position_ < input_.size() && input_[position_] >= 'a' && input_[position_] <= 'z')
+      ++position_;
+
+    if (position_ == input_.size() || input_[position_] != '}')
+      return std::unexpected(Error::INVALID_INPUT);
+
+    const auto name = input_.substr(start, position_ - start);
+    ++position_;
+
+    return name;
+  }
+
+  void append(std::size_t parent, std::size_t previous, std::size_t child) {
+    if (!nodes_)
+      return;
+
+    if (previous == NONE)
+      (*nodes_)[parent].first = child;
+    else
+      (*nodes_)[previous].next = child;
+  }
+
+  std::expected<std::size_t, Error> matrix(std::size_t depth) {
+    auto name = environment();
+
+    if (!name)
+      return std::unexpected(name.error());
+
+    if (*name != "matrix" && *name != "pmatrix" && *name != "bmatrix")
+      return std::unexpected(Error::UNSUPPORTED);
+
+    auto matrix = add(Kind::MATRIX, *name);
+
+    if (!matrix)
+      return matrix;
+
+    std::size_t columns = 0, previousRow = NONE;
+
+    while (true) {
+      auto row = add(Kind::MATRIX_ROW);
+
+      if (!row)
+        return row;
+
+      append(*matrix, previousRow, *row);
+      previousRow = *row;
+      std::size_t count = 0, previousCell = NONE;
+
+      while (true) {
+        auto cell = sequence(depth + 1, true);
+
+        if (!cell)
+          return cell;
+
+        append(*row, previousCell, *cell);
+        previousCell = *cell;
+        ++count;
+
+        if (position_ == input_.size() || input_[position_] != '&')
+          break;
+
+        ++position_;
+      }
+
+      if (columns != 0 && columns != count)
+        return std::unexpected(Error::INVALID_INPUT);
+
+      columns = count;
+
+      if (input_.substr(position_, 2) == R"(\\)") {
+        position_ += 2;
+
+        continue;
+      }
+
+      if (input_.substr(position_, 4) != R"(\end)")
+        return std::unexpected(Error::INVALID_INPUT);
+
+      position_ += 4;
+      auto end = environment();
+
+      if (!end || *end != *name)
+        return std::unexpected(Error::INVALID_INPUT);
+
+      if (nodes_)
+        (*nodes_)[*matrix].columns = columns;
+
+      return matrix;
+    }
+  }
+
   std::expected<std::size_t, Error> primary(std::size_t depth) {
     whitespace();
 
@@ -220,6 +324,26 @@ private:
 
       if (command == "prescript")
         return prescript(depth);
+
+      if (command == "begin")
+        return matrix(depth);
+
+      if (command == "sqrt") {
+        auto root = add(Kind::ROOT);
+
+        if (!root)
+          return root;
+
+        auto radicand = group(depth);
+
+        if (!radicand)
+          return radicand;
+
+        if (nodes_)
+          (*nodes_)[*root].first = *radicand;
+
+        return root;
+      }
 
       if (command != "frac")
         return std::unexpected(Error::UNSUPPORTED);
@@ -304,7 +428,7 @@ private:
     }
   }
 
-  std::expected<std::size_t, Error> sequence(std::size_t depth) {
+  std::expected<std::size_t, Error> sequence(std::size_t depth, bool matrixCell = false) {
     if (depth > MAX_DEPTH)
       return std::unexpected(Error::LIMIT);
 
@@ -317,6 +441,10 @@ private:
     whitespace();
 
     while (position_ < input_.size() && input_[position_] != '}') {
+      if (matrixCell && (input_[position_] == '&' || input_.substr(position_, 2) == R"(\\)" ||
+                         input_.substr(position_, 4) == R"(\end)"))
+        break;
+
       auto child = atom(depth);
 
       if (!child)
@@ -387,6 +515,12 @@ public:
       return row(node, size);
     case Kind::FRACTION:
       return fraction(node, size);
+    case Kind::ROOT:
+      return root(node, size);
+    case Kind::MATRIX:
+      return matrix(node, size);
+    case Kind::MATRIX_ROW:
+      return std::unexpected(Error::INVALID_INPUT);
     case Kind::SCRIPTS:
       return scripts(node, size);
     case Kind::PRESCRIPTS:
@@ -418,6 +552,13 @@ public:
         return std::unexpected(mapDrawing(text.error()));
 
       return {};
+    }
+
+    if (node.kind == Kind::ROOT || node.kind == Kind::MATRIX) {
+      auto ornament = drawOrnament(node, builder, origin, foreground);
+
+      if (!ornament)
+        return ornament;
     }
 
     if (node.kind == Kind::FRACTION) {
@@ -673,6 +814,185 @@ private:
     return {};
   }
 
+  std::expected<void, Error> root(Node &node, double size) {
+    auto result = measure(node.first, size);
+
+    if (!result)
+      return result;
+
+    auto reference = font_.measure("=", size);
+
+    if (!reference)
+      return std::unexpected(mapDrawing(reference.error()));
+
+    auto &radicand = nodes_[node.first];
+    const double gap = std::max(2.0, size * 0.12);
+    node.stroke = std::max(1.0, size * 0.045);
+    node.decorationWidth = size * 0.55;
+    node.decorationTop = (reference->inkTop + reference->inkBottom) / 2;
+    node.decorationBottom = radicand.box.bottom + gap;
+    node.axis = radicand.box.top - gap;
+    radicand.x = node.decorationWidth + gap - radicand.box.left;
+    node.box.advance = radicand.x + radicand.box.right + gap;
+
+    const double allowance = node.stroke / 2 + 1;
+    node.box = {node.box.advance, -allowance, node.axis - allowance, node.box.advance + allowance,
+                node.decorationBottom + allowance};
+    include(node.box, radicand);
+
+    return {};
+  }
+
+  std::expected<void, Error> matrix(Node &node, double size) {
+    std::vector<double> columnWidths(node.columns);
+
+    // First measure every cell at the same text size. Row baselines follow the
+    // tallest ascent/descent in that row; columns use the widest visible ink.
+    for (auto rowIndex = node.first; rowIndex != NONE; rowIndex = nodes_[rowIndex].next) {
+      auto &matrixRow = nodes_[rowIndex];
+      std::size_t column = 0;
+
+      for (auto cell = matrixRow.first; cell != NONE; cell = nodes_[cell].next) {
+        auto measured = measure(cell, size);
+
+        if (!measured)
+          return measured;
+
+        const auto &item = nodes_[cell];
+        columnWidths[column] = std::max(columnWidths[column], item.box.right - item.box.left);
+        ++column;
+        include(matrixRow.box, item);
+      }
+    }
+
+    auto reference = font_.measure("=", size);
+
+    if (!reference)
+      return std::unexpected(mapDrawing(reference.error()));
+
+    const double columnGap = size * 0.65;
+    const double rowGap = std::max(3.0, size * 0.35);
+    const double delimiterGap = size * 0.15;
+    const bool delimited = node.text != "matrix";
+    double totalHeight = -rowGap, innerWidth = -columnGap;
+
+    for (auto rowIndex = node.first; rowIndex != NONE; rowIndex = nodes_[rowIndex].next)
+      totalHeight += nodes_[rowIndex].box.bottom - nodes_[rowIndex].box.top + rowGap;
+
+    for (double width : columnWidths)
+      innerWidth += width + columnGap;
+
+    node.axis = (reference->inkTop + reference->inkBottom) / 2;
+    node.stroke = std::max(1.0, size * 0.045);
+    node.decorationWidth = delimited ? size * 0.32 : 0;
+    node.decorationTop = node.axis - totalHeight / 2 - (delimited ? delimiterGap : 0);
+    node.decorationBottom = node.axis + totalHeight / 2 + (delimited ? delimiterGap : 0);
+    const double inset = delimited ? node.decorationWidth + delimiterGap : 0;
+    double rowTop = node.axis - totalHeight / 2;
+
+    for (auto rowIndex = node.first; rowIndex != NONE; rowIndex = nodes_[rowIndex].next) {
+      auto &matrixRow = nodes_[rowIndex];
+      const double rowHeight = matrixRow.box.bottom - matrixRow.box.top;
+      matrixRow.y = rowTop - matrixRow.box.top;
+      matrixRow.box = {};
+      double columnLeft = inset;
+      std::size_t column = 0;
+
+      for (auto cell = matrixRow.first; cell != NONE; cell = nodes_[cell].next) {
+        auto &item = nodes_[cell];
+        const double width = columnWidths[column++];
+        item.x = columnLeft + (width - (item.box.right - item.box.left)) / 2 - item.box.left;
+        include(matrixRow.box, item);
+        columnLeft += width + columnGap;
+      }
+
+      rowTop += rowHeight + rowGap;
+    }
+
+    const double advance = innerWidth + inset * 2;
+    const double allowance = delimited ? node.stroke / 2 + 1 : 0;
+    node.box = {advance, -allowance, node.decorationTop - allowance, advance + allowance,
+                node.decorationBottom + allowance};
+
+    for (auto rowIndex = node.first; rowIndex != NONE; rowIndex = nodes_[rowIndex].next)
+      include(node.box, nodes_[rowIndex]);
+
+    return {};
+  }
+
+  std::expected<void, Error> drawOrnament(const Node &node, portals::drawing::Builder &builder,
+                                          portals::drawing::Point origin, portals::drawing::Color color) const {
+    using Point = portals::drawing::Point;
+    auto line = [&](Point from, Point to) -> std::expected<void, Error> {
+      if (stop_.stop_requested())
+        return std::unexpected(Error::CANCELLED);
+
+      auto drawn =
+        builder.line({origin.x + from.x, origin.y + from.y}, {origin.x + to.x, origin.y + to.y}, node.stroke, color);
+
+      if (!drawn)
+        return std::unexpected(mapDrawing(drawn.error()));
+
+      return {};
+    };
+
+    if (node.kind == Kind::ROOT) {
+      const double width = node.decorationWidth;
+      const std::array<Point, 5> points{{{0, node.decorationTop},
+                                         {width * 0.22, node.decorationTop - node.fontHeight * 0.08},
+                                         {width * 0.48, node.decorationBottom},
+                                         {width, node.axis},
+                                         {node.box.advance, node.axis}}};
+
+      for (std::size_t index = 1; index < points.size(); ++index) {
+        auto drawn = line(points[index - 1], points[index]);
+
+        if (!drawn)
+          return drawn;
+      }
+
+      return {};
+    }
+
+    if (node.text == "matrix")
+      return {};
+
+    const double top = node.decorationTop, bottom = node.decorationBottom;
+    const double width = node.decorationWidth;
+
+    for (const bool right : {false, true}) {
+      auto point = [&](double x, double y) {
+        return Point{right ? node.box.advance - x : x, y};
+      };
+
+      if (node.text == "bmatrix") {
+        const std::array<Point, 4> points{{point(width, top), point(0, top), point(0, bottom), point(width, bottom)}};
+
+        for (std::size_t index = 1; index < points.size(); ++index) {
+          auto drawn = line(points[index - 1], points[index]);
+
+          if (!drawn)
+            return drawn;
+        }
+      } else {
+        auto previous = point(width, top);
+
+        for (std::size_t step = 1; step <= CURVE_STEPS; ++step) {
+          const double t = static_cast<double>(step) / CURVE_STEPS;
+          const auto next = point(width * (1 - std::sin(std::numbers::pi * t)), top + (bottom - top) * t);
+          auto drawn = line(previous, next);
+
+          if (!drawn)
+            return drawn;
+
+          previous = next;
+        }
+      }
+    }
+
+    return {};
+  }
+
   void alignCorners(Node &right, Node &left) {
     // A single-atom group is transparent: braces around a prescript must not
     // restore independent corner baselines. Rebuild each row on the way out.
@@ -851,7 +1171,9 @@ std::expected<Prepared, Error> prepareFormula(std::string_view input, const port
       o.fontHeight < MIN_FONT_HEIGHT || o.fontHeight > 128)
     return std::unexpected(Error::LIMIT);
 
-  auto credit = budget->reserve({.bytes = o.maxItems * sizeof(Node)});
+  // Matrix column widths are temporary doubles. Across nested matrices, the
+  // total number of simultaneously retained columns cannot exceed node count.
+  auto credit = budget->reserve({.bytes = o.maxItems * (sizeof(Node) + sizeof(double))});
 
   if (!credit)
     return std::unexpected(mapSource(credit.error()));
