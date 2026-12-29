@@ -276,3 +276,27 @@ checking that production source, CMake and dependency pins are unchanged and tha
 it is not a required check. Relevant contracts and documentation CI must pass
 before merge. Any source/build/pin change requires normal full CI. The separate
 main-CI cancellation boundary above still requires an actual continuation dispatch.
+
+## Reader 0.10.0 isolated Linux Debug copy recovery
+
+The producer linked Reader, then failed while executable post-build steps copied
+PDFium notices into one shared runtime directory. A bounded copy-only probe
+reproduced a concurrent-copy failure; serial controls passed. The runner's exact
+filesystem error code was not retained.
+
+`release-0100-debug-recovery.yml` is fixed to the immutable 0.10.0 source and the
+original producer. It checks tag/ancestry and a strict harness-only allowlist,
+builds only Linux Debug, and retains all 87 CTest and UI/native-graphics gates.
+The Ninja pool `reader_release_link=1` serializes entire link edges including
+post-build copies; compilation stays at two jobs. Its three executable edge
+bindings are verified before building. Future ordinary release runs use the same
+link pool.
+
+The recovery requires the producer's other three profiles to pass, then checks
+retained Windows Release output in xterm/Xvfb against the original package/EXE
+hashes. The producer remains failed; Release archives are never rebuilt or
+repackaged. Verify the combined producer/recovery/pixel ledger before creating
+a draft from those archives and their SHA256SUMS. Ordinary pre/post-publication
+asset checks still apply. A duplicate non-required push CI may be cancelled
+before compilation after this fixed recovery is dispatched; documentation and
+qualification remain active.

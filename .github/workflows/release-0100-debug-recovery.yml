@@ -1,0 +1,377 @@
+name: Reader 0.10.0 Linux Debug recovery
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  linux-debug:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            sdk: linux
+            config: Debug
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Verify fixed source, producer failure and harness scope
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_HARNESS: ${{ github.sha }}
+        run: |
+          git fetch origin main --tags
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((git rev-parse HEAD) -cne $env:DISPATCH_HARNESS) { throw 'Unexpected harness checkout' }
+          if ((git rev-parse 'refs/tags/v0.10.0^{commit}') -cne 'e407c9d0f251e99aae0108e3d79f32f988cac596') { throw 'Unexpected source tag' }
+          if ((git rev-parse 'refs/tags/v0.10.0') -cne '1591ef71d61c78b3c61d66c6987067486b6a730f') { throw 'Unexpected annotated tag object' }
+          git merge-base --is-ancestor e407c9d0f251e99aae0108e3d79f32f988cac596 $env:DISPATCH_HARNESS
+          if ($LASTEXITCODE -ne 0) { throw 'Source is not an ancestor of harness' }
+          git merge-base --is-ancestor $env:DISPATCH_HARNESS origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Harness is not on main' }
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/recovery-evidence" | Out-Null
+          git diff --name-only e407c9d0f251e99aae0108e3d79f32f988cac596 $env:DISPATCH_HARNESS | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/recovery-evidence/changed-paths.txt"
+          gh api repos/ttldtor/reader/actions/runs/52554326291 > "$env:RUNNER_TEMP/recovery-evidence/producer-run.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh run view 52554326291 --repo ttldtor/reader --json headSha,status,conclusion,jobs > "$env:RUNNER_TEMP/recovery-evidence/producer-jobs.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          import json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools/ci')
+          from recovery_0100 import validate_producer, validate_harness_paths
+          root = Path(os.environ['RUNNER_TEMP']) / 'recovery-evidence'
+          read = lambda name: json.loads((root / name).read_text(encoding='utf-8-sig'))
+          validate_harness_paths((root / 'changed-paths.txt').read_text(encoding='utf-8-sig').splitlines())
+          receipt = validate_producer(read('producer-run.json'), read('producer-jobs.json'))
+          identity = {'source_commit': 'e407c9d0f251e99aae0108e3d79f32f988cac596', 'harness_commit': os.environ['DISPATCH_HARNESS'], 'producer_run': 52554326291, 'producer_harness': 'e407c9d0f251e99aae0108e3d79f32f988cac596', 'tag': 'v0.10.0', 'producer_admission': receipt}
+          (root / 'identity.json').write_text(json.dumps(identity, indent=2) + '\n')
+          '@ | python -B -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git checkout --detach e407c9d0f251e99aae0108e3d79f32f988cac596
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Apply and identify the admitted test harness
+        shell: pwsh
+        env:
+          RELEASE_SOURCE: e407c9d0f251e99aae0108e3d79f32f988cac596
+          RELEASE_HARNESS: ${{ github.sha }}
+        run: |
+          $paths = @('.github/workflows/release.yml', 'tests/comic_smoke.py', 'tests/comic_palette_contract_tests.py', 'tests/settings_smoke_contract_tests.py', 'tests/release_harness_contract_tests.py', 'tests/portals_host_tests.cpp', 'tests/library_tests.cpp', 'tests/library_service_tests.cpp', 'tests/position_tests.cpp', 'tools/release/package.py', 'tools/ci/test_release_helpers.py', 'tools/ci/recovery_0100.py', 'tools/ci/test_recovery_0100.py')
+          git restore --source=$env:RELEASE_HARNESS --worktree -- $paths
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $blobs = @{}
+          foreach ($path in $paths) {
+            $actual = git hash-object -- $path
+            $expected = git rev-parse "$($env:RELEASE_HARNESS):$path"
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw "Harness overlay differs: $path" }
+            $blobs[$path] = $actual
+          }
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/qualification-evidence" | Out-Null
+          @{ source_commit = $env:RELEASE_SOURCE; harness_commit = $env:RELEASE_HARNESS; overlay_blobs = $blobs } |
+            ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/qualification-evidence/identity.json"
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+      - name: CI helper tests
+        shell: pwsh
+        run: |
+          python tools/ci/test_release_helpers.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/ci/test_fetch_conpty.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/comic_palette_contract_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/release_harness_contract_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/downloaded_books_smoke.py --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fetch matching Portals
+        shell: pwsh
+        run: |
+          $kind = if ('${{ matrix.config }}' -eq 'Debug') { 'source' } else { '${{ matrix.sdk }}' }
+          python tools/ci/fetch_portals.py $kind "$env:RUNNER_TEMP/portals"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fetch pinned Windows test console
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python tools/ci/fetch_conpty.py "$env:RUNNER_TEMP/conpty"
+      - name: Configure
+        shell: pwsh
+        run: |
+          $configureArgs = @('-S', '.', '-B', "$env:RUNNER_TEMP/reader-build", '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=${{ matrix.config }}', '-DREADER_BUILD_TESTS=ON', '-DREADER_ENABLE_NATIVE_MATH=ON', '-DREADER_ENABLE_NATIVE_DIAGRAMS=ON', '-DREADER_ENABLE_NATIVE_PLOTS=ON', '-DCMAKE_JOB_POOLS=reader_release_link=1', '-DCMAKE_JOB_POOL_LINK=reader_release_link')
+          if ('${{ matrix.config }}' -eq 'Debug') { $configureArgs += '-DREADER_PORTALS_PROVIDER=SOURCE', "-DREADER_PORTALS_SOURCE_DIR=$env:RUNNER_TEMP/portals" }
+          else { $configureArgs += "-DPortals_DIR=$env:RUNNER_TEMP/portals/lib/cmake/Portals" }
+          if ($IsWindows) {
+            $runtime = if ('${{ matrix.config }}' -eq 'Debug') { 'MultiThreadedDebug' } else { 'MultiThreaded' }
+            $configureArgs += "-DCMAKE_MSVC_RUNTIME_LIBRARY=$runtime", '-DCMAKE_CXX_FLAGS=/EHsc /bigobj'
+          }
+          if (-not $IsWindows) { $configureArgs += '-DCMAKE_C_COMPILER=/usr/bin/gcc-14', '-DCMAKE_CXX_COMPILER=/usr/bin/g++-14' }
+          cmake @configureArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify serialized post-link copy edges
+        shell: python
+        run: |
+          import hashlib, json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools/ci')
+          from recovery_0100 import verify_link_pool
+          build = Path(os.environ['RUNNER_TEMP']) / 'reader-build'
+          evidence = Path(os.environ['RUNNER_TEMP']) / 'recovery-evidence'
+          ninja, rules = (build / 'build.ninja').read_bytes(), (build / 'CMakeFiles/rules.ninja').read_bytes()
+          result = verify_link_pool(ninja.decode(), rules.decode())
+          result.update(build_ninja_sha256=hashlib.sha256(ninja).hexdigest(), rules_ninja_sha256=hashlib.sha256(rules).hexdigest())
+          (evidence / 'build.ninja').write_bytes(ninja)
+          (evidence / 'rules.ninja').write_bytes(rules)
+          (evidence / 'link-pool.json').write_text(json.dumps(result, indent=2) + '\n')
+      - name: Recovery contract tests
+        shell: pwsh
+        run: python -B tools/ci/test_recovery_0100.py
+      - name: Build
+        id: build
+        shell: pwsh
+        run: |
+          cmake --build "$env:RUNNER_TEMP/reader-build" --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Full CTest
+        id: build_test
+        shell: pwsh
+        run: |
+          # Isolate the catalogue's synchronous filesystem/SQLite work in Windows Debug.
+          # All tests and their own deadlines remain unchanged; compilation still uses two jobs.
+          $testParallel = if ($IsWindows -and '${{ matrix.config }}' -eq 'Debug') { 1 } else { 2 }
+          ctest --test-dir "$env:RUNNER_TEMP/reader-build" --output-on-failure --parallel $testParallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve raw inputs after build
+        if: always() && steps.build.outcome == 'success'
+        shell: python
+        env:
+          BUILD_RESULT: ${{ steps.build.outcome }}
+          CTEST_RESULT: ${{ steps.build_test.outcome }}
+          SNAPSHOT_PLATFORM: ${{ matrix.sdk }}
+          SNAPSHOT_CONFIG: ${{ matrix.config }}
+          RELEASE_SOURCE: e407c9d0f251e99aae0108e3d79f32f988cac596
+          RELEASE_HARNESS: ${{ github.sha }}
+        run: |
+          # BEGIN raw qualification snapshot
+          import hashlib, importlib.util, json, os, shutil
+          from pathlib import Path
+          if os.environ['BUILD_RESULT'] != 'success':
+              raise ValueError('Raw input snapshot requires a successful build')
+          ctest = os.environ['CTEST_RESULT']
+          if ctest not in {'success', 'failure', 'cancelled', 'skipped'}:
+              raise ValueError('Unknown CTest outcome for raw input snapshot')
+          root = Path(os.environ['RUNNER_TEMP'])
+          build = root / 'reader-build'
+          snapshot = root / 'retained-inputs'
+          (snapshot / 'build').mkdir(parents=True)
+          platform, config = os.environ['SNAPSHOT_PLATFORM'], os.environ['SNAPSHOT_CONFIG']
+          exe, library = ('reader.exe', 'pdfium.dll') if platform == 'windows' else ('reader', 'libpdfium.so')
+          for name in (exe, library, 'CMakeCache.txt'):
+              shutil.copy2(build / name, snapshot / 'build' / name)
+          test_log = build / 'Testing/Temporary/LastTest.log'
+          if test_log.is_file():
+              shutil.copy2(test_log, snapshot / 'LastTest.log')
+          if config == 'Release':
+              sdk = root / 'portals'
+              receipt = json.loads((sdk / 'reader-portals-receipt.json').read_text())
+              for name in [*receipt['files'], 'reader-portals-receipt.json']:
+                  relative = Path(name)
+                  if relative.is_absolute() or '..' in relative.parts or '.git' in relative.parts:
+                      raise ValueError('Unexpected SDK snapshot path')
+                  target = snapshot / 'sdk' / relative
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copy2(sdk / relative, target)
+              shutil.copytree(build / 'licenses/pdfium-8179', snapshot / 'build/licenses/pdfium-8179')
+              spec = importlib.util.spec_from_file_location('packager', Path('tools/release/package.py').resolve())
+              packager = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(packager)
+              for dependency, files in packager.EXTERNAL_NOTICES.items():
+                  for name in files:
+                      relative = Path('_deps') / (dependency + '-src') / name
+                      target = snapshot / 'build' / relative
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      shutil.copy2(build / relative, target)
+          def file_digest(path):
+              with path.open('rb') as stream:
+                  return hashlib.file_digest(stream, 'sha256').hexdigest()
+          files = {path.relative_to(snapshot).as_posix(): file_digest(path)
+                   for path in sorted(snapshot.rglob('*')) if path.is_file()}
+          identity = {'source_commit': os.environ['RELEASE_SOURCE'], 'harness_commit': os.environ['RELEASE_HARNESS'],
+                      'platform': platform, 'configuration': config, 'build': 'success', 'ctest': ctest,
+                      'ctest_log_present': test_log.is_file(), 'files': files}
+          (snapshot / 'identity.json').write_text(json.dumps(identity, indent=2) + '\n')
+          # END raw qualification snapshot
+      - name: Retain raw build and packaging inputs
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: inputs-${{ matrix.sdk }}-${{ matrix.config }}
+          path: ${{ runner.temp }}/retained-inputs
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+      - name: UI and paged-reader smoke
+        if: steps.build_test.outcome == 'success'
+        id: ui
+        shell: pwsh
+        run: |
+          $exe = if ($IsWindows) { 'reader.exe' } else { 'reader' }
+          $terminalArgs = @()
+          if ($IsWindows) { $terminalArgs = @('--conpty-dll', "$env:RUNNER_TEMP/conpty/conpty.dll") }
+          foreach ($scenario in @('settings', 'keymaps', 'themes', 'ux', 'opds')) {
+            python tests/reader_ui_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/ui-$scenario" --scenario $scenario @terminalArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python -m unittest discover -s tests -p test_native_screen.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/document_heading_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/document-heading-smoke" @terminalArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/downloaded_books_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/downloaded-books-smoke" @terminalArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($scenario in @('pdf', 'djvu', 'comic')) {
+            python "tests/${scenario}_smoke.py" --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/$scenario-smoke" @terminalArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python tests/two_page_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/two-page-smoke" @terminalArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native Markdown graphics smoke
+        if: steps.build_test.outcome == 'success' && steps.ui.outcome == 'success'
+        id: graphics
+        shell: pwsh
+        env:
+          READER_SOURCE_COMMIT: e407c9d0f251e99aae0108e3d79f32f988cac596
+        run: |
+          $exe = if ($IsWindows) { 'reader.exe' } else { 'reader' }
+          $terminalArgs = @()
+          if ($IsWindows) { $terminalArgs = @('--conpty-dll', "$env:RUNNER_TEMP/conpty/conpty.dll") }
+          python tests/native_graphics_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/native-graphics-smoke" @terminalArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Record completed qualification gates
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/qualification-evidence" -Force | Out-Null
+          @{ build_ctest = '${{ steps.build_test.outcome }}'; ui = '${{ steps.ui.outcome }}'; native_graphics = '${{ steps.graphics.outcome }}' } |
+            ConvertTo-Json | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/qualification-evidence/gates.json"
+      - name: Preserve qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualification-${{ matrix.sdk }}-${{ matrix.config }}
+          path: |
+            ${{ runner.temp }}/qualification-evidence
+            ${{ runner.temp }}/recovery-evidence
+            ${{ runner.temp }}/reader-build/Testing/Temporary/LastTest.log
+            ${{ runner.temp }}/ui-*
+            ${{ runner.temp }}/pdf-smoke
+            ${{ runner.temp }}/djvu-smoke
+            ${{ runner.temp }}/comic-smoke
+            ${{ runner.temp }}/two-page-smoke
+            ${{ runner.temp }}/document-heading-smoke
+            ${{ runner.temp }}/downloaded-books-smoke
+            ${{ runner.temp }}/native-graphics-smoke
+          if-no-files-found: error
+          retention-days: 14
+  terminal-pixels:
+    needs: linux-debug
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Verify complete producer qualification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, subprocess, sys, time
+          from pathlib import Path
+          sys.path.insert(0, 'tools/ci')
+          from recovery_0100 import validate_producer
+          def gh(*args):
+              return json.loads(subprocess.check_output(['gh', *args], text=True))
+          for attempt in range(13):
+              run = gh('api', 'repos/ttldtor/reader/actions/runs/52554326291')
+              jobs = gh('run', 'view', '52554326291', '--repo', 'ttldtor/reader', '--json', 'headSha,status,conclusion,jobs')
+              validate_producer(run, jobs, require_complete=run['status'] == 'completed')
+              if run['status'] == 'completed':
+                  Path('producer-run.json').write_text(json.dumps(run))
+                  Path('producer-jobs.json').write_text(json.dumps(jobs))
+                  break
+              if attempt == 12:
+                  raise TimeoutError('Producer remains incomplete; retain Linux Debug and retry only this pixel job after completion')
+              time.sleep(15)
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: inputs-windows-Release
+          path: retained
+          github-token: ${{ github.token }}
+          run-id: 52554326291
+      - uses: actions/download-artifact@v4
+        with:
+          name: qualification-windows-Release
+          path: qualification
+          github-token: ${{ github.token }}
+          run-id: 52554326291
+      - uses: actions/download-artifact@v4
+        with:
+          name: reader-windows
+          path: package
+          github-token: ${{ github.token }}
+          run-id: 52554326291
+      - name: Install reference terminal
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xterm x11-apps xfonts-base xauth xdotool
+      - name: Verify retained executable and portable package identity
+        env:
+          EXPECTED_SOURCE: e407c9d0f251e99aae0108e3d79f32f988cac596
+          EXPECTED_HARNESS: e407c9d0f251e99aae0108e3d79f32f988cac596
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, zipfile
+          root = pathlib.Path('.')
+          identity = json.loads((root / 'retained/identity.json').read_text())
+          assert identity['source_commit'] == os.environ['EXPECTED_SOURCE']
+          assert identity['harness_commit'] == os.environ['EXPECTED_HARNESS']
+          assert identity['platform'] == 'windows' and identity['configuration'] == 'Release'
+          expected = identity['files']['build/reader.exe']
+          assert hashlib.sha256((root / 'retained/build/reader.exe').read_bytes()).hexdigest() == expected
+          archives = list((root / 'package').glob('*.zip'))
+          assert len(archives) == 1
+          with zipfile.ZipFile(archives[0]) as archive:
+              members = [name for name in archive.namelist() if name.endswith('/reader.exe')]
+              assert len(members) == 1
+              assert hashlib.sha256(archive.read(members[0])).hexdigest() == expected
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              print('READER_EXE_SHA256=' + expected, file=output)
+          PY
+      - name: Check virtual-terminal contracts
+        run: python3 tests/test_virtual_terminal_pixels.py
+      - name: Replay retained output and check real framebuffer pixels
+        env:
+          EXPECTED_SOURCE: e407c9d0f251e99aae0108e3d79f32f988cac596
+        run: |
+          set -euo pipefail
+          for theme in dark light auto; do
+            xvfb-run -a -s '-screen 0 1280x960x24 -nolisten tcp' python3 tests/virtual_terminal_pixels.py \
+              --source "qualification/native-graphics-smoke/background-$theme" \
+              --out "pixels/$theme" --theme "$theme" \
+              --expected-exe-sha256 "$READER_EXE_SHA256" --expected-source-commit "$EXPECTED_SOURCE"
+          done
+      - name: Preserve reference-terminal frames and provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terminal-pixels-windows-Release
+          path: pixels
+          if-no-files-found: error
+          retention-days: 14
