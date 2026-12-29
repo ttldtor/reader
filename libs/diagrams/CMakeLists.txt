@@ -1,6 +1,6 @@
 # Copyright (c) 2026 ttldtor.
 # SPDX-License-Identifier: BSL-1.0
-add_library(reader_diagrams STATIC src/diagrams.cpp)
+add_library(reader_diagrams STATIC src/diagrams.cpp src/mermaid.cpp src/tree_layout.cpp)
 target_compile_features(reader_diagrams PUBLIC cxx_std_23)
 target_include_directories(reader_diagrams PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(reader_diagrams PUBLIC portals::drawing)
