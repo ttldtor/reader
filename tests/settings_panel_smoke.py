@@ -148,7 +148,7 @@ class SettingsFrame:
         self.focus = selected[0]
 
 
-def observe_settings(session, label='settings-observation', *, focused=None, expected=None):
+def observe_settings(session, label='settings-observation', *, focused=None, expected=None, previous_focus=None):
     """Wait for a complete fresh frame, then retain that exact coordinate/color snapshot."""
     deadline, failure = time.monotonic() + WAIT_SECONDS, None
     while time.monotonic() < deadline:
@@ -157,6 +157,7 @@ def observe_settings(session, label='settings-observation', *, focused=None, exp
         try:
             frame = SettingsFrame(session.observe())
             require(focused is None or frame.focus == focused, 'Unexpected Settings cursor: ' + frame.focus)
+            require(previous_focus is None or frame.focus != previous_focus, 'Settings cursor has not advanced')
             if expected:
                 name, wanted = expected
                 require(name in frame.options and canonical(frame.options[name].value) == wanted,
@@ -205,8 +206,7 @@ def focus_setting(session, name, label='settings-focus'):
         previous = current.focus
         session.send(key)
         session.idle()
-        current = observe_settings(session, label + '-' + str(index))
-        require(current.focus != previous, 'Setting is absent or disabled: ' + name)
+        current = observe_settings(session, label + '-' + str(index), previous_focus=previous)
     raise AssertionError('Setting navigation exceeded the finite option count: ' + name)
 
 
@@ -473,7 +473,7 @@ def self_test():
     """Exercise only the new modal-scoped same-row parser and focused-value negatives."""
     from types import SimpleNamespace
     normal, selected = ('#d8dee9', '#2e3440', False), ('#2e3440', '#88c0d0', True)
-    def screen(caption='Dark', outside=True, focus=True):
+    def screen(caption='Dark', outside=True, focus=True, formula_focus=False):
         rows = [' ' * 48 for _ in range(12)]
         rows[0] = ('Theme [ WRONG ]' if outside else '').ljust(48)
         rows[2] = '  ╭─[ Settings ]' + '─' * 23 + '[x]╮' + ' ' * 5
@@ -482,9 +482,13 @@ def self_test():
             rows[y] = ('  │' + ' ' * (right - 3) + '│').ljust(48)
         rows[10] = ('  ╰' + '─' * (right - 3) + '╯').ljust(48)
         rows[4] = ('  │ Theme        [ ' + caption + ' ]').ljust(right) + '│' + ' ' * (47 - right)
+        rows[5] = ('  │ Formula font [ Serif ]').ljust(right) + '│' + ' ' * (47 - right)
         colors = [[normal for _ in range(48)] for _ in range(12)]
+        formula_x = rows[5].index('Serif')
+        if formula_focus:
+            colors[5][formula_x:formula_x + 5] = [selected] * 5
         x = rows[4].index(caption, rows[4].index('['))
-        colors[4][x:x + len(caption)] = [selected if focus else normal] * len(caption)
+        colors[4][x:x + len(caption)] = [selected if focus and not formula_focus else normal] * len(caption)
         return SimpleNamespace(grid=[list(row[:48]) for row in rows], colors=colors)
     frame = SettingsFrame(screen())
     require(frame.focus == 'Theme' and frame.options['Theme'].value == 'Dark', 'Parser escaped modal bounds')
@@ -503,7 +507,46 @@ def self_test():
         pass
     else:
         raise AssertionError('Menu resolver accepted document text without a command')
-    return 6
+    from unittest.mock import patch
+
+    class FakeSession:
+        def __init__(self, advances):
+            self.child = self
+            self.advances = advances
+            self.sent = []
+            self.observations = 0
+        def wait(self, predicate, label, timeout):
+            require(predicate('╭─[ Settings ]'), 'Missing fake Settings')
+        def settle(self):
+            pass
+        def observe(self):
+            self.observations += 1
+            return screen(formula_focus=self.advances and self.observations >= 3)
+        def capture(self, label, screen):
+            pass
+        def send(self, key):
+            self.sent.append(key)
+        def idle(self):
+            pass
+
+    now = [0.0]
+    def sleep(seconds):
+        now[0] += seconds
+    with patch.object(time, 'monotonic', side_effect=lambda: now[0]), patch.object(time, 'sleep', side_effect=sleep):
+        delayed = FakeSession(True)
+        require(focus_setting(delayed, 'Formula font').focus == 'Formula font', 'Delayed focus was missed')
+        require(delayed.sent == [DOWN], 'Delayed focus resent a key')
+        now[0] = 0.0
+        stalled = FakeSession(False)
+        try:
+            focus_setting(stalled, 'Formula font')
+        except AssertionError as error:
+            require('Settings cursor has not advanced' in str(error), 'Wrong stalled focus failure')
+            require(WAIT_SECONDS <= now[0] < WAIT_SECONDS + .04 + 1e-9, 'Changed focus deadline')
+            require(stalled.sent == [DOWN], 'Stalled focus resent a key')
+        else:
+            raise AssertionError('Unchanged focus was accepted')
+    return 8
 
 
 def main(argv=None):
@@ -513,7 +556,7 @@ def main(argv=None):
     parser.add_argument('--conpty-dll', type=Path, help='Optional installed Windows ConPTY runtime')
     parser.add_argument('--profile', choices=('dark32', 'dark48', 'light32', 'light48'), help='One profile; default all four')
     parser.add_argument('--case', action='append', choices=('all', *CASES), help='Repeat to select groups; resume checks a fresh process with this run\'s isolated saved state')
-    parser.add_argument('--self-test', action='store_true', help='Run six deterministic parser/menu checks without input paths/processes/files')
+    parser.add_argument('--self-test', action='store_true', help='Run eight deterministic parser/menu/focus checks without input paths/processes/files')
     args = parser.parse_args(argv)
     if args.self_test:
         if any((args.exe, args.evidence_dir, args.profile, args.case, args.conpty_dll)):

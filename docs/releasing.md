@@ -277,26 +277,38 @@ it is not a required check. Relevant contracts and documentation CI must pass
 before merge. Any source/build/pin change requires normal full CI. The separate
 main-CI cancellation boundary above still requires an actual continuation dispatch.
 
-## Reader 0.10.0 isolated Linux Debug copy recovery
+## Reader 0.10.0 retained Debug qualification
 
-The producer linked Reader, then failed while executable post-build steps copied
-PDFium notices into one shared runtime directory. A bounded copy-only probe
-reproduced a concurrent-copy failure; serial controls passed. The runner's exact
-filesystem error code was not retained.
+The producer's two Release profiles succeeded. Linux Debug linked Reader but
+failed while copying shared PDFium notices; an isolated copy-only probe
+reproduced a concurrent-copy failure, while serial controls passed. The runner's
+exact filesystem error code was not retained. Windows Debug built and passed all
+87 CTest and ten UI suites, then the two-page observer rejected an unchanged old
+Settings frame before an already accepted Down key was rendered. The retained VT
+contains the subsequent correct focus. The observer now waits for that progress
+within its existing eight-second budget, without resending input.
 
-`release-0100-debug-recovery.yml` is fixed to the immutable 0.10.0 source and the
-original producer. It checks tag/ancestry and a strict harness-only allowlist,
-builds only Linux Debug, and retains all 87 CTest and UI/native-graphics gates.
-The Ninja pool `reader_release_link=1` serializes entire link edges including
-post-build copies; compilation stays at two jobs. Its three executable edge
-bindings are verified before building. Future ordinary release runs use the same
-link pool.
+`release-0100-debug-recovery.yml` is fixed to the immutable source and producer.
+It checks tag/ancestry and a strict harness-only allowlist. Only Linux Debug is
+rebuilt, with all 87 CTest and UI/native-graphics gates. Ninja's pool
+`reader_release_link=1` serializes complete link edges and post-build copies;
+compilation stays at two jobs. The three generated executable edges are checked
+before compilation. Ordinary future release runs use the same link pool.
 
-The recovery requires the producer's other three profiles to pass, then checks
-retained Windows Release output in xterm/Xvfb against the original package/EXE
-hashes. The producer remains failed; Release archives are never rebuilt or
-repackaged. Verify the combined producer/recovery/pixel ledger before creating
-a draft from those archives and their SHA256SUMS. Ordinary pre/post-publication
-asset checks still apply. A duplicate non-required push CI may be cancelled
-before compilation after this fixed recovery is dispatched; documentation and
-qualification remain active.
+Windows Debug instead downloads its retained runtime and qualification records,
+checks every snapshot hash, its complete CTest log and ten successful UI receipts,
+and runs only the interrupted two-page suite and the missing native-graphics
+suite on the same executable. No Windows build, CTest rerun or repeat of those
+ten completed suites is part of the continuation. Cache source/CRT identities
+are checked; relocation of a usable build tree is never assumed.
+
+The pixel gate requires both replacements and verifies the producer's two
+successful Release profiles and both specifically diagnosed Debug failures.
+It replays original Windows Release output in xterm/Xvfb with the original
+package/executable hashes. The producer and the first, pre-build guard rejection
+remain failed; they are not relabelled successful. Release archives are never
+rebuilt or repackaged. Verify the combined producer/retained/recovery/pixel ledger
+before creating a draft from those archives and SHA256SUMS. Ordinary asset checks
+before and after publication remain required. Duplicate non-required push CI may
+be cancelled before compilation after the bounded recovery is dispatched;
+documentation and qualification stay active.

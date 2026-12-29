@@ -757,13 +757,14 @@ Reader: группы и значения, стрелки и Tab, сохране�
 Новые собственные данные и VT/JSON/трасса ввода сохраняются в `--evidence-dir`.
 Сборки, сеть, пользовательские книги и состояние не затрагиваются. Это проверка
 терминальных ячеек, не физических пикселей. `--help` и `--self-test` работают
-без путей, файлов и дочерних процессов; `--self-test` проверяет только парсер.
+без путей, файлов и дочерних процессов; `--self-test` проверяет парсер, выбор пункта меню и ожидание движения фокуса.
 Коды: 0 — успех/справка, 1 — ошибка проверки/выполнения/ввода-вывода, 2 — аргументы.
 
 ### Fixed 0.10.0 recovery contracts
 
-`tools/ci/recovery_0100.py` is an internal library used by the fixed Linux Debug
-workflow to validate producer metadata, allowed paths and Ninja link-pool edges.
+`tools/ci/recovery_0100.py` is an internal library used by the fixed Debug recovery
+workflow to validate producer metadata, retained qualification, allowed paths and
+Ninja link-pool edges.
 It performs no downloads, builds or Reader launches. Run
 `python tools/ci/test_recovery_0100.py` for positive/negative contracts; `--help`
 shows the unittest runner help without running tests. See [release recovery](releasing.md).

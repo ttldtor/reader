@@ -1,9 +1,9 @@
 # Copyright (c) 2026 ttldtor.
 # SPDX-License-Identifier: BSL-1.0
-"""Reader 0.10.0 Linux Debug recovery policy, imported by its workflow.
+"""Reader 0.10.0 Debug recovery and retained-qualification policy, imported by its workflow.
 
-Inputs are GitHub run API and gh run view job JSON, changed paths, and generated
-Ninja files. Returns bounded receipts or raises ValueError for invalid evidence.
+Inputs are GitHub run API and gh run view job JSON, changed paths, generated
+Ninja files, and retained identity, CTest log and UI summaries. Returns bounded receipts or raises ValueError for invalid evidence.
 The workflow supplies the inputs; this module has no standalone CLI or writes.
 """
 import re
@@ -14,14 +14,16 @@ PRODUCER_RUN = 52554326291
 PRODUCER_HARNESS = SOURCE_COMMIT
 FAILED_JOB = 162604736879
 DEBUG_PROFILE = 'native (ubuntu-24.04, linux, Debug)'
+WINDOWS_DEBUG_PROFILE = 'native (windows-2022, windows, Debug)'
+WINDOWS_FAILED_JOB = 162604736859
 OTHER_PROFILES = (
     'native (ubuntu-24.04, linux, Release)',
     'native (windows-2022, windows, Release)',
-    'native (windows-2022, windows, Debug)',
 )
 ALLOWED_HARNESS_PATHS = frozenset((
     '.github/workflows/release.yml', '.github/workflows/release-0100-debug-recovery.yml',
     'tools/ci/recovery_0100.py', 'tools/ci/test_recovery_0100.py',
+    'tests/settings_panel_smoke.py',
     'docs/releasing.md', 'docs/releasing.ru.md', 'docs/developers.md', 'docs/developers.ru.md',
 ))
 REQUIRED_HARNESS_PATHS = frozenset((
@@ -68,7 +70,7 @@ def validate_producer(run_api_json, jobs_ghview_json, require_complete=False):
         require(isinstance(rows, list), 'Malformed jobs')
         by_name = {row['name']: row for row in rows}
         require(len(by_name) == len(rows), 'Duplicate job name')
-        required = set(OTHER_PROFILES) | {DEBUG_PROFILE, 'validate'}
+        required = set(OTHER_PROFILES) | {DEBUG_PROFILE, WINDOWS_DEBUG_PROFILE, 'validate'}
         expected = required | {'terminal-pixels', 'draft'}
         require(required <= set(by_name) <= expected, 'Unexpected or missing producer jobs')
         if require_complete:
@@ -85,6 +87,16 @@ def validate_producer(run_api_json, jobs_ghview_json, require_complete=False):
             matches = [step for step in steps if step.get('name') == name]
             require(len(matches) == 1 and matches[0].get('status') == 'completed' and
                     matches[0].get('conclusion') == conclusion, 'Wrong Debug step: ' + name)
+        windows = by_name[WINDOWS_DEBUG_PROFILE]
+        require(windows.get('databaseId') == WINDOWS_FAILED_JOB and
+                (windows.get('status'), windows.get('conclusion')) == ('completed', 'failure'),
+                'Wrong failed Windows Debug job')
+        for name, conclusion in (('Build', 'success'), ('Full CTest', 'success'),
+                                 ('UI and paged-reader smoke', 'failure'),
+                                 ('Native Markdown graphics smoke', 'skipped')):
+            matches = [step for step in windows['steps'] if step.get('name') == name]
+            require(len(matches) == 1 and matches[0].get('status') == 'completed' and
+                    matches[0].get('conclusion') == conclusion, 'Wrong Windows Debug step: ' + name)
         for name in OTHER_PROFILES:
             job = by_name[name]
             state = (job.get('status'), job.get('conclusion'))
@@ -101,6 +113,7 @@ def validate_producer(run_api_json, jobs_ghview_json, require_complete=False):
                 require(state in allowed, 'Unexpected downstream state: ' + name)
         return {'producer_run': PRODUCER_RUN, 'source_commit': SOURCE_COMMIT, 'tag': TAG,
                 'producer_harness': PRODUCER_HARNESS, 'failed_job': FAILED_JOB,
+                'windows_failed_job': WINDOWS_FAILED_JOB,
                 'producer_status': run['status'], 'producer_conclusion': run.get('conclusion'),
                 'complete': require_complete}
     except (KeyError, TypeError, AttributeError, IndexError) as error:
@@ -147,3 +160,46 @@ def verify_link_pool(build_ninja_text, rules_ninja_text):
             require(pools_used == [POOL], 'Wrong pool for target: ' + target)
     require(all(count == 1 for count in found.values()), 'Missing or duplicate executable link edge')
     return {'pool': POOL, 'depth': 1, 'targets': list(TARGETS)}
+
+
+RETAINED_UI = ('settings', 'keymaps', 'themes', 'ux', 'opds', 'pdf', 'djvu', 'comic',
+               'document-heading', 'downloaded-books')
+
+
+def validate_windows_retained(identity_json, last_test_log, ui_summaries):
+    """Validate producer snapshot metadata, complete CTest log and ten prior UI results.
+
+    Caller must independently verify every retained file against the snapshot hashes.
+    """
+    try:
+        identity = identity_json
+        require(identity.get('source_commit') == SOURCE_COMMIT and
+                identity.get('harness_commit') == PRODUCER_HARNESS, 'Wrong retained identity')
+        require(identity.get('platform') == 'windows' and identity.get('configuration') == 'Debug' and
+                identity.get('build') == 'success' and identity.get('ctest') == 'success' and
+                identity.get('ctest_log_present') is True, 'Wrong retained build state')
+        files = identity['files']
+        for path in ('build/reader.exe', 'build/pdfium.dll', 'LastTest.log'):
+            require(isinstance(files.get(path), str) and re.fullmatch(r'[0-9a-f]{64}', files[path]),
+                    'Missing or invalid retained hash: ' + path)
+        exe_sha = files['build/reader.exe']
+        headers = list(re.finditer(r'(?m)^(\d+)/(\d+) Test: ([^\r\n]+)\r?$', last_test_log))
+        require(len(headers) == 87 and {int(m[1]) for m in headers} == set(range(1, 88)) and
+                all(int(m[2]) == 87 for m in headers) and
+                len({m[3] for m in headers}) == 87, 'Incomplete retained CTest log')
+        for index, header in enumerate(headers):
+            section = last_test_log[header.end():headers[index + 1].start() if index + 1 < len(headers) else len(last_test_log)]
+            pieces = section.split('<end of output>', 1)
+            require(len(pieces) == 2 and re.findall(r'(?m)^Test (Passed|Failed)\.\r?$', pieces[1]) == ['Passed'],
+                    'Incomplete or failed retained test: ' + header[3])
+        require(isinstance(ui_summaries, dict) and set(ui_summaries) == set(RETAINED_UI),
+                'Wrong retained UI inventory')
+        for name in RETAINED_UI:
+            summary = ui_summaries[name]
+            require(summary.get('passed') is True, 'Retained UI did not pass: ' + name)
+            if name in ('document-heading', 'downloaded-books') or 'executable_sha256' in summary:
+                require(summary.get('executable_sha256') == exe_sha, 'Wrong UI executable: ' + name)
+        return {'retained_ctest': 87, 'retained_ui': list(RETAINED_UI), 'executable_sha256': exe_sha,
+                'missing': ['two-page', 'native-graphics']}
+    except (KeyError, TypeError, AttributeError, IndexError) as error:
+        raise ValueError('Malformed retained Windows evidence') from error

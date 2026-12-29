@@ -20,6 +20,11 @@ def evidence(complete=False):
              'conclusion': 'failure', 'steps': [
                  {'name': 'Configure', 'status': 'completed', 'conclusion': 'success'},
                  {'name': 'Build', 'status': 'completed', 'conclusion': 'failure'}]}]
+    rows.append({'name': policy.WINDOWS_DEBUG_PROFILE, 'databaseId': 162604736859,
+                 'status': 'completed', 'conclusion': 'failure', 'steps': [
+                     {'name': name, 'status': 'completed', 'conclusion': conclusion}
+                     for name, conclusion in (('Build', 'success'), ('Full CTest', 'success'),
+                         ('UI and paged-reader smoke', 'failure'), ('Native Markdown graphics smoke', 'skipped'))]})
     rows.extend({'name': name, 'status': 'completed' if complete else 'in_progress',
                  'conclusion': 'success' if complete else ''} for name in policy.OTHER_PROFILES)
     if complete:
@@ -66,7 +71,12 @@ class ProducerTests(unittest.TestCase):
             lambda j: j['jobs'][1].update(databaseId=1),
             lambda j: j['jobs'][1]['steps'][0].update(conclusion='failure'),
             lambda j: j['jobs'][1]['steps'].pop(),
-            lambda j: j['jobs'][2].update(status='completed', conclusion='failure'),
+            lambda j: j['jobs'][3].update(status='completed', conclusion='failure'),
+            lambda j: j['jobs'][2].update(databaseId=1),
+            lambda j: j['jobs'][2]['steps'][0].update(conclusion='failure'),
+            lambda j: j['jobs'][2]['steps'][1].update(conclusion='failure'),
+            lambda j: j['jobs'][2]['steps'][2].update(conclusion='success'),
+            lambda j: j['jobs'][2]['steps'][3].update(conclusion='success'),
             lambda j: j['jobs'].pop(0),
             lambda j: j['jobs'].append(copy.deepcopy(j['jobs'][0])),
         ):
@@ -94,6 +104,57 @@ class PathsTests(unittest.TestCase):
                       list(policy.REQUIRED_HARNESS_PATHS) * 2):
             with self.subTest(paths=paths), self.assertRaises(ValueError):
                 policy.validate_harness_paths(paths)
+
+
+def retained():
+    sha = 'a' * 64
+    identity = {'source_commit': policy.SOURCE_COMMIT, 'harness_commit': policy.PRODUCER_HARNESS,
+                'platform': 'windows', 'configuration': 'Debug', 'build': 'success', 'ctest': 'success',
+                'ctest_log_present': True, 'files': {'build/reader.exe': sha,
+                    'build/pdfium.dll': 'b' * 64, 'LastTest.log': 'c' * 64}}
+    log = ''.join(f'{i}/87 Test: test-{i}\nOutput:\n<end of output>\nTest Passed.\n' for i in range(1, 88))
+    ui = {name: {'passed': True} for name in policy.RETAINED_UI}
+    for name in ('document-heading', 'downloaded-books'):
+        ui[name]['executable_sha256'] = sha
+    return identity, log, ui
+
+
+class RetainedTests(unittest.TestCase):
+    def test_complete_retained_results(self):
+        identity, log, ui = retained()
+        receipt = policy.validate_windows_retained(identity, log, ui)
+        self.assertEqual(receipt['retained_ctest'], 87)
+        self.assertEqual(receipt['missing'], ['two-page', 'native-graphics'])
+        self.assertEqual(len(receipt['retained_ui']), 10)
+
+    def test_rejects_bad_snapshot_and_ui(self):
+        identity, log, ui = retained()
+        variants = []
+        for field, value in (('source_commit', 'bad'), ('harness_commit', 'bad'), ('platform', 'linux'),
+                             ('configuration', 'Release'), ('build', 'failure'), ('ctest', 'failure'),
+                             ('ctest_log_present', False)):
+            bad = copy.deepcopy(identity)
+            bad[field] = value
+            variants.append((bad, log, ui))
+        bad = copy.deepcopy(identity)
+        del bad['files']['build/pdfium.dll']
+        variants.append((bad, log, ui))
+        for name in ('document-heading', 'downloaded-books', 'settings'):
+            bad = copy.deepcopy(ui)
+            bad[name]['executable_sha256'] = 'f' * 64
+            variants.append((identity, log, bad))
+        bad = copy.deepcopy(ui)
+        del bad['pdf']
+        variants.append((identity, log, bad))
+        bad = copy.deepcopy(ui)
+        bad['comic']['passed'] = False
+        variants.append((identity, log, bad))
+        variants.extend(((identity, log.replace('87/87 Test:', '86/87 Test:'), ui),
+                         (identity, log.replace('Test Passed.', 'Test Failed.', 1), ui),
+                         (identity, log.replace('<end of output>', '', 1), ui)))
+        for item in variants:
+            with self.subTest(item=item), self.assertRaises(ValueError):
+                policy.validate_windows_retained(*item)
 
 
 class NinjaTests(unittest.TestCase):

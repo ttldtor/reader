@@ -1,4 +1,4 @@
-name: Reader 0.10.0 Linux Debug recovery
+name: Reader 0.10.0 Debug recovery
 on:
   workflow_dispatch:
 permissions:
@@ -61,7 +61,7 @@ jobs:
           RELEASE_SOURCE: e407c9d0f251e99aae0108e3d79f32f988cac596
           RELEASE_HARNESS: ${{ github.sha }}
         run: |
-          $paths = @('.github/workflows/release.yml', 'tests/comic_smoke.py', 'tests/comic_palette_contract_tests.py', 'tests/settings_smoke_contract_tests.py', 'tests/release_harness_contract_tests.py', 'tests/portals_host_tests.cpp', 'tests/library_tests.cpp', 'tests/library_service_tests.cpp', 'tests/position_tests.cpp', 'tools/release/package.py', 'tools/ci/test_release_helpers.py', 'tools/ci/recovery_0100.py', 'tools/ci/test_recovery_0100.py')
+          $paths = @('.github/workflows/release.yml', 'tests/comic_smoke.py', 'tests/comic_palette_contract_tests.py', 'tests/settings_smoke_contract_tests.py', 'tests/release_harness_contract_tests.py', 'tests/portals_host_tests.cpp', 'tests/library_tests.cpp', 'tests/library_service_tests.cpp', 'tests/position_tests.cpp', 'tools/release/package.py', 'tools/ci/test_release_helpers.py', 'tools/ci/recovery_0100.py', 'tools/ci/test_recovery_0100.py', 'tests/settings_panel_smoke.py')
           git restore --source=$env:RELEASE_HARNESS --worktree -- $paths
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $blobs = @{}
@@ -278,8 +278,159 @@ jobs:
             ${{ runner.temp }}/native-graphics-smoke
           if-no-files-found: error
           retention-days: 14
+  windows-debug-ui:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Verify fixed source, producer failure and harness scope
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_HARNESS: ${{ github.sha }}
+        run: |
+          git fetch origin main --tags
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((git rev-parse HEAD) -cne $env:DISPATCH_HARNESS) { throw 'Unexpected harness checkout' }
+          if ((git rev-parse 'refs/tags/v0.10.0^{commit}') -cne 'e407c9d0f251e99aae0108e3d79f32f988cac596') { throw 'Unexpected source tag' }
+          if ((git rev-parse 'refs/tags/v0.10.0') -cne '1591ef71d61c78b3c61d66c6987067486b6a730f') { throw 'Unexpected annotated tag object' }
+          git merge-base --is-ancestor e407c9d0f251e99aae0108e3d79f32f988cac596 $env:DISPATCH_HARNESS
+          if ($LASTEXITCODE -ne 0) { throw 'Source is not an ancestor of harness' }
+          git merge-base --is-ancestor $env:DISPATCH_HARNESS origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Harness is not on main' }
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/recovery-evidence" | Out-Null
+          git diff --name-only e407c9d0f251e99aae0108e3d79f32f988cac596 $env:DISPATCH_HARNESS | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/recovery-evidence/changed-paths.txt"
+          gh api repos/ttldtor/reader/actions/runs/52554326291 > "$env:RUNNER_TEMP/recovery-evidence/producer-run.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh run view 52554326291 --repo ttldtor/reader --json headSha,status,conclusion,jobs > "$env:RUNNER_TEMP/recovery-evidence/producer-jobs.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          import json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools/ci')
+          from recovery_0100 import validate_producer, validate_harness_paths
+          root = Path(os.environ['RUNNER_TEMP']) / 'recovery-evidence'
+          read = lambda name: json.loads((root / name).read_text(encoding='utf-8-sig'))
+          validate_harness_paths((root / 'changed-paths.txt').read_text(encoding='utf-8-sig').splitlines())
+          receipt = validate_producer(read('producer-run.json'), read('producer-jobs.json'))
+          identity = {'source_commit': 'e407c9d0f251e99aae0108e3d79f32f988cac596', 'harness_commit': os.environ['DISPATCH_HARNESS'], 'producer_run': 52554326291, 'producer_harness': 'e407c9d0f251e99aae0108e3d79f32f988cac596', 'tag': 'v0.10.0', 'producer_admission': receipt}
+          (root / 'identity.json').write_text(json.dumps(identity, indent=2) + '\n')
+          '@ | python -B -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git checkout --detach e407c9d0f251e99aae0108e3d79f32f988cac596
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@v4
+        with:
+          name: inputs-windows-Debug
+          path: retained
+          github-token: ${{ github.token }}
+          run-id: 52554326291
+      - uses: actions/download-artifact@v4
+        with:
+          name: qualification-windows-Debug
+          path: producer-qualification
+          github-token: ${{ github.token }}
+          run-id: 52554326291
+      - name: Restore and identify the bounded observer harness
+        shell: pwsh
+        env:
+          DISPATCH_HARNESS: ${{ github.sha }}
+        run: |
+          $paths = @('tools/ci/recovery_0100.py', 'tools/ci/test_recovery_0100.py', 'tests/settings_panel_smoke.py')
+          git restore --source=$env:DISPATCH_HARNESS --worktree -- $paths
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $blobs = @{}
+          foreach ($path in $paths) {
+            $actual = git hash-object -- $path
+            $expected = git rev-parse "$($env:DISPATCH_HARNESS):$path"
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $expected) { throw "Unexpected overlay bytes: $path" }
+            $blobs[$path] = $actual
+          }
+          $blobs | ConvertTo-Json | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/recovery-evidence/overlay-blobs.json"
+      - name: Verify retained executable, complete CTest and passed UI prefix
+        id: retained
+        shell: python
+        run: |
+          import hashlib, json, os, sys
+          from pathlib import Path, PurePosixPath
+          sys.path.insert(0, 'tools/ci')
+          from recovery_0100 import validate_windows_retained
+          read = lambda p: json.loads(p.read_text(encoding='utf-8-sig'))
+          retained, prefix = Path('retained'), Path('producer-qualification')
+          identity = read(retained / 'identity.json')
+          expected = identity['files']
+          actual = {p.relative_to(retained).as_posix() for p in retained.rglob('*') if p.is_file()} - {'identity.json'}
+          assert len({p.casefold() for p in actual}) == len(actual)
+          assert len({p.casefold() for p in expected}) == len(expected)
+          assert {p.casefold() for p in actual} == {p.casefold() for p in expected}
+          for name, digest in expected.items():
+              relative = PurePosixPath(name)
+              assert not relative.is_absolute() and '..' not in relative.parts
+              path = retained / name
+              assert not path.is_symlink() and hashlib.sha256(path.read_bytes()).hexdigest() == digest
+          log = prefix / 'reader-build/Testing/Temporary/LastTest.log'
+          assert hashlib.sha256(log.read_bytes()).hexdigest() == expected['LastTest.log']
+          paths = {name: 'ui-' + name + '/summary.json' for name in ('settings', 'keymaps', 'themes', 'ux', 'opds')}
+          paths.update({name: name + '-smoke/result.json' for name in ('pdf', 'djvu', 'comic')})
+          paths.update({'document-heading': 'document-heading-smoke/summary.json', 'downloaded-books': 'downloaded-books-smoke/summary.json'})
+          summaries = {name: read(prefix / path) for name, path in paths.items()}
+          receipt = validate_windows_retained(identity, log.read_text(encoding='utf-8-sig'), summaries)
+          cache = {}
+          for line in (retained / 'build/CMakeCache.txt').read_text(encoding='utf-8-sig').splitlines():
+              if '=' in line and ':' in line.split('=', 1)[0] and not line.startswith(('#', '//')):
+                  key, value = line.split('=', 1); cache[key.split(':', 1)[0]] = value
+          assert cache['CMAKE_BUILD_TYPE'] == 'Debug'
+          assert cache['CMAKE_MSVC_RUNTIME_LIBRARY'] == 'MultiThreadedDebug'
+          assert cache['READER_PORTALS_PROVIDER'] == 'SOURCE'
+          evidence = Path(os.environ['RUNNER_TEMP']) / 'recovery-evidence'
+          receipt['snapshot_identity'] = identity
+          receipt['ui_summary_sha256'] = {name: hashlib.sha256((prefix / path).read_bytes()).hexdigest() for name, path in paths.items()}
+          (evidence / 'retained-validation.json').write_text(json.dumps(receipt, indent=2) + '\n')
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              print('RETAINED_READER_EXE=' + str((retained / 'build/reader.exe').resolve()), file=output)
+              print('RETAINED_READER_SHA256=' + receipt['executable_sha256'], file=output)
+      - name: Fetch pinned Windows console
+        shell: pwsh
+        run: python tools/ci/fetch_conpty.py "$env:RUNNER_TEMP/conpty"
+      - name: Check observer contracts
+        shell: pwsh
+        run: python -B tests/settings_panel_smoke.py --self-test
+      - name: Complete two-page UI on the retained executable
+        id: two_page
+        shell: pwsh
+        run: python tests/two_page_smoke.py --exe "$env:RETAINED_READER_EXE" --conpty-dll "$env:RUNNER_TEMP/conpty/conpty.dll" --evidence-dir "$env:RUNNER_TEMP/two-page-smoke"
+      - name: Complete native Markdown graphics on the retained executable
+        id: graphics
+        if: steps.two_page.outcome == 'success'
+        shell: pwsh
+        env:
+          READER_SOURCE_COMMIT: e407c9d0f251e99aae0108e3d79f32f988cac596
+        run: python tests/native_graphics_smoke.py --exe "$env:RETAINED_READER_EXE" --conpty-dll "$env:RUNNER_TEMP/conpty/conpty.dll" --evidence-dir "$env:RUNNER_TEMP/native-graphics-smoke"
+      - name: Record retained and continuation gates
+        if: always()
+        shell: pwsh
+        run: |
+          @{ retained = '${{ steps.retained.outcome }}'; two_page = '${{ steps.two_page.outcome }}'; native_graphics = '${{ steps.graphics.outcome }}' } |
+            ConvertTo-Json | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/recovery-evidence/continuation-gates.json"
+          if ('${{ steps.retained.outcome }}' -eq 'success') {
+            $actual = (Get-FileHash -LiteralPath $env:RETAINED_READER_EXE -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -cne $env:RETAINED_READER_SHA256) { throw 'Retained executable changed during continuation' }
+          }
+      - name: Preserve retained qualification continuation
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualification-windows-Debug-continuation
+          path: |
+            ${{ runner.temp }}/recovery-evidence
+            ${{ runner.temp }}/two-page-smoke
+            ${{ runner.temp }}/native-graphics-smoke
+          if-no-files-found: error
+          retention-days: 14
   terminal-pixels:
-    needs: linux-debug
+    needs: [linux-debug, windows-debug-ui]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
