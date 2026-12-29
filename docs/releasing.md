@@ -312,3 +312,36 @@ before creating a draft from those archives and SHA256SUMS. Ordinary asset check
 before and after publication remain required. Duplicate non-required push CI may
 be cancelled before compilation after the bounded recovery is dispatched;
 documentation and qualification stay active.
+
+
+## Reader 0.11.0 retained integration-test qualification
+
+The original four-profile producer built Reader successfully and passed 86 of
+87 CTest checks per profile. Its remaining test still classified a newly supported
+Mermaid branch as unsupported source. The corrected test uses a genuinely
+unsupported shared-child graph and adds positive adapter checks for a tree,
+square root and matrix. No product, dependency, version or input limit changed.
+
+`release-0110-test-recovery.yml` is fixed to that producer, immutable tag and
+source. It verifies every retained file and the exact 86 passing tests plus the
+known line-167 failure before accepting a profile. Its allowlist admits only
+the test, recovery workflow/helpers and these guides. Negative admission tests
+reject other failures and changes to production/CMake/dependency inputs.
+
+The continuation builds only `reader_portals_document_tests` and its necessary
+libraries, then runs only `reader.portals_document`. Release test builds reuse
+the producer's verified SDK; Debug needs the same pinned source SDK for matching
+CRT. The original Reader executable is never rebuilt. Its hash is checked
+before and after the missing UI/native-graphics suites. Release archives are
+packaged for the first time from the unchanged retained executable, cache, SDK
+and notice inputs. The normal reference-terminal pixel gate and draft checks
+remain required. Source, producer harness and recovery harness stay separate.
+
+Preserve the failed producer and combine its 86 passes with the corrected test,
+missing UI gates and pixel qualification; do not relabel the producer successful.
+Only after the continuation is dispatched may its duplicate non-required push
+native CI be cancelled before compilation. Do not rerun the original producer.
+
+For later native-grammar changes, include `reader_portals_document_tests` in the
+focused component qualification: it checks supported/fallback behavior at the
+Reader-to-SDK boundary, which standalone engine tests cannot establish.

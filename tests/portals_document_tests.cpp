@@ -133,7 +133,7 @@ struct Resources {
 void unsupportedNativeDiagramsRemainSource() {
   const std::array<std::pair<std::string_view, std::string_view>, 5> cases{{
     {"mermaid", "sequenceDiagram\nA->>B: hello"},
-    {"mermaid", "flowchart LR\nA --> B\nA --> C"},
+    {"mermaid", "flowchart LR\nA --> B\nA --> C\nB --> D\nC --> D"},
     {"mermaid", "flowchart LR\nA --> B --> A"},
     {"mermaid", "flowchart LR\nA(Round) --> B[Box]"},
     {"diagram", "Input -> Process -> Output"},
@@ -166,6 +166,45 @@ void unsupportedNativeDiagramsRemainSource() {
     const auto *text = std::get_if<MixedTextFragment>(&page->fragments().front());
     check(text && text->bytes == content && text->blockEnd);
     check(resources.raster->usage().resources == 0);
+  }
+}
+
+void supportedExpandedNativeGraphicsRender() {
+  const std::array<std::pair<std::string_view, std::string_view>, 3> cases{{
+    {"mermaid", "flowchart LR\nA --> B\nA --> C"},
+    {"math", "\\sqrt{1+x^2}"},
+    {"math", "\\begin{pmatrix}1 & 2 \\\\ 3 & 4\\end{pmatrix}"},
+  }};
+
+  for (const auto &[language, content] : cases) {
+    Resources resources;
+    auto book = std::make_unique<Document>();
+    book->format = BookFormat::MARKDOWN;
+    Paragraph paragraph;
+    paragraph.preformatted = true;
+    paragraph.codeLanguage = language;
+    paragraph.spans = {{std::string(content)}};
+    book->blocks.emplace_back(std::move(paragraph));
+
+    auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+    check(adapter.has_value());
+    auto presentation = adapter->presentation();
+    presentation.graphicViewportWidth = 1000;
+    presentation.graphicFontHeight = 24;
+    check(adapter->setPresentation(presentation).has_value());
+
+    auto source = adapter->source();
+    auto request = source->begin(adapter->revision());
+    check(request.has_value());
+    auto page = worker([source, command = *request] {
+      return source->load(command);
+    });
+    check(page.has_value() && !page->fragments().empty());
+    const auto *image = std::get_if<MixedImageFragment>(&page->fragments().front());
+    check(image && image->image.valid());
+    check(image->image.budget() == resources.root);
+    check(image->transparent_color == presentation.palette.background);
+    check(std::get<Paragraph>(adapter->document()->blocks[0]).spans[0].text == content);
   }
 }
 
@@ -2016,6 +2055,7 @@ int main(int argc, char **argv) {
 #if READER_ENABLE_NATIVE_MATH && READER_ENABLE_NATIVE_DIAGRAMS
     nativeRootPressureRetainsImageKind();
     unsupportedNativeDiagramsRemainSource();
+    supportedExpandedNativeGraphicsRender();
     nativeGraphicBlocksPreserveCanonicalDocument();
     nativeFontRevisionsAreIndependent();
 #endif
