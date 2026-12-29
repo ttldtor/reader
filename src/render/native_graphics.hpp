@@ -10,7 +10,7 @@
 #include <portals/source_budget.hpp>
 #include <reader/portals_document.hpp>
 #include <stop_token>
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS || READER_ENABLE_NATIVE_CHEMISTRY
 #  include <portals/drawing.hpp>
 #endif
 
@@ -22,13 +22,13 @@
 namespace reader::detail {
 /** @brief Worker-safe holder of the bounded lazy bundled faces, charged to the document root. */
 struct NativeGraphics {
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS || READER_ENABLE_NATIVE_CHEMISTRY
   std::mutex mutex;
   std::array<std::optional<portals::drawing::Font>, 3> fonts;
 #endif
 };
 
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS || READER_ENABLE_NATIVE_CHEMISTRY
 #  if READER_ENABLE_NATIVE_PLOTS && READER_ENABLE_NATIVE_MATH
 using NativeScene = std::variant<portals::drawing::Scene, reader_plot_math::Scene>;
 #  else

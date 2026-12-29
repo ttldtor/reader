@@ -129,6 +129,122 @@ struct Resources {
   }
 };
 
+#if READER_ENABLE_NATIVE_CHEMISTRY
+void chemicalRingDefersAdmissionAfterText() {
+  Resources resources;
+  auto book = std::make_unique<Document>();
+
+  book->format = BookFormat::MARKDOWN;
+
+  Paragraph text;
+
+  text.spans = {{"Text before the chemical structure."}};
+  book->blocks.emplace_back(std::move(text));
+
+  Paragraph ring;
+
+  ring.preformatted = true;
+  ring.codeLanguage = "chemfig";
+  ring.spans = {{"*6(-=-=-=)"}};
+  book->blocks.emplace_back(std::move(ring));
+
+  auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+
+  check(adapter.has_value());
+
+  auto presentation = adapter->presentation();
+
+  presentation.graphicViewportWidth = 300;
+  presentation.graphicFontHeight = 24;
+  check(adapter->setPresentation(presentation).has_value());
+
+  auto source = adapter->source();
+  auto request = source->begin(adapter->revision());
+
+  check(request.has_value());
+
+  auto first = worker([source, command = *request] { return source->load(command); });
+
+  check(first.has_value() && first->fragments().size() == 1);
+  check(std::holds_alternative<MixedTextFragment>(first->fragments().front()));
+  check(resources.raster->usage().resources == 0);
+  check(first->continuation().edge != SourceEdge::FINAL_END);
+  request->start = {SourceAnchorKind::CURSOR, first->continuation().next, {}};
+
+  auto second = worker([source, command = *request] { return source->load(command); });
+
+  check(second.has_value() && second->fragments().size() == 1);
+  check(std::holds_alternative<MixedImageFragment>(second->fragments().front()));
+}
+#endif
+
+void chemicalBlocksPreserveCanonicalSource() {
+  const std::array<std::pair<std::string_view, std::string_view>, 7> cases{{
+    {"math", "\\ce{H2O}"},
+    {"math", "\\ce{SO4^2-}"},
+    {"chemfig", "*6(-=-=-=)"},
+    {"chemfig", "**6(------)"},
+    {"chemfig", "*6(-(-OH)=-=-=)"},
+    {"math", "\\ce{SO4^2-} trailing"},
+    {"math", "\\ce{H2O}\\ce{H2O}"},
+  }};
+
+  for (std::size_t index = 0; index < cases.size(); ++index) {
+    const auto &[language, content] = cases[index];
+
+    for (bool rendered : {true, false}) {
+      Resources resources;
+      auto book = std::make_unique<Document>();
+
+      book->format = BookFormat::MARKDOWN;
+
+      Paragraph paragraph;
+
+      paragraph.preformatted = true;
+      paragraph.codeLanguage = language;
+      paragraph.spans = {{std::string(content)}};
+      book->blocks.emplace_back(std::move(paragraph));
+
+      auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+
+      check(adapter.has_value());
+
+      auto presentation = adapter->presentation();
+
+      presentation.graphicViewportWidth = 300;
+      presentation.graphicFontHeight = 24;
+      presentation.renderedBlocks = rendered;
+      check(adapter->setPresentation(presentation).has_value());
+
+      auto source = adapter->source();
+      auto request = source->begin(adapter->revision());
+
+      check(request.has_value());
+
+      auto page = worker([source, command = *request] { return source->load(command); });
+
+      check(page.has_value() && !page->fragments().empty());
+
+      const bool imageExpected = READER_ENABLE_NATIVE_CHEMISTRY && rendered && index < 4;
+
+      if (imageExpected) {
+        const auto *image = std::get_if<MixedImageFragment>(&page->fragments().front());
+
+        check(image && image->image.valid());
+        check(image->image.budget() == resources.root);
+        check(image->transparent_color == presentation.palette.background);
+      } else {
+        const auto *text = std::get_if<MixedTextFragment>(&page->fragments().front());
+
+        check(text && text->bytes == content && text->blockEnd);
+        check(resources.raster->usage().resources == 0);
+      }
+
+      check(std::get<Paragraph>(adapter->document()->blocks[0]).spans[0].text == content);
+    }
+  }
+}
+
 #if READER_ENABLE_NATIVE_MATH && READER_ENABLE_NATIVE_DIAGRAMS
 void unsupportedNativeDiagramsRemainSource() {
   const std::array<std::pair<std::string_view, std::string_view>, 5> cases{{
@@ -2051,6 +2167,10 @@ int main(int argc, char **argv) {
     return 2;
   }
   try {
+#if READER_ENABLE_NATIVE_CHEMISTRY
+    chemicalRingDefersAdmissionAfterText();
+#endif
+    chemicalBlocksPreserveCanonicalSource();
     nativePlotBlocksPreserveKindAndSource();
 #if READER_ENABLE_NATIVE_MATH && READER_ENABLE_NATIVE_DIAGRAMS
     nativeRootPressureRetainsImageKind();

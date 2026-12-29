@@ -10,6 +10,7 @@ option(READER_BUILD_TESTS "Build Reader focused tests" ON)
 option(READER_BUILD_DOCS "Build API documentation with Doxygen" OFF)
 option(READER_ENABLE_NATIVE_MATH "Render supported Markdown math fences using native C++ drawing" OFF)
 option(READER_ENABLE_NATIVE_DIAGRAMS "Render supported Markdown diagram fences using native C++ drawing" OFF)
+option(READER_ENABLE_NATIVE_CHEMISTRY "Render bounded chemical formulae and structures using native C++ drawing" OFF)
 option(READER_ENABLE_NATIVE_PLOTS "Render sampled Markdown plots using native C++ drawing" OFF)
 set(READER_CLI_TEST_TIMEOUT 30 CACHE STRING "CLI process-test timeout in seconds")
 if(NOT READER_CLI_TEST_TIMEOUT MATCHES "^[1-9][0-9]*$")
@@ -382,7 +383,7 @@ target_link_libraries(reader_portals PUBLIC reader_book_layout)
 target_link_libraries(reader_portals PUBLIC portals::core reader_images reader_theme PRIVATE reader_probe reader_formats)
 
 # Optional engines, drawing and its embedded font stay outside the default link graph.
-if(READER_ENABLE_NATIVE_MATH OR READER_ENABLE_NATIVE_DIAGRAMS OR READER_ENABLE_NATIVE_PLOTS)
+if(READER_ENABLE_NATIVE_MATH OR READER_ENABLE_NATIVE_DIAGRAMS OR READER_ENABLE_NATIVE_PLOTS OR READER_ENABLE_NATIVE_CHEMISTRY)
   if(NOT TARGET portals::drawing)
     find_package(PortalsDrawing CONFIG REQUIRED)
   endif()
@@ -402,9 +403,15 @@ int main() {
   endif()
   target_sources(reader_portals PRIVATE src/render/native_graphics.cpp)
 endif()
-if(READER_ENABLE_NATIVE_MATH)
+if(READER_ENABLE_NATIVE_MATH OR READER_ENABLE_NATIVE_CHEMISTRY)
   add_subdirectory(libs/math)
+endif()
+if(READER_ENABLE_NATIVE_MATH)
   target_link_libraries(reader_portals PRIVATE reader_math)
+endif()
+if(READER_ENABLE_NATIVE_CHEMISTRY)
+  add_subdirectory(libs/chemistry)
+  target_link_libraries(reader_portals PRIVATE reader_chemistry)
 endif()
 if(READER_ENABLE_NATIVE_DIAGRAMS)
   add_subdirectory(libs/diagrams)
@@ -420,6 +427,7 @@ if(READER_ENABLE_NATIVE_PLOTS AND READER_ENABLE_NATIVE_MATH)
   target_link_libraries(reader_portals PRIVATE reader_plot_math)
 endif()
 target_compile_definitions(reader_portals PUBLIC
+  READER_ENABLE_NATIVE_CHEMISTRY=$<BOOL:${READER_ENABLE_NATIVE_CHEMISTRY}>
   READER_ENABLE_NATIVE_MATH=$<BOOL:${READER_ENABLE_NATIVE_MATH}>
   READER_ENABLE_NATIVE_DIAGRAMS=$<BOOL:${READER_ENABLE_NATIVE_DIAGRAMS}>
   READER_ENABLE_NATIVE_PLOTS=$<BOOL:${READER_ENABLE_NATIVE_PLOTS}>)
@@ -540,7 +548,7 @@ add_executable(reader src/main.cpp)
 reader_options(reader)
 target_link_libraries(reader PRIVATE reader_app)
 reader_pdfium_runtime(reader)
-if(READER_ENABLE_NATIVE_MATH OR READER_ENABLE_NATIVE_DIAGRAMS OR READER_ENABLE_NATIVE_PLOTS)
+if(READER_ENABLE_NATIVE_MATH OR READER_ENABLE_NATIVE_DIAGRAMS OR READER_ENABLE_NATIVE_PLOTS OR READER_ENABLE_NATIVE_CHEMISTRY)
   add_custom_command(TARGET reader POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:reader>/licenses"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -578,6 +586,9 @@ if(READER_BUILD_TESTS)
   add_test(NAME reader.images COMMAND reader_image_tests)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
+    add_test(NAME reader.chemistry_smoke_help COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/chemistry_smoke.py" --help)
+    set_tests_properties(reader.chemistry_smoke_help PROPERTIES TIMEOUT 10)
     add_test(NAME reader.ui_observer_contract COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/ui_observer_contract_tests.py")
     add_test(NAME reader.cli COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/cli_tests.py"
       "$<TARGET_FILE:reader>" "${PROJECT_SOURCE_DIR}/samples")

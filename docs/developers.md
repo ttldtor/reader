@@ -773,3 +773,6 @@ Ninja link-pool edges.
 It performs no downloads, builds or Reader launches. Run
 `python tools/ci/test_recovery_0100.py` for positive/negative contracts; `--help`
 shows the unittest runner help without running tests. See [release recovery](releasing.md).
+
+
+Optional chemistry: `READER_ENABLE_NATIVE_CHEMISTRY=ON`; see the [component and focused checks](chemistry.md).

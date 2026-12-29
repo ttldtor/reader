@@ -165,7 +165,7 @@ outer delimiter), `pmatrix` (parentheses) or `bmatrix` (square brackets).
 Separate columns with `&` and rows with `\\`; all rows must have the same
 number of nonempty cells. Cells can contain supported formulas, including
 fractions, indices and square roots. Malformed or oversized expressions retain
-their source. Indexed roots, aligned derivations, chemistry and full LaTeX
+their source. Indexed roots, aligned derivations and full LaTeX
 remain outside this subset.
 
 See [roots and matrices](../samples/roots-matrices.md) and
@@ -246,3 +246,6 @@ faces for mathematical blocks/titles and ordinary diagram/plot labels.
 
 For the component matrix, mixed fixture and transport commands, see
 [native graphics qualification](native-graphics-testing.md).
+
+
+Optional chemical formulae and benzene rings are described in the [chemistry guide](chemistry.md).

@@ -11,3 +11,6 @@ workflow: проверяет метаданные producer, сохранённу
 `python tools/ci/test_recovery_0100.py` проверяет положительные и отрицательные
 случаи; `--help` показывает справку unittest без запуска тестов.
 Подробнее: [восстановление релиза](releasing.ru.md).
+
+
+Химическая нотация включается через `READER_ENABLE_NATIVE_CHEMISTRY=ON`; см. [компонент и проверки](chemistry.ru.md).

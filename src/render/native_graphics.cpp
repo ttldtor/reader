@@ -1,6 +1,9 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include "native_graphics.hpp"
+#if READER_ENABLE_NATIVE_CHEMISTRY
+#  include <reader_chemistry/reader_chemistry.hpp>
+#endif
 #if READER_ENABLE_NATIVE_MATH
 #  include <reader_math/reader_math.hpp>
 #endif
@@ -20,7 +23,7 @@ using portals::SourceError;
 
 namespace {
 constexpr std::size_t MAX_GRAPHIC_INPUT_BYTES = 4096;
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS || READER_ENABLE_NATIVE_CHEMISTRY
 template <class Error> std::optional<SourceError> retryError(Error error) {
   if (error == Error::WOULD_BLOCK)
     return SourceError::WOULD_BLOCK;
@@ -50,13 +53,18 @@ std::expected<std::optional<NativePrepared>, SourceError>
 prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookFormat format,
                      const PortalsDocumentPresentation &presentation,
                      const std::shared_ptr<portals::SourceBudget> &budget, std::stop_token stop) {
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS || READER_ENABLE_NATIVE_CHEMISTRY
   if (stop.stop_requested())
     return std::unexpected(SourceError::CANCELLED);
   if (format != BookFormat::MARKDOWN || !paragraph.preformatted || !presentation.renderedBlocks ||
       presentation.graphicViewportWidth <= 0 || presentation.graphicFontHeight <= 0)
     return std::nullopt;
   bool math = false, diagram = false, plot = false;
+  bool chemical = false, structure = false;
+#  if READER_ENABLE_NATIVE_CHEMISTRY
+  chemical = paragraph.codeLanguage == "math";
+  structure = paragraph.codeLanguage == "chemfig";
+#  endif
 #  if READER_ENABLE_NATIVE_MATH
   math = paragraph.codeLanguage == "math";
 #  endif
@@ -66,7 +74,7 @@ prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookForm
 #  if READER_ENABLE_NATIVE_PLOTS
   plot = paragraph.codeLanguage == "plot";
 #  endif
-  if (!math && !diagram && !plot)
+  if (!math && !diagram && !plot && !chemical && !structure)
     return std::nullopt;
   auto scratch = budget->reserve({.bytes = MAX_GRAPHIC_INPUT_BYTES});
   if (!scratch)
@@ -85,6 +93,25 @@ prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookForm
   if (first == std::string_view::npos)
     return std::nullopt;
   text = text.substr(first, text.find_last_not_of(WHITESPACE) - first + 1);
+#  if READER_ENABLE_NATIVE_CHEMISTRY
+  if (chemical) {
+    chemical = text.starts_with("\\ce{") && text.ends_with("}");
+
+    if (chemical) {
+      math = false;
+      text = text.substr(4, text.size() - 5);
+
+      if (!reader_chemistry::validateChemicalFormula(text, MAX_GRAPHIC_INPUT_BYTES, 128))
+        return std::nullopt;
+    }
+  }
+
+  if (structure && !reader_chemistry::validateStructure(text, MAX_GRAPHIC_INPUT_BYTES, 128))
+    return std::nullopt;
+#  endif
+
+  if (!math && !diagram && !plot && !chemical && !structure)
+    return std::nullopt;
 #  if READER_ENABLE_NATIVE_MATH
   if (math && !reader_math::validateFormula(text, MAX_GRAPHIC_INPUT_BYTES, 128))
     return std::nullopt;
@@ -131,7 +158,7 @@ prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookForm
 
     return *slot;
   };
-  auto font = loadFont(math ? presentation.formulaFont : presentation.labelFont);
+  auto font = loadFont((math || chemical) ? presentation.formulaFont : presentation.labelFont);
 
   if (!font)
     return std::unexpected(font.error());
@@ -150,6 +177,21 @@ prepareNativeGraphic(NativeGraphics &state, const Paragraph &paragraph, BookForm
     }
     return std::optional<NativePrepared>{NativePrepared{std::move(prepared->scene), prepared->extent}};
   };
+#  if READER_ENABLE_NATIVE_CHEMISTRY
+  if (chemical || structure) {
+    reader_chemistry::Options options;
+
+    options.fontHeight = presentation.graphicFontHeight;
+    options.maxWidth = presentation.graphicViewportWidth;
+    options.foreground = foreground;
+    options.fill = background;
+
+    if (chemical)
+      return prepare(reader_chemistry::prepareChemicalFormula(text, *font, budget, options, stop));
+
+    return prepare(reader_chemistry::prepareStructure(text, *font, budget, options, stop));
+  }
+#  endif
 #  if READER_ENABLE_NATIVE_MATH
   if (math) {
     reader_math::Options options;

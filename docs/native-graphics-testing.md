@@ -99,3 +99,8 @@ in native XTerm: painted pixels were compared with the emitted SIXEL, and blank
 text-tail cells were checked exactly for stale graphics. Integer-percent SIXEL
 palette conversion uses the existing two-channel-unit reference tolerance for
 painted colors; page backgrounds are checked without that tolerance.
+
+
+## Chemistry
+
+The optional chemistry slice has its own [grammar and focused checks](chemistry.md). Run `python tests/chemistry_smoke.py --help` for the terminal runner, output and exit-code contract. It requires a chemistry-enabled binary; ordinary native graphics scenarios do not qualify chemistry.

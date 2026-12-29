@@ -912,7 +912,7 @@ public:
 
     if (!nextTextFile && !nextComic && !nextSdk.document()->blocks.empty()) {
       const auto block = std::min(nextPreference.anchor.block, nextSdk.document()->blocks.size() - 1);
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS || READER_ENABLE_NATIVE_CHEMISTRY
       // An explicit generated-image mark must not pass through legacy paragraph-byte conversion.
       if (nextPreference.generatedImageFraction &&
           std::holds_alternative<Paragraph>(nextSdk.document()->blocks[block])) {
@@ -1487,7 +1487,7 @@ public:
     } else if (!document->blocks.empty()) {
       pendingReveal =
         require(sdk->anchor(value.anchor.block, value.textByteOffset.value_or(0)), "Could not restore text history.");
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS || READER_ENABLE_NATIVE_CHEMISTRY
       if (value.generatedImageFraction && std::holds_alternative<Paragraph>(document->blocks[value.anchor.block])) {
         const auto row = std::visit(
           [](const auto &position) {
@@ -5534,7 +5534,7 @@ public:
               "Could not update focus marker setting.");
     }
 
-#if READER_ENABLE_NATIVE_MATH
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_CHEMISTRY
     if (chrome_->settingsFormulaFont.node() != Node<Button>{}) {
       require(
         chrome_->settingsFormulaFont.text().set(std::string(settingFontName(model_->viewOptions.formulaFont))).result(),
@@ -5781,7 +5781,7 @@ private:
     if (const auto *old = std::get_if<MixedImagePosition>(&anchor.position)) {
       if (auto *image = std::get_if<MixedImagePosition>(&fresh.position))
         image->fraction = old->fraction;
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS || READER_ENABLE_NATIVE_CHEMISTRY
       else if (std::holds_alternative<Paragraph>(model_->document->blocks[block])) {
         // Preserve a generated graphic's logical fraction until worker resolution
         // proves the new visual kind; the canonical document remains a paragraph.
@@ -5840,7 +5840,7 @@ private:
       desired.tableViewportColumns = columnWidth;
     }
 
-#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS || READER_ENABLE_NATIVE_CHEMISTRY
     // openPortalsTerminal has already established a SIXEL-capable pixel geometry.
     if (model_->document->format == BookFormat::MARKDOWN && model_->comicCell.width > 0 &&
         model_->comicCell.height > 0) {
@@ -8707,7 +8707,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                                             ThemeMode::DARK, ThemeMode::MIDNIGHT};
                                selectTheme(stepSettingChoice(model->themeMode, CHOICES, direction));
                              }),
-#if READER_ENABLE_NATIVE_MATH
+#if READER_ENABLE_NATIVE_MATH || READER_ENABLE_NATIVE_CHEMISTRY
                      setting(SettingKey::FORMULA_FONT, "Formula font", chrome->settingsFormulaFont,
                              [model](int direction) {
                                model->selectGraphicFont(true, direction);
