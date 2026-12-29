@@ -138,6 +138,17 @@ std::string utf8(const std::filesystem::path &path) {
   return {value.begin(), value.end()};
 }
 
+std::string driveSpelling(std::string text) {
+#ifdef _WIN32
+  // DOS drive letters are case-insensitive; preserve every directory and filename component.
+  if (text.size() >= 2 && text[1] == ':' && text[0] >= 'a' && text[0] <= 'z') {
+    text[0] = static_cast<char>(text[0] - 'a' + 'A');
+  }
+#endif
+
+  return text;
+}
+
 bool validCatalogue(std::string_view id) {
   return id.size() == 32 && std::ranges::all_of(id, [](char byte) {
            return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f');
@@ -178,9 +189,17 @@ bool validKey(std::string_view key) {
          digits == std::to_string(id);
 }
 
+bool sameLeafSpelling(std::string_view opened, std::string_view canonical) {
+  const auto openedBytes = std::u8string_view(reinterpret_cast<const char8_t *>(opened.data()), opened.size());
+  const auto canonicalBytes = std::u8string_view(reinterpret_cast<const char8_t *>(canonical.data()), canonical.size());
+
+  return std::filesystem::path(openedBytes).filename() == std::filesystem::path(canonicalBytes).filename();
+}
+
 struct Source {
   std::filesystem::path canonical;
   std::string path;
+  std::string openedPath;
   std::uintmax_t size{};
   std::int64_t modified{};
 };
@@ -224,6 +243,23 @@ Source sourceFor(const BookmarkBook &book) {
     ioError("Bookmark source changed since it was opened; saved bookmarks were preserved");
   }
 
+  // Optional provenance must not narrow the existing relative/non-normal source-path contract.
+  auto opened = std::filesystem::absolute(book.path, error);
+
+  if (!error) {
+    opened = opened.lexically_normal();
+    const auto text = utf8(opened);
+
+    // Lexical removal of symlink/.. components is safe only when this still names the loaded file.
+    if (validKey("path:" + text) && std::filesystem::equivalent(opened, source.canonical, error) && !error) {
+      const auto spelling = driveSpelling(text);
+
+      if (spelling != source.path && sameLeafSpelling(spelling, source.path)) {
+        source.openedPath = spelling;
+      }
+    }
+  }
+
   return source;
 }
 
@@ -231,6 +267,10 @@ struct BookRecord {
   std::string key;
   std::uintmax_t size{};
   std::int64_t modified{};
+  // Optional opened_path proves only parent aliases with unchanged exact leaf spelling.
+  // It is unmanaged provenance, never an unmanaged lookup or managed routing key.
+  // Older version-one records omit it; older readers reject this optional field without rewriting.
+  std::string openedPath;
   std::vector<std::string> aliases;
   std::vector<Bookmark> marks;
 };
@@ -318,6 +358,10 @@ std::string encode(const State &state, const BookmarkLimits &limits) {
     attribute(node, "key", book.key);
     attribute(node, "size", std::to_string(book.size));
     attribute(node, "mtime", std::to_string(book.modified));
+
+    if (!book.openedPath.empty()) {
+      attribute(node, "opened_path", book.openedPath);
+    }
 
     for (const auto &alias : book.aliases) {
       textChild(node, "alias", alias);
@@ -488,7 +532,7 @@ State readState(const std::filesystem::path &path, const BookmarkLimits &limits)
       invalid("Malformed or oversized bookmark book collection");
     }
 
-    validateAttributes(node, {"key", "size", "mtime"});
+    validateAttributes(node, {"key", "size", "mtime", "opened_path"});
 
     BookRecord book;
 
@@ -497,6 +541,15 @@ State readState(const std::filesystem::path &path, const BookmarkLimits &limits)
     if (!validKey(book.key) || !keys.insert(book.key).second || !number(node.attribute("size").value(), book.size) ||
         !number(node.attribute("mtime").value(), book.modified)) {
       invalid("Malformed or conflicting bookmark book identity");
+    }
+
+    if (const auto opened = node.attribute("opened_path")) {
+      book.openedPath = opened.value();
+
+      if (!book.key.starts_with("path:") || !validKey("path:" + book.openedPath) ||
+          !sameLeafSpelling(book.openedPath, std::string_view(book.key).substr(5))) {
+        invalid("Malformed unmanaged bookmark opened-path provenance");
+      }
     }
 
     std::unordered_set<std::string> aliases;
@@ -578,6 +631,27 @@ State readState(const std::filesystem::path &path, const BookmarkLimits &limits)
   return state;
 }
 
+bool ownedOrMissing(const std::filesystem::path &path, const Source &source) {
+  std::error_code error;
+  const bool exists = std::filesystem::exists(path, error);
+
+  if (error) {
+    ioError("Cannot inspect previous bookmark source path");
+  }
+
+  if (!exists) {
+    return true;
+  }
+
+  const bool same = std::filesystem::equivalent(path, source.canonical, error);
+
+  if (error) {
+    ioError("Cannot verify previous bookmark source ownership");
+  }
+
+  return same;
+}
+
 // Aliases are provenance, never authority for routing an unmanaged path to a publication.
 // Only caller-supplied catalogue/publication identity selects a managed record.
 std::vector<std::string> importPaths(const BookmarkBook &book, const Source &source, const BookmarkLimits &limits) {
@@ -594,30 +668,10 @@ std::vector<std::string> importPaths(const BookmarkBook &book, const Source &sou
       invalid("Bookmark legacy paths must be bounded absolute normalized paths");
     }
 
-#ifdef _WIN32
-    // Canonical Windows paths use an uppercase DOS drive; directory and file case remain significant.
-    if (text.size() >= 2 && text[1] == ':' && text[0] >= 'a' && text[0] <= 'z') {
-      text[0] = static_cast<char>(text[0] - 'a' + 'A');
-    }
-#endif
+    text = driveSpelling(std::move(text));
 
-    std::error_code error;
-    const bool exists = std::filesystem::exists(path, error);
-
-    if (error) {
-      ioError("Cannot inspect previous bookmark source path");
-    }
-
-    if (exists) {
-      const bool same = std::filesystem::equivalent(path, source.canonical, error);
-
-      if (error) {
-        ioError("Cannot verify previous bookmark source ownership");
-      }
-
-      if (!same) {
-        continue;
-      }
+    if (!ownedOrMissing(path, source)) {
+      continue;
     }
 
     if (std::ranges::find(paths, text) == paths.end()) {
@@ -644,6 +698,77 @@ void checkVersion(const BookRecord &record, const Source &source) {
   }
 }
 
+bool unchangedOpenedParent(const BookRecord &record) {
+  const auto opened =
+    std::u8string_view(reinterpret_cast<const char8_t *>(record.openedPath.data()), record.openedPath.size());
+  const auto canonical =
+    std::u8string_view(reinterpret_cast<const char8_t *>(record.key.data() + 5), record.key.size() - 5);
+  const auto openedParent = std::filesystem::path(opened).parent_path();
+  const auto canonicalParent = std::filesystem::path(canonical).parent_path();
+  std::error_code error;
+
+  for (const auto &parent : {openedParent, canonicalParent}) {
+    const bool exists = std::filesystem::exists(parent, error);
+
+    if (error) {
+      ioError("Cannot inspect saved bookmark opened-path parent");
+    }
+
+    if (!exists) {
+      return false;
+    }
+  }
+
+  const bool same = std::filesystem::equivalent(openedParent, canonicalParent, error);
+
+  if (error) {
+    ioError("Cannot verify saved bookmark opened-path parent binding");
+  }
+
+  return same;
+}
+
+// Examine bounded saved records only. A recorded spelling is usable solely through an explicit,
+// currently eligible caller alias; never resolve its now-missing parent to discover another record.
+std::vector<std::size_t> importCandidates(const State &state, const BookmarkBook &book, const Source &source,
+                                          const std::vector<std::string> &paths) {
+  std::vector<std::size_t> candidates;
+
+  for (std::size_t index = 0; index < state.books.size(); ++index) {
+    const auto &record = state.books[index];
+
+    if (!record.key.starts_with("path:")) {
+      continue;
+    }
+
+    const auto canonical = record.key.substr(5);
+    const bool exact = std::ranges::find(paths, canonical) != paths.end();
+    const bool proven =
+      !record.openedPath.empty() && sameLeafSpelling(record.openedPath, canonical) &&
+      std::ranges::any_of(book.legacyPaths, [&](const auto &path) {
+        const auto spelling = driveSpelling(utf8(path));
+
+        return spelling == driveSpelling(record.openedPath) && std::ranges::find(paths, spelling) != paths.end();
+      });
+
+    if (!exact && (!proven || !unchangedOpenedParent(record))) {
+      continue;
+    }
+
+    const auto bytes = std::u8string_view(reinterpret_cast<const char8_t *>(canonical.data()), canonical.size());
+
+    // Both key matches and provenance matches must respect the original canonical source owner.
+    if (!ownedOrMissing(std::filesystem::path(bytes), source)) {
+      continue;
+    }
+
+    checkVersion(record, source);
+    candidates.push_back(index); // One visit per record also deduplicates canonical/provenance matches.
+  }
+
+  return candidates;
+}
+
 Resolution resolve(State &state, const BookmarkBook &book, const Source &source, const BookmarkLimits &limits) {
   const auto key = book.managed ? managedKey(*book.managed) : "path:" + source.path;
   const auto existing = std::ranges::find(state.books, key, &BookRecord::key);
@@ -652,15 +777,11 @@ Resolution resolve(State &state, const BookmarkBook &book, const Source &source,
     checkVersion(*existing, source);
 
     if (book.managed) {
-      for (const auto &path : importPaths(book, source, limits)) {
-        const auto fallback = std::ranges::find(state.books, "path:" + path, &BookRecord::key);
+      const auto paths = importPaths(book, source, limits);
 
-        if (fallback != state.books.end()) {
-          checkVersion(*fallback, source);
-
-          if (!fallback->marks.empty()) {
-            invalid("Managed and explicit path bookmark states conflict; both records were preserved");
-          }
+      for (const auto index : importCandidates(state, book, source, paths)) {
+        if (!state.books[index].marks.empty()) {
+          invalid("Managed and explicit path bookmark states conflict; both records were preserved");
         }
       }
     }
@@ -677,26 +798,17 @@ Resolution resolve(State &state, const BookmarkBook &book, const Source &source,
   }
 
   const auto paths = importPaths(book, source, limits);
-  std::vector<std::size_t> candidates;
+  auto candidates = importCandidates(state, book, source, paths);
   std::optional<std::string> signature;
 
-  for (const auto &path : paths) {
-    const auto found = std::ranges::find(state.books, "path:" + path, &BookRecord::key);
-
-    if (found == state.books.end()) {
-      continue;
-    }
-
-    checkVersion(*found, source);
-
-    const auto candidate = markSignature(*found);
+  for (const auto index : candidates) {
+    const auto candidate = markSignature(state.books[index]);
 
     if (signature && *signature != candidate) {
       invalid("Conflicting explicit legacy bookmark states; existing records were preserved");
     }
 
     signature = candidate;
-    candidates.push_back(static_cast<std::size_t>(found - state.books.begin()));
   }
 
   if (candidates.empty()) {
@@ -706,6 +818,7 @@ Resolution resolve(State &state, const BookmarkBook &book, const Source &source,
   BookRecord managed = state.books[candidates.front()];
 
   managed.key = key;
+  managed.openedPath.clear();
   managed.aliases = paths;
   std::ranges::sort(candidates, std::greater<>());
 
@@ -747,6 +860,7 @@ BookRecord &createRecord(State &state, const BookmarkBook &book, const Source &s
   BookRecord record;
 
   record.key = book.managed ? managedKey(*book.managed) : "path:" + source.path;
+  record.openedPath = book.managed ? std::string{} : source.openedPath;
   record.size = source.size;
   record.modified = source.modified;
 

@@ -2,17 +2,25 @@
 // SPDX-License-Identifier: BSL-1.0
 #include "../src/state_lease.hpp"
 #include "reader/bookmarks.hpp"
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <mutex>
 #include <pugixml.hpp>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
+
+#ifdef _WIN32
+#  include <winioctl.h>
+#endif
 
 namespace fs = std::filesystem;
 using namespace reader;
@@ -108,6 +116,115 @@ void copyVersion(const fs::path &from, const fs::path &to) {
 
   fs::copy_file(from, to);
   fs::last_write_time(to, modified);
+}
+
+// The alias always lives inside its owning Fixture. Remove the link before Fixture cleanup.
+struct DirectoryAlias {
+  fs::path path;
+  bool linked{};
+
+  DirectoryAlias(fs::path link, const fs::path &target) : path(std::move(link)) {
+    retarget(target);
+  }
+
+  ~DirectoryAlias() {
+    if (linked) {
+#ifdef _WIN32
+      RemoveDirectoryW(path.c_str());
+#else
+      std::error_code ignored;
+      fs::remove(path, ignored);
+#endif
+    }
+  }
+
+  void retarget(const fs::path &target) {
+    if (linked) {
+#ifdef _WIN32
+      check(RemoveDirectoryW(path.c_str()) != 0, "fixture junction removal failed");
+#else
+      check(fs::remove(path), "fixture symlink removal failed");
+#endif
+      linked = false;
+    }
+
+#ifdef _WIN32
+    constexpr std::size_t MAX_JUNCTION_CHARS = 4096;
+
+    struct MountPointData {
+      DWORD tag{IO_REPARSE_TAG_MOUNT_POINT};
+      WORD length{};
+      WORD reserved{};
+      WORD substituteOffset{};
+      WORD substituteLength{};
+      WORD printOffset{};
+      WORD printLength{};
+      std::array<wchar_t, MAX_JUNCTION_CHARS> pathBuffer{};
+    } data;
+
+    const auto name = L"\\??\\" + fs::canonical(target).native();
+
+    check(name.size() + 2 <= data.pathBuffer.size(), "fixture junction target exceeds bound");
+    std::copy(name.begin(), name.end(), data.pathBuffer.begin());
+    data.substituteLength = static_cast<WORD>(name.size() * sizeof(wchar_t));
+    data.printOffset = static_cast<WORD>((name.size() + 1) * sizeof(wchar_t));
+
+    constexpr auto HEADER_BYTES = offsetof(MountPointData, substituteOffset);
+    const auto total = offsetof(MountPointData, pathBuffer) + (name.size() + 2) * sizeof(wchar_t);
+
+    data.length = static_cast<WORD>(total - HEADER_BYTES);
+    check(fs::create_directory(path), "fixture junction directory creation failed");
+
+    const auto handle =
+      CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                  OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+
+    if (handle == INVALID_HANDLE_VALUE) {
+      RemoveDirectoryW(path.c_str());
+      check(false, "fixture junction handle failed");
+    }
+
+    DWORD returned{};
+    const bool created = DeviceIoControl(handle, FSCTL_SET_REPARSE_POINT, &data, static_cast<DWORD>(total), nullptr, 0,
+                                         &returned, nullptr) != 0;
+
+    CloseHandle(handle);
+
+    if (!created) {
+      RemoveDirectoryW(path.c_str());
+      check(false, "fixture junction reparse point failed");
+    }
+#else
+    fs::create_directory_symlink(target, path);
+#endif
+    linked = true;
+  }
+};
+
+std::string openedField(const std::string &xml, const char *value) {
+  pugi::xml_document document;
+
+  check(static_cast<bool>(document.load_string(xml.c_str())), "fixture opened-path XML parse failed");
+
+  auto book = document.child("bookmarks").child("book");
+
+  if (value) {
+    auto attribute = book.attribute("opened_path");
+
+    if (!attribute) {
+      attribute = book.append_attribute("opened_path");
+    }
+
+    attribute.set_value(value);
+  } else {
+    book.remove_attribute("opened_path");
+  }
+
+  std::ostringstream output;
+
+  document.save(output, "", pugi::format_raw);
+
+  return output.str();
 }
 
 void crudAndIds() {
@@ -394,6 +511,7 @@ void managedRelocation() {
   Fixture f;
   BookmarkStore store(f.state);
   const auto initial = f.book();
+  const auto initialCanonical = fs::canonical(initial.path);
   const auto id = store.add(initial, "Before registration", "snippet", {});
   const auto moved = f.root / "renamed.txt";
 
@@ -404,6 +522,13 @@ void managedRelocation() {
   current.legacyPaths.push_back(initial.path);
 
   const auto migrated = store.list(current);
+
+  if (migrated.size() != 1 || migrated[0].id != id) {
+    std::cerr << "Bookmark migration fixture: opened=" << initial.path << " canonical=" << initialCanonical
+              << " current=" << current.path << " current_canonical=" << fs::canonical(current.path)
+              << " legacy=" << current.legacyPaths.front() << "\n"
+              << read(f.data()) << "\n";
+  }
 
   check(migrated.size() == 1 && migrated[0].id == id, "explicit old path must migrate without changing IDs");
   check(store.rename(current, id, "After registration"), "managed mark remains mutable after import");
@@ -472,7 +597,11 @@ void driveLetterAliases() {
 
   check(static_cast<bool>(document.load_string(xml.c_str())), "migrated alias state must remain valid XML");
 
-  const std::string expected(canonical.begin(), canonical.end());
+  auto spelling = fs::path(previous).generic_u8string();
+
+  spelling.front() = canonical.front();
+
+  const std::string expected(spelling.begin(), spelling.end());
   bool exactAlias{};
 
   for (const auto alias : document.child("bookmarks").child("book").children("alias")) {
@@ -480,8 +609,321 @@ void driveLetterAliases() {
   }
 
   check(exactAlias, "drive normalization must preserve all remaining mixed-case path components");
-  check(BookmarkStore(f.state).list(current).front().id == id, "drive alias migration must survive restart");
+  const auto restarted = BookmarkStore(f.state).list(current);
+
+  check(restarted.size() == 1 && restarted[0].id == id, "drive alias migration must survive restart");
 #endif
+}
+
+void openedPathProvenance() {
+  for (const bool includeCanonical : {false, true}) {
+    Fixture f;
+    const auto physical = f.root / "Physical";
+
+    fs::create_directory(physical);
+    copyVersion(f.file, physical / "Book.txt");
+
+    DirectoryAlias alias(f.root / "Opened", physical);
+    BookmarkStore store(f.state);
+    const auto initial = f.book(alias.path / "Book.txt");
+    const auto canonical = fs::canonical(initial.path);
+    const auto id = store.add(initial, "Proven original", "", {});
+    const auto moved = physical / "moved.txt";
+
+    fs::rename(canonical, moved);
+
+    auto current = managed(f.book(moved));
+
+    current.legacyPaths = {initial.path};
+
+    if (includeCanonical) {
+      current.legacyPaths.push_back(canonical);
+    }
+
+    const auto marks = store.list(current);
+
+    check(marks.size() == 1 && marks[0].id == id, "opened spelling and canonical match must deduplicate one migration");
+    check(read(f.data()).find("opened_path=") == std::string::npos,
+          "managed migration must clear unmanaged provenance");
+    const auto restarted = BookmarkStore(f.state).list(current);
+
+    check(restarted.size() == 1 && restarted[0].title == "Proven original", "provenance import survives restart");
+  }
+}
+
+void retargetedOpenedParent() {
+  Fixture f;
+  const auto original = f.root / "Original";
+  const auto replacement = f.root / "Replacement";
+
+  fs::create_directory(original);
+  fs::create_directory(replacement);
+  copyVersion(f.file, original / "book.txt");
+
+  DirectoryAlias alias(f.root / "Opened", original);
+  BookmarkStore store(f.state);
+  const auto initial = f.book(alias.path / "book.txt");
+  const auto canonical = fs::canonical(initial.path);
+  const auto id = store.add(initial, "Original owner", "", {});
+
+  fs::rename(original / "book.txt", original / "moved.txt");
+  copyVersion(original / "moved.txt", replacement / "book.txt");
+  alias.retarget(replacement);
+
+  auto different = managed(f.book(alias.path / "book.txt"));
+
+  different.legacyPaths = {initial.path};
+
+  const auto before = read(f.data());
+
+  check(store.list(different).empty(), "retargeted opened parent must not import another book with equal size/time");
+  check(read(f.data()) == before, "retargeted opened-parent rejection preserves original bytes");
+
+  auto current = managed(f.book(original / "moved.txt"));
+
+  current.legacyPaths = {canonical};
+
+  const auto restored = store.list(current);
+
+  check(restored.size() == 1 && restored[0].id == id, "explicit original canonical path remains importable");
+}
+
+void occupiedCanonicalProvenance() {
+  Fixture f;
+  const auto physical = f.root / "Physical";
+
+  fs::create_directory(physical);
+  copyVersion(f.file, physical / "book.txt");
+
+  DirectoryAlias alias(f.root / "Opened", physical);
+  BookmarkStore store(f.state);
+  const auto initial = f.book(alias.path / "book.txt");
+
+  store.add(initial, "Canonical owner", "", {});
+  fs::rename(physical / "book.txt", physical / "moved.txt");
+  copyVersion(physical / "moved.txt", physical / "book.txt");
+
+  auto current = managed(f.book(physical / "moved.txt"));
+
+  current.legacyPaths = {initial.path};
+
+  const auto before = read(f.data());
+
+  check(store.list(current).empty(), "occupied canonical provenance cannot import an equal-version different file");
+  check(read(f.data()) == before, "occupied canonical source preserves its prior state");
+}
+
+void legacyAndConflictingProvenance() {
+  for (const bool canonicalAlias : {false, true}) {
+    Fixture f;
+    const auto physical = f.root / "Physical";
+
+    fs::create_directory(physical);
+    copyVersion(f.file, physical / "book.txt");
+
+    DirectoryAlias alias(f.root / "Opened", physical);
+    BookmarkStore store(f.state);
+    const auto initial = f.book(alias.path / "book.txt");
+    const auto canonical = fs::canonical(initial.path);
+    const auto id = store.add(initial, "Legacy record", "", {});
+
+    write(f.data(), openedField(read(f.data()), nullptr));
+    fs::rename(canonical, physical / "moved.txt");
+
+    auto current = managed(f.book(physical / "moved.txt"));
+
+    current.legacyPaths = {canonicalAlias ? canonical : initial.path};
+
+    const auto before = read(f.data());
+    const auto marks = store.list(current);
+
+    check(canonicalAlias ? marks.size() == 1 && marks[0].id == id : marks.empty(),
+          "legacy records without provenance import only an explicit canonical key");
+
+    if (!canonicalAlias) {
+      check(read(f.data()) == before, "unproven legacy spelling preserves original bytes");
+    }
+  }
+
+  Fixture f;
+  const auto physical = f.root / "Physical";
+
+  fs::create_directory(physical);
+  copyVersion(f.file, physical / "first.txt");
+  copyVersion(f.file, physical / "second.txt");
+
+  DirectoryAlias alias(f.root / "Opened", physical);
+  BookmarkStore store(f.state);
+  const auto first = f.book(alias.path / "first.txt");
+  const auto second = f.book(alias.path / "second.txt");
+
+  store.add(first, "First provenance", "", {});
+  store.add(second, "Second provenance", "", {});
+  fs::rename(physical / "first.txt", physical / "moved.txt");
+  fs::remove(physical / "second.txt");
+
+  auto current = managed(f.book(physical / "moved.txt"));
+
+  current.legacyPaths = {first.path, second.path};
+
+  const auto before = read(f.data());
+
+  fails(
+    [&] {
+      (void)store.list(current);
+    },
+    "conflicting provenance candidates must reject migration");
+  check(read(f.data()) == before, "conflicting provenance keeps all records and IDs");
+}
+
+void managedOpenedConflict() {
+  Fixture f;
+  const auto physical = f.root / "Physical";
+
+  fs::create_directory(physical);
+  copyVersion(f.file, physical / "book.txt");
+
+  DirectoryAlias alias(f.root / "Opened", physical);
+  BookmarkStore store(f.state);
+  const auto initial = f.book(alias.path / "book.txt");
+
+  store.add(initial, "Path provenance", "", {});
+  fs::rename(physical / "book.txt", physical / "moved.txt");
+
+  auto current = managed(f.book(physical / "moved.txt"));
+
+  store.add(current, "Existing managed", "", {});
+  current.legacyPaths = {initial.path};
+
+  const auto before = read(f.data());
+
+  fails(
+    [&] {
+      (void)store.list(current);
+    },
+    "existing managed identity must detect an explicit provenance conflict");
+  check(read(f.data()) == before, "managed/provenance conflict preserves both records and IDs");
+}
+
+void leafAliasOwnership() {
+  Fixture f;
+  const auto original = f.root / "OriginalComic";
+  const auto replacement = f.root / "DifferentComic";
+
+  fs::create_directory(original);
+  fs::create_directory(replacement);
+
+  const auto modified = fs::last_write_time(original);
+
+  DirectoryAlias alias(f.root / "LeafLink", original);
+  BookmarkStore store(f.state);
+  const auto initial = f.book(alias.path);
+
+  store.add(initial, "Comic leaf owner", "", {});
+  fs::rename(original, f.root / "MovedComic");
+  fs::last_write_time(replacement, modified);
+  alias.retarget(replacement);
+
+  auto different = managed(f.book(alias.path));
+
+  different.legacyPaths = {initial.path};
+  check(different.expectedSize == 0 && different.expectedModified == initial.expectedModified,
+        "leaf-retarget adversary must retain identical directory size and modification time");
+
+  const auto before = read(f.data());
+
+  check(store.list(different).empty(), "retargeted leaf link must not hijack same-version comic bookmarks");
+  check(read(f.data()) == before, "leaf-retarget rejection preserves original bytes");
+  check(before.find("opened_path=") == std::string::npos,
+        "leaf-link spellings must not be captured as parent provenance");
+
+  const auto bytes = alias.path.generic_u8string();
+  const std::string unsupported(bytes.begin(), bytes.end());
+  const auto malformed = openedField(before, unsupported.c_str());
+
+  write(f.data(), malformed);
+  fails(
+    [&] {
+      (void)store.list(different);
+    },
+    "persisted different-leaf provenance must be rejected on read");
+  check(read(f.data()) == malformed, "unsupported persisted leaf provenance must remain byte-identical");
+}
+
+void malformedOpenedAndRelativeSources() {
+  Fixture f;
+  BookmarkStore relativeStore(f.root / "relative-state");
+  const auto relative = fs::relative(f.file, fs::current_path());
+  const auto relativeBook = f.book(relative.empty() ? f.file : relative);
+  const auto relativeId = relativeStore.add(relativeBook, "Relative source", "", {});
+
+  const auto relativeMarks = relativeStore.list(relativeBook);
+
+  check(relativeMarks.size() == 1 && relativeMarks[0].id == relativeId,
+        "relative source inputs retain canonical-key behavior");
+
+  const auto physical = f.root / "Physical";
+
+  fs::create_directory(physical);
+  copyVersion(f.file, physical / "book.txt");
+
+  DirectoryAlias openedAlias(f.root / "Opened", physical);
+  BookmarkStore store(f.state);
+  const auto book = f.book(openedAlias.path / "book.txt");
+  const auto id = store.add(book, "Malformed provenance fixture", "", {});
+
+  const auto before = read(f.data());
+
+  for (const auto &value : {std::string{}, std::string("relative/file"), std::string(32769, 'x')}) {
+    const auto bad = openedField(before, value.c_str());
+
+    write(f.data(), bad);
+    fails(
+      [&] {
+        store.rename(book, id, "Never rewrite");
+      },
+      "malformed opened provenance must reject mutation");
+    check(read(f.data()) == bad, "malformed provenance bytes survive failed mutation");
+  }
+
+  auto duplicate = before;
+
+  replace(duplicate, "<book key=", "<book opened_path=\"relative\" key=");
+  write(f.data(), duplicate);
+  fails(
+    [&] {
+      store.erase(book, id);
+    },
+    "duplicate opened provenance must reject mutation");
+  check(read(f.data()) == duplicate, "duplicate provenance preserves original bytes");
+  write(f.data(), before);
+
+  const auto target = f.root / "Target";
+
+  fs::create_directories(target / "child");
+  copyVersion(f.file, target / "book.txt");
+
+  DirectoryAlias alias(f.root / "Shortcut", target / "child");
+  const auto nonnormal = f.book(alias.path / ".." / "book.txt");
+
+  store.add(nonnormal, "Nonnormal source", "", {});
+  check(!store.list(nonnormal).empty(), "non-normal source inputs remain usable");
+
+  pugi::xml_document document;
+  const auto xml = read(f.data());
+
+  check(static_cast<bool>(document.load_string(xml.c_str())), "source provenance state must parse");
+
+  for (const auto record : document.child("bookmarks").children("book")) {
+    if (const auto opened = record.attribute("opened_path")) {
+      const auto bytes = std::u8string_view(reinterpret_cast<const char8_t *>(opened.value()),
+                                            std::char_traits<char>::length(opened.value()));
+      const std::string key = record.attribute("key").value();
+      const auto canonical = std::u8string_view(reinterpret_cast<const char8_t *>(key.data() + 5), key.size() - 5);
+
+      check(fs::equivalent(fs::path(bytes), fs::path(canonical)), "persisted normalized spelling must name its source");
+    }
+  }
 }
 
 void occupiedAliasesAndReusedPaths() {
@@ -722,6 +1164,13 @@ int main() {
     staleAndMalformedState();
     managedRelocation();
     driveLetterAliases();
+    openedPathProvenance();
+    retargetedOpenedParent();
+    occupiedCanonicalProvenance();
+    legacyAndConflictingProvenance();
+    managedOpenedConflict();
+    leafAliasOwnership();
+    malformedOpenedAndRelativeSources();
     occupiedAliasesAndReusedPaths();
     conflictingAliases();
     managedPathConflict();
