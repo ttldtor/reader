@@ -592,6 +592,12 @@ if(READER_BUILD_TESTS)
     add_test(NAME reader.ui_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/reader_ui_smoke.py" --help)
     set_tests_properties(reader.ui_smoke_help PROPERTIES TIMEOUT 10)
+    add_test(NAME reader.settings_panel_smoke_help COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/settings_panel_smoke.py" --help)
+    set_tests_properties(reader.settings_panel_smoke_help PROPERTIES TIMEOUT 10)
+    add_test(NAME reader.settings_panel_smoke_contracts COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/settings_panel_smoke.py" --self-test)
+    set_tests_properties(reader.settings_panel_smoke_contracts PROPERTIES TIMEOUT 10)
     add_test(NAME reader.dialog_appearance_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/dialog_appearance_smoke.py" --help)
     set_tests_properties(reader.dialog_appearance_smoke_help PROPERTIES TIMEOUT 10)

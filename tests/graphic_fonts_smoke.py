@@ -28,22 +28,16 @@ def fingerprints(rows, folder):
 
 
 def settings(session):
-    session.send(b'\x1bOQ')
-    session.wait(lambda t: 'Menu / Tab focus' in t and 'Settings' in t, 'menu')
-    session.send(b'\x1b[B\r')
-    session.wait(lambda t: 'Settings' in t and 'Appearance' in t, 'settings')
-    for _ in range(30):
-        if 'Formula:' in session.text() and 'Labels:' in session.text():
-            session.capture('font-controls')
-            return
-        session.send(b'\x1b[B')
-        session.idle()
-    raise AssertionError('Arrow navigation did not reveal both font controls')
+    from settings_panel_smoke import open_settings, focus_setting
+    open_settings(session, 'fonts-settings')
+    focus_setting(session, 'Label font', 'font-controls')
 
 
 def close_settings(session, visible='GRAPHICS_BEGIN'):
-    session.send(b'\x1b\x1b')
-    session.wait(lambda t: 'Settings' not in t and visible in t, 'back-to-book')
+    from settings_panel_smoke import close_settings as dismiss
+    dismiss(session, 'font-settings-dismissed')
+    session.send(b'\x1b')
+    session.wait(lambda t: '╭─[ Settings ]' not in t and visible in t, 'back-to-book')
 
 
 def wait_fresh_sixel(session, offset, label):
@@ -66,6 +60,7 @@ def fresh_capture(session, label):
 
 
 def run(args, evidence):
+    from settings_panel_smoke import change_setting, value
     book = evidence / 'fonts.md'
     book.write_text(DOCUMENT + '\n' + ''.join(f'Filler paragraph {i:03d} for scrolling.\n\n' for i in range(60)) + 'FONT_BOTTOM\n', encoding='utf-8')
     cases = []
@@ -78,8 +73,8 @@ def run(args, evidence):
             before = fingerprints(fresh_capture(s, 'serif'), s.folder)
             require(len(before) == 2, 'Expected formula and diagram')
             settings(s)
-            clickCaption(s, '[ Formula: Noto Serif ]')
-            s.wait(lambda t: '[ Formula: Noto Sans ]' in t, 'formula-sans')
+            change_setting(s, 'Formula font', label='formula-next')
+            s.wait(lambda t: value(s, 'Formula font') == 'Sans', 'formula-sans')
             offset = len(s.child.raw)
             close_settings(s)
             wait_fresh_sixel(s, offset, 'formula-repaint-before-resize')
@@ -87,10 +82,10 @@ def run(args, evidence):
             formula = fingerprints(fresh_capture(s, 'formula-sans'), s.folder)
             require(formula[0] != before[0] and formula[1] == before[1], 'Formula choice was not independent')
             settings(s)
-            clickCaption(s, '[ Labels: Noto Serif ]')
-            s.wait(lambda t: '[ Labels: Noto Sans ]' in t, 'labels-sans')
-            clickCaption(s, '[ Labels: Noto Sans ]')
-            s.wait(lambda t: '[ Labels: Noto Sans Mono ]' in t, 'labels-mono')
+            change_setting(s, 'Label font', label='label-next')
+            s.wait(lambda t: value(s, 'Label font') == 'Sans', 'labels-sans')
+            change_setting(s, 'Label font', label='label-next')
+            s.wait(lambda t: value(s, 'Label font') == 'Mono', 'labels-mono')
             offset = len(s.child.raw)
             close_settings(s)
             wait_fresh_sixel(s, offset, 'labels-repaint-before-resize')
@@ -103,12 +98,12 @@ def run(args, evidence):
             s.wait(lambda t: 'FONT_BOTTOM' in t and reading_mark(t) != before_mark, 'end')
             end_mark = reading_mark(s.text())
             settings(s)
-            clickCaption(s, '[ Formula: Noto Sans ]')
-            s.wait(lambda t: '[ Formula: Noto Sans Mono ]' in t, 'formula-mono-at-end')
-            clickCaption(s, '[ Formula: Noto Sans Mono ]')
-            s.wait(lambda t: '[ Formula: Noto Serif ]' in t, 'formula-serif-at-end')
-            clickCaption(s, '[ Formula: Noto Serif ]')
-            s.wait(lambda t: '[ Formula: Noto Sans ]' in t, 'formula-restored-at-end')
+            change_setting(s, 'Formula font', label='formula-next')
+            s.wait(lambda t: value(s, 'Formula font') == 'Mono', 'formula-mono-at-end')
+            change_setting(s, 'Formula font', label='formula-next')
+            s.wait(lambda t: value(s, 'Formula font') == 'Serif', 'formula-serif-at-end')
+            change_setting(s, 'Formula font', label='formula-next')
+            s.wait(lambda t: value(s, 'Formula font') == 'Sans', 'formula-restored-at-end')
             close_settings(s, 'FONT_BOTTOM')
             s.wait(lambda t: reading_mark(t) == end_mark, 'nonzero-position-preserved')
             s.send(b'\x1b[H')
@@ -143,8 +138,9 @@ def narrow_settings(args, evidence):
             session.wait(lambda t: 'GRAPHICS_BEGIN' in t, 'narrow-settings-book')
             settings(session)
             text = session.text()
-            require('[ Formula: Noto Sans Mono ]' in text, 'Formula button is clipped at 32 columns')
-            require('[ Labels: Noto Sans Mono ]' in text, 'Labels button is clipped at 32 columns')
+            from settings_panel_smoke import value
+            require(value(session, 'Formula font') == 'Mono', 'Formula button is clipped at 32 columns')
+            require(value(session, 'Label font') == 'Mono', 'Labels button is clipped at 32 columns')
             session.capture('complete-captions')
         cases.append({'theme': theme, 'columns': 32, 'rows': 24, 'captions_complete': True})
     return cases

@@ -41,13 +41,10 @@ def pages(state, mode):
 
 
 def select_visible(session, caption):
-    for _ in range(12):
-        if caption in session.text():
-            break
-        session.send(b'\x1b[6~')
-        session.idle()
-    require(caption in session.text(), 'Settings option unavailable: ' + caption)
-    clickCaption(session, caption)
+    from settings_panel_smoke import select_setting
+    choices = {'One page': ('Pages', 'One'), 'Reading column': ('Reading width', 'Column'),
+               'Source column': ('Source width', 'Column')}
+    select_setting(session, *choices[caption], label='settings-select-' + caption.replace(' ', '-'))
 
 
 def run(args, evidence, checks):
@@ -79,8 +76,8 @@ def run(args, evidence, checks):
             session.wait(lambda t: ready(t, False), 'reading-restored')
             session.resize(48, 28)
             session.wait(lambda t: ready(t, False) and ' — ' not in t.splitlines()[0], 'reading-narrow')
-            activate(session, 'Settings', 'settings-menu')
-            session.wait(lambda t: 'Settings' in t and '[ Close ]' in t, 'settings-open')
+            from settings_panel_smoke import open_settings, observe_settings, close_settings
+            open_settings(session, 'settings-open')
             select_visible(session, 'One page')
             session.wait(lambda t: pages(state, 'one-page'), 'settings-one-page')
             select_visible(session, 'Reading column')
@@ -90,28 +87,44 @@ def run(args, evidence, checks):
             require(pages(state, 'one-page') and saved(state, 'column', 'full-width'), 'Focus changed settings')
             session.send(ENTER)
             session.wait(lambda t: pages(state, 'two-pages'), 'settings-two-pages')
-            session.send(DOWN + DOWN)
+            session.send(DOWN)
             session.idle()
+            observe_settings(session, 'settings-reading-focus', focused='Reading width')
             require(saved(state, 'column', 'full-width'), 'Arrow focus changed width')
             session.send(ENTER)
             session.wait(lambda t: saved(state, 'full-width', 'full-width'), 'settings-reading-full')
             require(pages(state, 'two-pages'), 'Reading width changed page layout')
-            session.send(b'\x1b[Z' + ENTER)
+            session.send(b'\t')
+            session.idle()
+            observe_settings(session, 'settings-tab-away', focused='Focus marker')
+            session.send(b'\x1b[Z')
+            session.idle()
+            observe_settings(session, 'settings-shift-tab-focus', focused='Reading width')
+            session.send(ENTER)
             session.wait(lambda t: saved(state, 'column', 'full-width'), 'settings-shift-tab')
-            session.send(b'\t' + ENTER)
+            session.send(b'\x1b[Z')
+            session.idle()
+            observe_settings(session, 'settings-shift-tab-away', focused='Pages')
+            session.send(b'\t')
+            session.idle()
+            observe_settings(session, 'settings-tab-focus', focused='Reading width')
+            session.send(ENTER)
             session.wait(lambda t: saved(state, 'full-width', 'full-width'), 'settings-tab')
             select_visible(session, 'Source column')
             session.wait(lambda t: saved(state, 'full-width', 'column'), 'settings-source-column')
-            session.send(DOWN + ENTER)
+            session.send(b'\x1b[C')
             session.wait(lambda t: saved(state, 'full-width', 'full-width'), 'settings-source-full')
             session.send(DOWN)
-            session.wait(lambda t: 'Source without wrapping' in t, 'settings-source-focus-revealed')
+            session.idle()
+            observe_settings(session, 'settings-source-focus-away', focused='Line numbers')
             require(saved(state, 'full-width', 'full-width'), 'Source focus changed width')
+            session.send(UP)
+            session.idle()
+            observe_settings(session, 'settings-source-focus-revealed', focused='Source width')
             session.send(ENTER)
             session.wait(lambda t: saved(state, 'full-width', 'no-wrap'), 'settings-source-nowrap')
             require(pages(state, 'two-pages'), 'Settings width changed page layout')
-            session.send(b'\x1b')
-            session.wait(lambda t: '[ Close ]' not in t, 'settings-closed')
+            close_settings(session, 'settings-closed')
             session.send(b'\x1b')
             session.wait(lambda t: 'Menu / Tab focus' not in t, 'menu-closed')
             checks.extend(session.checks)
