@@ -612,3 +612,10 @@ SDK floating conversion helper instead of requiring a macOS26 runtime symbol.
 
 RU: целевой тест `reader.position_decimal` проверяет точность сохранения позиции
 и отказ на некорректных дробях, используя только собственные временные данные.
+
+The macOS portability pilot also builds only `reader_expression_tests` and
+`reader_plots_component_tests` for the affected decimal literal/domain paths.
+The expression library keeps its standalone interface; only Apple builds need
+the pinned private header backend. Its source may be reused explicitly through
+`FETCHCONTENT_SOURCE_DIR_READER_EXPRESSION_FAST_FLOAT` instead of downloading a
+second copy during the paired SDK/application pilot.
