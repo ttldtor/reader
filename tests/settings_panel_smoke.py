@@ -169,11 +169,25 @@ def observe_settings(session, label='settings-observation', *, focused=None, exp
     raise AssertionError('Unsettled Settings frame: ' + str(failure))
 
 
+def settings_menu_position(text):
+    """Resolve only the menu row, excluding document titles containing Settings."""
+    matches = [(match.start(1), y) for y, row in enumerate(text.splitlines())
+               if (match := re.match(r'^│\s+(Settings)(?=\s+[█│])', row))]
+    require(len(matches) == 1, 'Expected one Settings menu row')
+    return matches[0]
+
+
 def open_settings(session, label='settings-open'):
-    """Open the real menu command, without assuming the command's global row."""
+    """Open the real menu command using its scoped current coordinates."""
     if '╭─[ Settings ]' not in session.text():
-        from markdown_source_smoke import activate
-        activate(session, 'Settings', label + '-menu')
+        from reader_ui_smoke import waitSettled
+        if 'Menu / Tab focus' not in session.text():
+            session.send(b'\x1bOQ')
+        text = waitSettled(session, lambda text: 'Menu / Tab focus' in text,
+                           label + '-menu')
+        x, y = settings_menu_position(text)
+        x += len('Settings') // 2
+        session.send(f'\x1b[<0;{x + 1};{y + 1}M\x1b[<0;{x + 1};{y + 1}m'.encode())
     frame = observe_settings(session, label)
     session.send(HOME)
     session.idle()
@@ -481,7 +495,15 @@ def self_test():
             pass
         else:
             raise AssertionError('Parser accepted a missing/hidden/unfocused current value')
-    return 4
+    collision = '│    Read book       ││ Original Settings fixture │\n│    Settings        ││ book body                │'
+    require(settings_menu_position(collision) == (5, 1), 'Menu resolver selected document text')
+    try:
+        settings_menu_position('Original Settings fixture')
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError('Menu resolver accepted document text without a command')
+    return 6
 
 
 def main(argv=None):
@@ -491,7 +513,7 @@ def main(argv=None):
     parser.add_argument('--conpty-dll', type=Path, help='Optional installed Windows ConPTY runtime')
     parser.add_argument('--profile', choices=('dark32', 'dark48', 'light32', 'light48'), help='One profile; default all four')
     parser.add_argument('--case', action='append', choices=('all', *CASES), help='Repeat to select groups; resume checks a fresh process with this run\'s isolated saved state')
-    parser.add_argument('--self-test', action='store_true', help='Run four deterministic parser checks without input paths/processes/files')
+    parser.add_argument('--self-test', action='store_true', help='Run six deterministic parser/menu checks without input paths/processes/files')
     args = parser.parse_args(argv)
     if args.self_test:
         if any((args.exe, args.evidence_dir, args.profile, args.case, args.conpty_dll)):

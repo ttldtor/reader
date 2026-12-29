@@ -30,3 +30,9 @@ change the terminal's text font. See [graphic fonts](graphic-fonts.md) and
 [Keyboard, scrolling, resize and dismissal](images/settings-panel-navigation.gif).
 These replay captured terminal cells with an approximate font and illustrative
 timing; they are not physical framebuffer or performance measurements.
+
+The examples were captured from a Windows x64 Release build using the published
+Portals 0.16.0 SDK. The focused Settings smoke checks light/dark layouts at 32
+and 48 columns, keyboard selection, saved values after restart, and resizing to
+12 rows. A 144-column case also checks that document text cannot be mistaken for
+the Settings menu command. The source document remains unchanged throughout.
