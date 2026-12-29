@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include "centering_cases.hpp"
+#include "tree_cases.hpp"
 #include <iostream>
 #include <reader_diagrams/reader_diagrams.hpp>
 #include <stop_token>
@@ -174,6 +175,7 @@ int main() {
   check(raster.has_value(), "raster context");
   centering_tests::matrix(*budget, *raster);
   complexityMatrix(*budget, *raster);
+  tree_tests::matrix(*budget, *raster);
   check(subject::validateChain("Документ -> Разбор -> Чтение", 256, 8).has_value(), "valid chain");
   check(!subject::validateChain("A -> -> B", 256, 8), "empty node");
   check(!subject::validateChain("A -> B -> C", 256, 2), "node limit");
@@ -210,7 +212,7 @@ int main() {
         "quoted UTF-8 and arrow remain label text");
   check(subject::validateMermaid("graph LR\n A -->\n B --> C", 256, 8).has_value(), "multiline chain");
   for (const auto *bad :
-       {"flowchart RL\n A --> B", "flowchart LR\n A --> B --> A", "flowchart LR\n A --> B\n A --> C",
+       {"flowchart RL\n A --> B", "flowchart LR\n A --> B --> A",
         "flowchart LR\n A --> B & C", "flowchart LR\n A[Broken --> B", "flowchart LR\n A --> end",
         "flowchart LR\n A[кириллица] --> B", "flowchart LR\n A[&amp;] --> B", "flowchart LR\n A[<b>X</b>] --> B",
         "flowchart LR\n A((circle)) --> B", "flowchart LR\n A --> B; style A fill:red", "flowchart LR\n A -->"}) {

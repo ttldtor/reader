@@ -44,15 +44,17 @@ struct Prepared {
  * @return Success or a syntax or configured-limit error.
  */
 std::expected<void, Error> validateChain(std::string_view input, std::size_t maxInputBytes, std::size_t maxItems);
-/** @brief Validate the supported single-chain Mermaid flowchart subset without allocating.
+/** @brief Validate the supported rooted-tree Mermaid flowchart subset without allocating.
  * @param input Borrowed Mermaid source, used only during the call.
  * @param maxInputBytes Maximum accepted source length in bytes.
  * @param maxItems Maximum distinct node count, from 2 to 128 inclusive.
  * @return Success or a syntax, unsupported-feature or configured-limit error.
  */
 std::expected<void, Error> validateMermaid(std::string_view input, std::size_t maxInputBytes, std::size_t maxItems);
-/** @brief Lay out a supported Mermaid flowchart chain with owned output.
+/** @brief Lay out a supported Mermaid flowchart tree with owned output.
  * Visible glyph bounds are centered in both axes inside each padded rectangle.
+ * Trees use layered geometry, then a compact indented layout if required to fit.
+ * Multiple parents, cycles, disconnected nodes and conflicting labels are rejected.
  * @param input Borrowed Mermaid source, used only during the call.
  * @param font Owning font lease on the supplied budget root.
  * @param budget Root charged for transient layout and the returned scene.
