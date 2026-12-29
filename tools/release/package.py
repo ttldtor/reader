@@ -37,6 +37,8 @@ SAMPLE_FILES = (
     "math-fractions.md",
     "math-prescripts.md",
     "math-integrals.md",
+    "roots-matrices.md",
+    "mermaid-trees.md",
     "integral-area.md",
     "sine-plot.md",
     "plot-expressions.md",
