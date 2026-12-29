@@ -588,11 +588,18 @@ std::vector<std::string> importPaths(const BookmarkBook &book, const Source &sou
   std::vector<std::string> paths{source.path};
 
   for (const auto &path : book.legacyPaths) {
-    const auto text = utf8(path);
+    auto text = utf8(path);
 
     if (!validKey("path:" + text)) {
       invalid("Bookmark legacy paths must be bounded absolute normalized paths");
     }
+
+#ifdef _WIN32
+    // Canonical Windows paths use an uppercase DOS drive; directory and file case remain significant.
+    if (text.size() >= 2 && text[1] == ':' && text[0] >= 'a' && text[0] <= 'z') {
+      text[0] = static_cast<char>(text[0] - 'a' + 'A');
+    }
+#endif
 
     std::error_code error;
     const bool exists = std::filesystem::exists(path, error);

@@ -432,6 +432,58 @@ void managedRelocation() {
   check(xml.find("source=\"library:") != std::string::npos, "managed logical mark must use publication key");
 }
 
+void driveLetterAliases() {
+#ifdef _WIN32
+  Fixture f;
+  const auto mixedCase = f.root / "MiXeD-book.txt";
+
+  fs::rename(f.file, mixedCase);
+
+  const auto initial = f.book(mixedCase);
+  const auto canonical = fs::canonical(initial.path).generic_u8string();
+  auto previous = initial.path.native();
+
+  // UNC temporary roots have no DOS drive spelling to exercise.
+  if (previous.size() < 2 || previous[1] != L':') {
+    return;
+  }
+
+  if (previous[0] >= L'A' && previous[0] <= L'Z') {
+    previous[0] = static_cast<wchar_t>(previous[0] - L'A' + L'a');
+  }
+
+  BookmarkStore store(f.state);
+  const auto id = store.add(initial, "Drive alias", "", {});
+  const auto moved = f.root / "current.txt";
+
+  fs::rename(mixedCase, moved);
+
+  auto current = managed(f.book(moved));
+
+  current.legacyPaths.emplace_back(previous);
+
+  const auto marks = store.list(current);
+
+  check(marks.size() == 1 && marks[0].id == id && marks[0].title == "Drive alias",
+        "lowercase DOS drive legacy alias must migrate the original mark");
+
+  pugi::xml_document document;
+  const auto xml = read(f.data());
+
+  check(static_cast<bool>(document.load_string(xml.c_str())), "migrated alias state must remain valid XML");
+
+  const std::string expected(canonical.begin(), canonical.end());
+  bool exactAlias{};
+
+  for (const auto alias : document.child("bookmarks").child("book").children("alias")) {
+    exactAlias = exactAlias || alias.child_value() == expected;
+  }
+
+  check(exactAlias, "drive normalization must preserve all remaining mixed-case path components");
+  check(BookmarkStore(f.state).list(current).front().id == id, "drive alias migration must survive restart");
+#endif
+}
+
 void occupiedAliasesAndReusedPaths() {
   Fixture f;
   BookmarkStore store(f.state);
@@ -669,6 +721,7 @@ int main() {
     invalidValuesAndLimits();
     staleAndMalformedState();
     managedRelocation();
+    driveLetterAliases();
     occupiedAliasesAndReusedPaths();
     conflictingAliases();
     managedPathConflict();
