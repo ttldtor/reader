@@ -201,57 +201,59 @@ void chemicalBlocksPreserveCanonicalSource() {
   for (std::size_t index = 0; index < cases.size(); ++index) {
     const auto &[language, content] = cases[index];
 
-    for (bool rendered : {true, false}) {
-      Resources resources;
-      auto book = std::make_unique<Document>();
+    for (const int width : {260, 300}) {
+      for (bool rendered : {true, false}) {
+        Resources resources;
+        auto book = std::make_unique<Document>();
 
-      book->format = BookFormat::MARKDOWN;
+        book->format = BookFormat::MARKDOWN;
 
-      Paragraph paragraph;
+        Paragraph paragraph;
 
-      paragraph.preformatted = true;
-      paragraph.codeLanguage = language;
-      paragraph.spans = {{std::string(content)}};
-      book->blocks.emplace_back(std::move(paragraph));
+        paragraph.preformatted = true;
+        paragraph.codeLanguage = language;
+        paragraph.spans = {{std::string(content)}};
+        book->blocks.emplace_back(std::move(paragraph));
 
-      auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
+        auto adapter = PortalsDocument::create(std::move(book), resources.root, resources.raster);
 
-      check(adapter.has_value());
+        check(adapter.has_value());
 
-      auto presentation = adapter->presentation();
+        auto presentation = adapter->presentation();
 
-      presentation.graphicViewportWidth = 300;
-      presentation.graphicFontHeight = 24;
-      presentation.renderedBlocks = rendered;
-      check(adapter->setPresentation(presentation).has_value());
+        presentation.graphicViewportWidth = width;
+        presentation.graphicFontHeight = 30;
+        presentation.renderedBlocks = rendered;
+        check(adapter->setPresentation(presentation).has_value());
 
-      auto source = adapter->source();
-      auto request = source->begin(adapter->revision());
+        auto source = adapter->source();
+        auto request = source->begin(adapter->revision());
 
-      check(request.has_value());
+        check(request.has_value());
 
-      auto page = worker([source, command = *request] {
-        return source->load(command);
-      });
+        auto page = worker([source, command = *request] {
+          return source->load(command);
+        });
 
-      check(page.has_value() && !page->fragments().empty());
+        check(page.has_value() && !page->fragments().empty());
 
-      const bool imageExpected = READER_ENABLE_NATIVE_CHEMISTRY && rendered && index < 9;
+        const bool imageExpected = READER_ENABLE_NATIVE_CHEMISTRY && rendered && index < 9;
 
-      if (imageExpected) {
-        const auto *image = std::get_if<MixedImageFragment>(&page->fragments().front());
+        if (imageExpected) {
+          const auto *image = std::get_if<MixedImageFragment>(&page->fragments().front());
 
-        check(image && image->image.valid());
-        check(image->image.budget() == resources.root);
-        check(image->transparent_color == presentation.palette.background);
-      } else {
-        const auto *text = std::get_if<MixedTextFragment>(&page->fragments().front());
+          check(image && image->image.valid());
+          check(image->image.budget() == resources.root);
+          check(image->transparent_color == presentation.palette.background);
+        } else {
+          const auto *text = std::get_if<MixedTextFragment>(&page->fragments().front());
 
-        check(text && text->bytes == content && text->blockEnd);
-        check(resources.raster->usage().resources == 0);
+          check(text && text->bytes == content && text->blockEnd);
+          check(resources.raster->usage().resources == 0);
+        }
+
+        check(std::get<Paragraph>(adapter->document()->blocks[0]).spans[0].text == content);
       }
-
-      check(std::get<Paragraph>(adapter->document()->blocks[0]).spans[0].text == content);
     }
   }
 }

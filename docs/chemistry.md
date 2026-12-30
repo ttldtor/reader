@@ -15,8 +15,8 @@ Unsupported syntax remains literal source. Substituted rings accept one OH group
 per distinct carbon vertex, up to six groups; other substituents remain source.
 
 Element labels use the selected formula font's upright face. The shared math
-component places counts and charges; structures preserve their geometry when
-width changes. A block which cannot fit retains source rather than dropping
+component places counts and charges; ring geometry and measured label size survive
+width changes while multiple OH bonds can compact. A block which cannot fit retains source rather than dropping
 atoms or changing connectivity. Background is the current reading paper.
 
 `reader_chemistry` is a static library independent of Reader UI, files and SIXEL.
@@ -112,8 +112,12 @@ non-OH branches keep source. These drawings illustrate the accepted notation;
 Reader does not infer a compound, check stability or simulate chemistry.
 
 Every label uses the same measured O/H layout as phenol. The full bounds include
-all branches before one common translation is applied. The fixed ring and labels
-are never squeezed or clipped to fit; insufficient space preserves source.
+all branches before one common translation is applied. If the normal drawing
+exceeds the viewport, a bounded compact layout shortens only the external OH
+bonds. Ring size, upright font size, stroke width and connectivity are preserved.
+Each candidate checks label/bond separation before a scene is created. The normal
+layout remains unchanged when it fits. No raster is scaled or clipped; if even a
+readable compact layout cannot fit, source is retained.
 
 `python tests/polyhydroxy_smoke.py --help` describes the focused scenario: six
 supported examples and three fallbacks at 80/32 columns in both themes, followed
@@ -126,12 +130,13 @@ Native XTerm pixels replayed from actual Reader VT/SIXEL; dark left, light right
 32 columns. Cropping and placement only; molecules and text are not redrawn.
 Physical Windows Terminal font/pixel identity is outside this capture.
 
-The narrow capture intentionally includes source for the three wider drawings
-(opposite, three and six groups) with the default face and cell metrics. The
-80-column capture shows all six supported cases rendered. The usable reading
-width excludes the frame and padding; the limit depends on font metrics.
+Both the 32-column and 80-column captures show all six supported cases rendered
+with the default face and fixed cell metrics. Opposite, three and six groups use
+shorter external bonds in the narrow viewport. The usable reading width excludes
+the frame and padding; unusually large fonts or smaller viewports may still
+require source when no collision-free layout fits.
 
-![Several OH groups and width fallback at 32 columns](images/polyhydroxy-themes.png)
+![All six OH structures rendered at 32 columns](images/polyhydroxy-themes.png)
 
 ![All six cases rendered at 80 columns](images/polyhydroxy-wide-themes.png)
 

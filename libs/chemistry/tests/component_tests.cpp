@@ -336,6 +336,143 @@ void polyhydroxyChecks(const std::shared_ptr<portals::SourceBudget> &budget, con
   check(budget->usage().bytes == initial, "polyhydroxy scenes and raster leases are released");
 }
 
+void compactHydroxyMatrix(const std::shared_ptr<portals::SourceBudget> &budget, const portals::RasterContext &raster) {
+  const auto initial = budget->usage().bytes;
+
+  {
+    auto font = portals::drawing::Font::builtinSans(budget);
+
+    check(font.has_value(), "compact hydroxy face");
+
+    for (const bool aromatic : {false, true}) {
+      for (unsigned mask = 1; mask < (1u << 6); ++mask) {
+        const auto source = polyhydroxySource(mask, aromatic);
+        const auto parsed = chemistry::parseStructure(source, 128, 12);
+
+        check(parsed.has_value(), "compact structure parses");
+
+        const auto count = std::count(parsed->hydroxyVertices.begin(), parsed->hydroxyVertices.end(), true);
+        chemistry::Options options;
+
+        options.fontHeight = 30;
+        options.maxWidth = 260;
+        options.maxHeight = 600;
+        options.foreground = mask % 2 ? portals::drawing::Color{216, 222, 233} : portals::drawing::Color{76, 79, 105};
+        options.fill = mask % 2 ? portals::drawing::Color{46, 52, 64} : portals::drawing::Color{239, 241, 245};
+
+        auto compact = chemistry::prepareStructure(source, *font, budget, options);
+        auto bare = chemistry::prepareStructure(aromatic ? "**6(------)" : "*6(-=-=-=)", *font, budget, options);
+
+        check(compact.has_value() && bare.has_value(), "every OH combination fits a 260px reading column");
+
+        auto image = compact->scene.render(raster, compact->extent, options.fill);
+        auto bareImage = bare->scene.render(raster, bare->extent, options.fill);
+
+        check(image.has_value() && bareImage.has_value(), "compact hydroxy raster");
+        unclipped(*image, options.fill);
+        check(components(*image, options.fill).size() == components(*bareImage, options.fill).size() + count * 2,
+              "compact labels and branch bonds remain isolated");
+        check(compact->extent.width <= 260, "compact scene fits the requested width");
+
+        if (mask == 3 || mask == 63)
+          findRing(*bareImage, *image, options.fill);
+
+        if (mask == 63) {
+          options.maxWidth = 600;
+          auto wide = chemistry::prepareStructure(source, *font, budget, options);
+
+          check(wide.has_value(), "wide full-length layout prepares");
+
+          options.maxWidth = 1000;
+          auto wider = chemistry::prepareStructure(source, *font, budget, options);
+
+          check(wider.has_value(), "unconstrained full-length layout prepares");
+
+          auto wideImage = wide->scene.render(raster, wide->extent, options.fill);
+          auto widerImage = wider->scene.render(raster, wider->extent, options.fill);
+
+          check(wideImage.has_value() && widerImage.has_value() && samePixels(*wideImage, *widerImage),
+                "ample width preserves identical full-length raster");
+
+          const auto glyphSizes = [&](const portals::RasterImage &rasterImage) {
+            std::vector<std::pair<int, int>> sizes;
+
+            for (const auto &part : components(rasterImage, options.fill)) {
+              const int width = part.right - part.left + 1, height = part.bottom - part.top + 1;
+
+              if (width <= options.fontHeight && height <= options.fontHeight)
+                sizes.emplace_back(width, height);
+            }
+
+            std::sort(sizes.begin(), sizes.end());
+
+            return sizes;
+          };
+
+          const auto wideGlyphs = glyphSizes(*wideImage);
+          const auto compactGlyphs = glyphSizes(*image);
+
+          check(wideGlyphs.size() == 12 && compactGlyphs.size() == 12, "six separate O and H glyphs in both layouts");
+
+          for (std::size_t glyph = 0; glyph < wideGlyphs.size(); ++glyph)
+            check(std::abs(wideGlyphs[glyph].first - compactGlyphs[glyph].first) <= 1 &&
+                    std::abs(wideGlyphs[glyph].second - compactGlyphs[glyph].second) <= 1,
+                  "compact labels retain measured font size within raster phase");
+
+          check(wide->extent.width > compact->extent.width, "dense compact layout actually shortens branch geometry");
+
+          options.maxWidth = 20;
+          auto impossible = chemistry::prepareStructure(source, *font, budget, options);
+
+          check(!impossible && impossible.error() == chemistry::Error::LIMIT,
+                "impossible width fails with LIMIT rather than scaling or clipping");
+        }
+      }
+    }
+  }
+
+  check(budget->usage().bytes == initial, "compact scene, glyph and raster credits released");
+}
+
+void compactHydroxyFaces(const std::shared_ptr<portals::SourceBudget> &budget, const portals::RasterContext &raster) {
+  const auto initial = budget->usage().bytes;
+
+  for (const auto factory : {portals::drawing::Font::builtinSerif, portals::drawing::Font::builtinSans,
+                             portals::drawing::Font::builtinMono}) {
+    auto font = factory(budget);
+
+    check(font.has_value(), "compact cross-face font");
+
+    for (const bool aromatic : {false, true}) {
+      for (const unsigned mask : {3u, 21u, 63u}) {
+        chemistry::Options options;
+
+        options.fontHeight = 30;
+        options.maxWidth = 260;
+        options.maxHeight = 600;
+
+        auto scene = chemistry::prepareStructure(polyhydroxySource(mask, aromatic), *font, budget, options);
+        auto bare = chemistry::prepareStructure(aromatic ? "**6(------)" : "*6(-=-=-=)", *font, budget, options);
+
+        check(scene.has_value() && bare.has_value(), "representative OH combinations fit across bundled fonts");
+
+        auto image = scene->scene.render(raster, scene->extent, options.fill);
+        auto bareImage = bare->scene.render(raster, bare->extent, options.fill);
+
+        check(image.has_value() && bareImage.has_value(), "cross-face compact scenes render");
+        unclipped(*image, options.fill);
+
+        const std::size_t count = mask == 3 ? 2 : mask == 21 ? 3 : 6;
+
+        check(components(*image, options.fill).size() == components(*bareImage, options.fill).size() + count * 2,
+              "cross-face compact labels are isolated");
+      }
+    }
+  }
+
+  check(budget->usage().bytes == initial, "cross-face compact scenes release credits");
+}
+
 void denseHydroxyMatrix(const std::shared_ptr<portals::SourceBudget> &budget, const portals::RasterContext &raster) {
   const auto initial = budget->usage().bytes;
   std::size_t fitted = 0, rejected = 0;
@@ -587,6 +724,8 @@ int main() {
   matrix(*root, *raster);
   phenolMatrix(*root, *raster);
   polyhydroxyChecks(*root, *raster);
+  compactHydroxyMatrix(*root, *raster);
+  compactHydroxyFaces(*root, *raster);
   denseHydroxyMatrix(*root, *raster);
   chemistry::Options tight;
   tight.maxInputBytes = 3;

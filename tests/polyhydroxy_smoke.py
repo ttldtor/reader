@@ -6,8 +6,8 @@ Run: python tests/polyhydroxy_smoke.py --exe BUILD/reader.exe --evidence-dir NEW
 Requires Reader built with native chemistry enabled and Python 3. --theme selects
 both palettes (default), dark or light. --conpty-dll optionally selects an existing
 Windows ConPTY runtime. Individual supported and unsupported examples are checked
-at 80 and 32 columns. Dense supported structures that exceed the narrow viewport
-remain readable source without scaling; the mixed fixture checks paging, Home, resize and source
+at 80 and 32 columns. All six supported structures must draw at both widths;
+compact external bonds preserve measured labels and ring topology. The mixed fixture checks paging, Home, resize and source
 round trips, plus the shipped sample at both sizes. Raw terminal output, input trace, cell colors, decoded SIXEL and JSON
 are saved in a new directory. Only owned processes are started and closed. The
 terminal's graphics capabilities and 10x20 cell metrics are synthetic; decoded
@@ -31,7 +31,6 @@ from reader_ui_smoke import Session
 
 SIXEL = re.compile(rb'\x1bP[0-9;]*q.*?\x1b\\', re.S)
 FIXTURE = Path(__file__).parent / 'fixtures/native-graphics/polyhydroxy.md'
-NARROW_VIEWPORT_FALLBACK = frozenset({'POLYOH-03', 'POLYOH-04', 'POLYOH-05'})
 
 
 def cases(text):
@@ -49,7 +48,7 @@ def cases(text):
 
 def source_visible(text, source):
     """Find a source line across terminal wraps and an optional line-number gutter."""
-    lines = (re.sub(r'^\s*\d+\s+', '', line.strip(' │┃|↪')) for line in text.splitlines())
+    lines = (re.sub(r'^\s*\d+\s+', '', line.strip(' │┃|↪░▒▓█')) for line in text.splitlines())
     screen = re.sub(r'\s+', '', ''.join(lines))
     return re.sub(r'\s+', '', source) in screen
 
@@ -63,10 +62,9 @@ def one_case(args, evidence, theme, columns, case):
     with Session(args, evidence, name, book, columns=columns, rows=40, theme=theme) as session:
         session.wait(lambda t: ready(t, False) and marker in t and end in t, 'case-ready')
         unsupported = case_id.startswith('SOURCE-')
-        viewport_limit = columns == 32 and case_id in NARROW_VIEWPORT_FALLBACK
 
-        if unsupported or viewport_limit:
-            reason = 'unsupported' if unsupported else 'viewport-limit'
+        if unsupported:
+            reason = 'unsupported'
             require(source_visible(session.text(), source), f'{reason} fallback lost its readable source')
             require(not SIXEL.search(bytes(session.child.raw)), f'{reason} fallback produced a graphic')
             session.capture('fallback')

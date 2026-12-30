@@ -41,7 +41,9 @@ multiple branches on the same vertex remain visible as source.
 *6((-OH)-=-=-=(-OH))
 ```
 
-Shift+F4 switches between reading and the original Markdown. A graphic that
-cannot fit remains readable as source; dense rings are not scaled down to fit.
+Shift+F4 switches between reading and the original Markdown. Dense structures
+first shorten external OH bonds in a narrow viewport while
+keeping measured labels and the ring unchanged. Physically impossible layouts
+remain readable source without clipping.
 
 End of polyhydroxy examples.

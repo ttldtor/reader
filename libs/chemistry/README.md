@@ -45,7 +45,7 @@ original source. Capacity rejection and cancellation remain typed and retryable
 where appropriate. Preparation never publishes a partial scene. Ring bond length
 follows the configured font height; an insufficient viewport returns LIMIT
 instead of changing topology or clipping. The OH branch points radially outward.
-Measured O/H glyphs align the connection to oxygen; on the left their visible
+For multiple OH groups, shorter radial bonds may be selected to fit a narrow viewport while keeping the ring, font and stroke unchanged. Measured O/H glyphs align the connection to oxygen; on the left their visible
 order is HO. The bond ends outside oxygen ink with a gap. Scene bounds include
 the entire branch and both letters; integer shifts preserve bare-ring pixels.
 Colors and fonts come from the caller;

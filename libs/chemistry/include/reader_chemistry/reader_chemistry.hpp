@@ -73,7 +73,9 @@ std::expected<void, Error> validateStructure(std::string_view input, std::size_t
 /** @brief Prepare a regular six-membered ring using native drawing primitives.
  * Double bonds use parallel inset strokes; aromatic notation uses a closed inscribed circle.
  * OH labels use measured upright glyphs, with the oxygen adjacent to the radial branch bond in every direction.
- * Font height defines bond length. Insufficient width/height returns LIMIT without altering topology or scale.
+ * Font height defines the ring bond length. When a multi-OH drawing does not fit, external radial bonds may
+ * shorten within a bounded set while ring size, font height, stroke and topology remain unchanged. Single-OH
+ * drawings retain their normal bond length. Returns LIMIT if no admitted layout fits without collisions.
  * @param input Borrowed Chemfig body; no source is retained by the completed scene.
  * @param font Valid regular-face lease; retained by scenes containing a measured OH label.
  * @param budget Shared root charging all retained drawing commands.
