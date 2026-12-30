@@ -25,10 +25,11 @@ The group is still OH. On a left-facing bond, HO keeps oxygen nearest the ring.
 
 ## Readable source
 
-Two hydroxyl branches are outside this first substituted-ring subset.
+Two branches on the same carbon vertex remain unsupported. Several OH groups on
+distinct vertices are shown in [the polyhydroxy example](polyhydroxy.md).
 
 ```chemfig
-*6(-(-OH)=(-OH)-=-=)
+*6((-OH)-=-=-=(-OH))
 ```
 
 Shift+F4 switches to the original Markdown and back. The bond and label keep their

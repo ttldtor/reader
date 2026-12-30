@@ -134,6 +134,10 @@ class HarnessAdmissionTests(unittest.TestCase):
         self.assertIn('--evidence-dir "$env:RUNNER_TEMP/phenol-smoke" @terminalArgs', graphics)
         self.assertIn('if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }', graphics.split('python tests/phenol_smoke.py', 1)[1])
         self.assertIn('${{ runner.temp }}/phenol-smoke', workflow)
+        self.assertIn('python tests/polyhydroxy_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe"', graphics)
+        self.assertIn('--evidence-dir "$env:RUNNER_TEMP/polyhydroxy-smoke" @terminalArgs', graphics)
+        self.assertIn('if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }', graphics.split('python tests/polyhydroxy_smoke.py', 1)[1])
+        self.assertIn('${{ runner.temp }}/polyhydroxy-smoke', workflow)
         self.assertIn("native_graphics = '${{ steps.graphics.outcome }}'", workflow)
 
     def test_packages_are_retained_before_ui_but_draft_waits_for_all_gates(self):

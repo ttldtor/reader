@@ -265,10 +265,132 @@ void phenolParserChecks() {
 
   check(!limited && limited.error() == chemistry::Error::LIMIT, "OH consumes an attached-group item");
 
-  for (const auto source :
-       {"*6(-(-OH)=(-OH)-=-=)", "*6((-OH)-=-=-=(-OH))", "*6(-(-Cl)=-=-=)", "*6(-(-O(-H))=-=-=)", "*6(-(-[:30]OH)=-=-=)",
-        "*6(-(-HO)=-=-=)", "*6(-(-OH=-=-=)", "*6(-(-OH))=-=-=)", "*6(-(-OH)=-=-=)tail"})
+  for (const auto source : {"*6((-OH)-=-=-=(-OH))", "*6(-(-Cl)=-=-=)", "*6(-(-O(-H))=-=-=)", "*6(-(-[:30]OH)=-=-=)",
+                            "*6(-(-HO)=-=-=)", "*6(-(-OH=-=-=)", "*6(-(-OH))=-=-=)", "*6(-(-OH)=-=-=)tail"})
     check(!chemistry::validateStructure(source, 128, 128), "unsupported branch grammar remains rejected");
+}
+
+std::string polyhydroxySource(unsigned mask, bool aromatic) {
+  std::string source = aromatic ? "**6(" : "*6(";
+
+  for (std::size_t edge = 0; edge < 6; ++edge) {
+    source += aromatic || edge % 2 == 0 ? '-' : '=';
+
+    if (mask & (1u << ((edge + 1) % 6)))
+      source += "(-OH)";
+  }
+
+  return source + ')';
+}
+
+void polyhydroxyChecks(const std::shared_ptr<portals::SourceBudget> &budget, const portals::RasterContext &raster) {
+  const auto initial = budget->usage().bytes;
+
+  {
+    auto font = portals::drawing::Font::builtinSans(budget);
+
+    check(font.has_value(), "polyhydroxy face");
+
+    for (const bool aromatic : {false, true}) {
+      for (unsigned mask = 1; mask < (1u << 6); ++mask) {
+        const auto source = polyhydroxySource(mask, aromatic);
+        unsigned count = 0;
+
+        for (std::size_t i = 0; i < 6; ++i)
+          count += (mask >> i) & 1u;
+
+        auto ring = chemistry::parseStructure(source, 128, 6 + count);
+
+        check(ring.has_value() && ring->aromatic == aromatic, "all vertex combinations parse within exact item budget");
+
+        for (std::size_t i = 0; i < 6; ++i)
+          check(ring->hydroxyVertices[i] == ((mask & (1u << i)) != 0), "each OH attaches to its destination vertex");
+
+        auto limited = chemistry::parseStructure(source, 128, 5 + count);
+
+        check(!limited && limited.error() == chemistry::Error::LIMIT, "each OH consumes one item");
+
+        chemistry::Options options;
+
+        options.fontHeight = 24;
+        options.maxWidth = 600;
+        options.maxHeight = 600;
+        options.foreground = mask % 2 ? portals::drawing::Color{216, 222, 233} : portals::drawing::Color{76, 79, 105};
+        options.fill = mask % 2 ? portals::drawing::Color{46, 52, 64} : portals::drawing::Color{239, 241, 245};
+        auto scene = chemistry::prepareStructure(source, *font, budget, options);
+        auto bare = chemistry::prepareStructure(aromatic ? "**6(------)" : "*6(-=-=-=)", *font, budget, options);
+
+        check(scene.has_value() && bare.has_value(), "all combinations fit normal viewport without label collision");
+
+        auto image = scene->scene.render(raster, scene->extent, options.fill);
+        auto bareImage = bare->scene.render(raster, bare->extent, options.fill);
+
+        check(image.has_value() && bareImage.has_value(), "polyhydroxy and bare-ring rasters render");
+        unclipped(*image, options.fill);
+        check(components(*image, options.fill).size() == components(*bareImage, options.fill).size() + count * 2,
+              "all O and H glyphs remain distinct from each other and the bonded ring");
+      }
+    }
+  }
+
+  check(budget->usage().bytes == initial, "polyhydroxy scenes and raster leases are released");
+}
+
+void denseHydroxyMatrix(const std::shared_ptr<portals::SourceBudget> &budget, const portals::RasterContext &raster) {
+  const auto initial = budget->usage().bytes;
+  std::size_t fitted = 0, rejected = 0;
+
+  for (const auto factory : {portals::drawing::Font::builtinSerif, portals::drawing::Font::builtinSans,
+                             portals::drawing::Font::builtinMono}) {
+    auto font = factory(budget);
+
+    check(font.has_value(), "dense hydroxy face");
+
+    for (const bool dark : {false, true}) {
+      for (const double size : {18.0, 36.0}) {
+        chemistry::Options options;
+
+        options.fontHeight = size;
+        options.foreground = dark ? portals::drawing::Color{216, 222, 233} : portals::drawing::Color{76, 79, 105};
+        options.fill = dark ? portals::drawing::Color{46, 52, 64} : portals::drawing::Color{239, 241, 245};
+
+        for (const int width : {160, 300}) {
+          options.maxWidth = width;
+
+          for (const bool aromatic : {false, true}) {
+            for (const unsigned mask : {3u, 63u}) {
+              auto scene = chemistry::prepareStructure(polyhydroxySource(mask, aromatic), *font, budget, options);
+
+              if (!scene) {
+                check(scene.error() == chemistry::Error::LIMIT, "dense labels reject limits explicitly");
+                ++rejected;
+                continue;
+              }
+
+              auto image = scene->scene.render(raster, scene->extent, options.fill);
+              auto bare = chemistry::prepareStructure(aromatic ? "**6(------)" : "*6(-=-=-=)", *font, budget, options);
+
+              check(image.has_value() && bare.has_value(), "dense labels and bare ring prepare");
+
+              auto bareImage = bare->scene.render(raster, bare->extent, options.fill);
+
+              check(bareImage.has_value(), "dense label bare-ring raster");
+              unclipped(*image, options.fill);
+              const std::size_t count = mask == 3u ? 2 : 6;
+
+              check(components(*image, options.fill).size() == components(*bareImage, options.fill).size() + count * 2,
+                    "dense O and H glyphs remain isolated from neighbouring groups and bonds");
+              ++fitted;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  check(fitted > 0 && rejected > 0, "dense label matrix covers both fitting and explicit limit rejection");
+  check(budget->usage().bytes == initial, "dense label scenes and font leases are released");
+  std::cout << "dense hydroxy matrix: " << fitted << " rendered, " << rejected << " limit cases\n";
 }
 
 void phenolMatrix(const std::shared_ptr<portals::SourceBudget> &budget, const portals::RasterContext &raster) {
@@ -464,6 +586,8 @@ int main() {
   check(raster.has_value(), "raster");
   matrix(*root, *raster);
   phenolMatrix(*root, *raster);
+  polyhydroxyChecks(*root, *raster);
+  denseHydroxyMatrix(*root, *raster);
   chemistry::Options tight;
   tight.maxInputBytes = 3;
   tight.maxItems = 2;

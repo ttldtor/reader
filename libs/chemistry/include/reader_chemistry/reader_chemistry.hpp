@@ -21,7 +21,8 @@ enum class BondOrder {
 struct Ring {
   std::array<BondOrder, 6> bonds{};         ///< Clockwise edges; vertices are implicit carbon atoms.
   bool aromatic{};                          ///< Delocalized aromatic circle; all graph edges are single.
-  std::optional<std::size_t> hydroxyVertex; ///< One owned OH attachment, indexed clockwise from the top vertex.
+  std::optional<std::size_t> hydroxyVertex; ///< First OH attachment in source order, retained for compatibility.
+  std::array<bool, 6> hydroxyVertices{};    ///< OH presence by vertex, clockwise from the top; each attaches once.
 };
 
 /** @brief Validate a compact chemical formula, excluding the enclosing ce command.
@@ -50,13 +51,13 @@ std::expected<Prepared, Error> prepareChemicalFormula(std::string_view input, co
                                                       Options options = {}, std::stop_token stop = {});
 
 /** @brief Parse the bounded Chemfig ring subset into an owning graph without allocation.
- * Supports six-membered single/double-bond rings and single-bond aromatic rings, optionally with one OH branch.
- * A (-OH) branch after an edge attaches to its destination; before the first edge it attaches to vertex zero.
- * Whitespace between tokens is accepted. Other groups, multiple/nested branches, angles and TeX commands are
+ * Supports six-membered single/double-bond rings and single-bond aromatic rings, with at most one OH branch on each
+ * vertex. A (-OH) branch after an edge attaches to its destination; before the first edge it attaches to vertex zero.
+ * Whitespace between tokens is accepted. Other groups, duplicate/nested branches, angles and TeX commands are
  * unsupported.
  * @param input Borrowed body such as *6(-=-=-=) or **6(------).
  * @param maxInputBytes Maximum original source bytes, from 1 to 4096 inclusive.
- * @param maxItems Maximum vertices plus attached groups; 1 to 128 inclusive, six for a bare ring and seven for OH.
+ * @param maxItems Maximum vertices plus attached groups; 1 to 128 inclusive, six for a bare ring plus one per OH group.
  * @return Owned graph or a typed syntax/unsupported/configured-limit error.
  */
 std::expected<Ring, Error> parseStructure(std::string_view input, std::size_t maxInputBytes, std::size_t maxItems);

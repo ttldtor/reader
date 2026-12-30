@@ -350,3 +350,5 @@ Reader-to-SDK boundary, which standalone engine tests cannot establish.
 ## Chemistry in 0.12.0
 
 Official CI/release profiles enable `READER_ENABLE_NATIVE_CHEMISTRY`; source-build defaults remain OFF. Each of the four release binaries runs `chemistry_smoke.py`: both themes, 80/32 columns, scroll, source and resize, including `samples/chemistry.md`. Evidence is retained alongside other graphics checks. The packager records the feature in `build-provenance.json` and includes the original sample. Publication uses the same package built and checked by that release job.
+
+The release graphics gate also runs `phenol_smoke.py` and `polyhydroxy_smoke.py` on each existing binary, retaining their evidence. `samples/phenol.md` and `samples/polyhydroxy.md` are included in the same portable packages.

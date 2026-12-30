@@ -107,3 +107,5 @@ The optional chemistry slice has its own [grammar and focused checks](chemistry.
 
 
 Phenol uses the same component target and a [separate focused terminal runner](chemistry.md), `tests/phenol_smoke.py`. Its evidence is retained by the existing release graphics gate, using the same built executable.
+
+Multiple OH groups use `tests/polyhydroxy_smoke.py` with the same built executable. See the [chemistry guide](chemistry.md) for cases, syntax and evidence limits.

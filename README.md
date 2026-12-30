@@ -45,7 +45,7 @@ Keep the same library entry and reading position when a registered book changes 
 - Two light and two dark palettes, plus automatic appearance; Standard, Vim and Emacs keymaps.
 - SIXEL illustrations rendered in the terminal beside the book text.
 - Native [math and Mermaid trees](docs/markdown.md#optional-native-graphics-experimental), plus optional [sampled plots](docs/markdown.md#optional-sampled-plots-experimental) in Markdown, with readable source fallback.
-- Experimental native [chemical formulae, benzene and phenol](docs/chemistry.md), with an optional C++ component and readable source fallback.
+- Experimental native [chemical formulae and hydroxyl-substituted benzene rings](docs/chemistry.md), with an optional C++ component and readable source fallback.
 - A standalone C++23 [MOBI6/KF8 core](libs/mobi/README.md).
 
 ### Two-page reading

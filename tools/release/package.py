@@ -41,6 +41,7 @@ SAMPLE_FILES = (
     "mermaid-trees.md",
     "chemistry.md",
     "phenol.md",
+    "polyhydroxy.md",
     "integral-area.md",
     "sine-plot.md",
     "plot-expressions.md",

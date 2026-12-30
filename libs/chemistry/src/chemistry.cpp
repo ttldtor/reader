@@ -293,10 +293,10 @@ private:
     if (!take('('))
       return {};
 
-    if (ring.hydroxyVertex)
+    if (ring.hydroxyVertices[vertex])
       return std::unexpected(Error::UNSUPPORTED);
 
-    if (maxItems_ < ring.bonds.size() + 1)
+    if (maxItems_ < ring.bonds.size() + branchCount_ + 1)
       return std::unexpected(Error::LIMIT);
 
     if (!take('-'))
@@ -312,7 +312,11 @@ private:
     if (!take(')'))
       return std::unexpected(Error::UNSUPPORTED);
 
-    ring.hydroxyVertex = vertex;
+    if (!ring.hydroxyVertex)
+      ring.hydroxyVertex = vertex;
+
+    ring.hydroxyVertices[vertex] = true;
+    ++branchCount_;
 
     return {};
   }
@@ -336,6 +340,7 @@ private:
   std::string_view input_;
   std::size_t maxItems_{};
   std::size_t at_{};
+  std::size_t branchCount_{};
 };
 } // namespace
 
@@ -440,43 +445,108 @@ std::expected<Prepared, Error> prepareStructure(std::string_view input, const po
     points[i] = {center.x + radius * std::cos(angle), center.y + radius * std::sin(angle)};
   }
 
-  portals::drawing::Point oxygen{}, hydrogen{}, branchEnd{};
+  struct Branch {
+    portals::drawing::Point oxygen{}, hydrogen{}, end{};
+    double left{}, top{}, right{}, bottom{};
+  };
+
+  std::array<Branch, 6> branches{};
+  const auto branchCount = std::count(ring->hydroxyVertices.begin(), ring->hydroxyVertices.end(), true);
   double left = 0, top = 0, right = baseWidth, bottom = baseHeight;
 
-  if (ring->hydroxyVertex) {
+  if (branchCount > 0) {
     auto oxygenMetrics = font.measure("O", options.fontHeight);
     auto hydrogenMetrics = font.measure("H", options.fontHeight);
 
     if (!oxygenMetrics || !hydrogenMetrics)
       return std::unexpected(drawingError(!oxygenMetrics ? oxygenMetrics.error() : hydrogenMetrics.error()));
 
-    const auto vertex = points[*ring->hydroxyVertex];
-    const portals::drawing::Point direction{(vertex.x - center.x) / radius, (vertex.y - center.y) / radius};
     const double halfWidth = (oxygenMetrics->inkRight - oxygenMetrics->inkLeft) / 2;
     const double halfHeight = (oxygenMetrics->inkBottom - oxygenMetrics->inkTop) / 2;
-    const double support = std::abs(direction.x) * halfWidth + std::abs(direction.y) * halfHeight;
     const double labelGap = std::max(MIN_BRANCH_LABEL_GAP, options.fontHeight * BRANCH_LABEL_GAP_EM) + stroke / 2;
     const double glyphGap = std::max(MIN_GROUP_GLYPH_GAP, options.fontHeight * GROUP_GLYPH_GAP_EM);
 
-    branchEnd = {vertex.x + direction.x * radius, vertex.y + direction.y * radius};
-    oxygen = {branchEnd.x + direction.x * (support + labelGap) - (oxygenMetrics->inkLeft + oxygenMetrics->inkRight) / 2,
-              branchEnd.y + direction.y * (support + labelGap) -
-                (oxygenMetrics->inkTop + oxygenMetrics->inkBottom) / 2};
-    hydrogen.y = oxygen.y;
-    // Reverse the visible group on the left so the branch always approaches O.
-    hydrogen.x = direction.x < -DIRECTION_EPSILON
-                   ? oxygen.x + oxygenMetrics->inkLeft - glyphGap - hydrogenMetrics->inkRight
-                   : oxygen.x + oxygenMetrics->inkRight + glyphGap - hydrogenMetrics->inkLeft;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      if (!ring->hydroxyVertices[i])
+        continue;
 
-    const auto include = [&](portals::drawing::Point baseline, const portals::drawing::TextMetrics &metrics) {
-      left = std::min(left, baseline.x + metrics.inkLeft - padding);
-      top = std::min(top, baseline.y + metrics.inkTop - padding);
-      right = std::max(right, baseline.x + metrics.inkRight + padding);
-      bottom = std::max(bottom, baseline.y + metrics.inkBottom + padding);
+      const auto vertex = points[i];
+      const portals::drawing::Point direction{(vertex.x - center.x) / radius, (vertex.y - center.y) / radius};
+      const double support = std::abs(direction.x) * halfWidth + std::abs(direction.y) * halfHeight;
+
+      auto &branch = branches[i];
+
+      branch.end = {vertex.x + direction.x * radius, vertex.y + direction.y * radius};
+      branch.oxygen = {
+        branch.end.x + direction.x * (support + labelGap) - (oxygenMetrics->inkLeft + oxygenMetrics->inkRight) / 2,
+        branch.end.y + direction.y * (support + labelGap) - (oxygenMetrics->inkTop + oxygenMetrics->inkBottom) / 2};
+      branch.hydrogen.y = branch.oxygen.y;
+      // Reverse the visible group on the left so the branch always approaches O.
+      branch.hydrogen.x = direction.x < -DIRECTION_EPSILON
+                            ? branch.oxygen.x + oxygenMetrics->inkLeft - glyphGap - hydrogenMetrics->inkRight
+                            : branch.oxygen.x + oxygenMetrics->inkRight + glyphGap - hydrogenMetrics->inkLeft;
+
+      branch.left = std::min(branch.oxygen.x + oxygenMetrics->inkLeft, branch.hydrogen.x + hydrogenMetrics->inkLeft);
+      branch.top = std::min(branch.oxygen.y + oxygenMetrics->inkTop, branch.hydrogen.y + hydrogenMetrics->inkTop);
+      branch.right = std::max(branch.oxygen.x + oxygenMetrics->inkRight, branch.hydrogen.x + hydrogenMetrics->inkRight);
+      branch.bottom =
+        std::max(branch.oxygen.y + oxygenMetrics->inkBottom, branch.hydrogen.y + hydrogenMetrics->inkBottom);
+      left = std::min(left, branch.left - padding);
+      top = std::min(top, branch.top - padding);
+      right = std::max(right, branch.right + padding);
+      bottom = std::max(bottom, branch.bottom + padding);
+    }
+
+    // Measured group rectangles must not touch; reject geometry instead of merging glyphs.
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      if (!ring->hydroxyVertices[i])
+        continue;
+
+      for (std::size_t j = i + 1; j < points.size(); ++j) {
+        if (!ring->hydroxyVertices[j])
+          continue;
+
+        const auto &a = branches[i];
+        const auto &b = branches[j];
+
+        if (a.left <= b.right + stroke && b.left <= a.right + stroke && a.top <= b.bottom + stroke &&
+            b.top <= a.bottom + stroke)
+          return std::unexpected(Error::LIMIT);
+      }
+    }
+
+    // A neighbouring radial bond must also stay outside each measured label.
+    const auto intersects = [](portals::drawing::Point first, portals::drawing::Point last, const Branch &box,
+                               double margin) {
+      double lower = 0, upper = 1;
+      const auto clip = [&](double position, double delta, double minimum, double maximum) {
+        if (std::abs(delta) < DIRECTION_EPSILON)
+          return position >= minimum && position <= maximum;
+
+        double tNear = (minimum - position) / delta, tFar = (maximum - position) / delta;
+
+        if (tNear > tFar)
+          std::swap(tNear, tFar);
+
+        lower = std::max(lower, tNear);
+        upper = std::min(upper, tFar);
+
+        return lower <= upper;
+      };
+
+      return clip(first.x, last.x - first.x, box.left - margin, box.right + margin) &&
+             clip(first.y, last.y - first.y, box.top - margin, box.bottom + margin);
     };
 
-    include(oxygen, *oxygenMetrics);
-    include(hydrogen, *hydrogenMetrics);
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      if (!ring->hydroxyVertices[i])
+        continue;
+
+      for (std::size_t j = 0; j < points.size(); ++j) {
+        if (i != j && ring->hydroxyVertices[j] && intersects(points[i], branches[i].end, branches[j], stroke))
+          return std::unexpected(Error::LIMIT);
+      }
+    }
   }
 
   // Integer translation preserves the original bare-ring raster phase exactly.
@@ -496,14 +566,16 @@ std::expected<Prepared, Error> prepareStructure(std::string_view input, const po
   for (auto &point : points)
     translate(point);
 
-  translate(oxygen);
-  translate(hydrogen);
-  translate(branchEnd);
+  for (auto &branch : branches) {
+    translate(branch.oxygen);
+    translate(branch.hydrogen);
+    translate(branch.end);
+  }
 
   portals::drawing::Limits limits;
 
-  limits.maxCommands = points.size() * 2 + CIRCLE_SEGMENTS + (ring->hydroxyVertex ? 3 : 0);
-  limits.maxTextBytes = ring->hydroxyVertex ? 2 : 1;
+  limits.maxCommands = points.size() * 2 + CIRCLE_SEGMENTS + branchCount * 3;
+  limits.maxTextBytes = std::max<std::size_t>(1, branchCount * 2);
   auto builder = portals::drawing::Builder::create(budget, limits);
 
   if (!builder)
@@ -555,18 +627,25 @@ std::expected<Prepared, Error> prepareStructure(std::string_view input, const po
     }
   }
 
-  if (ring->hydroxyVertex) {
-    auto drawn = builder->line(points[*ring->hydroxyVertex], branchEnd, stroke, options.foreground);
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    if (!ring->hydroxyVertices[i])
+      continue;
+
+    if (stop.stop_requested())
+      return std::unexpected(Error::CANCELLED);
+
+    const auto &branch = branches[i];
+    auto drawn = builder->line(points[i], branch.end, stroke, options.foreground);
 
     if (!drawn)
       return std::unexpected(drawingError(drawn.error()));
 
-    drawn = builder->text(font, "O", oxygen, options.fontHeight, options.foreground);
+    drawn = builder->text(font, "O", branch.oxygen, options.fontHeight, options.foreground);
 
     if (!drawn)
       return std::unexpected(drawingError(drawn.error()));
 
-    drawn = builder->text(font, "H", hydrogen, options.fontHeight, options.foreground);
+    drawn = builder->text(font, "H", branch.hydrogen, options.fontHeight, options.foreground);
 
     if (!drawn)
       return std::unexpected(drawingError(drawn.error()));

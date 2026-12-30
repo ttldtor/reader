@@ -23,7 +23,7 @@ CASE PHENOL-03
 CASE SOURCE-01
 
 ~~~chemfig
-*6(-(-OH)-(-OH)=-=-)
+*6((-OH)-(-OH)=-=-=(-OH))
 ~~~
 
 CASE SOURCE-02

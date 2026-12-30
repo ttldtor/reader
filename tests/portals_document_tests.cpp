@@ -163,7 +163,9 @@ void chemicalRingDefersAdmissionAfterText() {
 
   check(request.has_value());
 
-  auto first = worker([source, command = *request] { return source->load(command); });
+  auto first = worker([source, command = *request] {
+    return source->load(command);
+  });
 
   check(first.has_value() && first->fragments().size() == 1);
   check(std::holds_alternative<MixedTextFragment>(first->fragments().front()));
@@ -171,7 +173,9 @@ void chemicalRingDefersAdmissionAfterText() {
   check(first->continuation().edge != SourceEdge::FINAL_END);
   request->start = {SourceAnchorKind::CURSOR, first->continuation().next, {}};
 
-  auto second = worker([source, command = *request] { return source->load(command); });
+  auto second = worker([source, command = *request] {
+    return source->load(command);
+  });
 
   check(second.has_value() && second->fragments().size() == 1);
   check(std::holds_alternative<MixedImageFragment>(second->fragments().front()));
@@ -179,7 +183,7 @@ void chemicalRingDefersAdmissionAfterText() {
 #endif
 
 void chemicalBlocksPreserveCanonicalSource() {
-  const std::array<std::pair<std::string_view, std::string_view>, 10> cases{{
+  const std::array<std::pair<std::string_view, std::string_view>, 12> cases{{
     {"math", "\\ce{H2O}"},
     {"math", "\\ce{SO4^2-}"},
     {"chemfig", "*6(-=-=-=)"},
@@ -188,6 +192,8 @@ void chemicalBlocksPreserveCanonicalSource() {
     {"chemfig", "**6(-(-OH)-----)"},
     {"chemfig", "*6(-=-=(-OH)-=)"},
     {"chemfig", "*6(-(-OH)=(-OH)-=-=)"},
+    {"chemfig", "**6(-(-OH)-(-OH)-(-OH)-(-OH)-(-OH)-(-OH))"},
+    {"chemfig", "*6((-OH)-=-=-=(-OH))"},
     {"math", "\\ce{SO4^2-} trailing"},
     {"math", "\\ce{H2O}\\ce{H2O}"},
   }};
@@ -224,11 +230,13 @@ void chemicalBlocksPreserveCanonicalSource() {
 
       check(request.has_value());
 
-      auto page = worker([source, command = *request] { return source->load(command); });
+      auto page = worker([source, command = *request] {
+        return source->load(command);
+      });
 
       check(page.has_value() && !page->fragments().empty());
 
-      const bool imageExpected = READER_ENABLE_NATIVE_CHEMISTRY && rendered && index < 7;
+      const bool imageExpected = READER_ENABLE_NATIVE_CHEMISTRY && rendered && index < 9;
 
       if (imageExpected) {
         const auto *image = std::get_if<MixedImageFragment>(&page->fragments().front());

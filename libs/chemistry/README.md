@@ -21,10 +21,10 @@ Chemfig subset. `*6(-=-=-=)` draws alternating inset double bonds;
 `**6(------)` draws an aromatic circle. A bare ring permits six single/double
 edges; aromatic notation requires single edges. Whitespace between tokens is
 allowed. The vertices are implicit carbon atoms. One `(-OH)` branch is supported
-at any vertex: `*6(-(-OH)=-=-=)` and `**6(-(-OH)-----)` draw phenol in both
-representations. A branch immediately after an edge belongs to its destination
+at each of the six vertices: `*6(-(-OH)=-=-=)` and `**6(-(-OH)-----)` draw phenol in both
+representations, while `*6(-(-OH)=(-OH)-=-=)` has two adjacent OH groups. A branch immediately after an edge belongs to its destination
 vertex; an initial branch belongs to vertex zero. Initial and closing-edge
-branches therefore address the same atom. Other labels, multiple/nested groups,
+branches therefore address the same atom. Other labels, duplicate/nested groups,
 angles, fused rings, stereochemistry and other ring sizes remain unsupported. The aromatic circle is a
 conventional representation of delocalization, not a drawing of individual
 orbitals. No structure is inferred from a molecular composition such as C6H6.
@@ -32,7 +32,7 @@ orbitals. No structure is inferred from a molecular composition such as C6H6.
 ## Admission and ownership
 
 Input is bounded to 4096 original bytes and 128 element groups/vertices, including
-an optional terminal charge as one group. A ring needs six items, and its optional
+an optional terminal charge as one group. A ring needs six items, and each attached
 OH group needs one additional item. Translation reserves a separate
 bounded buffer before allocation; inserted index delimiters do not consume the
 caller's original-byte allowance. Mathematical layout has a proportional,
@@ -62,8 +62,14 @@ presentation matrix uses three bundled regular faces, two palettes, three font
 sizes and two widths. These checks do not certify chemical validity of a
 reaction, full mhchem/Chemfig compatibility or physical terminal rendering.
 
+A polyhydroxy matrix also covers all 63 nonempty combinations of positions for both
+ring representations, checks the exact item bound, distinct label ink and scene cleanup.
 The phenol matrix exercises all six positions, both ring styles, the three faces,
 two palettes, three sizes and two widths. An independently translated bare-ring
 mask must survive, O/H must remain separate ink components, and the bonded ring
 must be closer to the oxygen glyph (identified by its enclosed counter) than H.
 The matrix also checks explicit width-limit fallback; it never clips a label.
+
+The dense-label boundary matrix additionally checks adjacent and fully substituted
+rings with three faces, two sizes, both palettes, two widths and both ring styles.
+It checks separate ink components and unclipped output, or an explicit LIMIT.

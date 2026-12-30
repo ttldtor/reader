@@ -11,7 +11,8 @@ forms `*6(-=-=-=)` and `**6(------)`. The first draws three inset double bonds;
 the second draws an aromatic circle. These fence names are Reader conventions,
 not standard Markdown extensions. Syntax follows only the documented subset of
 [mhchem](https://ctan.org/pkg/mhchem) and [Chemfig](https://ctan.org/pkg/chemfig).
-Unsupported syntax remains literal source; only the single hydroxyl branch described below is supported for substituted rings.
+Unsupported syntax remains literal source. Substituted rings accept one OH group
+per distinct carbon vertex, up to six groups; other substituents remain source.
 
 Element labels use the selected formula font's upright face. The shared math
 component places counts and charges; structures preserve their geometry when
@@ -65,8 +66,8 @@ inspection and do not measure performance. No motion is interpolated.
 double bonds and `**6(-(-OH)-----)` for the aromatic representation. One `(-OH)`
 branch attaches to a carbon vertex; a branch after an edge belongs to its destination.
 The branch follows the outward angle bisector. Reader retains its existing fixed
-ring orientation; arbitrary Chemfig angles, multiple/nested groups and other
-substituents remain source.
+ring orientation; arbitrary Chemfig angles, nested groups and other substituents remain source.
+Several OH groups on distinct vertices are supported as described below.
 
 The bond connects to O, not H. On left-facing bonds the label reads HO so oxygen
 stays next to the ring; this is the same hydroxyl group. Actual glyph metrics
@@ -92,3 +93,48 @@ The animation retains the real narrow viewport through page scrolling, Home,
 source and reading. Its durations aid inspection and are not performance timings.
 
 ![Phenol scroll and source round trip](images/phenol-scroll.gif)
+
+## Multiple hydroxyl groups
+
+[The polyhydroxy example](../samples/polyhydroxy.md) shows adjacent groups
+(catechol), 1,3 groups (resorcinol), opposite groups (hydroquinone), three groups
+and all six vertices. Both alternating bonds and the aromatic circle are accepted.
+The notation still uses `(-OH)` after the edge ending at the substituted vertex:
+
+```chemfig
+*6(-(-OH)=(-OH)-=-=)
+```
+
+Each distinct OH consumes one item in addition to the six ring vertices. At most
+one group is admitted per vertex; an initial branch and a closing-edge branch
+refer to the same vertex and cannot both attach OH. Duplicate, nested and
+non-OH branches keep source. These drawings illustrate the accepted notation;
+Reader does not infer a compound, check stability or simulate chemistry.
+
+Every label uses the same measured O/H layout as phenol. The full bounds include
+all branches before one common translation is applied. The fixed ring and labels
+are never squeezed or clipped to fit; insufficient space preserves source.
+
+`python tests/polyhydroxy_smoke.py --help` describes the focused scenario: six
+supported examples and three fallbacks at 80/32 columns in both themes, followed
+by mixed-document and shipped-sample scrolling, Home, resize and source round trips.
+The existing chemistry and phenol scenarios remain separate regression coverage.
+
+### Captured multiple-group examples
+
+Native XTerm pixels replayed from actual Reader VT/SIXEL; dark left, light right,
+32 columns. Cropping and placement only; molecules and text are not redrawn.
+Physical Windows Terminal font/pixel identity is outside this capture.
+
+The narrow capture intentionally includes source for the three wider drawings
+(opposite, three and six groups) with the default face and cell metrics. The
+80-column capture shows all six supported cases rendered. The usable reading
+width excludes the frame and padding; the limit depends on font metrics.
+
+![Several OH groups and width fallback at 32 columns](images/polyhydroxy-themes.png)
+
+![All six cases rendered at 80 columns](images/polyhydroxy-wide-themes.png)
+
+![Narrow scrolling and source round trip](images/polyhydroxy-scroll.gif)
+
+Animation durations aid inspection and are not performance measurements.
