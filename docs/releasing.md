@@ -37,13 +37,13 @@ backgrounds through narrow, scroll and resize frames; it does not qualify
 Windows Terminal-specific behavior. Windows binaries use the static MSVC runtime (`/MT`); Linux packages
 are built on Ubuntu 24.04 and require a compatible x64 runtime environment.
 
-For the 0.11.0 release, after all requested changes have merged and the
+For the 0.12.0 release, after all requested changes have merged and the
 release notes are reviewed, create a matching immutable tag on that commit. Then:
 
 ```powershell
-git tag -a v0.11.0 -m "Reader v0.11.0"
-git push origin v0.11.0
-gh workflow run release.yml --ref main -f tag=v0.11.0
+git tag -a v0.12.0 -m "Reader v0.12.0"
+git push origin v0.12.0
+gh workflow run release.yml --ref main -f tag=v0.12.0
 gh run list --workflow release.yml --limit 5
 ```
 
@@ -345,3 +345,8 @@ native CI be cancelled before compilation. Do not rerun the original producer.
 For later native-grammar changes, include `reader_portals_document_tests` in the
 focused component qualification: it checks supported/fallback behavior at the
 Reader-to-SDK boundary, which standalone engine tests cannot establish.
+
+
+## Chemistry in 0.12.0
+
+Official CI/release profiles enable `READER_ENABLE_NATIVE_CHEMISTRY`; source-build defaults remain OFF. Each of the four release binaries runs `chemistry_smoke.py`: both themes, 80/32 columns, scroll, source and resize, including `samples/chemistry.md`. Evidence is retained alongside other graphics checks. The packager records the feature in `build-provenance.json` and includes the original sample. Publication uses the same package built and checked by that release job.

@@ -118,6 +118,19 @@ def read_build_cache(build: Path, source: Path) -> dict[str, str]:
     return values
 
 
+NATIVE_GRAPHICS_FEATURES = (
+    "READER_ENABLE_NATIVE_MATH",
+    "READER_ENABLE_NATIVE_DIAGRAMS",
+    "READER_ENABLE_NATIVE_PLOTS",
+    "READER_ENABLE_NATIVE_CHEMISTRY",
+)
+
+
+def native_graphics_features(cache: dict[str, str]) -> dict[str, bool]:
+    """Record native drawing features from the actual configured build cache."""
+    return {key: cmake_enabled(cache.get(key, "")) for key in NATIVE_GRAPHICS_FEATURES}
+
+
 def verify_sdk(sdk: Path, platform: str, cache: dict[str, str]) -> dict:
     """Verify the fetch receipt, every installed file and the actual CMake SDK path."""
     if Path(cache.get("Portals_DIR", "")).resolve() != (sdk / "lib/cmake/Portals").resolve():
@@ -136,7 +149,7 @@ def verify_sdk(sdk: Path, platform: str, cache: dict[str, str]) -> dict:
     for name, expected in files.items():
         if digest(sdk / name) != expected:
             raise ValueError(f"Portals SDK changed after verified fetch: {name}")
-    if any(cmake_enabled(cache.get(key, "")) for key in ("READER_ENABLE_NATIVE_MATH", "READER_ENABLE_NATIVE_DIAGRAMS", "READER_ENABLE_NATIVE_PLOTS")):
+    if any(native_graphics_features(cache).values()):
         drawing_dir = cache.get("PortalsDrawing_DIR", "")
         if drawing_dir:
             if Path(drawing_dir).resolve() != (sdk / "lib/cmake/PortalsDrawing").resolve():
@@ -253,7 +266,7 @@ def main() -> int:
     stage.mkdir()
     for file in (exe, dll):
         shutil.copy2(args.build / file, stage / file)
-    features = {key: cmake_enabled(cache.get(key, "")) for key in ("READER_ENABLE_NATIVE_MATH", "READER_ENABLE_NATIVE_DIAGRAMS", "READER_ENABLE_NATIVE_PLOTS")}
+    features = native_graphics_features(cache)
     required = collect_notices(stage, args.sdk_root, sources, drawing=any(features.values()))
     (stage / "samples").mkdir()
     for sample in SAMPLE_FILES:

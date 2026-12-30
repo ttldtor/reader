@@ -122,6 +122,16 @@ class HarnessAdmissionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 42, result.stderr)
         self.assertFalse((self.root / 'outputs.txt').exists())
 
+    def test_chemistry_smoke_is_a_release_gate_with_retained_evidence(self):
+        workflow = WORKFLOW.read_text(encoding='utf-8')
+        graphics = workflow.split('name: Native Markdown graphics smoke', 1)[1].split('      - name:', 1)[0]
+        self.assertIn("steps.build_test.outcome == 'success' && steps.ui.outcome == 'success'", graphics)
+        self.assertIn('python tests/chemistry_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe"', graphics)
+        self.assertIn('--evidence-dir "$env:RUNNER_TEMP/chemistry-smoke" @terminalArgs', graphics)
+        self.assertIn('if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }', graphics.split('python tests/chemistry_smoke.py', 1)[1])
+        self.assertIn('${{ runner.temp }}/chemistry-smoke', workflow)
+        self.assertIn("native_graphics = '${{ steps.graphics.outcome }}'", workflow)
+
     def test_packages_are_retained_before_ui_but_draft_waits_for_all_gates(self):
         workflow = WORKFLOW.read_text(encoding='utf-8')
         self.assertLess(workflow.index('name: Full CTest'), workflow.index('name: Preserve raw inputs after build'))

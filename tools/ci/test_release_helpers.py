@@ -223,6 +223,14 @@ class ReleaseHelperTests(unittest.TestCase):
         for value in ("", "0", "OFF", "NO", "FALSE", "N", "IGNORE", "NOTFOUND", "missing-NOTFOUND"):
             self.assertFalse(package.cmake_enabled(value), value)
 
+    def test_chemistry_feature_is_recorded_and_triggers_drawing_notices(self):
+        features = package.native_graphics_features({"READER_ENABLE_NATIVE_CHEMISTRY": "ON"})
+        self.assertTrue(features["READER_ENABLE_NATIVE_CHEMISTRY"])
+        self.assertTrue(any(features.values()))
+        self.assertTrue(all(not value for key, value in features.items()
+                            if key != "READER_ENABLE_NATIVE_CHEMISTRY"))
+        self.assertFalse(any(package.native_graphics_features({}).values()))
+
     def test_optional_drawing_notices_are_required_only_when_enabled(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as temporary:
@@ -271,6 +279,11 @@ class ReleaseHelperTests(unittest.TestCase):
                 package.verify_sdk(sdk, "windows", drawing_cache)
             drawing_cache["PortalsDrawing_DIR"] = str(sdk / "lib/cmake/PortalsDrawing")
             package.verify_sdk(sdk, "windows", drawing_cache)
+            chemistry_cache = cache | {"READER_ENABLE_NATIVE_CHEMISTRY": "ON"}
+            with self.assertRaises(ValueError):
+                package.verify_sdk(sdk, "windows", chemistry_cache)
+            chemistry_cache["PortalsDrawing_DIR"] = str(sdk / "lib/cmake/PortalsDrawing")
+            package.verify_sdk(sdk, "windows", chemistry_cache)
             config.write_text("changed")
             with self.assertRaises(ValueError):
                 package.verify_sdk(sdk, "windows", cache)
@@ -344,6 +357,7 @@ endif()
             self.assertIn("-DREADER_ENABLE_NATIVE_MATH=ON", args)
             self.assertIn("-DREADER_ENABLE_NATIVE_DIAGRAMS=ON", args)
             self.assertIn("-DREADER_ENABLE_NATIVE_PLOTS=ON", args)
+            self.assertIn("-DREADER_ENABLE_NATIVE_CHEMISTRY=ON", args)
             self.assertTrue(any(x.startswith("-DPortals_DIR=") for x in args))
             if sys.platform == "linux":
                 self.assertIn("-DCMAKE_C_COMPILER=/usr/bin/gcc-14", args)
