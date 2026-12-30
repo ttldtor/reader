@@ -36,10 +36,10 @@ The circle is an aromatic representation of the same ring, not an extra bond or 
 
 ## Readable fallback
 
-This substituted ring is outside the first supported subset and remains source.
+Multiple substituted groups are outside the supported subset and remain source.
 
 ```chemfig
-*6(-(-OH)=-=-=)
+*6(-(-OH)=(-OH)-=-=)
 ```
 
 Shift+F4 shows the original Markdown. Disabling native chemistry keeps all these blocks as source.

@@ -586,6 +586,9 @@ if(READER_BUILD_TESTS)
   add_test(NAME reader.images COMMAND reader_image_tests)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
+    add_test(NAME reader.phenol_smoke_help COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/phenol_smoke.py" --help)
+    set_tests_properties(reader.phenol_smoke_help PROPERTIES TIMEOUT 10)
     add_test(NAME reader.chemistry_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/chemistry_smoke.py" --help)
     set_tests_properties(reader.chemistry_smoke_help PROPERTIES TIMEOUT 10)

@@ -20,15 +20,20 @@ mhchem notation, not an implementation of the mhchem package.
 Chemfig subset. `*6(-=-=-=)` draws alternating inset double bonds;
 `**6(------)` draws an aromatic circle. A bare ring permits six single/double
 edges; aromatic notation requires single edges. Whitespace between tokens is
-allowed. The vertices are implicit carbon atoms. Branches, labels, fused rings,
-stereochemistry and other ring sizes are unsupported. The aromatic circle is a
+allowed. The vertices are implicit carbon atoms. One `(-OH)` branch is supported
+at any vertex: `*6(-(-OH)=-=-=)` and `**6(-(-OH)-----)` draw phenol in both
+representations. A branch immediately after an edge belongs to its destination
+vertex; an initial branch belongs to vertex zero. Initial and closing-edge
+branches therefore address the same atom. Other labels, multiple/nested groups,
+angles, fused rings, stereochemistry and other ring sizes remain unsupported. The aromatic circle is a
 conventional representation of delocalization, not a drawing of individual
 orbitals. No structure is inferred from a molecular composition such as C6H6.
 
 ## Admission and ownership
 
 Input is bounded to 4096 original bytes and 128 element groups/vertices, including
-an optional terminal charge as one group. Translation reserves a separate
+an optional terminal charge as one group. A ring needs six items, and its optional
+OH group needs one additional item. Translation reserves a separate
 bounded buffer before allocation; inserted index delimiters do not consume the
 caller's original-byte allowance. Mathematical layout has a proportional,
 bounded syntax-node allowance. All transient heap allocations and retained
@@ -39,7 +44,11 @@ Unsupported notation is reported as an error so a caller can preserve the
 original source. Capacity rejection and cancellation remain typed and retryable
 where appropriate. Preparation never publishes a partial scene. Ring bond length
 follows the configured font height; an insufficient viewport returns LIMIT
-instead of changing topology or clipping. Colors and fonts come from the caller;
+instead of changing topology or clipping. The OH branch points radially outward.
+Measured O/H glyphs align the connection to oxygen; on the left their visible
+order is HO. The bond ends outside oxygen ink with a gap. Scene bounds include
+the entire branch and both letters; integer shifts preserve bare-ring pixels.
+Colors and fonts come from the caller;
 no page background is hard-coded into a graphic.
 
 ## Focused checks
@@ -52,3 +61,9 @@ resource admission and release, pre-cancellation and nonfinite geometry. The
 presentation matrix uses three bundled regular faces, two palettes, three font
 sizes and two widths. These checks do not certify chemical validity of a
 reaction, full mhchem/Chemfig compatibility or physical terminal rendering.
+
+The phenol matrix exercises all six positions, both ring styles, the three faces,
+two palettes, three sizes and two widths. An independently translated bare-ring
+mask must survive, O/H must remain separate ink components, and the bonded ring
+must be closer to the oxygen glyph (identified by its enclosed counter) than H.
+The matrix also checks explicit width-limit fallback; it never clips a label.

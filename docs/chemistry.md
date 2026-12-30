@@ -11,7 +11,7 @@ forms `*6(-=-=-=)` and `**6(------)`. The first draws three inset double bonds;
 the second draws an aromatic circle. These fence names are Reader conventions,
 not standard Markdown extensions. Syntax follows only the documented subset of
 [mhchem](https://ctan.org/pkg/mhchem) and [Chemfig](https://ctan.org/pkg/chemfig).
-Unsupported syntax remains literal source, including substituted rings.
+Unsupported syntax remains literal source; only the single hydroxyl branch described below is supported for substituted rings.
 
 Element labels use the selected formula font's upright face. The shared math
 component places counts and charges; structures preserve their geometry when
@@ -58,3 +58,37 @@ scroll, Home, source, then reading again, first dark then light. Durations aid
 inspection and do not measure performance. No motion is interpolated.
 
 ![Chemistry scrolling and source round trip](images/chemistry-scroll.gif)
+
+## Phenol: one hydroxyl branch
+
+[The phenol example](../samples/phenol.md) uses `*6(-(-OH)=-=-=)` for alternating
+double bonds and `**6(-(-OH)-----)` for the aromatic representation. One `(-OH)`
+branch attaches to a carbon vertex; a branch after an edge belongs to its destination.
+The branch follows the outward angle bisector. Reader retains its existing fixed
+ring orientation; arbitrary Chemfig angles, multiple/nested groups and other
+substituents remain source.
+
+The bond connects to O, not H. On left-facing bonds the label reads HO so oxygen
+stays next to the ring; this is the same hydroxyl group. Actual glyph metrics
+place the upright label, preserve a clear gap at the bond end and include it in
+the scene extent. Structural labels use the existing graphical-label font setting;
+chemical composition blocks continue to use the formula font setting. Colors
+follow the reading paper. Width rejection keeps source without distorting the ring.
+
+Run `python tests/phenol_smoke.py --help` for the focused terminal scenario. It
+checks three drawings and two fallbacks at 80/32 columns in both themes, scroll,
+Home, source and resize, plus the user-facing sample. Captures contain actual
+VT/SIXEL; synthetic capture alone does not establish physical terminal pixels.
+
+### Captured phenol examples
+
+Actual XTerm pixels replayed from Reader output, cropped through each case end;
+dark on the left, light on the right, at 32 columns. No labels or bonds were
+redrawn. Physical Windows Terminal font fidelity is outside this capture.
+
+![Phenol in both ring styles and a left-facing orientation](images/phenol-themes.png)
+
+The animation retains the real narrow viewport through page scrolling, Home,
+source and reading. Its durations aid inspection and are not performance timings.
+
+![Phenol scroll and source round trip](images/phenol-scroll.gif)

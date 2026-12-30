@@ -281,6 +281,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/chemistry_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/chemistry-smoke" @terminalArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/phenol_smoke.py --exe "$env:RUNNER_TEMP/reader-build/$exe" --evidence-dir "$env:RUNNER_TEMP/phenol-smoke" @terminalArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Record completed qualification gates
         if: always()
         shell: pwsh
@@ -305,6 +307,7 @@ jobs:
             ${{ runner.temp }}/downloaded-books-smoke
             ${{ runner.temp }}/native-graphics-smoke
             ${{ runner.temp }}/chemistry-smoke
+            ${{ runner.temp }}/phenol-smoke
           if-no-files-found: error
           retention-days: 14
   terminal-pixels:

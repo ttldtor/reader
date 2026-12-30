@@ -5541,7 +5541,7 @@ public:
         "Could not update formula font setting.");
     }
 #endif
-#if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+#if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS || READER_ENABLE_NATIVE_CHEMISTRY
     if (chrome_->settingsLabelFont.node() != Node<Button>{}) {
       require(
         chrome_->settingsLabelFont.text().set(std::string(settingFontName(model_->viewOptions.labelFont))).result(),
@@ -8713,7 +8713,7 @@ bool runReaderSession(const ReaderOptions &options, const std::shared_ptr<Readin
                                model->selectGraphicFont(true, direction);
                              }),
 #endif
-#if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS
+#if READER_ENABLE_NATIVE_DIAGRAMS || READER_ENABLE_NATIVE_PLOTS || READER_ENABLE_NATIVE_CHEMISTRY
                      setting(SettingKey::LABEL_FONT, "Label font", chrome->settingsLabelFont,
                              [model](int direction) {
                                model->selectGraphicFont(false, direction);

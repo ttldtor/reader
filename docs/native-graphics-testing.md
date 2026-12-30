@@ -104,3 +104,6 @@ painted colors; page backgrounds are checked without that tolerance.
 ## Chemistry
 
 The optional chemistry slice has its own [grammar and focused checks](chemistry.md). Run `python tests/chemistry_smoke.py --help` for the terminal runner, output and exit-code contract. It requires a chemistry-enabled binary; ordinary native graphics scenarios do not qualify chemistry.
+
+
+Phenol uses the same component target and a [separate focused terminal runner](chemistry.md), `tests/phenol_smoke.py`. Its evidence is retained by the existing release graphics gate, using the same built executable.

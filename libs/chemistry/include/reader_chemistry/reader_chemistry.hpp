@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #pragma once
 #include <array>
+#include <optional>
 #include <reader_math/reader_math.hpp>
 
 /** @brief Bounded chemical typesetting and regular-ring preparation without I/O. */
@@ -18,8 +19,9 @@ enum class BondOrder {
 
 /** @brief Owned six-carbon ring graph; edge i joins vertex i to (i + 1) modulo six. */
 struct Ring {
-  std::array<BondOrder, 6> bonds{}; ///< Clockwise edges; vertices are implicit carbon atoms.
-  bool aromatic{};                  ///< Delocalized aromatic circle; all graph edges are single.
+  std::array<BondOrder, 6> bonds{};         ///< Clockwise edges; vertices are implicit carbon atoms.
+  bool aromatic{};                          ///< Delocalized aromatic circle; all graph edges are single.
+  std::optional<std::size_t> hydroxyVertex; ///< One owned OH attachment, indexed clockwise from the top vertex.
 };
 
 /** @brief Validate a compact chemical formula, excluding the enclosing ce command.
@@ -48,11 +50,13 @@ std::expected<Prepared, Error> prepareChemicalFormula(std::string_view input, co
                                                       Options options = {}, std::stop_token stop = {});
 
 /** @brief Parse the bounded Chemfig ring subset into an owning graph without allocation.
- * Only a bare six-membered ring with single/double bonds, or a single-bond aromatic ring, is supported.
- * Whitespace between tokens is accepted; labels, branches, other ring sizes and TeX commands are unsupported.
+ * Supports six-membered single/double-bond rings and single-bond aromatic rings, optionally with one OH branch.
+ * A (-OH) branch after an edge attaches to its destination; before the first edge it attaches to vertex zero.
+ * Whitespace between tokens is accepted. Other groups, multiple/nested branches, angles and TeX commands are
+ * unsupported.
  * @param input Borrowed body such as *6(-=-=-=) or **6(------).
  * @param maxInputBytes Maximum original source bytes, from 1 to 4096 inclusive.
- * @param maxItems Maximum vertices; from 1 to 128 inclusive, at least six for a ring.
+ * @param maxItems Maximum vertices plus attached groups; 1 to 128 inclusive, six for a bare ring and seven for OH.
  * @return Owned graph or a typed syntax/unsupported/configured-limit error.
  */
 std::expected<Ring, Error> parseStructure(std::string_view input, std::size_t maxInputBytes, std::size_t maxItems);
@@ -60,16 +64,17 @@ std::expected<Ring, Error> parseStructure(std::string_view input, std::size_t ma
 /** @brief Validate the supported structural notation without allocation or geometry checks.
  * @param input Borrowed Chemfig ring body.
  * @param maxInputBytes Original byte limit, from 1 to 4096 inclusive.
- * @param maxItems Maximum vertices, from 1 to 128 inclusive.
+ * @param maxItems Maximum vertices plus attached groups, from 1 to 128 inclusive.
  * @return Success or a typed parsing/configured-limit error.
  */
 std::expected<void, Error> validateStructure(std::string_view input, std::size_t maxInputBytes, std::size_t maxItems);
 
 /** @brief Prepare a regular six-membered ring using native drawing primitives.
  * Double bonds use parallel inset strokes; aromatic notation uses a closed inscribed circle.
+ * OH labels use measured upright glyphs, with the oxygen adjacent to the radial branch bond in every direction.
  * Font height defines bond length. Insufficient width/height returns LIMIT without altering topology or scale.
  * @param input Borrowed Chemfig body; no source is retained by the completed scene.
- * @param font Valid regular-face lease for API consistency; ring preparation emits no text.
+ * @param font Valid regular-face lease; retained by scenes containing a measured OH label.
  * @param budget Shared root charging all retained drawing commands.
  * @param options Source, vertex, geometry, font-size and palette bounds.
  * @param stop Cooperative cancellation, checked between bounded drawing operations.

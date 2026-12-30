@@ -179,12 +179,15 @@ void chemicalRingDefersAdmissionAfterText() {
 #endif
 
 void chemicalBlocksPreserveCanonicalSource() {
-  const std::array<std::pair<std::string_view, std::string_view>, 7> cases{{
+  const std::array<std::pair<std::string_view, std::string_view>, 10> cases{{
     {"math", "\\ce{H2O}"},
     {"math", "\\ce{SO4^2-}"},
     {"chemfig", "*6(-=-=-=)"},
     {"chemfig", "**6(------)"},
     {"chemfig", "*6(-(-OH)=-=-=)"},
+    {"chemfig", "**6(-(-OH)-----)"},
+    {"chemfig", "*6(-=-=(-OH)-=)"},
+    {"chemfig", "*6(-(-OH)=(-OH)-=-=)"},
     {"math", "\\ce{SO4^2-} trailing"},
     {"math", "\\ce{H2O}\\ce{H2O}"},
   }};
@@ -225,7 +228,7 @@ void chemicalBlocksPreserveCanonicalSource() {
 
       check(page.has_value() && !page->fragments().empty());
 
-      const bool imageExpected = READER_ENABLE_NATIVE_CHEMISTRY && rendered && index < 4;
+      const bool imageExpected = READER_ENABLE_NATIVE_CHEMISTRY && rendered && index < 7;
 
       if (imageExpected) {
         const auto *image = std::get_if<MixedImageFragment>(&page->fragments().front());
