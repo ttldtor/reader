@@ -37,13 +37,13 @@ backgrounds through narrow, scroll and resize frames; it does not qualify
 Windows Terminal-specific behavior. Windows binaries use the static MSVC runtime (`/MT`); Linux packages
 are built on Ubuntu 24.04 and require a compatible x64 runtime environment.
 
-For the 0.14.0 release, after all requested changes have merged and the
+For the 0.14.1 release, after all requested changes have merged and the
 release notes are reviewed, create a matching immutable tag on that commit. Then:
 
 ```powershell
-git tag -a v0.14.0 -m "Reader v0.14.0"
-git push origin v0.14.0
-gh workflow run release.yml --ref main -f tag=v0.14.0
+git tag -a v0.14.1 -m "Reader v0.14.1"
+git push origin v0.14.1
+gh workflow run release.yml --ref main -f tag=v0.14.1
 gh run list --workflow release.yml --limit 5
 ```
 
