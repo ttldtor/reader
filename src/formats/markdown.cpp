@@ -7,7 +7,7 @@
 
 #include "markdown_events.hpp"
 #include <algorithm>
-#include <exception>
+#include <cstdint>
 #include <limits>
 #include <new>
 #include <unordered_map>
@@ -22,6 +22,7 @@ using markdown::SpanKind;
 using markdown::TextKind;
 
 constexpr unsigned MAX_MARKDOWN_NESTING = 256;
+constexpr std::size_t MAX_MARKDOWN_SOURCE_BYTES = std::numeric_limits<std::uint32_t>::max();
 constexpr std::size_t MAX_CODE_LANGUAGE_BYTES = 128;
 constexpr double BLOCK_GAP_ROWS = 1;
 
@@ -430,7 +431,7 @@ public:
   void sourceOffset(std::size_t offset) override {
     pendingSourceOffset = offset;
 
-    if (active) {
+    if (active && !current.sourceByteOffset) {
       current.sourceByteOffset = offset;
     }
   }
@@ -741,6 +742,7 @@ private:
     paragraphBytes = 0;
     tableBytes = 0;
     pendingSpace = false;
+    pendingSourceOffset.reset();
     active = false;
   }
 
@@ -1016,7 +1018,7 @@ private:
 } // namespace
 
 Document loadMarkdown(std::string_view validatedUtf8, const Limits &limits) {
-  if (validatedUtf8.size() > limits.maxExpandedBytes) {
+  if (validatedUtf8.size() > limits.maxExpandedBytes || validatedUtf8.size() > MAX_MARKDOWN_SOURCE_BYTES) {
     limitExceeded("Markdown input exceeds the parser/content limit");
   }
 

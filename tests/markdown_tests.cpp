@@ -531,6 +531,102 @@ void nativeRegressions() {
         "Supported nested quotes retain their own source offset");
 }
 
+void containerCompatibility() {
+  const auto internalTabs = parse("    a\ta\n");
+
+  check(text(internalTabs, 0) == "a\ta\n", "Internal code tabs remain authored bytes");
+
+  const auto quoteTabs = parse(">\t\tfoo\n");
+
+  check(text(quoteTabs, 0) == "  foo\n" && paragraph(quoteTabs, 0).quoteDepth == 1,
+        "Partial tabs after quote markers preserve remaining code indentation");
+
+  const auto listTabs = parse("- foo\n\n\t\tbar\n");
+
+  check(text(listTabs, 1) == "  bar\n" && paragraph(listTabs, 1).listIndent == 2,
+        "Partial tabs after list indentation preserve remaining code indentation");
+
+  const auto varying = parse("- a\n - b\n  - c\n   - d\n  - e\n - f\n- g\n");
+
+  check(varying.blocks.size() == 7, "Varying sibling indentation does not create nested lists");
+
+  for (std::size_t index = 0; index < varying.blocks.size(); ++index) {
+    check(paragraph(varying, index).listIndent == 2 && paragraph(varying, index).geometry.spaceBefore == 0,
+          "Tight sibling lists retain their marker geometry");
+  }
+
+  const auto delimiter = parse("1. foo\n2. bar\n3) baz\n");
+
+  check(delimiter.blocks.size() == 3 && text(delimiter, 2) == "baz" && paragraph(delimiter, 2).listMarker == "3. ",
+        "Changing an ordered delimiter starts a new list rather than a lazy continuation");
+
+  const auto quoteFence = parse("> ~~~\nfoo\n~~~\n");
+
+  check(quoteFence.blocks.size() == 3 && text(quoteFence, 0).empty() && text(quoteFence, 1) == "foo" &&
+          paragraph(quoteFence, 0).quoteDepth == 1 && paragraph(quoteFence, 1).quoteDepth == 0,
+        "Unmarked text cannot become lazy content of a quoted code fence");
+
+  const auto quoteSetext = parse("> foo\nbar\n===\n");
+
+  check(quoteSetext.blocks.size() == 1 && text(quoteSetext, 0) == "foo bar ===" &&
+          paragraph(quoteSetext, 0).heading == 0,
+        "A lazy quote continuation cannot introduce a setext heading");
+
+  const auto thematic = parse("* Foo\n* * *\n* Bar\n");
+
+  check(thematic.blocks.size() == 3 && text(thematic, 1) == "---" && paragraph(thematic, 1).listMarker.empty(),
+        "A thematic break takes precedence over a list marker");
+
+  const auto empty = parse("* a\n*\n\n* c\n");
+
+  check(empty.blocks.size() == 3 && text(empty, 1).empty() && text(empty, 2) == "c" &&
+          paragraph(empty, 2).geometry.spaceBefore == 1,
+        "Empty items preserve the containing loose list across blank lines");
+
+  const auto fenceParagraph = parse("1. ~~~\n   foo\n   ~~~\n\n   bar\n");
+
+  check(fenceParagraph.blocks.size() == 2 && paragraph(fenceParagraph, 1).listIndent == 3 &&
+          paragraph(fenceParagraph, 1).geometry.spaceBefore == 1,
+        "A paragraph after a fenced block makes that item loose");
+
+  const auto references = parse("[foo]\n\n> [foo]: /first\n\n[foo]: /second\n");
+
+  check(text(references, 0) == "foo" && paragraph(references, 0).spans.front().link == "/first",
+        "References are global and their first source definition wins across containers");
+
+  const std::string hardSource = "first  \nsecond";
+  const auto hard = parse(hardSource);
+
+  check(paragraph(hard, 0).sourceByteOffset == 0 && paragraph(hard, 1).sourceByteOffset == hardSource.find("second"),
+        "Hard-break paragraphs retain distinct original source offsets");
+
+  const std::string imageSource = "before ![x](x.png) after";
+  const auto image = parse(imageSource);
+
+  check(paragraph(image, 2).sourceByteOffset == imageSource.find(" after"),
+        "The paragraph after an inline image resumes at its original source slice");
+
+  std::string zeroSource = "~~~\na";
+
+  zeroSource.push_back('\0');
+  zeroSource += "b\n~~~\n";
+  check(text(parse(zeroSource), 0) == "a\xef\xbf\xbd"
+                                      "b\n",
+        "NUL in code becomes one replacement scalar");
+}
+
+void manyBlankLines() {
+  constexpr std::size_t BLANK_LINE_COUNT = 500000;
+  std::string source(BLANK_LINE_COUNT, '\n');
+
+  source += "last\n";
+  const auto document = parse(source);
+
+  check(document.blocks.size() == 1 && text(document, 0) == "last" &&
+          paragraph(document, 0).sourceByteOffset == BLANK_LINE_COUNT,
+        "Blank lines do not multiply full input line tables or consume the logical block limit");
+}
+
 void bounds() {
   Limits limits;
 
@@ -630,6 +726,8 @@ int main() {
     containerOrderAndListSpacing();
     headingAndContainerRhythm();
     nativeRegressions();
+    containerCompatibility();
+    manyBlankLines();
     bounds();
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

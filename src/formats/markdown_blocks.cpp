@@ -7,6 +7,7 @@
 #include "parse_budget.hpp"
 
 #include <algorithm>
+#include <deque>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -16,13 +17,55 @@ namespace {
 constexpr unsigned MAX_BLOCK_DEPTH = 256;
 constexpr std::size_t WORK_PER_INPUT_BYTE = 64;
 constexpr std::size_t MINIMUM_WORK_UNITS = 1024;
+constexpr std::size_t MINIMUM_SCRATCH_BYTES = 1024 * 1024;
+constexpr std::size_t BLOCK_WORK_PER_DEPTH_BYTE = 8;
 constexpr char BACKTICK = 0x60;
 constexpr unsigned TAB_COLUMNS = 4;
+
+struct NormalizedLine {
+  std::string text;
+  std::vector<std::size_t> offsets;
+};
 
 struct Line {
   std::string_view text;
   std::size_t offset{};
+  const NormalizedLine *mapping{};
+  std::size_t mappingStart{};
+  unsigned column{};
+  bool lazy{};
 };
+
+Line advance(Line line, std::size_t bytes) {
+  for (std::size_t index = 0; index < bytes; ++index) {
+    line.column += line.text[index] == '\t' ? TAB_COLUMNS - line.column % TAB_COLUMNS : 1;
+  }
+
+  if (line.mapping) {
+    const auto position = line.mappingStart + bytes;
+    const auto last = line.mapping->offsets.size() - 1;
+
+    line.offset = position <= last ? line.mapping->offsets[position] : line.mapping->offsets[last] + position - last;
+    line.mappingStart = position;
+  } else {
+    line.offset += bytes;
+  }
+
+  line.text.remove_prefix(bytes);
+
+  return line;
+}
+
+std::size_t offsetAt(const Line &line, std::size_t bytes) {
+  if (!line.mapping) {
+    return line.offset + bytes;
+  }
+
+  const auto position = line.mappingStart + bytes;
+  const auto last = line.mapping->offsets.size() - 1;
+
+  return position <= last ? line.mapping->offsets[position] : line.mapping->offsets[last] + position - last;
+}
 
 bool horizontalSpace(char ch) {
   return ch == ' ' || ch == '\t';
@@ -65,7 +108,7 @@ Line stripColumns(Line line, unsigned count) {
     ++bytes;
   }
 
-  return {line.text.substr(bytes), line.offset + bytes};
+  return advance(line, bytes);
 }
 
 bool blank(const Line &line) {
@@ -152,8 +195,7 @@ Marker listMarker(std::string_view source) {
 }
 
 bool sameList(const Marker &left, const Marker &right) {
-  return right.valid && left.indent == right.indent && left.ordered == right.ordered &&
-         left.delimiter == right.delimiter;
+  return right.valid && left.ordered == right.ordered && left.delimiter == right.delimiter;
 }
 
 bool quoteLine(Line line, Line &content) {
@@ -169,12 +211,10 @@ bool quoteLine(Line line, Line &content) {
     return false;
   }
 
-  content.text.remove_prefix(1);
-  ++content.offset;
+  content = advance(content, 1);
 
   if (!content.text.empty() && horizontalSpace(content.text.front())) {
-    content.text.remove_prefix(1);
-    ++content.offset;
+    content = advance(content, 1);
   }
 
   return true;
@@ -324,18 +364,41 @@ struct Item {
   bool separated{};
 };
 
+class Discard final : public Sink {
+public:
+  void enterBlock(BlockKind, const BlockInfo &) override {
+  }
+
+  void leaveBlock(BlockKind) override {
+  }
+
+  void enterSpan(SpanKind, const SpanInfo &) override {
+  }
+
+  void leaveSpan(SpanKind) override {
+  }
+
+  void textPart(TextKind, std::string_view) override {
+  }
+
+  void sourceOffset(std::size_t) override {
+  }
+};
+
 class Parser {
 public:
   Parser(std::string_view input, Sink &sink, const Limits &limits)
-      : sink(sink), limits(limits), work(workLimit(input.size()), "Markdown inline parsing exceeds its work budget"),
-        blockWork(workLimit(input.size(), MAX_BLOCK_DEPTH * 8), "Markdown container parsing exceeds its work budget"),
-        scratch(std::max<std::size_t>(limits.maxExpandedBytes, 1024 * 1024),
+      : output(sink), sink(&discard), limits(limits),
+        work(workLimit(input.size()), "Markdown inline parsing exceeds its work budget"),
+        blockWork(workLimit(input.size(), MAX_BLOCK_DEPTH * BLOCK_WORK_PER_DEPTH_BYTE),
+                  "Markdown container parsing exceeds its work budget"),
+        scratch(std::max(limits.maxExpandedBytes, MINIMUM_SCRATCH_BYTES),
                 "Markdown temporary data exceeds its allocation budget"),
         context{references,
                 [this](std::string_view label) {
                   return useNote(label);
                 },
-                work, MAX_BLOCK_DEPTH, std::max<std::size_t>(limits.maxExpandedBytes, 1024 * 1024)} {
+                work, MAX_BLOCK_DEPTH, std::max(limits.maxExpandedBytes, MINIMUM_SCRATCH_BYTES)} {
   }
 
   void run(std::string_view input) {
@@ -350,7 +413,17 @@ public:
       start += length + (end == std::string_view::npos ? 0 : 1);
     }
 
-    sink.enterBlock(BlockKind::DOCUMENT);
+    // Avoid a full definitions pass and line-table copies for ordinary text.
+    mayHaveDefinitions = input.find('[') != std::string_view::npos;
+
+    if (mayHaveDefinitions) {
+      scratch.chargeProduct(lines.size(), sizeof(Line));
+      region(lines, 0);
+    }
+
+    collecting = false;
+    sink = &output;
+    sink->enterBlock(BlockKind::DOCUMENT);
     region(std::move(lines), 0);
 
     // References inside a note may discover later notes. The vector owns labels,
@@ -360,26 +433,33 @@ public:
       auto &note = notes.at(label);
       const BlockInfo detail{.noteId = note.id, .referenceCount = note.references};
 
-      sink.enterBlock(BlockKind::FOOTNOTE, detail);
+      sink->enterBlock(BlockKind::FOOTNOTE, detail);
       scratch.chargeProduct(note.lines.size(), sizeof(Line));
       region(note.lines, 0);
-      sink.leaveBlock(BlockKind::FOOTNOTE);
+      sink->leaveBlock(BlockKind::FOOTNOTE);
     }
 
-    sink.leaveBlock(BlockKind::DOCUMENT);
+    sink->leaveBlock(BlockKind::DOCUMENT);
   }
 
 private:
-  Sink &sink;
+  Sink &output;
+  Discard discard;
+  Sink *sink;
+  bool collecting{true};
+  bool mayHaveDefinitions{};
   const Limits &limits;
   ParseBudget work;
   ParseBudget blockWork;
   ParseBudget scratch;
   LinkReferences references;
+  std::unordered_map<std::string, std::size_t> referencePositions;
+  std::unordered_map<std::string, std::size_t> notePositions;
   std::unordered_map<std::string, Note> notes;
   std::vector<std::string> usedNotes;
   InlineContext context;
   Scratch tableScratch{context.maxScratchBytes};
+  std::deque<NormalizedLine> normalizedLines;
 
   template <class Value> void appendScratch(std::vector<Value> &destination, Value value) {
     if (destination.size() == destination.capacity()) {
@@ -399,6 +479,67 @@ private:
   void appendScratch(std::string &destination, std::string_view value) {
     scratch.chargeProduct(value.size(), 2);
     destination.append(value);
+  }
+
+  // Expand structural tabs while retaining their original byte positions. Internal
+  // code tabs are outside this prefix and remain authored bytes.
+  Line normalizeIndent(Line line, bool containerMarker = false) {
+    std::size_t prefix{};
+
+    while (prefix < line.text.size() && horizontalSpace(line.text[prefix])) {
+      ++prefix;
+    }
+
+    if (containerMarker && prefix < line.text.size()) {
+      if (line.text[prefix] == '>') {
+        ++prefix;
+      } else {
+        const auto marker = listMarker(line.text);
+
+        if (marker.valid) {
+          while (prefix < line.text.size() && !horizontalSpace(line.text[prefix])) {
+            ++prefix;
+          }
+        }
+      }
+
+      while (prefix < line.text.size() && horizontalSpace(line.text[prefix])) {
+        ++prefix;
+      }
+    }
+
+    if (line.text.substr(0, prefix).find('\t') == std::string_view::npos) {
+      return line;
+    }
+
+    scratch.chargeProduct(prefix, 4 * sizeof(std::size_t) + 8);
+    scratch.chargeProduct(line.text.size() - prefix, 2);
+    scratch.charge(sizeof(NormalizedLine));
+    NormalizedLine normalized;
+    unsigned column = line.column;
+
+    for (std::size_t index = 0; index < prefix; ++index) {
+      const auto original = offsetAt(line, index);
+      const auto width = line.text[index] == '\t' ? TAB_COLUMNS - column % TAB_COLUMNS : 1;
+
+      for (unsigned space = 0; space < width; ++space) {
+        normalized.text += line.text[index] == '\t' ? ' ' : line.text[index];
+        normalized.offsets.push_back(original);
+      }
+
+      column += width;
+    }
+
+    normalized.offsets.push_back(offsetAt(line, prefix));
+    normalized.text.append(line.text.substr(prefix));
+    normalizedLines.push_back(std::move(normalized));
+    const auto &stored = normalizedLines.back();
+
+    return {stored.text, line.offset, &stored, 0, line.column, line.lazy};
+  }
+
+  bool quoteContent(Line line, Line &content) {
+    return quoteLine(normalizeIndent(line, true), content);
   }
 
   void checkDepth(unsigned depth) const {
@@ -585,7 +726,6 @@ private:
     // A title on a following line is optional. If it is invalid, the destination
     // remains a definition and that following line remains ordinary source.
     const auto beforeTitle = last;
-    const auto beforePosition = position;
     bool optionalTitle{};
 
     if (position == value.size() && last + 1 < lines.size()) {
@@ -645,8 +785,6 @@ private:
 
       result.lastLine = last;
     }
-
-    (void)beforePosition;
 
     return result;
   }
@@ -716,9 +854,9 @@ private:
         }
 
         Note note;
-        const auto firstOffset = line.offset + static_cast<std::size_t>(destination.data() - line.text.data());
+        const auto firstLine = advance(line, static_cast<std::size_t>(destination.data() - line.text.data()));
 
-        appendScratch(note.lines, Line{destination, firstOffset});
+        appendScratch(note.lines, firstLine);
 
         while (index + 1 < lines.size()) {
           const auto &next = lines[index + 1];
@@ -739,7 +877,12 @@ private:
         }
 
         scratch.charge(label.size() + sizeof(Note));
-        notes.try_emplace(label, std::move(note));
+        auto [position, inserted] = notePositions.try_emplace(label, line.offset);
+
+        if (inserted || line.offset < position->second) {
+          position->second = line.offset;
+          notes.insert_or_assign(label, std::move(note));
+        }
 
         continue;
       }
@@ -758,7 +901,12 @@ private:
       }
 
       scratch.charge(definition->label.size() + definition->destination.size() + sizeof(LinkReference));
-      references.try_emplace(std::move(definition->label), LinkReference{std::move(definition->destination)});
+      auto [position, inserted] = referencePositions.try_emplace(definition->label, line.offset);
+
+      if (inserted || line.offset < position->second) {
+        position->second = line.offset;
+        references.insert_or_assign(std::move(definition->label), LinkReference{std::move(definition->destination)});
+      }
       index = definition->lastLine;
     }
 
@@ -777,24 +925,59 @@ private:
             (!interruptParagraph || marker.contentBytes < line.text.size()));
   }
 
-  void inlineBlock(BlockKind kind, std::string_view value, std::size_t offset, unsigned depth,
-                   const BlockInfo &detail = {}) {
-    sink.enterBlock(kind, detail);
-    sink.sourceOffset(offset);
-    parseInline(value, sink, context, depth);
-    sink.leaveBlock(kind);
+  // Each slice borrows original input or Parser-owned normalized line storage.
+  // Scoped inline callbacks consume this map synchronously before it is destroyed.
+  struct SourceSlice {
+    std::size_t start{};
+    Line line;
+  };
+
+  void emitInline(std::string_view value, Line source, unsigned depth,
+                  const std::vector<SourceSlice> *slices = nullptr) {
+    if (collecting) {
+      return;
+    }
+
+    auto scoped = context;
+
+    scoped.sourceOffset = [this, source, slices](std::size_t relative) {
+      auto origin = source;
+
+      if (slices && !slices->empty()) {
+        auto found =
+          std::upper_bound(slices->begin(), slices->end(), relative, [](std::size_t offset, const SourceSlice &slice) {
+            return offset < slice.start;
+          });
+
+        if (found != slices->begin()) {
+          --found;
+        }
+
+        origin = found->line;
+        relative -= found->start;
+      }
+
+      sink->sourceOffset(offsetAt(origin, std::min(relative, origin.text.size())));
+    };
+
+    parseInline(value, *sink, scoped, depth);
+  }
+
+  void inlineBlock(BlockKind kind, std::string_view value, Line source, unsigned depth, const BlockInfo &detail = {},
+                   const std::vector<SourceSlice> *slices = nullptr) {
+    sink->enterBlock(kind, detail);
+    emitInline(value, source, depth, slices);
+    sink->leaveBlock(kind);
   }
 
   void code(const std::vector<Line> &lines, std::size_t &index, const Fence &fence) {
     const bool fenced = fence.width != 0;
-    const auto first = index;
-    std::string value;
-
     if (fenced) {
       ++index;
     }
 
-    std::size_t trailingBlank{};
+    const auto contentStart = index;
+    auto contentEnd = index;
 
     while (index < lines.size()) {
       blockWork.charge(lines[index].text.size() + 1);
@@ -809,56 +992,48 @@ private:
         break;
       }
 
-      const auto indentationToRemove = fenced ? fence.indent : 4;
-      auto content = lines[index].text;
-      unsigned consumedColumns{};
-      std::size_t consumedBytes{};
-
-      while (consumedBytes < content.size() && consumedColumns < indentationToRemove &&
-             horizontalSpace(content[consumedBytes])) {
-        consumedColumns += content[consumedBytes++] == '\t' ? TAB_COLUMNS - consumedColumns % TAB_COLUMNS : 1;
-      }
-
-      content.remove_prefix(consumedBytes);
-      unsigned column = consumedColumns > indentationToRemove ? consumedColumns - indentationToRemove : 0;
-
-      scratch.chargeProduct(column, 2);
-      value.append(column, ' ');
-
-      for (const auto ch : content) {
-        if (ch == '\t') {
-          const auto spaces = TAB_COLUMNS - column % TAB_COLUMNS;
-
-          scratch.chargeProduct(spaces, 2);
-          value.append(spaces, ' ');
-          column += spaces;
-        } else {
-          scratch.charge(2);
-          value += ch;
-          ++column;
-        }
-      }
-
-      scratch.charge(2);
-      value += '\n';
-
-      if (!fenced && blank(lines[index])) {
-        trailingBlank += content.size() + 1;
-      } else {
-        trailingBlank = 0;
-      }
-
       ++index;
+
+      if (fenced || !blank(lines[index - 1])) {
+        contentEnd = index;
+      }
     }
 
-    if (!fenced && trailingBlank != 0) {
-      value.resize(value.size() - trailingBlank);
+    if (collecting) {
+      return;
     }
 
-    sink.enterBlock(BlockKind::CODE, {.language = fence.language});
-    sink.sourceOffset(lines[fenced && first + 1 < lines.size() ? first + 1 : first].offset);
-    sink.textPart(TextKind::CODE, value);
-    sink.leaveBlock(BlockKind::CODE);
+    sink->enterBlock(BlockKind::CODE, {.language = fence.language});
+    bool firstText = true;
+
+    for (auto line = contentStart; line < contentEnd; ++line) {
+      const auto content = stripColumns(lines[line], fenced ? fence.indent : 4);
+
+      if (firstText) {
+        sink->sourceOffset(content.offset);
+        firstText = false;
+      }
+
+      std::size_t start{};
+
+      while (start < content.text.size()) {
+        const auto zero = content.text.find('\0', start);
+        const auto end = zero == std::string_view::npos ? content.text.size() : zero;
+
+        sink->textPart(TextKind::CODE, content.text.substr(start, end - start));
+
+        if (zero == std::string_view::npos) {
+          break;
+        }
+
+        sink->textPart(TextKind::NULL_CHARACTER, content.text.substr(zero, 1));
+        start = zero + 1;
+      }
+
+      sink->textPart(TextKind::CODE, "\n");
+    }
+
+    sink->leaveBlock(BlockKind::CODE);
   }
 
   std::pmr::vector<std::string_view> cells(std::string_view line) {
@@ -944,29 +1119,46 @@ private:
   void tableRow(Line line, const std::pmr::vector<Alignment> &alignment, bool header, unsigned depth) {
     auto values = cells(line.text);
 
-    sink.enterBlock(BlockKind::ROW);
-    sink.sourceOffset(line.offset);
+    sink->enterBlock(BlockKind::ROW);
 
     for (std::size_t index = 0; index < alignment.size(); ++index) {
       const auto kind = header ? BlockKind::HEADER_CELL : BlockKind::CELL;
 
-      sink.enterBlock(kind, {.alignment = alignment[index]});
+      sink->enterBlock(kind, {.alignment = alignment[index]});
 
       if (index < values.size()) {
-        parseInline(values[index], sink, context, depth);
+        emitInline(values[index], advance(line, static_cast<std::size_t>(values[index].data() - line.text.data())),
+                   depth);
       }
 
-      sink.leaveBlock(kind);
+      sink->leaveBlock(kind);
     }
 
-    sink.leaveBlock(BlockKind::ROW);
+    sink->leaveBlock(BlockKind::ROW);
   }
 
   bool itemLoose(const std::vector<Line> &lines) {
     bool nestedList{};
     bool hadDirect{};
+    Fence literalFence;
 
     for (std::size_t index = 0; index < lines.size(); ++index) {
+      if (literalFence.width != 0) {
+        if (closingFence(lines[index].text, literalFence)) {
+          literalFence = {};
+          hadDirect = true;
+          nestedList = false;
+        }
+
+        continue;
+      }
+
+      literalFence = openingFence(lines[index].text);
+
+      if (literalFence.width != 0) {
+        continue;
+      }
+
       if (blank(lines[index])) {
         if (!nestedList && hadDirect && index + 1 < lines.size()) {
           return true;
@@ -992,16 +1184,17 @@ private:
     bool loose{};
 
     while (index < lines.size()) {
-      auto marker = listMarker(lines[index].text);
+      const auto initial = normalizeIndent(lines[index], true);
+      auto marker = listMarker(initial.text);
 
-      if (!sameList(first, marker)) {
+      if (!sameList(first, marker) || thematicBreak(initial.text)) {
         break;
       }
 
       Item item;
-      const auto &initial = lines[index++];
+      ++index;
 
-      appendScratch(item.lines, Line{initial.text.substr(marker.contentBytes), initial.offset + marker.contentBytes});
+      appendScratch(item.lines, advance(initial, marker.contentBytes));
       bool separated{};
       bool previousBlank{};
 
@@ -1009,13 +1202,28 @@ private:
         const auto &next = lines[index];
         const auto nextMarker = listMarker(next.text);
 
-        if (sameList(first, nextMarker)) {
-          separated = previousBlank;
+        if (nextMarker.valid && nextMarker.indent < marker.contentIndent) {
+          separated = previousBlank && sameList(first, nextMarker);
 
           break;
         }
 
         if (blank(next)) {
+          if (item.lines.size() == 1 && blank(item.lines.front())) {
+            auto following = index;
+
+            while (following < lines.size() && blank(lines[following])) {
+              ++following;
+            }
+
+            if (following < lines.size() && sameList(first, listMarker(lines[following].text))) {
+              index = following;
+              separated = true;
+            }
+
+            break;
+          }
+
           appendScratch(item.lines, next);
           previousBlank = true;
           ++index;
@@ -1052,7 +1260,7 @@ private:
 
     const auto kind = first.ordered ? BlockKind::ORDERED_LIST : BlockKind::UNORDERED_LIST;
 
-    sink.enterBlock(kind, {.start = first.number, .tight = !loose});
+    sink->enterBlock(kind, {.start = first.number, .tight = !loose});
 
     for (auto &item : items) {
       BlockInfo detail;
@@ -1072,17 +1280,21 @@ private:
         }
       }
 
-      sink.enterBlock(BlockKind::ITEM, detail);
+      sink->enterBlock(BlockKind::ITEM, detail);
       region(std::move(item.lines), depth + 1);
-      sink.leaveBlock(BlockKind::ITEM);
+      sink->leaveBlock(BlockKind::ITEM);
     }
 
-    sink.leaveBlock(kind);
+    sink->leaveBlock(kind);
   }
 
   void region(std::vector<Line> source, unsigned depth) {
     checkDepth(depth);
-    const auto lines = definitions(source);
+    for (auto &line : source) {
+      line = normalizeIndent(line);
+    }
+
+    const auto lines = mayHaveDefinitions ? definitions(source) : std::move(source);
     std::size_t index{};
 
     while (index < lines.size()) {
@@ -1104,25 +1316,44 @@ private:
 
       Line content;
 
-      if (quoteLine(lines[index], content)) {
+      if (quoteContent(lines[index], content)) {
         std::vector<Line> quoted;
-        bool previousBlank{};
+        bool lazyParagraph{};
+        Fence quotedFence;
 
         while (index < lines.size()) {
-          if (quoteLine(lines[index], content)) {
+          if (quoteContent(lines[index], content)) {
             appendScratch(quoted, content);
-            previousBlank = blank(content);
+
+            if (quotedFence.width != 0) {
+              if (closingFence(content.text, quotedFence)) {
+                quotedFence = {};
+              }
+
+              lazyParagraph = false;
+            } else {
+              quotedFence = openingFence(content.text);
+              std::string_view title;
+              const bool endsHeading = lazyParagraph && setextHeading(content.text) != 0;
+
+              lazyParagraph = !blank(content) && quotedFence.width == 0 && indentation(content.text) < 4 &&
+                              !endsHeading && atxHeading(content.text, title) == 0 && !thematicBreak(content.text);
+            }
+
             ++index;
-          } else if (!previousBlank && !blank(lines[index]) && !startsBlock(lines[index], true)) {
-            appendScratch(quoted, lines[index++]);
+          } else if (lazyParagraph && !blank(lines[index]) && !startsBlock(lines[index], true)) {
+            auto lazy = lines[index++];
+
+            lazy.lazy = true;
+            appendScratch(quoted, lazy);
           } else {
             break;
           }
         }
 
-        sink.enterBlock(BlockKind::QUOTE);
+        sink->enterBlock(BlockKind::QUOTE);
         region(std::move(quoted), depth + 1);
-        sink.leaveBlock(BlockKind::QUOTE);
+        sink->leaveBlock(BlockKind::QUOTE);
 
         continue;
       }
@@ -1132,7 +1363,7 @@ private:
 
       if (level != 0) {
         inlineBlock(BlockKind::HEADING, heading,
-                    lines[index].offset + static_cast<std::size_t>(heading.data() - lines[index].text.data()), depth,
+                    advance(lines[index], static_cast<std::size_t>(heading.data() - lines[index].text.data())), depth,
                     {.level = level});
         ++index;
 
@@ -1140,8 +1371,8 @@ private:
       }
 
       if (thematicBreak(lines[index].text)) {
-        sink.enterBlock(BlockKind::THEMATIC_BREAK);
-        sink.leaveBlock(BlockKind::THEMATIC_BREAK);
+        sink->enterBlock(BlockKind::THEMATIC_BREAK);
+        sink->leaveBlock(BlockKind::THEMATIC_BREAK);
         ++index;
 
         continue;
@@ -1158,7 +1389,7 @@ private:
       auto alignment = index + 1 < lines.size() ? tableAlignment(lines[index + 1].text) : std::pmr::vector<Alignment>{};
 
       if (!alignment.empty()) {
-        sink.enterBlock(BlockKind::TABLE);
+        sink->enterBlock(BlockKind::TABLE);
         tableRow(lines[index], alignment, true, depth);
         index += 2;
 
@@ -1166,18 +1397,19 @@ private:
           tableRow(lines[index++], alignment, false, depth);
         }
 
-        sink.leaveBlock(BlockKind::TABLE);
+        sink->leaveBlock(BlockKind::TABLE);
 
         continue;
       }
 
       const auto first = index;
       std::string paragraph;
+      std::vector<SourceSlice> slices;
       unsigned setext{};
 
       while (index < lines.size() && !blank(lines[index])) {
         if (index > first) {
-          setext = setextHeading(lines[index].text);
+          setext = lines[index].lazy ? 0 : setextHeading(lines[index].text);
 
           if (setext != 0) {
             ++index;
@@ -1193,7 +1425,9 @@ private:
             break;
           }
 
-          appendScratch(paragraph, "\n");
+          if (!collecting) {
+            appendScratch(paragraph, "\n");
+          }
         }
 
         auto text = lines[index].text;
@@ -1203,12 +1437,17 @@ private:
           text = stripColumns(lines[index], leading).text;
         }
 
-        appendScratch(paragraph, text);
+        if (!collecting) {
+          const auto origin = stripColumns(lines[index], leading < 4 ? leading : 0);
+
+          appendScratch(slices, SourceSlice{paragraph.size(), origin});
+          appendScratch(paragraph, text);
+        }
         ++index;
       }
 
-      inlineBlock(setext != 0 ? BlockKind::HEADING : BlockKind::PARAGRAPH, paragraph, lines[first].offset, depth,
-                  {.level = setext});
+      inlineBlock(setext != 0 ? BlockKind::HEADING : BlockKind::PARAGRAPH, paragraph, lines[first], depth,
+                  {.level = setext}, &slices);
     }
   }
 };

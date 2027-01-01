@@ -50,22 +50,22 @@ enum class TextKind {
 };
 
 struct BlockInfo {
-  std::uint64_t start{1};
-  unsigned level{};
-  bool tight{};
-  bool task{};
-  char taskMark{' '};
-  Alignment alignment{Alignment::LEFT};
-  std::string_view language;
-  unsigned noteId{};
-  unsigned referenceCount{};
+  std::uint64_t start{1};               ///< First ordinal of an ordered list.
+  unsigned level{};                     ///< Heading level, from one through six.
+  bool tight{};                         ///< List items omit paragraph gaps when true.
+  bool task{};                          ///< The item starts with a task checkbox.
+  char taskMark{' '};                   ///< Original task state, space or x/X.
+  Alignment alignment{Alignment::LEFT}; ///< Authored table-cell alignment.
+  std::string_view language{};          ///< Borrowed raw first code-info token.
+  unsigned noteId{};                    ///< One-based footnote identity assigned on first use.
+  unsigned referenceCount{};            ///< References known when a note is emitted.
 };
 
 struct SpanInfo {
-  std::string_view destination;
-  unsigned noteId{};
-  unsigned referenceIndex{};
-  bool literalDestination{};
+  std::string_view destination; ///< Borrowed raw link/image attribute.
+  unsigned noteId{};            ///< One-based footnote identity assigned on first use.
+  unsigned referenceIndex{};    ///< One-based occurrence of this footnote.
+  bool literalDestination{};    ///< Autolinks bypass Markdown attribute decoding.
 };
 
 /** Internal owning model adapter. Exceptions propagate and abort the entire parse. */
@@ -88,17 +88,17 @@ using LinkReferences = std::unordered_map<std::string, LinkReference>;
 
 struct FootnoteReference {
   unsigned id{};
-  unsigned referenceIndex{};
+  unsigned referenceIndex{}; ///< One-based occurrence of this footnote.
 };
 
 /** All borrowed context and source data outlive parseInline, never its return. */
 struct InlineContext {
-  const LinkReferences &references;
+  const LinkReferences &references; ///< Borrowed global definitions.
   std::function<std::optional<FootnoteReference>(std::string_view)> footnote;
-  ParseBudget &work;
-  unsigned maxNesting{256};
-  std::size_t maxScratchBytes{128 * 1024 * 1024};
-  std::function<void(std::size_t)> sourceOffset{};
+  ParseBudget &work;                               ///< Shared monotonically consumed work units.
+  unsigned maxNesting{256};                        ///< Maximum active block/inline event nesting.
+  std::size_t maxScratchBytes{128 * 1024 * 1024};  ///< Temporary allocation budget in bytes.
+  std::function<void(std::size_t)> sourceOffset{}; ///< Synchronous relative-byte observer.
 };
 
 /** Return the first byte after a complete parenthesized link target, if present. */
