@@ -5,6 +5,7 @@
 // Retain the accompanying upstream MIT notice with distributions.
 
 #include "chm_archive.hpp"
+#include "../parse_budget.hpp"
 
 #include "lzx.hpp"
 #include "reader/document.hpp"
@@ -55,11 +56,7 @@ private:
 };
 
 Bytes range(Bytes input, std::uint64_t offset, std::uint64_t length) {
-  if (offset > input.size() || length > input.size() - offset) {
-    fail("range extends beyond its enclosing storage");
-  }
-
-  return input.subspan(static_cast<std::size_t>(offset), static_cast<std::size_t>(length));
+  return checkedSlice(input, offset, length, "CHM: range extends beyond its enclosing storage");
 }
 
 std::uint32_t u32(Bytes input, std::uint64_t offset) {

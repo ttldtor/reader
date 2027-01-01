@@ -3,6 +3,7 @@
 
 #include "doc/compound_file.hpp"
 #include "internal.hpp"
+#include "parse_budget.hpp"
 
 #include <algorithm>
 #include <array>
@@ -24,11 +25,7 @@ constexpr double NOMINAL_LINE_TWIPS = 240.0;
 }
 
 Data slice(Data bytes, std::size_t offset, std::size_t count) {
-  if (offset > bytes.size() || count > bytes.size() - offset) {
-    invalidDoc("truncated structure or out-of-range stream offset");
-  }
-
-  return bytes.subspan(offset, count);
+  return checkedSlice(bytes, offset, count, "DOC: truncated structure or out-of-range stream offset");
 }
 
 std::uint8_t byteAt(Data bytes, std::size_t offset) {
@@ -49,33 +46,13 @@ std::uint32_t longAt(Data bytes, std::size_t offset) {
 }
 
 struct Budget {
-  const Limits &limits;
-  std::size_t work{};
-  std::size_t expanded{};
-
-  void visit(std::size_t count = 1) {
-    if (count > limits.maxDocWorkEvents - work) {
-      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "DOC parser work exceeds the configured limit");
-    }
-
-    work += count;
+  explicit Budget(const Limits &limits)
+      : work(limits.maxDocWorkEvents, "DOC parser work exceeds the configured limit"),
+        expanded(limits.maxExpandedBytes, "DOC expanded content exceeds the configured limit") {
   }
 
-  void visitProduct(std::size_t bytes, std::size_t repetitions) {
-    if (bytes != 0 && repetitions > (limits.maxDocWorkEvents - work) / bytes) {
-      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "DOC parser work exceeds the configured limit");
-    }
-
-    work += bytes * repetitions;
-  }
-
-  void reserve(std::size_t count) {
-    if (count > limits.maxExpandedBytes - expanded) {
-      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "DOC expanded content exceeds the configured limit");
-    }
-
-    expanded += count;
-  }
+  ParseBudget work;
+  ParseBudget expanded;
 };
 
 std::string utf8(std::uint32_t value) {
@@ -104,7 +81,7 @@ std::string unicodeString(Data bytes, Budget &budget) {
   std::string result;
 
   for (std::size_t pos = 0; pos < bytes.size(); pos += 2) {
-    budget.visit();
+    budget.work.charge();
 
     std::uint32_t value = wordAt(bytes, pos);
 
@@ -123,7 +100,7 @@ std::string unicodeString(Data bytes, Budget &budget) {
 
     const auto encoded = utf8(value);
 
-    budget.reserve(encoded.size());
+    budget.expanded.charge(encoded.size());
     result += encoded;
   }
 
@@ -275,7 +252,7 @@ private:
   Bytes stream(std::u16string_view name) {
     auto result = compound.readStream(name);
 
-    budget.reserve(result.size());
+    budget.expanded.charge(result.size());
 
     return result;
   }
@@ -361,11 +338,11 @@ private:
     std::size_t pos{};
 
     while (pos < clx.size() && byteAt(clx, pos) == 1) {
-      budget.visit();
+      budget.work.charge();
 
       const auto count = wordAt(clx, pos + 1);
 
-      budget.reserve(sizeof(Data));
+      budget.expanded.charge(sizeof(Data));
       pieceProperties.push_back(slice(clx, pos + 3, count));
       pos += 3 + count;
     }
@@ -383,11 +360,11 @@ private:
 
     const auto count = (plc.size() - 4) / 12;
 
-    budget.reserve(count * sizeof(Piece));
+    budget.expanded.chargeProduct(count, sizeof(Piece));
     pieces.reserve(count);
 
     for (std::size_t index = 0; index < count; ++index) {
-      budget.visit();
+      budget.work.charge();
 
       const auto start = longAt(plc, index * 4);
       const auto end = longAt(plc, (index + 1) * 4);
@@ -478,7 +455,7 @@ private:
     const auto count = (plc.size() - 4) / 8;
 
     for (std::size_t index = 0; index < count; ++index) {
-      budget.visit();
+      budget.work.charge();
 
       const auto pageNumber = longAt(plc, 4 * (count + 1) + index * 4) & 0x3fffffU;
 
@@ -496,10 +473,10 @@ private:
       }
 
       slice(page, descriptorStart, runCount * descriptorBytes);
-      budget.reserve(static_cast<std::size_t>(runCount) * sizeof(FormatRun));
+      budget.expanded.chargeProduct(static_cast<std::size_t>(runCount), sizeof(FormatRun));
 
       for (std::size_t run = 0; run < runCount; ++run) {
-        budget.visit();
+        budget.work.charge();
 
         FormatRun entry;
 
@@ -549,7 +526,7 @@ private:
     });
 
     for (std::size_t index = 1; index < result.size(); ++index) {
-      budget.visit();
+      budget.work.charge();
 
       if (result[index - 1].end > result[index].begin) {
         invalidDoc("overlapping formatting runs");
@@ -578,10 +555,10 @@ private:
     const auto count = wordAt(fonts, 0);
     std::size_t pos = 4;
 
-    budget.reserve(static_cast<std::size_t>(count) * sizeof(bool));
+    budget.expanded.chargeProduct(static_cast<std::size_t>(count), sizeof(bool));
 
     for (std::size_t index = 0; index < count; ++index) {
-      budget.visit();
+      budget.work.charge();
 
       const auto length = static_cast<std::size_t>(byteAt(fonts, pos)) + 1;
       const auto font = slice(fonts, pos, length);
@@ -625,11 +602,11 @@ private:
       invalidDoc("invalid stylesheet header");
     }
 
-    budget.reserve(static_cast<std::size_t>(count) * sizeof(Style));
+    budget.expanded.chargeProduct(static_cast<std::size_t>(count), sizeof(Style));
     styles.resize(count);
 
     for (auto &style : styles) {
-      budget.visit();
+      budget.work.charge();
 
       const auto length = wordAt(sheet, pos);
 
@@ -656,7 +633,7 @@ private:
       slice(record, baseBytes + 2, static_cast<std::size_t>(nameLength) * 2 + 2);
 
       for (unsigned group = 0; group < groupCount; ++group) {
-        budget.visit();
+        budget.work.charge();
         groupPos += groupPos % 2;
 
         const auto groupBytes = wordAt(record, groupPos);
@@ -685,7 +662,7 @@ private:
     std::vector<std::size_t> chain;
 
     while (index != 0xfff) {
-      budget.visit();
+      budget.work.charge();
 
       if (index >= styles.size() || !styles[index].present) {
         invalidDoc("style refers to an absent parent");
@@ -843,7 +820,7 @@ private:
     std::size_t pos{};
 
     while (pos < group.size()) {
-      budget.visit();
+      budget.work.charge();
 
       if (group.size() - pos == 1 && group[pos] == 0) {
         break;
@@ -935,7 +912,7 @@ private:
     }
 
     if ((static_cast<unsigned>(operation >> 10) & 7U) == category) {
-      budget.visit();
+      budget.work.charge();
       applyOne(properties, operation, operand, inherited);
     }
   }
@@ -962,7 +939,7 @@ private:
     std::size_t pos = 6;
 
     for (std::size_t index = 0; index < count; ++index) {
-      budget.visit();
+      budget.work.charge();
 
       const auto length = wordAt(names, pos);
       const auto cp = longAt(starts, index * 4);
@@ -998,10 +975,10 @@ private:
     const auto count = (refs.size() - 4) / 6;
 
     slice(positions, 0, (count + 1) * 4);
-    budget.reserve(count * sizeof(Note));
+    budget.expanded.chargeProduct(count, sizeof(Note));
 
     for (std::size_t index = 0; index < count; ++index) {
-      budget.visit();
+      budget.work.charge();
 
       const auto reference = longAt(refs, index * 4);
       const auto start = longAt(positions, index * 4);
@@ -1023,13 +1000,13 @@ private:
 
   std::string fieldLink(std::string_view instruction) {
     // Charge both the linear grammar scan and token copies before touching the instruction.
-    budget.visitProduct(instruction.size(), 2);
+    budget.work.chargeProduct(instruction.size(), 2);
 
     std::vector<std::string> tokens;
     std::size_t pos{};
 
     while (pos < instruction.size()) {
-      budget.visit();
+      budget.work.charge();
 
       while (pos < instruction.size() && instruction[pos] == ' ') {
         ++pos;
@@ -1048,7 +1025,7 @@ private:
         ++pos;
       }
 
-      budget.reserve(sizeof(std::string) + pos - start);
+      budget.expanded.charge(sizeof(std::string) + pos - start);
       tokens.emplace_back(instruction.substr(start, pos - start));
       pos += pos < instruction.size() ? 1 : 0;
     }
@@ -1058,8 +1035,8 @@ private:
     }
 
     const auto makeLink = [&](std::string_view target) {
-      budget.visitProduct(target.size(), 2);
-      budget.reserve(target.size() + 4);
+      budget.work.chargeProduct(target.size(), 2);
+      budget.expanded.charge(target.size() + 4);
 
       return "doc#" + std::string(target);
     };
@@ -1081,8 +1058,8 @@ private:
 
   void text(std::string_view value, const Span &style) {
     // BlockWriter compares an existing link for each UTF-8 byte and may copy it into a new span.
-    budget.visitProduct(style.link.size(), value.size() + 1);
-    budget.reserve(value.size());
+    budget.work.chargeProduct(style.link.size(), value.size() + 1);
+    budget.expanded.charge(value.size());
     writer.text(value, style);
   }
 
@@ -1144,7 +1121,7 @@ private:
     std::size_t pos{};
 
     while (pos < records.size()) {
-      budget.visit();
+      budget.work.charge();
 
       const auto versionInstance = wordAt(records, pos);
       const auto type = wordAt(records, pos + 2);
@@ -1182,7 +1159,7 @@ private:
         const auto media = type == 0xf01e ? "image/png" : "image/jpeg";
 
         requireSize(encoded.size(), limits.maxImageBytes, "DOC embedded image");
-        budget.reserve(encoded.size());
+        budget.expanded.charge(encoded.size());
 
         const auto key = "doc:image:" + std::to_string(document.resources.size());
         Resource resource;
@@ -1218,13 +1195,13 @@ private:
     std::uint32_t pos = begin;
 
     while (pos < end) {
-      budget.visit();
+      budget.work.charge();
 
       const auto paragraphStart = pos;
       auto paragraphEnd = pos;
 
       while (paragraphEnd < end) {
-        budget.visit();
+        budget.work.charge();
 
         const auto value = characterAt(paragraphEnd++);
 
@@ -1257,7 +1234,7 @@ private:
       bool haveCharacterProperties{};
 
       while (pos < paragraphEnd) {
-        budget.visit();
+        budget.work.charge();
 
         const auto [first, last] = bookmarks.equal_range(pos);
 
@@ -1356,7 +1333,7 @@ private:
 
           requireSize(instructionField->instruction.size() + encoded.size(), limits.maxTextParagraphBytes,
                       "DOC field instruction");
-          budget.reserve(encoded.size());
+          budget.expanded.charge(encoded.size());
           instructionField->instruction += encoded;
 
           continue;
@@ -1375,7 +1352,7 @@ private:
 
         for (const auto &field : fields) {
           if (field.result && !field.link.empty()) {
-            budget.visit(field.link.size());
+            budget.work.charge(field.link.size());
             span.link = field.link;
             span.underline = true;
           }
@@ -1446,7 +1423,7 @@ private:
         text(encoded, span);
 
         if (properties.heading != 0) {
-          budget.reserve(encoded.size());
+          budget.expanded.charge(encoded.size());
           heading += encoded;
         }
       }

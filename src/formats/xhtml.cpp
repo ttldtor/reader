@@ -3,6 +3,7 @@
 
 #include "xhtml.hpp"
 #include "markup_node.hpp"
+#include "parse_budget.hpp"
 
 #include "xhtml_entities.h"
 
@@ -20,19 +21,6 @@ constexpr std::uint32_t MAX_UNICODE_SCALAR = 0x10ffff;
 [[noreturn]] void invalidXhtml(std::string_view message) {
   throw ReaderError(ErrorCode::INVALID_DOCUMENT, std::string(message));
 }
-
-struct DecodeBudget {
-  std::size_t used{};
-  std::size_t maximum{};
-
-  void charge(std::size_t count) {
-    if (count > maximum - used) {
-      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Decoded XHTML exceeds the expanded-content limit");
-    }
-
-    used += count;
-  }
-};
 
 void validateEncodedCharacters(std::span<const std::uint8_t> bytes, pugi::xml_encoding encoding) {
   std::size_t unit = 1;
@@ -73,7 +61,7 @@ void validateEncodedCharacters(std::span<const std::uint8_t> bytes, pugi::xml_en
   }
 }
 
-void appendDecoded(std::string &destination, std::string_view value, DecodeBudget &budget) {
+void appendDecoded(std::string &destination, std::string_view value, ParseBudget &budget) {
   budget.charge(value.size());
   destination.append(value);
 }
@@ -83,7 +71,7 @@ bool xmlScalar(std::uint32_t value) {
          (value >= 0xe000 && value <= 0xfffd) || (value >= 0x10000 && value <= MAX_UNICODE_SCALAR);
 }
 
-void appendScalar(std::string &destination, std::uint32_t value, DecodeBudget &budget) {
+void appendScalar(std::string &destination, std::uint32_t value, ParseBudget &budget) {
   if (!xmlScalar(value)) {
     invalidXhtml("Invalid XML numeric character reference");
   }
@@ -110,7 +98,7 @@ void appendScalar(std::string &destination, std::uint32_t value, DecodeBudget &b
   appendDecoded(destination, {bytes, length}, budget);
 }
 
-void appendReference(std::string &destination, std::string_view reference, DecodeBudget &budget) {
+void appendReference(std::string &destination, std::string_view reference, ParseBudget &budget) {
   if (reference.starts_with('#')) {
     reference.remove_prefix(1);
     const unsigned radix = reference.starts_with('x') ? 16 : 10;
@@ -157,7 +145,7 @@ void appendReference(std::string &destination, std::string_view reference, Decod
   appendDecoded(destination, {value, length}, budget);
 }
 
-std::string decodeReferences(std::string_view source, DecodeBudget &budget) {
+std::string decodeReferences(std::string_view source, ParseBudget &budget) {
   std::string result;
   std::size_t offset{};
 
@@ -185,7 +173,7 @@ std::string decodeReferences(std::string_view source, DecodeBudget &budget) {
   return result;
 }
 
-void decodeNodeValue(pugi::xml_node node, DecodeBudget &budget) {
+void decodeNodeValue(pugi::xml_node node, ParseBudget &budget) {
   const std::string_view value(node.value());
 
   if (node.type() == pugi::node_cdata || value.find('&') == std::string_view::npos) {
@@ -201,7 +189,7 @@ void decodeNodeValue(pugi::xml_node node, DecodeBudget &budget) {
   }
 }
 
-void decodeAttributes(pugi::xml_node node, DecodeBudget &budget) {
+void decodeAttributes(pugi::xml_node node, ParseBudget &budget) {
   for (auto attribute : node.attributes()) {
     const std::string_view value(attribute.value());
 
@@ -252,7 +240,7 @@ void validateNamespaces(pugi::xml_node node, const XmlNamespaces &namespaces) {
   }
 }
 
-void prepareTree(pugi::xml_node node, DecodeBudget &budget, XmlNamespaces &namespaces, unsigned depth) {
+void prepareTree(pugi::xml_node node, ParseBudget &budget, XmlNamespaces &namespaces, unsigned depth) {
   requireSize(depth, MAX_XHTML_NESTING, "XHTML nesting");
 
   if (node.type() == pugi::node_pcdata || node.type() == pugi::node_cdata) {
@@ -306,11 +294,11 @@ std::size_t parseXmlContent(pugi::xml_document &document, std::span<const std::u
     invalidXhtml("XML content must have exactly one document element");
   }
 
-  DecodeBudget budget{0, limits.maxExpandedBytes};
+  ParseBudget budget(limits.maxExpandedBytes, "Decoded XHTML exceeds the expanded-content limit");
 
   prepareTree(document, budget, namespaces, 0);
 
-  return budget.used;
+  return budget.used();
 }
 
 std::size_t parseXhtml(pugi::xml_document &document, std::span<const std::uint8_t> bytes, const Limits &limits,
