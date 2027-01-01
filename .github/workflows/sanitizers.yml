@@ -1,0 +1,102 @@
+name: Runtime sanitizers
+on:
+  pull_request:
+    paths:
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'src/**'
+      - 'include/**'
+      - 'libs/**'
+      - 'vendor/**'
+      - 'tests/**'
+      - 'samples/**'
+      - 'tools/**'
+      - '.github/workflows/sanitizers.yml'
+  push:
+    branches: [main]
+  schedule:
+    - cron: '41 3 * * 2,5'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run the complete CTest suite
+        type: boolean
+        default: true
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+concurrency:
+  group: sanitizers-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [ADDRESS, THREAD]
+    env:
+      SANITIZER: ${{ matrix.sanitizer }}
+      FULL_SUITE: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full) }}
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+      BUILD_DIR: ${{ runner.temp }}/sanitizer-build
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install GCC runtime-check toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-14 g++-14 ninja-build libx11-dev
+      - name: Check sanitizer configuration contracts
+        run: python3 tools/ci/test_sanitizers.py
+      - name: Fetch verified Portals sources for instrumentation
+        run: python3 tools/ci/fetch_portals.py source "$RUNNER_TEMP/portals-source"
+      - name: Configure instrumented sources
+        run: |
+          cmake -S . -B "$BUILD_DIR" -G Ninja \
+            -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DREADER_SANITIZER="$SANITIZER" \
+            -DREADER_PORTALS_PROVIDER=SOURCE -DREADER_PORTALS_SOURCE_DIR="$RUNNER_TEMP/portals-source" -DREADER_BUILD_TESTS=ON -DREADER_BUILD_DOCS=OFF -DREADER_ENABLE_NATIVE_MATH=ON -DREADER_ENABLE_NATIVE_DIAGRAMS=ON -DREADER_ENABLE_NATIVE_PLOTS=ON -DREADER_ENABLE_NATIVE_CHEMISTRY=ON 2>&1 | tee "$RUNNER_TEMP/sanitizer-configure.log"
+      - name: Build selected runtime checks
+        run: |
+          if [[ "$FULL_SUITE" == true ]]; then
+            cmake --build "$BUILD_DIR" --parallel 2 2>&1 | tee "$RUNNER_TEMP/sanitizer-build.log"
+          else
+            cmake --build "$BUILD_DIR" --parallel 2 --target reader_local_document_tests reader_markdown_tests reader_text_file_tests reader_csv_file_tests reader_library_service_tests reader_portals_document_tests reader_search_source_tests 2>&1 | tee "$RUNNER_TEMP/sanitizer-build.log"
+          fi
+      - name: Run CTest with sanitizer failures fatal
+        shell: python
+        run: |
+          import json, os, re, subprocess
+          from pathlib import Path
+          build = Path(os.environ['BUILD_DIR'])
+          command = ['ctest', '--test-dir', str(build), '--output-on-failure', '--no-tests=error', '--parallel', '2', '--timeout', '120', '--output-junit', str(build / 'sanitizer-tests.xml')]
+          if os.environ['FULL_SUITE'] != 'true':
+              expected = ['reader.local_documents', 'reader.markdown', 'reader.text_file', 'reader.csv_file', 'reader.library_service', 'reader.portals_document', 'reader.search_source']
+              pattern = '^(' + '|'.join(re.escape(name) for name in expected) + ')$'
+              inventory = json.loads(subprocess.check_output(['ctest', '--test-dir', str(build), '-R', pattern, '--show-only=json-v1'], text=True))
+              actual = {test['name'] for test in inventory['tests']}
+              if actual != set(expected):
+                  raise SystemExit(f'Sanitizer smoke registry differs: expected={expected}, actual={sorted(actual)}')
+              command += ['-R', pattern]
+          subprocess.run(command, check=True)
+      - name: Retain diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reader-sanitizer-${{ matrix.sanitizer }}
+          path: |
+            ${{ runner.temp }}/sanitizer-*.log
+            ${{ runner.temp }}/sanitizer-build/CMakeCache.txt
+            ${{ runner.temp }}/sanitizer-build/compile_commands.json
+            ${{ runner.temp }}/sanitizer-build/Testing/Temporary/
+            ${{ runner.temp }}/sanitizer-build/sanitizer-tests.xml
+          if-no-files-found: warn
+          retention-days: 14
