@@ -221,8 +221,8 @@ The unit depends on the caller, including expanded bytes and Markdown scan work.
 
 The strict text decoder feeds standalone Markdown to an in-process C++ block
 parser. It resolves definitions and feeds inline runs to a delimiter and bracket
-parser. Backtick runs are indexed by width and position. The inline scratch
-allocator bounds live syntax containers, including reallocation. Temporary
+parser. For each backtick run length the parser records the last possible closer. Separate scratch allocators bound live table and inline containers,
+including reallocation. Temporary
 strings and the final model have separate lifetimes. Event slices are valid
 only during the synchronous sink call. The adapter owns styles, code language
 labels, heading aliases, note links and all output text. Exceptions abort loading.
