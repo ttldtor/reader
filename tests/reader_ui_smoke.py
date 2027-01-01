@@ -260,6 +260,13 @@ def document_open(args, evidence, plain, toc):
         with Session(args, evidence, name, book) as session:
             session.check_process_count = os.name == 'nt'
             session.wait(lambda text: marker in text, name)
+            if os.name == 'nt':
+                from native_smoke import require
+                flags = session.child.dynamic_code_policy()
+                (session.folder / 'mitigation.json').write_text(json.dumps({'dynamic_code': flags}) + '\n')
+                prohibit, thread_opt_out, remote_downgrade = 1, 2, 4
+                require(flags & prohibit and not flags & (thread_opt_out | remote_downgrade),
+                        f'Unexpected Windows dynamic code policy {flags:#x}')
         checks.append(name + ('-single-process' if os.name == 'nt' else '-display'))
     return checks
 
