@@ -1,0 +1,62 @@
+name: Native static analysis
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '37 3 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-analysis-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+      packages: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Fetch verified SDK
+        run: python3 tools/ci/fetch_portals.py linux "$RUNNER_TEMP/portals"
+      - name: Install analysis tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-tidy-20 g++-14 ninja-build
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: c-cpp
+          build-mode: manual
+      - name: Compile production targets
+        run: |
+          cmake -S . -B build/security -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DREADER_BUILD_TESTS=OFF -DPortals_DIR="$RUNNER_TEMP/portals/lib/cmake/Portals" \
+            -DREADER_ENABLE_NATIVE_MATH=ON -DREADER_ENABLE_NATIVE_DIAGRAMS=ON \
+            -DREADER_ENABLE_NATIVE_PLOTS=ON -DREADER_ENABLE_NATIVE_CHEMISTRY=ON
+          cmake --build build/security --parallel 2
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: /language:c-cpp
+      - name: Check representative translation units
+        run: |
+          set -o pipefail
+          clang-tidy-20 -p build/security --config='{Checks: "-*,clang-analyzer-core.*,bugprone-use-after-move"}' \
+            src/main.cpp src/formats/load.cpp src/formats/archive.cpp src/formats/fb2.cpp 2>&1 | tee "$RUNNER_TEMP/clang-tidy.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: clang-tidy-baseline
+          path: ${{ runner.temp }}/clang-tidy.log
+          retention-days: 7
+          if-no-files-found: warn
