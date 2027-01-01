@@ -27,6 +27,9 @@ function(reader_configure_http_dependencies)
     target_compile_definitions(reader_http_dependencies INTERFACE _WIN32_WINNT=0x0A00 NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(reader_http_dependencies INTERFACE winhttp ws2_32)
   else()
+    # Mbed TLS declares an older CMake minimum. Keep the parent choices
+    # for its example programs and upstream test targets on a clean build.
+    set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
     set(ENABLE_PROGRAMS OFF)
     set(ENABLE_TESTING OFF)
     set(USE_SHARED_MBEDTLS_LIBRARY OFF)
@@ -36,6 +39,9 @@ function(reader_configure_http_dependencies)
       URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.6/mbedtls-3.6.6.tar.bz2
       URL_HASH SHA256=8fb65fae8dcae5840f793c0a334860a411f884cc537ea290ce1c52bb64ca007a)
     FetchContent_MakeAvailable(reader_mbedtls)
+    if(TARGET test_suite_ctr_drbg OR TARGET ssl_client2)
+      message(FATAL_ERROR "The OPDS dependency must build only Mbed TLS libraries")
+    endif()
     # All Mbed TLS libraries and consumers must agree on the threading ABI.
     target_compile_definitions(mbedcrypto PUBLIC MBEDTLS_THREADING_C MBEDTLS_THREADING_PTHREAD)
     target_link_libraries(mbedcrypto PUBLIC Threads::Threads)

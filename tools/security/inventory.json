@@ -1493,7 +1493,7 @@
     "cmake/Dependencies.cmake": "240bde6ce0e6606e6ae1c9059d7e6f9d27bf1de207042ed6a19c2b88f2f29e40",
     "licenses/pdfium-8244/manifest.json": "c3c25e1d21b7f136c47365b1bc238784b64ad5a72690bf683cbfea011a0e0fd2",
     "tools/security/portals-0.16.0.json": "40858909465f757b3ee64c482ee3b2cabb1145cb9e34480718ce54461315e101",
-    "cmake/OpdsDependencies.cmake": "0e47b2cae3e7e25ebf8fe57b27c4fc37d8df21783fd4845f2a941499d7630491",
+    "cmake/OpdsDependencies.cmake": "555867c64252b6601fab887be5427b2034fc1104e50cfff3e3fa6b8768f85603",
     "cmake/Pdfium.cmake": "fc004a6c87aacdcac7f00b3475ff1089716e5437328a09857f09716a77a883de",
     "cmake/EncodingDependencies.cmake": "fe8166c111ba16b5af67f2e89ae38e8e96407c4603dc76881b54f6d225e9daa4",
     "tools/ci/fetch_portals.py": "719f6666be32e512ed4f9de285ec69751d400324184c0957154d929f12e1f9cc",
