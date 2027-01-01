@@ -621,14 +621,18 @@ void CodeStyles::append(std::string_view css) {
 
   const auto prepared = preflight(css, impl->budget, false);
 
+  Sheet sheet(lxb_css_stylesheet_create(nullptr));
+
+  if (!sheet) {
+    throw std::bad_alloc{};
+  }
+
   auto parser = createParser();
 
-  Sheet sheet(
-    lxb_css_stylesheet_parse(parser.get(), reinterpret_cast<const lxb_char_t *>(prepared.data()), prepared.size()));
+  checkStatus(lxb_css_stylesheet_parse(
+    sheet.get(), parser.get(), reinterpret_cast<const lxb_char_t *>(prepared.data()), prepared.size()));
 
-  checkStatus(parser->status);
-
-  if (!sheet || !sheet->root || sheet->root->type != LXB_CSS_RULE_LIST) {
+  if (!sheet->root || sheet->root->type != LXB_CSS_RULE_LIST) {
     throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Publisher CSS stylesheet parse failed");
   }
 
@@ -728,8 +732,6 @@ CodeStyle CodeStyles::evaluate(MarkupNode node) {
   if (!inlineCss.empty()) {
     const auto prepared = preflight(inlineCss, impl->budget, true);
 
-    auto parser = createParser();
-
     Memory memory(lxb_css_memory_create());
 
     if (!memory) {
@@ -740,8 +742,11 @@ CodeStyle CodeStyles::evaluate(MarkupNode node) {
 
     checkStatus(lxb_css_memory_init(memory.get(), INITIAL_DECLARATIONS));
 
+    auto parser = createParser();
+    lxb_css_parser_memory_set(parser.get(), memory.get());
+
     const auto *list = lxb_css_declaration_list_parse(
-      parser.get(), memory.get(), reinterpret_cast<const lxb_char_t *>(prepared.data()), prepared.size());
+      parser.get(), reinterpret_cast<const lxb_char_t *>(prepared.data()), prepared.size());
 
     checkStatus(parser->status);
 
