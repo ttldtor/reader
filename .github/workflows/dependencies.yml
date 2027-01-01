@@ -1,0 +1,63 @@
+name: Dependency inventory and advisories
+on:
+  pull_request:
+    paths:
+      - 'cmake/**'
+      - 'libs/**'
+      - 'vendor/**'
+      - 'licenses/**'
+      - 'src/**/NOTICE.md'
+      - 'CMakeLists.txt'
+      - 'tools/ci/fetch_portals.py'
+      - 'tools/security/**'
+      - '.github/workflows/dependencies.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'cmake/**'
+      - 'libs/**'
+      - 'vendor/**'
+      - 'licenses/**'
+      - 'src/**/NOTICE.md'
+      - 'CMakeLists.txt'
+      - 'tools/ci/fetch_portals.py'
+      - 'tools/security/**'
+      - '.github/workflows/dependencies.yml'
+  schedule:
+    - cron: '37 5 * * 2'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dependencies-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Check offline contracts and source coverage
+        run: |
+          python -B tools/security/test_dependencies.py
+          python -B tools/security/dependencies.py check
+      - name: Produce pre-build SBOM
+        run: python -B tools/security/dependencies.py sbom --output dependency-sbom.cdx.json
+      - name: Query published advisories for public identities
+        if: github.event_name != 'pull_request'
+        run: python -B tools/security/dependencies.py audit --output dependency-advisories.json
+      - name: Retain inventory and advisory evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dependency-inventory
+          path: |
+            dependency-sbom.cdx.json
+            dependency-advisories.json
+          retention-days: 14
+          if-no-files-found: warn

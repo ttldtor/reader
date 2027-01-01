@@ -5,7 +5,7 @@
 Run: python tests/reader_ui_smoke.py --exe BUILD/reader --evidence-dir NEW_DIRECTORY.
 Creates original fixtures and VT/text/color/JSON/input-trace evidence in a new directory;
 starts and closes only owned hidden children, without user reading state or GUI.
---scenario selects commands, contents, themes, keymaps, library, opds, details, ux, settings, chooser, source or all (default). --conpty-dll optionally
+--scenario selects document-open (display on both hosts, Windows job counts with a two-process Python probe), commands, contents, themes, keymaps, library, opds, details, ux, settings, chooser, source or all (default). --conpty-dll optionally
 selects an existing Windows runtime. Python3 and a built Reader are required.
 Exit: 0 pass/help, 1 assertion/runtime/I/O failure, 2 invalid arguments.
 Color observations reconstruct VT cells; they are not physical terminal screenshots.
@@ -134,6 +134,7 @@ class Session:
             self.text = self.child.screen.text
         self.sizes = [(0, columns, rows)]
         self.checks = []
+        self.check_process_count = False
         self.quit_keys = b'\x1b[21~'
 
     def alive(self):
@@ -203,6 +204,10 @@ class Session:
             self.send(self.quit_keys)
             code = self.child.exit()
             require(code in (0, None), 'Reader did not exit normally')
+            if self.check_process_count:
+                total = self.child.total_job_processes()
+                (self.folder / 'processes.json').write_text(json.dumps({'total': total}) + '\n')
+                require(total == 1, f'Expected only Reader in the document job, counted {total}')
         finally:
             try:
                 (self.folder / 'session.vt').write_bytes(self.child.raw)
@@ -222,6 +227,48 @@ def fixtures(evidence):
                    '<description><title-info><book-title>Original UI fixture</book-title></title-info></description>' +
                    '<body>' + chapters + '</body></FictionBook>', encoding='utf-8')
     return plain, toc
+
+
+def check_job_accounting(args):
+    """Prove that the Windows observer counts an already exited child."""
+    from native_smoke import ConPty, require
+
+    program = ("import subprocess, sys\n"
+               "subprocess.run([sys.executable, '-I', '-S', '-c', 'pass'], check=True)")
+    probe = ConPty([sys.executable, '-I', '-S', '-c', program], conpty_dll=args.conpty_dll)
+    try:
+        require(probe.exit() == 0, 'Job accounting probe failed')
+        require(probe.total_job_processes() == 2, 'Expected both Python processes in the probe job')
+    finally:
+        probe.close()
+
+
+def document_open(args, evidence, plain, toc):
+    """Opening passive documents must not create child processes in the Windows job."""
+    if os.name == 'nt':
+        check_job_accounting(args)
+
+    markdown = evidence / 'passive.md'
+    markdown.write_text('# Document heading\n\nPASSIVE MARKER\n\n[Reference](https://example.invalid/)\n',
+                        encoding='utf-8')
+    controls = evidence / 'controls.txt'
+    controls.write_text('BEGIN TEXT\nA\x1bB\x07C\nEND TEXT\n', encoding='utf-8')
+    checks = []
+    for book, marker in ((plain, 'TEXT START'), (toc, 'READING CHAPTER 00'),
+                         (markdown, 'PASSIVE MARKER'), (controls, 'END TEXT')):
+        name = 'document-open-' + book.stem
+        with Session(args, evidence, name, book) as session:
+            session.check_process_count = os.name == 'nt'
+            session.wait(lambda text: marker in text, name)
+            if os.name == 'nt':
+                from native_smoke import require
+                flags = session.child.dynamic_code_policy()
+                (session.folder / 'mitigation.json').write_text(json.dumps({'dynamic_code': flags}) + '\n')
+                prohibit, thread_opt_out, remote_downgrade = 1, 2, 4
+                require(flags & prohibit and not flags & (thread_opt_out | remote_downgrade),
+                        f'Unexpected Windows dynamic code policy {flags:#x}')
+        checks.append(name + ('-single-process' if os.name == 'nt' else '-display'))
+    return checks
 
 
 def menuAction(session, caption, label):
@@ -1855,13 +1902,15 @@ def main():
     parser.add_argument('--exe', type=Path, required=True, help='Built native Reader executable.')
     parser.add_argument('--evidence-dir', type=Path, required=True, help='New directory for fixtures and VT/text/color/JSON results; must not exist.')
     parser.add_argument('--conpty-dll', type=Path, help='Windows only: existing ConPTY runtime; omitted uses system runtime.')
-    parser.add_argument('--scenario', choices=['commands', 'contents', 'themes', 'keymaps', 'library', 'opds', 'details', 'ux', 'settings', 'chooser', 'source', 'all'], default='all', help='Interaction group to check; default all.')
+    parser.add_argument('--scenario', choices=['document-open', 'commands', 'contents', 'themes', 'keymaps', 'library', 'opds', 'details', 'ux', 'settings', 'chooser', 'source', 'all'], default='all', help='Interaction group to check; default all.')
     args = parser.parse_args()
     try:
         evidence = args.evidence_dir.resolve()
         evidence.mkdir(parents=True, exist_ok=False)
         plain, toc = fixtures(evidence)
         checks = []
+        if args.scenario in ('document-open', 'all'):
+            checks += document_open(args, evidence, plain, toc)
         if args.scenario in ('commands', 'all'):
             checks += commands(args, evidence, plain, toc)
         if args.scenario in ('contents', 'all'):

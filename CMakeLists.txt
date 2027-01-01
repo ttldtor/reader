@@ -3,6 +3,7 @@
 
 cmake_minimum_required(VERSION 3.25)
 project(Reader VERSION 0.14.1 LANGUAGES C CXX)
+include(cmake/Sanitizers.cmake)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

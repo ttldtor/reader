@@ -315,16 +315,20 @@ void sourceIntegration(const fs::path &root) {
           directory->readPage(0) == std::vector<std::uint8_t>{'A'},
         "7z directory member shifted indexed file ordinals");
 
+  for (const auto *name : {"../ab", "/root", "C:/ab"}) {
+    auto invalidPath = unhex(DIRECTORY_COPY);
+
+    replaceName(invalidPath, "a.bmp", name);
+    write(path, invalidPath);
+    rejects(
+      [&] {
+        openComic(path);
+      },
+      ErrorCode::INVALID_DOCUMENT, "Unsafe 7z member escaped path validation");
+  }
+
   auto unsafe = unhex(DIRECTORY_COPY);
 
-  replaceName(unsafe, "a.bmp", "../ab");
-  write(path, unsafe);
-  rejects(
-    [&] {
-      openComic(path);
-    },
-    ErrorCode::INVALID_DOCUMENT, "Unsafe7z non-page member escaped path validation");
-  unsafe = unhex(DIRECTORY_COPY);
   replaceName(unsafe, "a.bmp", "B.bmp");
   write(path, unsafe);
   rejects(
@@ -402,7 +406,9 @@ void limits(const fs::path &root) {
     },
     ErrorCode::LIMIT_EXCEEDED, "7z output allocated before page admission");
   limits = {};
-  limits.maxArchiveBytes = 1;
+  limits.maxArchiveBytes = fs::file_size(path);
+  check(inspectSevenZip(path, limits).members.size() == index.members.size(), "Exact 7z byte budget must fit");
+  --limits.maxArchiveBytes;
   rejects(
     [&] {
       inspectSevenZip(path, limits);

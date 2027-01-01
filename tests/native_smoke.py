@@ -58,6 +58,12 @@ class ProcessInfo(c.Structure):
                 ("pid", w.DWORD), ("tid", w.DWORD)]
 
 
+class JobAccounting(c.Structure):
+    """JOBOBJECT_BASIC_ACCOUNTING_INFORMATION includes exited descendants."""
+    _fields_ = [("times", c.c_int64 * 4), ("page_faults", w.DWORD), ("total", w.DWORD),
+                ("active", w.DWORD), ("terminated", w.DWORD)]
+
+
 class BasicJobLimits(c.Structure):
     _fields_ = [("process_time", c.c_int64), ("job_time", c.c_int64), ("flags", w.DWORD),
                 ("minimum_ws", c.c_size_t), ("maximum_ws", c.c_size_t), ("active", w.DWORD),
@@ -81,6 +87,8 @@ def kernel_api(conpty_dll=None):
         "SetStdHandle": ([w.DWORD, w.HANDLE], w.BOOL),
         "CreateJobObjectW": ([c.c_void_p, w.LPCWSTR], w.HANDLE),
         "SetInformationJobObject": ([w.HANDLE, c.c_int, c.c_void_p, w.DWORD], w.BOOL),
+        "GetProcessMitigationPolicy": ([w.HANDLE, c.c_int, c.c_void_p, c.c_size_t], w.BOOL),
+        "QueryInformationJobObject": ([w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.POINTER(w.DWORD)], w.BOOL),
         "AssignProcessToJobObject": ([w.HANDLE, w.HANDLE], w.BOOL),
         "ResumeThread": ([w.HANDLE], w.DWORD),
         "CreatePipe": ([c.POINTER(w.HANDLE), c.POINTER(w.HANDLE), c.c_void_p, w.DWORD], w.BOOL),
@@ -445,6 +453,24 @@ class ConPty:
         with self.condition:
             self.screen.resize(columns, rows)
             require(self.api.ResizePseudoConsole(self.console, Coord(columns, rows)) == 0, "ResizePseudoConsole failed")
+
+    def dynamic_code_policy(self):
+        """Read the child's effective Windows dynamic code policy while the document is visible."""
+        process_dynamic_code_policy = 2
+        flags = w.DWORD()
+        require(self.api.GetProcessMitigationPolicy(self.process.process, process_dynamic_code_policy,
+                                                    c.byref(flags), c.sizeof(flags)),
+                f"GetProcessMitigationPolicy failed: {c.get_last_error()}")
+        return flags.value
+
+    def total_job_processes(self):
+        """Count processes since assignment before ResumeThread, including short-lived children."""
+        accounting = JobAccounting()
+        basic_accounting_information = 1
+        require(self.api.QueryInformationJobObject(self.job, basic_accounting_information,
+                                                    c.byref(accounting), c.sizeof(accounting), None),
+                f"QueryInformationJobObject failed: {c.get_last_error()}")
+        return accounting.total
 
     def exit(self, timeout=8):
         require(self.api.WaitForSingleObject(self.process.process, int(timeout * 1000)) == 0, "Reader exit timed out")

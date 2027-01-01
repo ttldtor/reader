@@ -1,0 +1,221 @@
+{
+  "source": "https://github.com/ttldtor/portals/releases/download/v0.16.0/portals-v0.16.0-source.tar.gz",
+  "archive_sha256": "e88fe44d104be372af8e91d1c44601bf86ce3f405ba26c4110b9c22d25c0d487",
+  "metadata": {
+    "vendor/utf8proc/manifest.json": "73ad5fe79275d1a38c6c0b81950634a62df0f9f6388389f20af6cd0075d4c1eb",
+    "vendor/lyra/manifest.json": "daeb101371d0473cc5716c49a55b6945d609221036f6fd1417f11e6750896901",
+    "vendor/hyphenation/generated/manifest.json": "4fc1af7b6c4a4e90516f2e3046f629baff3a471466ada860243ed2f551a5d515",
+    "libs/drawing/vendor/provenance.json": "6ce68d79224057f6ab8ec1e9fcffe78a044cd7413b934c8f7a56a70206982287",
+    "vendor/monocypher/manifest.json": "fdbd9b5f32f6169febc5e87084097826ea34fe1014ce1904f47b2b888f741c68",
+    "vendor/code-language-data/manifest.json": "be3bdbc4f299e9e2ba9c3288f22061938c110409170fbdba8dda08bba6dc75bb",
+    "vendor/lexilla/headers-manifest.json": "30f71dd3081ce8787d1b79d6b1585000c87b58ac152af67dc40c47631eee6b08",
+    "vendor/doxygen-awesome/manifest.json": "46ce34fe38d999187cb34c1ffba2ad68a898f2c936c934ca9a8d30547a2d4109",
+    "vendor/lexilla/generated/manifest.json": "55a4fc741bb951341628f57d4479a7ebf47f2493229d041340e445b2d0a61417",
+    "vendor/doctest/manifest.json": "29791ee78b84af2d823b0a26e4bd7822eab850da17ae7f1c4406e44ffb039ffa",
+    "vendor/textual/README.md": "f6bb7a0b788a09238661b1e0f3d8b1a4828305995331604fdba573f21bcf32db",
+    "vendor/whatwg-encoding/manifest.json": "24b78aa6bd9bbfc67ab5e166a464150cabee4ea9652ac73a7fdd3caf7db6b602",
+    "vendor/zlib/manifest.json": "c77388068d2b8bced4e0d92910cc2f716e751310773984bd85c79638112494d8",
+    "vendor/pfr/manifest.json": "6a733e38c26d1aa754c576511c5c43baf16b26612da76ce309dddc22506d3b96"
+  },
+  "components": [
+    {
+      "id": "utf8proc",
+      "name": "utf8proc",
+      "version": "79cdd5ab40c79afa559f689ffc13b76812dee1ac",
+      "source": "https://github.com/JuliaStrings/utf8proc",
+      "evidence": [
+        "vendor/utf8proc/manifest.json"
+      ],
+      "role": "runtime library",
+      "query": {
+        "commit": "79cdd5ab40c79afa559f689ffc13b76812dee1ac"
+      }
+    },
+    {
+      "id": "zlib",
+      "name": "zlib",
+      "version": "v1.4",
+      "source": "https://github.com/madler/zlib",
+      "evidence": [
+        "vendor/zlib/manifest.json"
+      ],
+      "role": "optional gzip decoder subset",
+      "query": {
+        "package": {
+          "name": "https://github.com/madler/zlib",
+          "ecosystem": "GIT"
+        },
+        "version": "v1.4"
+      }
+    },
+    {
+      "id": "monocypher",
+      "name": "Monocypher",
+      "version": "ab2b16dd619ad5f6979a4fbe69cfa324a6fcc35f",
+      "source": "https://github.com/LoupVaillant/Monocypher",
+      "evidence": [
+        "vendor/monocypher/manifest.json"
+      ],
+      "role": "runtime library",
+      "query": {
+        "commit": "ab2b16dd619ad5f6979a4fbe69cfa324a6fcc35f"
+      }
+    },
+    {
+      "id": "pfr",
+      "name": "Boost.PFR",
+      "version": "401385c240027423acbb1eb6dea2abe0043db5aa",
+      "source": "https://github.com/boostorg/pfr",
+      "evidence": [
+        "vendor/pfr/manifest.json"
+      ],
+      "role": "runtime header library",
+      "query": {
+        "commit": "401385c240027423acbb1eb6dea2abe0043db5aa"
+      }
+    },
+    {
+      "id": "doctest",
+      "name": "doctest",
+      "version": "v2.4.11",
+      "source": "https://github.com/doctest/doctest",
+      "evidence": [
+        "vendor/doctest/manifest.json"
+      ],
+      "role": "test library",
+      "query": {
+        "package": {
+          "name": "https://github.com/doctest/doctest",
+          "ecosystem": "GIT"
+        },
+        "version": "v2.4.11"
+      }
+    },
+    {
+      "id": "lyra",
+      "name": "Lyra",
+      "version": "4186a07f52392aaac31726c64c574d3496cdc13a",
+      "source": "https://github.com/bfgroup/Lyra",
+      "evidence": [
+        "vendor/lyra/manifest.json"
+      ],
+      "role": "optional tool argument parser",
+      "query": {
+        "commit": "4186a07f52392aaac31726c64c574d3496cdc13a"
+      }
+    },
+    {
+      "id": "doxygen-awesome",
+      "name": "doxygen-awesome-css",
+      "version": "46483f1e5a70ffb9ecd3b82d0a1cd1b24edf13da",
+      "source": "https://github.com/jothepro/doxygen-awesome-css",
+      "evidence": [
+        "vendor/doxygen-awesome/manifest.json"
+      ],
+      "role": "documentation assets",
+      "query": {
+        "commit": "46483f1e5a70ffb9ecd3b82d0a1cd1b24edf13da"
+      }
+    },
+    {
+      "id": "whatwg-encoding",
+      "name": "WHATWG Encoding indexes",
+      "version": "2024-09-18",
+      "source": "https://github.com/whatwg/encoding",
+      "evidence": [
+        "vendor/whatwg-encoding/manifest.json"
+      ],
+      "role": "static encoding data",
+      "unqueried_reason": "Static data or upstream metadata has no complete immutable version"
+    },
+    {
+      "id": "hyphenation",
+      "name": "tex-hyphen",
+      "version": "5684c0f51c0b81133db2efbe60a408b4155a3ff5",
+      "source": "https://github.com/hyphenation/tex-hyphen",
+      "evidence": [
+        "vendor/hyphenation/generated/manifest.json"
+      ],
+      "role": "static word hyphenation data",
+      "query": {
+        "commit": "5684c0f51c0b81133db2efbe60a408b4155a3ff5"
+      }
+    },
+    {
+      "id": "textual",
+      "name": "Textual palette adaptation",
+      "version": "06dbeef4bb70fb718236aa418ed658ef4667a126",
+      "source": "https://github.com/Textualize/textual",
+      "evidence": [
+        "vendor/textual/README.md"
+      ],
+      "role": "adapted static colors",
+      "query": {
+        "commit": "06dbeef4bb70fb718236aa418ed658ef4667a126"
+      }
+    },
+    {
+      "id": "lexilla",
+      "name": "Lexilla",
+      "version": "4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8",
+      "source": "https://github.com/ScintillaOrg/lexilla",
+      "evidence": [
+        "vendor/lexilla/generated/manifest.json"
+      ],
+      "role": "adapted native lexer library",
+      "query": {
+        "commit": "4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8"
+      }
+    },
+    {
+      "id": "scintilla",
+      "name": "Scintilla interface headers",
+      "version": "c4f161912f4afff81b0697f52f78ad7f0620ac25",
+      "source": "https://github.com/mirror/scintilla",
+      "evidence": [
+        "vendor/lexilla/headers-manifest.json"
+      ],
+      "role": "interface headers",
+      "query": {
+        "commit": "c4f161912f4afff81b0697f52f78ad7f0620ac25"
+      }
+    },
+    {
+      "id": "scite-data",
+      "name": "SciTE keyword data",
+      "version": "d166c05a44a7177c2771805267345d37adc1211f",
+      "source": "https://github.com/mirror/scite",
+      "evidence": [
+        "vendor/code-language-data/manifest.json"
+      ],
+      "role": "static keyword data",
+      "query": {
+        "commit": "d166c05a44a7177c2771805267345d37adc1211f"
+      }
+    },
+    {
+      "id": "drawing-stb",
+      "name": "stb_truetype adaptation",
+      "version": "6b5799bae8a1fe3792691ef4b72ae26434c3e799",
+      "source": "https://github.com/nothings/stb",
+      "evidence": [
+        "libs/drawing/vendor/provenance.json"
+      ],
+      "role": "optional patched native font parser",
+      "query": {
+        "commit": "6b5799bae8a1fe3792691ef4b72ae26434c3e799"
+      }
+    },
+    {
+      "id": "drawing-fonts",
+      "name": "Noto drawing fonts",
+      "version": null,
+      "source": "https://github.com/notofonts/noto-fonts",
+      "evidence": [
+        "libs/drawing/vendor/provenance.json"
+      ],
+      "role": "optional embedded font data",
+      "unqueried_reason": "Static data or upstream metadata has no complete immutable version"
+    }
+  ]
+}

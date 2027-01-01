@@ -433,6 +433,21 @@ int entry(int argc, NativeChar **argv) {
 
 #ifdef _WIN32
 int wmain(int argc, wchar_t **argv) {
+  // Native document handlers do not need JIT code. Apply the policy before parsing any input.
+  PROCESS_MITIGATION_DYNAMIC_CODE_POLICY policy{};
+
+  policy.ProhibitDynamicCode = 1;
+  SetProcessMitigationPolicy(ProcessDynamicCodePolicy, &policy, sizeof(policy));
+
+  PROCESS_MITIGATION_DYNAMIC_CODE_POLICY active{};
+
+  if (!GetProcessMitigationPolicy(GetCurrentProcess(), ProcessDynamicCodePolicy, &active, sizeof(active)) ||
+      !active.ProhibitDynamicCode || active.AllowThreadOptOut || active.AllowRemoteDowngrade) {
+    std::cerr << "Reader: Windows dynamic code protection is unavailable.\n";
+
+    return RUNTIME_ERROR;
+  }
+
   return entry(argc, argv);
 }
 #else

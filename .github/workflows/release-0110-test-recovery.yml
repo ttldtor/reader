@@ -12,8 +12,9 @@ jobs:
       harness: ${{ steps.admit.outputs.harness }}
       version: ${{ steps.admit.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Admit fixed failed producer and reviewed test-only correction
         id: admit
@@ -46,7 +47,7 @@ jobs:
               print('version=0.11.0', file=output)
       - name: Check negative admission contracts
         run: python3 -m unittest discover -s tools/ci -p test_recovery_0110.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: recovery-admission
           path: producer-admission.json
@@ -76,8 +77,9 @@ jobs:
       RECOVERY_PLATFORM: ${{ matrix.sdk }}
       RECOVERY_CONFIG: ${{ matrix.config }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.validate.outputs.harness }}
           fetch-depth: 0
       - name: Restore exact product and only corrected test harness
@@ -98,7 +100,7 @@ jobs:
           evidence = Path(os.environ['RUNNER_TEMP']) / 'recovery-evidence'
           evidence.mkdir()
           (evidence / 'identity.json').write_text(json.dumps(dict(source_commit=source, harness_commit=harness, producer_run=52611069215, producer_harness=source, overlay_blobs=blobs), indent=2))
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: inputs-${{ matrix.sdk }}-${{ matrix.config }}
           run-id: 52611069215
@@ -121,7 +123,7 @@ jobs:
               shutil.copytree(root / 'sdk', temp / 'portals')
           if platform == 'linux':
               (temp / 'reader-build/reader').chmod(0o755)
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         if: runner.os == 'Windows'
         with:
           arch: x64
@@ -187,7 +189,7 @@ jobs:
         run: |
           python tools/release/package.py --platform ${{ matrix.sdk }} --build "$env:RUNNER_TEMP/reader-build" --sdk-root "$env:RUNNER_TEMP/portals" --pugixml-source "$env:RUNNER_TEMP/reader-build/_deps/pugixml-src" --lexbor-source "$env:RUNNER_TEMP/reader-build/_deps/lexbor-src" --miniz-source "$env:RUNNER_TEMP/reader-build/_deps/miniz-src" --stb-source "$env:RUNNER_TEMP/reader-build/_deps/stb-src" --output "$env:RUNNER_TEMP/package" --version '${{ needs.validate.outputs.version }}' --commit '${{ needs.validate.outputs.commit }}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: matrix.config == 'Release' && steps.build_test.outcome == 'success'
         with:
           name: reader-${{ matrix.sdk }}
@@ -253,7 +255,7 @@ jobs:
           (evidence / 'gates.json').write_text(json.dumps(result, indent=2))
       - name: Preserve retained qualification evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: recovery-qualification-${{ matrix.sdk }}-${{ matrix.config }}
           path: |
@@ -274,20 +276,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.validate.outputs.harness }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: inputs-windows-Release
           run-id: 52611069215
           github-token: ${{ github.token }}
           path: retained
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: recovery-qualification-windows-Release
           path: qualification
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: reader-windows
           path: package
@@ -333,7 +336,7 @@ jobs:
           done
       - name: Preserve reference-terminal frames and provenance
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: terminal-pixels-windows-Release
           path: pixels
@@ -344,12 +347,15 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.validate.outputs.commit }}
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: reader-*
           path: dist
@@ -370,3 +376,9 @@ jobs:
           cat dist/reader-windows/SHA256SUMS dist/reader-linux/SHA256SUMS > dist/SHA256SUMS
           printf '%s\n' 'Draft: add reviewed release notes before publication.' > dist/notes.md
           gh release create "$RELEASE_TAG" --verify-tag --draft --title "Reader $RELEASE_TAG" --notes-file dist/notes.md dist/reader-windows/*.zip dist/reader-linux/*.tar.gz dist/SHA256SUMS
+      - name: Attest the verified portable archives
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: |
+            dist/reader-windows/*.zip
+            dist/reader-linux/*.tar.gz
