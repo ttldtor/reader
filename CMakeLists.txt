@@ -616,11 +616,11 @@ if(READER_BUILD_TESTS)
   if(Python3_Interpreter_FOUND)
     add_test(NAME reader.http_tls_loopback_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/http_tls_loopback.py" --help)
-    set_tests_properties(reader.http_tls_loopback_help PROPERTIES TIMEOUT 15)
+    set_tests_properties(reader.http_tls_loopback_help PROPERTIES TIMEOUT 15 ENVIRONMENT "PYTHONIOENCODING=cp1252")
     if(WIN32)
       add_test(NAME reader.http_windows_loopback_help COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tests/http_windows_loopback.py" --help)
-      set_tests_properties(reader.http_windows_loopback_help PROPERTIES TIMEOUT 15)
+      set_tests_properties(reader.http_windows_loopback_help PROPERTIES TIMEOUT 15 ENVIRONMENT "PYTHONIOENCODING=cp1252")
     endif()
     find_program(READER_OPENSSL_TEST_EXECUTABLE NAMES openssl
       HINTS "$ENV{ProgramFiles}/Git/usr/bin" "$ENV{ProgramFiles}/Git/mingw64/bin")

@@ -323,7 +323,14 @@ def run(args, work, evidence):
             "limits": "Loopback TLS stream contracts only. HTTP parser semantics and production system roots require separate qualification."}
 
 
+def configure_output():
+    # Keep bilingual help intact when CTest captures a legacy Windows pipe.
+    if not sys.stdout.isatty() and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+
+
 def main():
+    configure_output()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--client", type=Path, required=True, help="Built reader_http_tls_client executable.")
     parser.add_argument("--openssl", default=shutil.which("openssl"), help="OpenSSL CLI, default PATH lookup.")

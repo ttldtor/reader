@@ -153,6 +153,7 @@ def run(args, work, evidence):
 
 
 def main():
+    tls.configure_output()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--client", type=Path, required=True, help="Built Windows Schannel regression client.")
     parser.add_argument("--openssl", default=shutil.which("openssl"), help="OpenSSL CLI, default PATH lookup.")
