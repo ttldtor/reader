@@ -114,19 +114,14 @@ were checked against that exact upstream source archive. The license is now
 included among the inventory metadata checks.
 
 [OSV-2022-126](https://osv.dev/vulnerability/OSV-2022-126) lists v0.6.0 and an
-introduced Git revision without a fixed boundary. Its original issue now points
-to the [public OSS-Fuzz tracker](https://issues.oss-fuzz.com/issues/42508248).
-The available record and upstream release metadata do not identify a confirmed
-fixed release or revision for this advisory. No dependency change was made on
-that basis, and the advisory remains visible in audit output.
+introduced Git revision without a fixed boundary. The original
+[OSS-Fuzz issue](https://issues.oss-fuzz.com/issues/42508248#comment6) is
+marked Fixed (Verified) for a build range from December 2023 to January 2024.
+The pinned tag [includes the upstream history through that interval](https://github.com/mity/md4c/compare/e25ea3d...7fc1815).
+This suggests stale advisory metadata, but the tracker does not identify a
+specific corrected release. Reader uses the native parser with tables enabled,
+so build options alone cannot exclude the report.
 
-Reader compiles the native UTF-8 parser source and enables MD_FLAG_TABLES
-alongside MD_FLAG_NOHTML, MD_FLAG_TASKLISTS and MD_FLAG_FOOTNOTES. The table
-processing named in the published report cannot be excluded using these build
-options. Omitting the upstream HTML renderer and command-line utility does not
-establish that the parser advisory is inapplicable. This review does not determine
-whether the historical finding reproduces in Reader or enables code execution.
-
-The next dependency update needs an upstream-confirmed fixed revision or corrected
-advisory metadata and the normal Markdown compatibility checks. A successful
-ordinary test run cannot close this unresolved advisory by itself.
+Keep the current tag and the visible audit result pending a corrected OSV
+range or an upstream mapping to a fixed revision. Ordinary compatibility tests
+cannot establish exploitability or resolve the conflicting metadata.

@@ -171,7 +171,7 @@ included in this selection.
 
 ## HTTP and TLS for OPDS
 
-Reader statically links [libcurl 8.23.0](https://curl.se/download/curl-8.23.0.tar.xz)
+Reader statically links [libcurl 8.24.0](https://curl.se/download/curl-8.24.0.tar.xz)
 under the permissive [curl license](licenses/curl-COPYING.txt). Only HTTP and
 HTTPS are enabled. Windows uses the native Schannel TLS backend. Linux statically
 links [Mbed TLS 3.6.6 LTS](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.6)
