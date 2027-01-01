@@ -32,15 +32,19 @@ else()
     IMPORTED_LOCATION "${reader_pdfium_SOURCE_DIR}/lib/libpdfium.so")
 endif()
 
-# Each runnable consumer carries its exact runtime beside it, including tests.
+# Reader and its tests share the same per-configuration runtime directory.
+# Stage once so parallel link steps cannot overwrite each other's notices.
+add_custom_target(reader_stage_pdfium
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:reader>"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:reader_pdfium>" "$<TARGET_FILE_DIR:reader>"
+  COMMAND "${CMAKE_COMMAND}" -E copy_directory
+    "${PROJECT_SOURCE_DIR}/licenses/pdfium-8244" "$<TARGET_FILE_DIR:reader>/licenses/pdfium-8244"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+    "${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md" "$<TARGET_FILE_DIR:reader>/THIRD_PARTY_NOTICES.md"
+  VERBATIM)
+
 function(reader_pdfium_runtime target)
-  add_custom_command(TARGET ${target} POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:reader_pdfium>" "$<TARGET_FILE_DIR:${target}>"
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-      "${PROJECT_SOURCE_DIR}/licenses/pdfium-8244" "$<TARGET_FILE_DIR:${target}>/licenses/pdfium-8244"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-      "${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md" "$<TARGET_FILE_DIR:${target}>/THIRD_PARTY_NOTICES.md"
-    VERBATIM)
+  add_dependencies(${target} reader_stage_pdfium)
   if(NOT WIN32)
     set_target_properties(${target} PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN")
   endif()
