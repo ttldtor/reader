@@ -104,3 +104,29 @@ and the [CycloneDX 1.6 JSON specification](https://cyclonedx.org/docs/1.6/json/)
 автономные проверки без сети OSV, для main — проверка advisory, также еженедельно
 и вручную. Полнота базы и транзитивных версий ограничена. Успешный запрос
 без совпадений не доказывает отсутствие уязвимостей.
+
+## MD4C advisory review, 2027-01-01
+
+Reader pins MD4C 0.6.0, commit
+7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4, which is the latest published tag
+observed during this review. Its archive SHA-256 and the retained MIT license
+were checked against that exact upstream source archive. The license is now
+included among the inventory metadata checks.
+
+[OSV-2022-126](https://osv.dev/vulnerability/OSV-2022-126) lists v0.6.0 and an
+introduced Git revision without a fixed boundary. Its original issue now points
+to the [public OSS-Fuzz tracker](https://issues.oss-fuzz.com/issues/42508248).
+The available record and upstream release metadata do not identify a confirmed
+fixed release or revision for this advisory. No dependency change was made on
+that basis, and the advisory remains visible in audit output.
+
+Reader compiles the native UTF-8 parser source and enables MD_FLAG_TABLES
+alongside MD_FLAG_NOHTML, MD_FLAG_TASKLISTS and MD_FLAG_FOOTNOTES. The table
+processing named in the published report cannot be excluded using these build
+options. Omitting the upstream HTML renderer and command-line utility does not
+establish that the parser advisory is inapplicable. This review does not determine
+whether the historical finding reproduces in Reader or enables code execution.
+
+The next dependency update needs an upstream-confirmed fixed revision or corrected
+advisory metadata and the normal Markdown compatibility checks. A successful
+ordinary test run cannot close this unresolved advisory by itself.

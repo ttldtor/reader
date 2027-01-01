@@ -85,7 +85,8 @@
       "version": "7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4",
       "source": "https://github.com/mity/md4c",
       "evidence": [
-        "cmake/Dependencies.cmake"
+        "cmake/Dependencies.cmake",
+        "licenses/md4c-LICENSE.md"
       ],
       "role": "runtime library",
       "query": {
@@ -740,7 +741,8 @@
     "tools/ci/fetch_portals.py": "719f6666be32e512ed4f9de285ec69751d400324184c0957154d929f12e1f9cc",
     "libs/mobi/NOTICE.md": "0f0a197b274d3f8e6294a9d9642515e8c071a10bccfca7a74a77e50ae1ef1416",
     "src/formats/djvu/NOTICE.md": "087c3479133f0f94d4d90ca130c1633ca5273bba6d6edd4988c5349d71716d6a",
-    "src/formats/chm/NOTICE.md": "5b1097ce7668863d90f39475b705dfd86f8822debb18449880228c76ef5def02"
+    "src/formats/chm/NOTICE.md": "5b1097ce7668863d90f39475b705dfd86f8822debb18449880228c76ef5def02",
+    "licenses/md4c-LICENSE.md": "e547c9a66c120b19f9838a1f7c2f51137f5c71ba27b70c3611b673f2cdb4e02e"
   },
   "cmake_roots": [
     "CMakeLists.txt",
@@ -794,6 +796,7 @@
     "Portals 0.16.0 source metadata is copied from its SHA-256 verified release archive. Build overrides require their own provenance.",
     "PDFium child identities derive from its pinned DEPS and retained binary notices. In-tree components without separate revisions remain unqueried.",
     "System libraries, compiler runtimes and fixture producer toolchains are outside this source inventory.",
-    "OSV coverage is incomplete. A no-match result does not establish safety."
+    "OSV coverage is incomplete. A no-match result does not establish safety.",
+    "MD4C v0.6.0 at 7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4 still matches OSV-2022-126. As reviewed on 2027-01-01, the published record has no fixed boundary and no newer release tag was found. Reader enables tables. The signal remains unresolved and is not suppressed."
   ]
 }
