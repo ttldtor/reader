@@ -149,10 +149,10 @@ add_library(reader_formats STATIC
   src/formats/code_styles.cpp src/formats/code_regions.cpp src/formats/markup_styles.cpp src/formats/plain_text.cpp
   src/formats/text_encoding.cpp src/formats/text_detection.cpp
   src/formats/source_text.cpp
-  src/formats/markdown.cpp src/formats/local_source.cpp src/formats/standalone_markup.cpp
+  src/formats/markdown.cpp src/formats/markdown_blocks.cpp src/formats/markdown_inline.cpp src/formats/local_source.cpp src/formats/standalone_markup.cpp
   src/formats/office_package.cpp src/formats/docx.cpp src/formats/odt.cpp src/formats/rtf.cpp src/formats/doc.cpp src/formats/chm.cpp)
 reader_options(reader_formats)
-target_link_libraries(reader_formats PRIVATE reader_chm reader_compound pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_md4c reader_ced)
+target_link_libraries(reader_formats PRIVATE reader_chm reader_compound pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_ced)
 if(READER_BUILD_TESTS)
   add_executable(reader_typography_semantics_tests tests/typography_semantics_tests.cpp)
   reader_options(reader_typography_semantics_tests)
@@ -235,6 +235,12 @@ if(READER_BUILD_TESTS)
   target_link_libraries(reader_markdown_tests PRIVATE reader_formats pugixml::pugixml)
   add_test(NAME reader.markdown COMMAND reader_markdown_tests)
   set_tests_properties(reader.markdown PROPERTIES TIMEOUT 30)
+  add_executable(reader_markdown_inline_tests tests/markdown_inline_tests.cpp)
+  reader_options(reader_markdown_inline_tests)
+  target_include_directories(reader_markdown_inline_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")
+  target_link_libraries(reader_markdown_inline_tests PRIVATE reader_formats)
+  add_test(NAME reader.markdown_inline COMMAND reader_markdown_inline_tests)
+  set_tests_properties(reader.markdown_inline PROPERTIES TIMEOUT 30)
   add_executable(reader_text_tests tests/text_tests.cpp)
   reader_options(reader_text_tests)
   target_include_directories(reader_text_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")

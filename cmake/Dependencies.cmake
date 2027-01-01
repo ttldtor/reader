@@ -289,15 +289,6 @@ target_compile_definitions(reader_sqlite PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT
   SQLITE_DEFAULT_MEMSTATUS=0 SQLITE_TEMP_STORE=3)
 set_target_properties(reader_sqlite PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 
-# Native parser only; no md2html executable or browser dependency.
-FetchContent_Declare(md4c
-  URL https://codeload.github.com/mity/md4c/tar.gz/7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4
-  URL_HASH SHA256=924d9a5443b7fa44a341feb027ae7bfd5db7696278920b17474799dce06ed959
-  SOURCE_SUBDIR reader-no-cmake-subdirectory)
-FetchContent_MakeAvailable(md4c)
-add_library(reader_md4c STATIC "${md4c_SOURCE_DIR}/src/md4c.c")
-target_include_directories(reader_md4c PUBLIC "${md4c_SOURCE_DIR}/src")
-
 # Only the 0BSD liblzma library is built; no XZ tools, scripts, getopt or tests.
 foreach(option_name IN ITEMS TOOL_XZ TOOL_XZDEC TOOL_LZMADEC TOOL_LZMAINFO TOOL_SCRIPTS TOOL_SYMLINKS NLS DOC DOXYGEN)
   set(XZ_${option_name} OFF CACHE BOOL "" FORCE)

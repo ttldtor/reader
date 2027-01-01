@@ -151,13 +151,12 @@ void headingsAndLinks() {
     if (label == "first" || label == "second" || label == "unicode") {
       check(document.anchors.contains(span.link), "Literal and percent-encoded fragments resolve");
       ++localLinks;
-    } else if (label == "remote" || label == "other" || label == "bold" || label == "code" ||
-               label == "reference") {
+    } else if (label == "remote" || label == "other" || label == "bold" || label == "code" || label == "reference") {
       const auto expected = label == "remote"  ? "https://example.org/"
                             : label == "other" ? "other.md#mixed-title"
                             : label == "bold"  ? "https://example.org/bold"
                             : label == "code"  ? "../code.md"
-                                                   : "../reference.md";
+                                               : "../reference.md";
       check(span.link == expected && span.underline, "External and relative destinations remain styled and owned");
       if (label == "bold")
         check(span.bold, "Link preserves bold label");
@@ -170,7 +169,6 @@ void headingsAndLinks() {
             "Missing local fragment stays an unresolved local anchor");
     }
   }
-
 
   check(localLinks == 3 && preservedLinks == 5 && missingLink,
         "Local, external, relative and reference links are retained");
@@ -205,7 +203,7 @@ void footnotes() {
                               "[^unused]: omitted\n\n[^note]: A *rich* note &amp; text.\n");
 
   check(document.blocks.size() == 2 && text(document, 0) == "A[1] again[1]. Undefined[^missing].",
-        "Actual MD4C footnote extension and undefined-label fallback");
+        "Native footnote numbering and undefined-label fallback");
   check(text(document, 1) == "[1] A rich note & text. [back 1] [back 2]", "Referenced note with backlinks only");
   check(document.anchors.contains("reader:markdown:note:1") && document.anchors.contains("reader:markdown:ref:1:1") &&
           document.anchors.contains("reader:markdown:ref:1:2"),
@@ -445,6 +443,63 @@ void headingAndContainerRhythm() {
         "Quote containers do not force loose spacing between tight list items");
 }
 
+void nativeRegressions() {
+  const auto multiline = parse("[Foo\n  bar]: /url\n\n[Baz][Foo bar]\n");
+
+  check(multiline.blocks.size() == 1 && text(multiline, 0) == "Baz" &&
+          paragraph(multiline, 0).spans.front().link == "/url",
+        "CommonMark 541 multiline reference labels normalize before lookup");
+
+  const auto firstDefinition = parse("[foo]: /url1\n\n[foo]: /url2\n\n[bar][foo]\n");
+
+  check(text(firstDefinition, 0) == "bar" && paragraph(firstDefinition, 0).spans.front().link == "/url1",
+        "CommonMark 544 keeps the first definition");
+  check(text(parse("foo  \n"), 0) == "foo", "CommonMark 645 ignores trailing end-of-block spaces");
+
+  const auto entities = parse("&#87654321; &#x1234567;\n");
+
+  check(text(entities, 0) == "&#87654321; &#x1234567;", "Overlong numeric references remain literal");
+
+  const auto literalUrl = parse("<https://example.org/\\*&amp;>\n");
+
+  check(paragraph(literalUrl, 0).spans.front().link == "https://example.org/\\*&amp;" &&
+          text(literalUrl, 0) == "https://example.org/\\*&amp;",
+        "Autolink labels and destinations retain literal backslashes and entity-like text");
+
+  const auto attributes = parse("[target](path/&#87654321;/&#x1234567;)\n");
+
+  check(paragraph(attributes, 0).spans.front().link == "path/&#87654321;/&#x1234567;",
+        "Attribute numeric reference syntax has the same length limits");
+
+  const auto fencedDefinitions = parse("~~~md\n[raw]: /untouched\n~~~\n\n[raw]\n");
+
+  check(text(fencedDefinitions, 0) == "[raw]: /untouched\n" && text(fencedDefinitions, 1) == "[raw]",
+        "Reference-looking lines inside fences remain literal code");
+
+  const auto paragraphDefinition = parse("prose\n[ref]: /url\n\n[ref]\n");
+
+  check(text(paragraphDefinition, 0) == "prose [ref]: /url" && text(paragraphDefinition, 1) == "[ref]",
+        "A definition cannot interrupt an already open paragraph");
+
+  const auto notes = parse("A[^n]\n\n[^n]: first\n\n    second\n");
+
+  check(notes.blocks.size() == 3 && text(notes, 1) == "[1] first" && text(notes, 2) == "second [back 1]",
+        "Multi-paragraph footnotes keep one prefix and final backlinks");
+
+  std::string source;
+
+  for (unsigned index = 0; index < 40; ++index) {
+    source += "> ";
+  }
+
+  source += "deep text";
+
+  const auto nested = parse(source);
+
+  check(paragraph(nested, 0).quoteDepth == 40 && paragraph(nested, 0).sourceByteOffset == source.find("deep"),
+        "Supported nested quotes retain their own source offset");
+}
+
 void bounds() {
   Limits limits;
 
@@ -543,6 +598,7 @@ int main() {
     containersAndTableCells();
     containerOrderAndListSpacing();
     headingAndContainerRhythm();
+    nativeRegressions();
     bounds();
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
