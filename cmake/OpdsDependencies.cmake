@@ -12,7 +12,6 @@ function(reader_configure_http_dependencies)
   set(BUILD_TESTING OFF)
   set(BOOST_INCLUDE_LIBRARIES asio beast url)
   set(BOOST_SKIP_INSTALL_RULES ON)
-  set(BOOST_ENABLE_CMAKE ON)
   FetchContent_Declare(reader_boost
     URL https://github.com/boostorg/boost/releases/download/boost-1.93.0/boost-1.93.0-cmake.tar.xz
     URL_HASH SHA256=86e28244650fe9204838a7e74fd08e3a31ba4913cafe9cd9e4da30fa192646e5
@@ -37,6 +36,9 @@ function(reader_configure_http_dependencies)
       URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.6/mbedtls-3.6.6.tar.bz2
       URL_HASH SHA256=8fb65fae8dcae5840f793c0a334860a411f884cc537ea290ce1c52bb64ca007a)
     FetchContent_MakeAvailable(reader_mbedtls)
+    # All Mbed TLS libraries and consumers must agree on the threading ABI.
+    target_compile_definitions(mbedcrypto PUBLIC MBEDTLS_THREADING_C MBEDTLS_THREADING_PTHREAD)
+    target_link_libraries(mbedcrypto PUBLIC Threads::Threads)
     target_link_libraries(reader_http_dependencies INTERFACE mbedtls mbedx509 mbedcrypto)
     if(READER_HTTP_CA_BUNDLE)
       if(NOT EXISTS "${READER_HTTP_CA_BUNDLE}" OR IS_DIRECTORY "${READER_HTTP_CA_BUNDLE}")
