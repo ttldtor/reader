@@ -100,6 +100,8 @@ struct InlineContext {
   std::size_t maxScratchBytes{128 * 1024 * 1024};
 };
 
+/** Return the first byte after a complete parenthesized link target, if present. */
+std::optional<std::size_t> linkTargetEnd(std::string_view input, std::size_t start, ParseBudget &work);
 /** Normalize reference labels for case-insensitive lookup and collapsed ASCII whitespace. */
 std::string normalizeReferenceLabel(std::string_view label);
 /** Emit inline structure synchronously. Delimiters in code are always literal. */

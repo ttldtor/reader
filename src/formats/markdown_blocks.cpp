@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "markdown_events.hpp"
+#include "markdown_ticks.hpp"
 #include "parse_budget.hpp"
 
 #include <algorithm>
@@ -16,7 +17,6 @@ constexpr std::size_t WORK_PER_INPUT_BYTE = 64;
 constexpr std::size_t MINIMUM_WORK_UNITS = 1024;
 constexpr char BACKTICK = 0x60;
 constexpr unsigned TAB_COLUMNS = 4;
-constexpr std::size_t MAX_TABLE_COLUMNS = 128;
 
 struct Line {
   std::string_view text;
@@ -310,73 +310,6 @@ bool thematicBreak(std::string_view line) {
   }
 
   return count >= 3;
-}
-
-std::vector<std::string_view> cells(std::string_view line) {
-  line = trim(line);
-
-  if (!line.empty() && line.front() == '|') {
-    line.remove_prefix(1);
-  }
-
-  if (!line.empty() && line.back() == '|' && (line.size() < 2 || line[line.size() - 2] != '\\')) {
-    line.remove_suffix(1);
-  }
-
-  std::vector<std::string_view> result;
-  std::size_t start{};
-
-  for (std::size_t index = 0; index < line.size(); ++index) {
-    if (line[index] == '\\' && index + 1 < line.size()) {
-      ++index;
-    } else if (line[index] == '|') {
-      if (result.size() >= MAX_TABLE_COLUMNS) {
-        throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Markdown table exceeds the supported column limit");
-      }
-
-      result.push_back(trim(line.substr(start, index - start)));
-      start = index + 1;
-    }
-  }
-
-  if (result.size() >= MAX_TABLE_COLUMNS) {
-    throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Markdown table exceeds the supported column limit");
-  }
-
-  result.push_back(trim(line.substr(start)));
-
-  return result;
-}
-
-std::vector<Alignment> tableAlignment(std::string_view line) {
-  if (line.find('|') == std::string_view::npos || indentation(line) > 3) {
-    return {};
-  }
-
-  std::vector<Alignment> result;
-
-  for (auto part : cells(line)) {
-    const bool left = part.starts_with(':');
-    const bool right = part.ends_with(':');
-
-    if (left) {
-      part.remove_prefix(1);
-    }
-
-    if (right && !part.empty()) {
-      part.remove_suffix(1);
-    }
-
-    if (part.empty() || !std::all_of(part.begin(), part.end(), [](char ch) {
-          return ch == '-';
-        })) {
-      return {};
-    }
-
-    result.push_back(left && right ? Alignment::CENTER : right ? Alignment::RIGHT : Alignment::LEFT);
-  }
-
-  return result;
 }
 
 struct Note {
@@ -926,6 +859,86 @@ private:
     sink.leaveBlock(BlockKind::CODE);
   }
 
+  std::vector<std::string_view> cells(std::string_view line) {
+    line = trim(line);
+
+    if (!line.empty() && line.front() == '|') {
+      line.remove_prefix(1);
+    }
+
+    CodeSpans ticks(line);
+    bool label{};
+    std::vector<std::string_view> result;
+    std::size_t start{};
+
+    for (std::size_t index = 0; index < line.size(); ++index) {
+      if (line[index] == '\\' && index + 1 < line.size()) {
+        ++index;
+      } else if (line[index] == BACKTICK) {
+        index = ticks.scan(index).end - 1;
+      } else if (line[index] == '[') {
+        label = true;
+      } else if (label && line[index] == ']' && line.substr(index).starts_with("](")) {
+        if (auto end = linkTargetEnd(line, index + 2, work)) {
+          index = *end - 1;
+        }
+        label = false;
+      } else if (line[index] == '|') {
+        label = false;
+        if (result.size() >= limits.maxBlocks) {
+          throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Markdown table exceeds the configured cell limit");
+        }
+
+        result.push_back(trim(line.substr(start, index - start)));
+        start = index + 1;
+      }
+    }
+
+    if (start == line.size() && start != 0) {
+      return result;
+    }
+
+    if (result.size() >= limits.maxBlocks) {
+      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Markdown table exceeds the configured cell limit");
+    }
+
+    result.push_back(trim(line.substr(start)));
+
+    return result;
+  }
+
+  std::vector<Alignment> tableAlignment(std::string_view line) {
+    if (line.find('|') == std::string_view::npos || indentation(line) > 3 ||
+        line.find_first_not_of("-:| \t") != std::string_view::npos) {
+      return {};
+    }
+
+    std::vector<Alignment> result;
+
+    for (auto part : cells(line)) {
+      const bool left = part.starts_with(':');
+      const bool right = part.ends_with(':');
+
+      if (left) {
+        part.remove_prefix(1);
+      }
+
+      if (right && !part.empty()) {
+        part.remove_suffix(1);
+      }
+
+      if (part.empty() || !std::all_of(part.begin(), part.end(), [](char ch) {
+            return ch == '-';
+          })) {
+        return {};
+      }
+
+      result.push_back(left && right ? Alignment::CENTER : right ? Alignment::RIGHT : Alignment::LEFT);
+    }
+
+    return result;
+  }
+
   void tableRow(Line line, const std::vector<Alignment> &alignment, bool header, unsigned depth) {
     auto values = cells(line.text);
 
@@ -1142,13 +1155,12 @@ private:
 
       auto alignment = index + 1 < lines.size() ? tableAlignment(lines[index + 1].text) : std::vector<Alignment>{};
 
-      if (!alignment.empty() && cells(lines[index].text).size() == alignment.size()) {
+      if (!alignment.empty()) {
         sink.enterBlock(BlockKind::TABLE);
         tableRow(lines[index], alignment, true, depth);
         index += 2;
 
-        while (index < lines.size() && !blank(lines[index]) && lines[index].text.find('|') != std::string_view::npos &&
-               !startsBlock(lines[index], true)) {
+        while (index < lines.size() && !blank(lines[index]) && !startsBlock(lines[index], true)) {
           tableRow(lines[index++], alignment, false, depth);
         }
 

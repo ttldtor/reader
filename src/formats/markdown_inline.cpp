@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "markdown_events.hpp"
+#include "markdown_ticks.hpp"
 #include "markdown_unicode.hpp"
 #include "parse_budget.hpp"
 
 #include <algorithm>
 #include <array>
 #include <memory_resource>
-#include <utility>
 #include <vector>
 
 namespace reader::formats::markdown {
@@ -401,8 +401,7 @@ private:
   std::pmr::vector<Bracket> brackets{&scratch};
   std::pmr::vector<Event> events{&scratch};
   std::pmr::vector<std::size_t> openers{&scratch};
-  using TickRun = std::pair<std::size_t, std::size_t>;
-  std::pmr::vector<TickRun> ticks{&scratch};
+  CodeSpans ticks{input, &scratch};
   std::size_t lastLinkEnd{};
 
   void scan() {
@@ -448,24 +447,11 @@ private:
   }
 
   std::size_t code(std::size_t at) {
-    const auto start = runEnd(at);
-    const auto width = start - at;
-
-    // Index raw closing runs once. A backslash inside a code span does not escape its closer.
-    if (ticks.empty()) {
-      work.charge(input.size() - at);
-      for (auto pos = at; pos != View::npos;) {
-        const auto end = runEnd(pos);
-        ticks.emplace_back(end - pos, pos);
-        pos = input.find('`', end);
-      }
-      std::ranges::sort(ticks);
+    const auto [start, close, end] = ticks.scan(at);
+    work.charge(end - at);
+    if (close == View::npos) {
+      return end;
     }
-    const auto found = std::ranges::lower_bound(ticks, TickRun{width, start});
-    if (found == ticks.end() || found->first != width) {
-      return start;
-    }
-    const auto close = found->second;
     auto body = input.substr(start, close - start);
     const auto padding = [](char ch) {
       return ch == ' ' || ch == '\n';
@@ -477,7 +463,6 @@ private:
       body.remove_suffix(1);
     }
 
-    const auto end = close + width;
     events.push_back({at, end, Action::CODE, SpanKind::CODE, {body}});
     return end;
   }
@@ -798,6 +783,11 @@ private:
   }
 };
 } // namespace
+
+std::optional<std::size_t> linkTargetEnd(std::string_view input, std::size_t start, ParseBudget &work) {
+  const auto target = Destination(input, start, work).parse();
+  return target ? std::optional{target->end} : std::nullopt;
+}
 
 std::string normalizeReferenceLabel(std::string_view label) {
   std::string result;

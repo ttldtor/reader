@@ -224,6 +224,28 @@ void footnotes() {
 }
 
 void tablesAndBreaks() {
+  std::string wideHeader;
+  std::string separator;
+  for (int i = 0; i < 160; ++i) {
+    wideHeader += "| x ";
+    separator += "| -- ";
+  }
+  const auto wide = parse(wideHeader + "|\n" + separator + "|\nshort row\n");
+  check(paragraph(wide, 0).tableCells.size() == 160 && paragraph(wide, 1).tableCells.size() == 160,
+        "Wide tables and short rows retain the separator's column count");
+  const auto linked = parse("name | value\n-- | --\n[x](abc \"title|text\") | y\n");
+  check(text(linked, 1) == "x | y" && paragraph(linked, 1).spans.front().link == "abc",
+        "Pipes in link titles do not truncate the row");
+  const auto pipes = parse("| Flag | Description |\n| --- | --- |\n"
+                           "| `one|two` | keep the tail |\n"
+                           "| ``a`|b`` | escaped \\| pipe |\n"
+                           "| `unclosed | another cell |\n");
+  check(text(pipes, 1) == "one|two | keep the tail" && text(pipes, 2) == "a`|b | escaped | pipe" &&
+          text(pipes, 3) == "`unclosed | another cell",
+        "Only matched code spans protect table delimiters");
+  check(text(parse("intro\n" + std::string(200, '|') + " prose\n"), 0).ends_with(" prose"),
+        "Pipe-heavy prose is not a table delimiter row");
+
   const auto table = parse("| Name | Value |\n| :--- | ---: |\n| alpha | **one** |\n");
 
   check(table.blocks.size() == 2 && text(table, 0) == "Name | Value" && text(table, 1) == "alpha | one",
