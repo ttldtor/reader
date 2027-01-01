@@ -55,6 +55,45 @@ is performed. A no-match result only describes records returned by OSV for the
 queried identities. OSV coverage, package metadata and upstream version mapping
 are incomplete, so it cannot certify that a component is safe.
 
+## Bundled source verification
+
+`tools/security/bundled-sources.json` records the reviewed source snapshots
+for five components. The offline check binds each query to its parent version
+and OSV identity. When updating a parent, recheck these records before changing
+the metadata hash. The SBOM exposes commit queries as `dependency:osv-commit`.
+
+For Portals 0.16.0, compare all 128 entries per index against the
+[WHATWG tables](https://github.com/whatwg/encoding/tree/2c3853e461afd718be198772170d024e427aee21)
+and the three complete TTF hashes against the
+[Noto snapshot](https://github.com/notofonts/noto-fonts/tree/ffebf8c1ee449e544955a7e813c54f9b73848eac).
+These commits identify matching data. The original download revision of an
+unpinned file cannot be inferred from identical bytes alone.
+
+For PDFium 8244, use the parent commit's `third_party` metadata and review
+the build list and local patches alongside the upstream OSV results.
+
+- [Little CMS](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/third_party/lcms/README.pdfium)
+  and [OpenJPEG](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/third_party/libopenjpeg/README.pdfium)
+  have explicit upstream revisions. Both carry local modifications.
+- [AGG 2.3](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/third_party/agg23/README.pdfium)
+  is a static fork. Its directory tree hash identifies the retained source
+  but cannot serve as an upstream commit query. Keep this gap visible.
+
+### OpenJPEG 2.5.4 in PDFium 8244
+
+The [PDFium build list](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/third_party/BUILD.gn)
+selects the JPEG 2000 codec without OpenJPIP. CVE-2026-147812,
+CVE-2026-157917 and CVE-2026-157918 concern the latter component.
+The [import recipe](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/third_party/libopenjpeg/copy.bara.sky)
+includes patches 0047 and 0050. Patch 0047 corresponds to
+[upstream PR 1621](https://github.com/uclouvain/openjpeg/pull/1621)
+for [OSV-2025-219](https://osv.dev/vulnerability/OSV-2025-219).
+Patch 0050 matches the edits of the
+[CVE-2026-6192 fix](https://github.com/uclouvain/openjpeg/commit/839936aa33eb8899bbbd80fda02796bb65068951).
+Both added code blocks were checked against the imported source with
+whitespace normalized. This assessment applies to the pinned source selection.
+Keep all five upstream results visible and repeat the comparison on updates.
+
 ## Lexbor source selection
 
 Reader pins Lexbor 2.7.0 at revision

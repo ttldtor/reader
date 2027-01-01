@@ -44,6 +44,7 @@ OSV_URL = "https://api.osv.dev/v1/query"
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 MAX_PAGES = 20
 MAX_COMPONENTS = 512
+BUNDLED_SOURCES = "tools/security/bundled-sources.json"
 COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 DECLARATION = re.compile(r"(?im)^\s*FetchContent_Declare\s*\(\s*([A-Za-z0-9_]+)")
 
@@ -54,6 +55,28 @@ def repository_path(root, relative):
     if not path.is_relative_to(root.resolve()):
         raise ValueError(f"Inventory path escapes repository: {relative}")
     return path
+
+
+def check_bundled_sources(root, components):
+    """Bind OSV queries to the reviewed snapshots and the parent that shipped them."""
+    items = {item["id"]: item for item in components}
+    bundled = {key for key, item in items.items() if BUNDLED_SOURCES in item["evidence"]}
+    if not bundled:
+        return
+    sources = json.loads(repository_path(root, BUNDLED_SOURCES).read_text(encoding="utf-8-sig"))
+    if bundled != set(sources):
+        raise ValueError("Bundled source membership changed")
+    for key, source in sources.items():
+        item = items[key]
+        parent = items[source["parent"]]
+        if (item.get("parent") != parent["id"] or parent["version"] != source["parent_version"]
+                or parent.get("query") != source["parent_query"]):
+            raise ValueError(f"Bundled source parent changed: {key}")
+        query = {"commit": source["commit"]} if "commit" in source else None
+        if item.get("query") != query or item.get("version") != source["version"]:
+            raise ValueError(f"Bundled source identity changed: {key}")
+        if query and item["source"] != source["upstream"]:
+            raise ValueError(f"Bundled source repository changed: {key}")
 
 
 def load_inventory(root, inventory_path):
@@ -89,6 +112,7 @@ def load_inventory(root, inventory_path):
             actual = hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
             if actual != expected:
                 raise ValueError(f"Dependency metadata changed, review inventory: {evidence}")
+    check_bundled_sources(root, components)
     actual_fetch = set()
     for relative in inventory["cmake_roots"]:
         path = repository_path(root, relative)
@@ -123,6 +147,9 @@ def make_sbom(inventory):
             component["version"] = item["version"]
         if item.get("source"):
             component["externalReferences"] = [{"type": "vcs", "url": item["source"]}]
+        if "commit" in (item.get("query") or {}):
+            component["properties"].append({"name": "dependency:osv-commit",
+                                             "value": item["query"]["commit"]})
         if item.get("sha256"):
             component["hashes"] = [{"alg": "SHA-256", "content": item["sha256"]}]
         if item.get("unqueried_reason"):

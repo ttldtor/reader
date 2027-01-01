@@ -379,11 +379,15 @@
       "version": "2024-09-18",
       "source": "https://github.com/whatwg/encoding",
       "evidence": [
-        "tools/security/portals-0.16.0.json"
+        "tools/security/portals-0.16.0.json",
+        "tools/security/bundled-sources.json"
       ],
       "role": "static encoding data",
-      "unqueried_reason": "Static data or upstream metadata has no complete immutable version",
-      "parent": "portals-sdk"
+      "parent": "portals-sdk",
+      "query": {
+        "commit": "2c3853e461afd718be198772170d024e427aee21"
+      },
+      "type": "data"
     },
     {
       "id": "sdk-hyphenation",
@@ -472,14 +476,18 @@
     {
       "id": "sdk-drawing-fonts",
       "name": "Noto drawing fonts",
-      "version": null,
+      "version": "ffebf8c1ee449e544955a7e813c54f9b73848eac",
       "source": "https://github.com/notofonts/noto-fonts",
       "evidence": [
-        "tools/security/portals-0.16.0.json"
+        "tools/security/portals-0.16.0.json",
+        "tools/security/bundled-sources.json"
       ],
       "role": "optional embedded font data",
-      "unqueried_reason": "Static data or upstream metadata has no complete immutable version",
-      "parent": "portals-sdk"
+      "parent": "portals-sdk",
+      "query": {
+        "commit": "ffebf8c1ee449e544955a7e813c54f9b73848eac"
+      },
+      "type": "data"
     },
     {
       "id": "pdfium-abseil",
@@ -498,15 +506,16 @@
     },
     {
       "id": "pdfium-agg23",
-      "name": "agg23",
-      "version": null,
-      "source": "https://pdfium.googlesource.com/pdfium",
+      "name": "Anti-Grain Geometry",
+      "version": "2.3",
+      "source": "https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/third_party/agg23/",
       "evidence": [
         "licenses/pdfium-8244/manifest.json",
-        "tools/security/pdfium-8244-deps.json"
+        "tools/security/pdfium-8244-deps.json",
+        "tools/security/bundled-sources.json"
       ],
-      "role": "library declared by binary notice",
-      "unqueried_reason": "Bundled PDFium source component without separate revision in retained DEPS",
+      "role": "PDFium hard fork of AGG 2.3",
+      "unqueried_reason": "AGG 2.3 is a PDFium hard fork without an upstream Git revision. Its directory tree ID is not a commit. PDFium is queried separately.",
       "parent": "pdfium"
     },
     {
@@ -601,16 +610,19 @@
     },
     {
       "id": "pdfium-lcms",
-      "name": "lcms",
-      "version": null,
-      "source": "https://pdfium.googlesource.com/pdfium",
+      "name": "Little CMS",
+      "version": "lcms2.19.1",
+      "source": "https://github.com/mm2/Little-CMS",
       "evidence": [
         "licenses/pdfium-8244/manifest.json",
-        "tools/security/pdfium-8244-deps.json"
+        "tools/security/pdfium-8244-deps.json",
+        "tools/security/bundled-sources.json"
       ],
-      "role": "library declared by binary notice",
-      "unqueried_reason": "Bundled PDFium source component without separate revision in retained DEPS",
-      "parent": "pdfium"
+      "role": "PDFium-patched upstream library",
+      "parent": "pdfium",
+      "query": {
+        "commit": "21c582a594fe5279f90c0b93437c398f93bf62b0"
+      }
     },
     {
       "id": "pdfium-jpeg_turbo",
@@ -629,16 +641,19 @@
     },
     {
       "id": "pdfium-libopenjpeg",
-      "name": "libopenjpeg",
-      "version": null,
-      "source": "https://pdfium.googlesource.com/pdfium",
+      "name": "OpenJPEG",
+      "version": "2.5.4",
+      "source": "https://github.com/uclouvain/openjpeg",
       "evidence": [
         "licenses/pdfium-8244/manifest.json",
-        "tools/security/pdfium-8244-deps.json"
+        "tools/security/pdfium-8244-deps.json",
+        "tools/security/bundled-sources.json"
       ],
-      "role": "library declared by binary notice",
-      "unqueried_reason": "Bundled PDFium source component without separate revision in retained DEPS",
-      "parent": "pdfium"
+      "role": "PDFium-patched upstream library",
+      "parent": "pdfium",
+      "query": {
+        "commit": "6c4a29b00211eb0430fa0e5e890f1ce5c80f409f"
+      }
     },
     {
       "id": "pdfium-brotli",
@@ -744,7 +759,8 @@
     "src/formats/djvu/NOTICE.md": "087c3479133f0f94d4d90ca130c1633ca5273bba6d6edd4988c5349d71716d6a",
     "src/formats/chm/NOTICE.md": "5b1097ce7668863d90f39475b705dfd86f8822debb18449880228c76ef5def02",
     "licenses/md4c-LICENSE.md": "e547c9a66c120b19f9838a1f7c2f51137f5c71ba27b70c3611b673f2cdb4e02e",
-    "licenses/curl-COPYING.txt": "82f2f4427d6545ee5aaac4f0b80428da6cc8ba41c2cf5da3a03680ec327b9681"
+    "licenses/curl-COPYING.txt": "82f2f4427d6545ee5aaac4f0b80428da6cc8ba41c2cf5da3a03680ec327b9681",
+    "tools/security/bundled-sources.json": "17438b80edeb3d92d7b7c47cfc0faedce19fe9dc84634f40dbeec7d514355626"
   },
   "cmake_roots": [
     "CMakeLists.txt",
@@ -796,9 +812,10 @@
   "limitations": [
     "Pre-build inventory, not binary reachability analysis. Adapted components are queried against upstream revisions conservatively.",
     "Portals 0.16.0 source metadata is copied from its SHA-256 verified release archive. Build overrides require their own provenance.",
-    "PDFium child identities derive from its pinned DEPS and retained binary notices. In-tree components without separate revisions remain unqueried.",
+    "PDFium identities use pinned DEPS, binary notices and vendor README.pdfium revisions. Queries cover upstream baselines before PDFium patches. AGG is a hard fork without a separate query.",
     "System libraries, compiler runtimes and fixture producer toolchains are outside this source inventory.",
     "OSV coverage is incomplete. A no-match result does not establish safety.",
-    "OSV-2022-126 matches the MD4C 0.6.0 tag and commit. OSS-Fuzz reports a verified fix but the published range has no fixed boundary. Reader enables tables. Retain the match pending a confirmed mapping."
+    "OSV-2022-126 matches the MD4C 0.6.0 tag and commit. OSS-Fuzz reports a verified fix but the published range has no fixed boundary. Reader enables tables. Retain the match pending a confirmed mapping.",
+    "Static SDK data uses upstream snapshots verified against the retained tables and font bytes. These identify matching content, not necessarily the original download commits."
   ]
 }
