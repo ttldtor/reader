@@ -640,6 +640,15 @@ void manyBlankLines() {
 void bounds() {
   Limits limits;
 
+  limits.maxExpandedBytes = 1024 * 1024;
+  const auto indented = parse(std::string(4096, '\t') + "body", limits);
+
+  check(text(indented, 0).ends_with("body\n") && paragraph(indented, 0).sourceByteOffset == 4096,
+        "Expanded indentation keeps byte offsets after a long tab prefix");
+  rejects([&] {
+    parse(std::string(70000, '\t') + "body", limits);
+  });
+  limits = {};
   limits.maxTextParagraphBytes = 5;
   check(text(parse("&NotEqualTilde;", limits), 0) == "\xe2\x89\x82\xcc\xb8", "Exact decoded entity fit");
   limits.maxTextParagraphBytes = 4;

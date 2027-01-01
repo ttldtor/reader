@@ -23,8 +23,11 @@ constexpr char BACKTICK = 0x60;
 constexpr unsigned TAB_COLUMNS = 4;
 
 struct NormalizedLine {
-  std::string text;
-  std::vector<std::size_t> offsets;
+  explicit NormalizedLine(std::pmr::memory_resource *storage) : text(storage), offsets(storage) {
+  }
+
+  std::pmr::string text;
+  std::pmr::vector<std::size_t> offsets;
 };
 
 struct Line {
@@ -459,7 +462,8 @@ private:
   std::vector<std::string> usedNotes;
   InlineContext context;
   Scratch tableScratch{context.maxScratchBytes};
-  std::deque<NormalizedLine> normalizedLines;
+  Scratch lineStorage{scratch};
+  std::pmr::deque<NormalizedLine> normalizedLines{&lineStorage};
 
   template <class Value> void appendScratch(std::vector<Value> &destination, Value value) {
     if (destination.size() == destination.capacity()) {
@@ -512,11 +516,30 @@ private:
       return line;
     }
 
-    scratch.chargeProduct(prefix, 4 * sizeof(std::size_t) + 8);
-    scratch.chargeProduct(line.text.size() - prefix, 2);
-    scratch.charge(sizeof(NormalizedLine));
-    NormalizedLine normalized;
+    // Reserve once for the exact expansion. The resource charges the actual
+    // allocations, including the offset sentinel and the string terminator.
+    std::size_t expanded{};
     unsigned column = line.column;
+
+    for (const auto ch : line.text.substr(0, prefix)) {
+      const auto width = ch == '\t' ? TAB_COLUMNS - column % TAB_COLUMNS : 1;
+
+      if (width > scratch.remaining() - expanded) {
+        throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Markdown indentation exceeds its allocation budget");
+      }
+
+      expanded += width;
+      column += width;
+    }
+
+    if (expanded >= scratch.remaining() || line.text.size() - prefix > scratch.remaining() - expanded) {
+      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Markdown indentation exceeds its allocation budget");
+    }
+
+    auto &normalized = normalizedLines.emplace_back(&lineStorage);
+    normalized.offsets.reserve(expanded + 1);
+    normalized.text.reserve(expanded + (line.text.size() - prefix));
+    column = line.column;
 
     for (std::size_t index = 0; index < prefix; ++index) {
       const auto original = offsetAt(line, index);
@@ -532,10 +555,7 @@ private:
 
     normalized.offsets.push_back(offsetAt(line, prefix));
     normalized.text.append(line.text.substr(prefix));
-    normalizedLines.push_back(std::move(normalized));
-    const auto &stored = normalizedLines.back();
-
-    return {stored.text, line.offset, &stored, 0, line.column, line.lazy};
+    return {normalized.text, line.offset, &normalized, 0, line.column, line.lazy};
   }
 
   bool quoteContent(Line line, Line &content) {
