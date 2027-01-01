@@ -53,6 +53,8 @@ jobs:
         run: |
           python tools/ci/test_release_helpers.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/release_harness_contract_tests.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/ci/test_fetch_conpty.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Fetch pinned Portals SDK
