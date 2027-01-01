@@ -80,19 +80,19 @@
       "sha256": "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9"
     },
     {
-      "id": "md4c",
-      "name": "MD4C",
-      "version": "7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4",
-      "source": "https://github.com/mity/md4c",
+      "id": "markdown-unicode",
+      "name": "Unicode Character Database",
+      "version": "17.0.0",
+      "source": "https://github.com/unicode-org/unicodetools",
       "evidence": [
-        "cmake/Dependencies.cmake",
-        "licenses/md4c-LICENSE.md"
+        "src/formats/markdown_unicode.hpp",
+        "licenses/Unicode-LICENSE.txt"
       ],
-      "role": "runtime library",
+      "role": "Markdown case folding and character categories",
+      "type": "data",
       "query": {
-        "commit": "7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4"
-      },
-      "sha256": "924d9a5443b7fa44a341feb027ae7bfd5db7696278920b17474799dce06ed959"
+        "commit": "48afe632bf194a20bcd27c3488b49dc23274b684"
+      }
     },
     {
       "id": "xz",
@@ -163,23 +163,23 @@
       "sha256": "8fb65fae8dcae5840f793c0a334860a411f884cc537ea290ce1c52bb64ca007a"
     },
     {
-      "id": "reader_curl_source",
-      "name": "curl",
-      "version": "curl-8_24_0",
-      "source": "https://github.com/curl/curl",
+      "id": "reader_boost",
+      "name": "Boost",
+      "version": "boost-1.93.0",
+      "source": "https://github.com/boostorg/boost",
       "evidence": [
         "cmake/OpdsDependencies.cmake",
-        "licenses/curl-COPYING.txt"
+        "licenses/Boost-LICENSE.txt"
       ],
-      "role": "runtime library",
+      "role": "OPDS transport dependencies",
       "query": {
         "package": {
-          "name": "https://github.com/curl/curl",
+          "name": "https://github.com/boostorg/boost",
           "ecosystem": "GIT"
         },
-        "version": "curl-8_24_0"
+        "version": "boost-1.93.0"
       },
-      "sha256": "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174"
+      "sha256": "86e28244650fe9204838a7e74fd08e3a31ba4913cafe9cd9e4da30fa192646e5"
     },
     {
       "id": "portals-sdk",
@@ -744,23 +744,766 @@
         "commit": "02826dbec8efeccfcd8960142c75fd704f0ddd03"
       },
       "parent": "pdfium"
+    },
+    {
+      "id": "boost-algorithm",
+      "name": "Boost.algorithm",
+      "version": "b2ce2859f938e076e39bd35b22cab10c24d9a235",
+      "source": "https://github.com/boostorg/algorithm",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "b2ce2859f938e076e39bd35b22cab10c24d9a235"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-align",
+      "name": "Boost.align",
+      "version": "440281d63d1c0b7c7fde63ded67b4860b57d5756",
+      "source": "https://github.com/boostorg/align",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "440281d63d1c0b7c7fde63ded67b4860b57d5756"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-array",
+      "name": "Boost.array",
+      "version": "3df3aafd1924084d46988590bd94cf4c1b362859",
+      "source": "https://github.com/boostorg/array",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "3df3aafd1924084d46988590bd94cf4c1b362859"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-asio",
+      "name": "Boost.asio",
+      "version": "b97820897acb0b02bd6a8cb88762311e652e4079",
+      "source": "https://github.com/boostorg/asio",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "OPDS transport module",
+      "query": {
+        "commit": "b97820897acb0b02bd6a8cb88762311e652e4079"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-assert",
+      "name": "Boost.assert",
+      "version": "5ea33d6f757d8e622af63c39da43053077f3abd1",
+      "source": "https://github.com/boostorg/assert",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "5ea33d6f757d8e622af63c39da43053077f3abd1"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-beast",
+      "name": "Boost.beast",
+      "version": "94fc9398f64bf049195e0d9ec5be8a7602c660fb",
+      "source": "https://github.com/boostorg/beast",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "OPDS transport module",
+      "query": {
+        "commit": "94fc9398f64bf049195e0d9ec5be8a7602c660fb"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-bind",
+      "name": "Boost.bind",
+      "version": "8cc29fc19db49e791743c821821e201b46ab9c66",
+      "source": "https://github.com/boostorg/bind",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "8cc29fc19db49e791743c821821e201b46ab9c66"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-compat",
+      "name": "Boost.compat",
+      "version": "349fb928b5ef800d1b8544cb4c382c39ecde0b3c",
+      "source": "https://github.com/boostorg/compat",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "349fb928b5ef800d1b8544cb4c382c39ecde0b3c"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-concept_check",
+      "name": "Boost.concept_check",
+      "version": "235e54ebf23be678045e0eeae90f47ca0e2c95ce",
+      "source": "https://github.com/boostorg/concept_check",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "235e54ebf23be678045e0eeae90f47ca0e2c95ce"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-config",
+      "name": "Boost.config",
+      "version": "369d933b53ee985543a81c0329c57c86de121755",
+      "source": "https://github.com/boostorg/config",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "369d933b53ee985543a81c0329c57c86de121755"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-container",
+      "name": "Boost.container",
+      "version": "4b9cff56a71d530eb17156edb66cea3f33dfd64c",
+      "source": "https://github.com/boostorg/container",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "4b9cff56a71d530eb17156edb66cea3f33dfd64c"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-container_hash",
+      "name": "Boost.container_hash",
+      "version": "c8b954f35a0b0f85d3f92550c60690f592b1ba1b",
+      "source": "https://github.com/boostorg/container_hash",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "c8b954f35a0b0f85d3f92550c60690f592b1ba1b"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-context",
+      "name": "Boost.context",
+      "version": "ced46ff30bef5f347ab35a16eed5183dfa2db3a5",
+      "source": "https://github.com/boostorg/context",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "ced46ff30bef5f347ab35a16eed5183dfa2db3a5"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-conversion",
+      "name": "Boost.conversion",
+      "version": "2cbe691097d37907c9cc98bed69a5a4617c991e4",
+      "source": "https://github.com/boostorg/conversion",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "2cbe691097d37907c9cc98bed69a5a4617c991e4"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-core",
+      "name": "Boost.core",
+      "version": "939e655906929cfd778087c1e280ef15b5581458",
+      "source": "https://github.com/boostorg/core",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "939e655906929cfd778087c1e280ef15b5581458"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-date_time",
+      "name": "Boost.date_time",
+      "version": "6248d64ed94916e446c83a038e8c8208ebb262ee",
+      "source": "https://github.com/boostorg/date_time",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "6248d64ed94916e446c83a038e8c8208ebb262ee"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-describe",
+      "name": "Boost.describe",
+      "version": "9093a9fbce978c00f332a0c7cbd5a7e3410e5b5e",
+      "source": "https://github.com/boostorg/describe",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "9093a9fbce978c00f332a0c7cbd5a7e3410e5b5e"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-detail",
+      "name": "Boost.detail",
+      "version": "be38ccb0c1f8d321877170df22dcf0d41af1d3cc",
+      "source": "https://github.com/boostorg/detail",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "be38ccb0c1f8d321877170df22dcf0d41af1d3cc"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-endian",
+      "name": "Boost.endian",
+      "version": "4bffdf3defc2836409e72622066a40d8396088ae",
+      "source": "https://github.com/boostorg/endian",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "4bffdf3defc2836409e72622066a40d8396088ae"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-exception",
+      "name": "Boost.exception",
+      "version": "afcb28d8f2517eda7b6b2cba1cd8b6dc3bbaf0d9",
+      "source": "https://github.com/boostorg/exception",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "afcb28d8f2517eda7b6b2cba1cd8b6dc3bbaf0d9"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-function",
+      "name": "Boost.function",
+      "version": "18650af5175ea247aebc60ff12db1b477123d5dc",
+      "source": "https://github.com/boostorg/function",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "18650af5175ea247aebc60ff12db1b477123d5dc"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-function_types",
+      "name": "Boost.function_types",
+      "version": "e454e797fbd2e1df704306e8ef70836e8bcb71ae",
+      "source": "https://github.com/boostorg/function_types",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "e454e797fbd2e1df704306e8ef70836e8bcb71ae"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-fusion",
+      "name": "Boost.fusion",
+      "version": "017a8399fd62e81cf11ecea8c4063d055088458e",
+      "source": "https://github.com/boostorg/fusion",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "017a8399fd62e81cf11ecea8c4063d055088458e"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-integer",
+      "name": "Boost.integer",
+      "version": "875463847808ac12696ea9f5d879b1c5b5d20918",
+      "source": "https://github.com/boostorg/integer",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "875463847808ac12696ea9f5d879b1c5b5d20918"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-intrusive",
+      "name": "Boost.intrusive",
+      "version": "de5924929620f34073ff21abe1ca0f84ba3bdb54",
+      "source": "https://github.com/boostorg/intrusive",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "de5924929620f34073ff21abe1ca0f84ba3bdb54"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-io",
+      "name": "Boost.io",
+      "version": "5c738076aa9aafc7392b2004c6b6f268b076a9f0",
+      "source": "https://github.com/boostorg/io",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "5c738076aa9aafc7392b2004c6b6f268b076a9f0"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-iterator",
+      "name": "Boost.iterator",
+      "version": "9340e6ebdf17e487faf990b9d2ec7abd6cbac180",
+      "source": "https://github.com/boostorg/iterator",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "9340e6ebdf17e487faf990b9d2ec7abd6cbac180"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-lexical_cast",
+      "name": "Boost.lexical_cast",
+      "version": "e4aed0be65036eb7802bdc09d7e04e61b01a43bd",
+      "source": "https://github.com/boostorg/lexical_cast",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "e4aed0be65036eb7802bdc09d7e04e61b01a43bd"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-logic",
+      "name": "Boost.logic",
+      "version": "9b8703a2d6623405323b892f1d126a6b17ca1651",
+      "source": "https://github.com/boostorg/logic",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "9b8703a2d6623405323b892f1d126a6b17ca1651"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-move",
+      "name": "Boost.move",
+      "version": "ff733378ac4a9ab8a2e1b96d3e7962d0fb366944",
+      "source": "https://github.com/boostorg/move",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "ff733378ac4a9ab8a2e1b96d3e7962d0fb366944"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-mp11",
+      "name": "Boost.mp11",
+      "version": "0daffd6401724ddf473fd39d28f68e138d9a1303",
+      "source": "https://github.com/boostorg/mp11",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "0daffd6401724ddf473fd39d28f68e138d9a1303"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-mpl",
+      "name": "Boost.mpl",
+      "version": "9d1f81ffeb055ea1ce0d96370bf07c40a2843878",
+      "source": "https://github.com/boostorg/mpl",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "9d1f81ffeb055ea1ce0d96370bf07c40a2843878"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-numeric_conversion",
+      "name": "Boost.numeric_conversion",
+      "version": "d1b479f7a4aa54d8ffb93d8dc4ee0c24670210d8",
+      "source": "https://github.com/boostorg/numeric_conversion",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "d1b479f7a4aa54d8ffb93d8dc4ee0c24670210d8"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-optional",
+      "name": "Boost.optional",
+      "version": "c0648f5f2d7b7d8e59c6e2c1d203f34c7aec129e",
+      "source": "https://github.com/boostorg/optional",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "c0648f5f2d7b7d8e59c6e2c1d203f34c7aec129e"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-pool",
+      "name": "Boost.pool",
+      "version": "740c8076f9d02f0216e8f3dbb15d2fd80f67d7f4",
+      "source": "https://github.com/boostorg/pool",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "740c8076f9d02f0216e8f3dbb15d2fd80f67d7f4"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-predef",
+      "name": "Boost.predef",
+      "version": "6b293e6eeee012e6eff34be450f7522a937fb46c",
+      "source": "https://github.com/boostorg/predef",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "6b293e6eeee012e6eff34be450f7522a937fb46c"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-preprocessor",
+      "name": "Boost.preprocessor",
+      "version": "cd1b1bd03900b68505822cfa25cb16851bd6caf1",
+      "source": "https://github.com/boostorg/preprocessor",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "cd1b1bd03900b68505822cfa25cb16851bd6caf1"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-range",
+      "name": "Boost.range",
+      "version": "7481e429b023655a6e77799d5f2cf4788145d494",
+      "source": "https://github.com/boostorg/range",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "7481e429b023655a6e77799d5f2cf4788145d494"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-regex",
+      "name": "Boost.regex",
+      "version": "a640597d6e118bf76ca2067b629fa1336f58409a",
+      "source": "https://github.com/boostorg/regex",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "a640597d6e118bf76ca2067b629fa1336f58409a"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-smart_ptr",
+      "name": "Boost.smart_ptr",
+      "version": "6e945160d788b8efdfc49ba4af1f8797cacd7c97",
+      "source": "https://github.com/boostorg/smart_ptr",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "6e945160d788b8efdfc49ba4af1f8797cacd7c97"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-static_string",
+      "name": "Boost.static_string",
+      "version": "2ff9d3535e853f4913e85e7fea28f84b04ea5d81",
+      "source": "https://github.com/boostorg/static_string",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "2ff9d3535e853f4913e85e7fea28f84b04ea5d81"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-system",
+      "name": "Boost.system",
+      "version": "3072780969e6272ae0824408041c11a4e95c899e",
+      "source": "https://github.com/boostorg/system",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "3072780969e6272ae0824408041c11a4e95c899e"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-throw_exception",
+      "name": "Boost.throw_exception",
+      "version": "0924b53b40d1da33301f94fb97518f5a7df31e9b",
+      "source": "https://github.com/boostorg/throw_exception",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "0924b53b40d1da33301f94fb97518f5a7df31e9b"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-tokenizer",
+      "name": "Boost.tokenizer",
+      "version": "743082f58e964e7cef353a9678edaae055691ca0",
+      "source": "https://github.com/boostorg/tokenizer",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "743082f58e964e7cef353a9678edaae055691ca0"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-tuple",
+      "name": "Boost.tuple",
+      "version": "704830d883825357a83e49a2aed2a07e734a74bb",
+      "source": "https://github.com/boostorg/tuple",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "704830d883825357a83e49a2aed2a07e734a74bb"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-type_index",
+      "name": "Boost.type_index",
+      "version": "b55331c649c0262d129325d7e00404ee75f6e937",
+      "source": "https://github.com/boostorg/type_index",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "b55331c649c0262d129325d7e00404ee75f6e937"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-type_traits",
+      "name": "Boost.type_traits",
+      "version": "e6275ccf01c9cf8775ef0cb6188bd58f3b167a0f",
+      "source": "https://github.com/boostorg/type_traits",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "e6275ccf01c9cf8775ef0cb6188bd58f3b167a0f"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-typeof",
+      "name": "Boost.typeof",
+      "version": "06748a1d65182a2dacfb9e0aa5dfc6230353b66d",
+      "source": "https://github.com/boostorg/typeof",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "06748a1d65182a2dacfb9e0aa5dfc6230353b66d"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-unordered",
+      "name": "Boost.unordered",
+      "version": "636164f1357cf217374313820a457c31b50fcfc7",
+      "source": "https://github.com/boostorg/unordered",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "636164f1357cf217374313820a457c31b50fcfc7"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-url",
+      "name": "Boost.url",
+      "version": "3940acdb76ac3ad525aab7bb530477fa916e0ff7",
+      "source": "https://github.com/boostorg/url",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "OPDS transport module",
+      "query": {
+        "commit": "3940acdb76ac3ad525aab7bb530477fa916e0ff7"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-utility",
+      "name": "Boost.utility",
+      "version": "c3f5f523dead32e1a1bbc92b1c1864d713ec16ea",
+      "source": "https://github.com/boostorg/utility",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "c3f5f523dead32e1a1bbc92b1c1864d713ec16ea"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-variant2",
+      "name": "Boost.variant2",
+      "version": "fa7d53b5cd1bda93e93e11d7974881ccabdb945a",
+      "source": "https://github.com/boostorg/variant2",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "fa7d53b5cd1bda93e93e11d7974881ccabdb945a"
+      },
+      "parent": "reader_boost"
+    },
+    {
+      "id": "boost-winapi",
+      "name": "Boost.winapi",
+      "version": "094612ee33a8dce960cd075537266fdb4788d059",
+      "source": "https://github.com/boostorg/winapi",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "transitive Boost include dependency",
+      "query": {
+        "commit": "094612ee33a8dce960cd075537266fdb4788d059"
+      },
+      "parent": "reader_boost"
     }
   ],
   "metadata": {
     "tools/security/pdfium-8244-deps.json": "32824cac37e3860f9f36134d8e34629a6ac4fa4265d7d3644f88878bb7a7c99a",
-    "cmake/Dependencies.cmake": "b765d4788d5d5dee0ca0d0ced4541bb1284598cadfbb0ff257a1b8bc4bc0a8b1",
+    "cmake/Dependencies.cmake": "240bde6ce0e6606e6ae1c9059d7e6f9d27bf1de207042ed6a19c2b88f2f29e40",
     "licenses/pdfium-8244/manifest.json": "c3c25e1d21b7f136c47365b1bc238784b64ad5a72690bf683cbfea011a0e0fd2",
     "tools/security/portals-0.16.0.json": "40858909465f757b3ee64c482ee3b2cabb1145cb9e34480718ce54461315e101",
-    "cmake/OpdsDependencies.cmake": "1bafed3185ec2b3708ff5820ddc24df6cb36b48350aadce9a119a9c982921a87",
+    "cmake/OpdsDependencies.cmake": "0e47b2cae3e7e25ebf8fe57b27c4fc37d8df21783fd4845f2a941499d7630491",
     "cmake/Pdfium.cmake": "fc004a6c87aacdcac7f00b3475ff1089716e5437328a09857f09716a77a883de",
     "cmake/EncodingDependencies.cmake": "fe8166c111ba16b5af67f2e89ae38e8e96407c4603dc76881b54f6d225e9daa4",
     "tools/ci/fetch_portals.py": "719f6666be32e512ed4f9de285ec69751d400324184c0957154d929f12e1f9cc",
     "libs/mobi/NOTICE.md": "0f0a197b274d3f8e6294a9d9642515e8c071a10bccfca7a74a77e50ae1ef1416",
     "src/formats/djvu/NOTICE.md": "087c3479133f0f94d4d90ca130c1633ca5273bba6d6edd4988c5349d71716d6a",
     "src/formats/chm/NOTICE.md": "5b1097ce7668863d90f39475b705dfd86f8822debb18449880228c76ef5def02",
-    "licenses/md4c-LICENSE.md": "e547c9a66c120b19f9838a1f7c2f51137f5c71ba27b70c3611b673f2cdb4e02e",
-    "licenses/curl-COPYING.txt": "82f2f4427d6545ee5aaac4f0b80428da6cc8ba41c2cf5da3a03680ec327b9681",
-    "tools/security/bundled-sources.json": "17438b80edeb3d92d7b7c47cfc0faedce19fe9dc84634f40dbeec7d514355626"
+    "tools/security/bundled-sources.json": "17438b80edeb3d92d7b7c47cfc0faedce19fe9dc84634f40dbeec7d514355626",
+    "src/formats/markdown_unicode.hpp": "242e6d7a93b5b665a25ddc3e1e12b4ecd4257992257e7ba3b39d36bff60659c5",
+    "licenses/Unicode-LICENSE.txt": "03a3b92269da0ea598414e4bd3a1684731ab824ee00c25069f1229c8df07210d",
+    "licenses/Boost-LICENSE.txt": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566"
   },
   "cmake_roots": [
     "CMakeLists.txt",
@@ -786,9 +1529,6 @@
     "cmake/Dependencies.cmake:reader_sqlite_source": [
       "reader_sqlite_source"
     ],
-    "cmake/Dependencies.cmake:md4c": [
-      "md4c"
-    ],
     "cmake/Dependencies.cmake:xz": [
       "xz"
     ],
@@ -801,11 +1541,11 @@
     "cmake/OpdsDependencies.cmake:reader_mbedtls": [
       "reader_mbedtls"
     ],
-    "cmake/OpdsDependencies.cmake:reader_curl_source": [
-      "reader_curl_source"
-    ],
     "cmake/Pdfium.cmake:reader_pdfium": [
       "pdfium"
+    ],
+    "cmake/OpdsDependencies.cmake:reader_boost": [
+      "reader_boost"
     ]
   },
   "vendor_roots": {},
@@ -815,7 +1555,7 @@
     "PDFium identities use pinned DEPS, binary notices and vendor README.pdfium revisions. Queries cover upstream baselines before PDFium patches. AGG is a hard fork without a separate query.",
     "System libraries, compiler runtimes and fixture producer toolchains are outside this source inventory.",
     "OSV coverage is incomplete. A no-match result does not establish safety.",
-    "OSV-2022-126 matches the MD4C 0.6.0 tag and commit. OSS-Fuzz reports a verified fix but the published range has no fixed boundary. Reader enables tables. Retain the match pending a confirmed mapping.",
-    "Static SDK data uses upstream snapshots verified against the retained tables and font bytes. These identify matching content, not necessarily the original download commits."
+    "Static SDK data uses upstream snapshots verified against the retained tables and font bytes. These identify matching content, not necessarily the original download commits.",
+    "Boost modules include transitive CMake include directories for Asio, Beast and URL. Actual compiled code varies by platform and toolchain."
   ]
 }

@@ -164,3 +164,19 @@ for Asio, Beast, URL and their CMake include dependencies. This conservatively
 includes headers available to the target even when no code is emitted.
 Recheck the target include directories and upstream submodule revisions on
 each update. Linux retains Mbed TLS. Windows system providers follow OS servicing.
+
+### Boost advisory applicability
+
+The Boost 1.93.0 archive query returns two matches. Keep both in the audit.
+
+- [OSV-2024-112](https://osv.dev/vulnerability/OSV-2024-112) concerns the
+  Graphviz reader in Boost.Graph. OPDS does not select Boost.Graph.
+- [OSV-2024-914](https://osv.dev/vulnerability/OSV-2024-914) concerns
+  `basic_regex_formatter`. A transitive include directory exposes Boost.Regex,
+  but the transport does not call its replacement formatter. The Windows
+  Release compiler dependency lists for the HTTP client, TCP transport and
+  WinHTTP adapter contain no Boost.Graph or Boost.Regex headers.
+
+These observations apply to the selected transport. Recheck module selection,
+compiler dependencies and call sites after a source or dependency change.
+The complete Boost archive contains additional libraries outside this build.
