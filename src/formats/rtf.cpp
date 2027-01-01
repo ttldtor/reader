@@ -3,6 +3,7 @@
 
 #include "internal.hpp"
 #include "plain_text.hpp"
+#include "rtf_hex.hpp"
 
 #include <algorithm>
 #include <array>
@@ -383,13 +384,9 @@ private:
       token.symbol = static_cast<unsigned char>(input[position++]);
 
       if (token.symbol == '\'') {
-        if (end - position < 2 || hexDigit(input[position]) < 0 || hexDigit(input[position + 1]) < 0) {
-          invalidRtf("Invalid or truncated RTF hex escape");
-        }
-
         token.kind = Kind::BYTE;
-        token.text = input.substr(position, 2);
-        token.symbol = static_cast<unsigned char>(hexDigit(input[position]) * 16 + hexDigit(input[position + 1]));
+        token.text = input.substr(position, std::min<std::size_t>(2, end - position));
+        token.symbol = decodeRtfHexByte(token.text);
         position += 2;
       } else if (!letter(token.symbol)) {
         token.kind = Kind::SYMBOL;
@@ -2012,6 +2009,21 @@ private:
   }
 };
 } // namespace
+
+unsigned char decodeRtfHexByte(std::string_view digits) {
+  if (digits.size() != 2) {
+    invalidRtf("Invalid or truncated RTF hex escape");
+  }
+
+  const auto high = hexDigit(digits[0]);
+  const auto low = hexDigit(digits[1]);
+
+  if (high < 0 || low < 0) {
+    invalidRtf("Invalid or truncated RTF hex escape");
+  }
+
+  return static_cast<unsigned char>(high * 16 + low);
+}
 
 Document loadRtf(std::span<const std::uint8_t> bytes, const Limits &limits) {
   return Rtf(bytes, limits).load();

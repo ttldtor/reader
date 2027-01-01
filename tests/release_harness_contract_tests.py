@@ -146,7 +146,8 @@ class HarnessAdmissionTests(unittest.TestCase):
         self.assertLess(workflow.index('name: Retain raw build and packaging inputs'), workflow.index('name: Package Release'))
         self.assertLess(workflow.index('name: reader-${{ matrix.sdk }}'), workflow.index('name: UI and paged-reader smoke'))
         self.assertIn('needs: [validate, native]', workflow)
-        self.assertIn('draft:\n    needs: [validate, native, terminal-pixels]', workflow)
+        self.assertIn('provenance:\n    needs: [validate, native, terminal-pixels]', workflow)
+        self.assertIn('draft:\n    needs: [validate, native, terminal-pixels, provenance]', workflow)
         for name in ('Package Release', 'UI and paged-reader smoke', 'Native Markdown graphics smoke'):
             block = workflow.split('name: ' + name, 1)[1].split('      - ', 1)[0]
             self.assertIn("steps.build_test.outcome == 'success'", block)
@@ -161,7 +162,7 @@ class RawSnapshotTests(unittest.TestCase):
         files = {'reader-build/reader.exe': b'qualified executable', 'reader-build/pdfium.dll': b'runtime',
                  'reader-build/CMakeCache.txt': b'original cache',
                  'reader-build/Testing/Temporary/LastTest.log': b'CTest passed',
-                 'reader-build/licenses/pdfium-8179/NOTICE': b'notice',
+                 'reader-build/licenses/pdfium-8244/NOTICE': b'notice',
                  'reader-build/_deps/probe-src/LICENSE': b'license',
                  'reader-build/_deps/probe-src/.git/config': b'must not copy',
                  'reader-build/CMakeFiles/unused.obj': b'must not copy',

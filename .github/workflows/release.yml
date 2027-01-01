@@ -201,7 +201,7 @@ jobs:
                   target = snapshot / 'sdk' / relative
                   target.parent.mkdir(parents=True, exist_ok=True)
                   shutil.copy2(sdk / relative, target)
-              shutil.copytree(build / 'licenses/pdfium-8179', snapshot / 'build/licenses/pdfium-8179')
+              shutil.copytree(build / 'licenses/pdfium-8244', snapshot / 'build/licenses/pdfium-8244')
               spec = importlib.util.spec_from_file_location('packager', Path('tools/release/package.py').resolve())
               packager = importlib.util.module_from_spec(spec)
               spec.loader.exec_module(packager)

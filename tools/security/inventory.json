@@ -18,16 +18,16 @@
     {
       "id": "lexbor",
       "name": "Lexbor",
-      "version": "e142a9b495064cd718cf442ffe23b51ea089d9d6",
+      "version": "de30a79397f8db1c22bce2fd5a792d84fd065762",
       "source": "https://github.com/lexbor/lexbor",
       "evidence": [
         "cmake/Dependencies.cmake"
       ],
       "role": "runtime library",
       "query": {
-        "commit": "e142a9b495064cd718cf442ffe23b51ea089d9d6"
+        "commit": "de30a79397f8db1c22bce2fd5a792d84fd065762"
       },
-      "sha256": "de42d7184c547a466f1b6f0998b5271b2c6b9a406dece64515337a8b5a2984ee"
+      "sha256": "7ff8755afd64f5dc632d833ecf13e50ef80db1d050df8bdaee47e84ff93a302b"
     },
     {
       "id": "miniz",
@@ -85,7 +85,8 @@
       "version": "7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4",
       "source": "https://github.com/mity/md4c",
       "evidence": [
-        "cmake/Dependencies.cmake"
+        "cmake/Dependencies.cmake",
+        "licenses/md4c-LICENSE.md"
       ],
       "role": "runtime library",
       "query": {
@@ -164,10 +165,11 @@
     {
       "id": "reader_curl_source",
       "name": "curl",
-      "version": "curl-8_23_0",
+      "version": "curl-8_24_0",
       "source": "https://github.com/curl/curl",
       "evidence": [
-        "cmake/OpdsDependencies.cmake"
+        "cmake/OpdsDependencies.cmake",
+        "licenses/curl-COPYING.txt"
       ],
       "role": "runtime library",
       "query": {
@@ -175,9 +177,9 @@
           "name": "https://github.com/curl/curl",
           "ecosystem": "GIT"
         },
-        "version": "curl-8_23_0"
+        "version": "curl-8_24_0"
       },
-      "sha256": "8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5"
+      "sha256": "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174"
     },
     {
       "id": "portals-sdk",
@@ -200,29 +202,29 @@
     {
       "id": "pdfium",
       "name": "PDFium",
-      "version": "160.0.8179.0",
+      "version": "162.0.8244.0",
       "source": "https://pdfium.googlesource.com/pdfium",
       "evidence": [
         "cmake/Pdfium.cmake",
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
       ],
       "role": "prebuilt native PDF parser",
       "query": {
-        "commit": "b1a236fed093e71dd4692bc82ab8a52052578bfe"
+        "commit": "2be387ab2df44893ceeafda0a692c20c48bad941"
       }
     },
     {
       "id": "pdfium-wrapper",
       "name": "pdfium-binaries wrapper",
-      "version": "02feff9f75486f5caac18147db45087b6ffbbec6",
+      "version": "b7acff4fd5461dc9d3d44a2b77fcda48da2ebb92",
       "source": "https://github.com/bblanchon/pdfium-binaries",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json"
+        "licenses/pdfium-8244/manifest.json"
       ],
       "role": "binary packaging",
       "query": {
-        "commit": "02feff9f75486f5caac18147db45087b6ffbbec6"
+        "commit": "b7acff4fd5461dc9d3d44a2b77fcda48da2ebb92"
       },
       "parent": "pdfium"
     },
@@ -377,11 +379,15 @@
       "version": "2024-09-18",
       "source": "https://github.com/whatwg/encoding",
       "evidence": [
-        "tools/security/portals-0.16.0.json"
+        "tools/security/portals-0.16.0.json",
+        "tools/security/bundled-sources.json"
       ],
       "role": "static encoding data",
-      "unqueried_reason": "Static data or upstream metadata has no complete immutable version",
-      "parent": "portals-sdk"
+      "parent": "portals-sdk",
+      "query": {
+        "commit": "2c3853e461afd718be198772170d024e427aee21"
+      },
+      "type": "data"
     },
     {
       "id": "sdk-hyphenation",
@@ -470,41 +476,46 @@
     {
       "id": "sdk-drawing-fonts",
       "name": "Noto drawing fonts",
-      "version": null,
+      "version": "ffebf8c1ee449e544955a7e813c54f9b73848eac",
       "source": "https://github.com/notofonts/noto-fonts",
       "evidence": [
-        "tools/security/portals-0.16.0.json"
+        "tools/security/portals-0.16.0.json",
+        "tools/security/bundled-sources.json"
       ],
       "role": "optional embedded font data",
-      "unqueried_reason": "Static data or upstream metadata has no complete immutable version",
-      "parent": "portals-sdk"
+      "parent": "portals-sdk",
+      "query": {
+        "commit": "ffebf8c1ee449e544955a7e813c54f9b73848eac"
+      },
+      "type": "data"
     },
     {
       "id": "pdfium-abseil",
       "name": "abseil",
-      "version": "56722f9eb6f40fb1a140caffd36e8f1f61b57aaf",
+      "version": "2ff965e713ee3f268495ae3f07e45611837d4810",
       "source": "https://pdfium.googlesource.com/pdfium",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
       ],
       "role": "library declared by binary notice",
       "query": {
-        "commit": "56722f9eb6f40fb1a140caffd36e8f1f61b57aaf"
+        "commit": "2ff965e713ee3f268495ae3f07e45611837d4810"
       },
       "parent": "pdfium"
     },
     {
       "id": "pdfium-agg23",
-      "name": "agg23",
-      "version": null,
-      "source": "https://pdfium.googlesource.com/pdfium",
+      "name": "Anti-Grain Geometry",
+      "version": "2.3",
+      "source": "https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/third_party/agg23/",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json",
+        "tools/security/bundled-sources.json"
       ],
-      "role": "library declared by binary notice",
-      "unqueried_reason": "Bundled PDFium source component without separate revision in retained DEPS",
+      "role": "PDFium hard fork of AGG 2.3",
+      "unqueried_reason": "AGG 2.3 is a PDFium hard fork without an upstream Git revision. Its directory tree ID is not a commit. PDFium is queried separately.",
       "parent": "pdfium"
     },
     {
@@ -513,8 +524,8 @@
       "version": "beeeef91cf6fef89a4d4ba5e95d47ca64ccb3a44",
       "source": "https://pdfium.googlesource.com/pdfium",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
       ],
       "role": "library declared by binary notice",
       "query": {
@@ -525,45 +536,45 @@
     {
       "id": "pdfium-fast_float",
       "name": "fast_float",
-      "version": "42f254836ee416ffcf2f4e6576260003ac33d48c",
+      "version": "dd25733fc73159330a883da357632ca517e17703",
       "source": "https://pdfium.googlesource.com/pdfium",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
       ],
       "role": "library declared by binary notice",
       "query": {
-        "commit": "42f254836ee416ffcf2f4e6576260003ac33d48c"
+        "commit": "dd25733fc73159330a883da357632ca517e17703"
       },
       "parent": "pdfium"
     },
     {
       "id": "pdfium-freetype",
       "name": "freetype",
-      "version": "2b01fa2d6723bf12490822268c9627697ed89643",
+      "version": "28c9638df3886c45ef9ff59c2d2179d627c0301d",
       "source": "https://pdfium.googlesource.com/pdfium",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
       ],
       "role": "library declared by binary notice",
       "query": {
-        "commit": "2b01fa2d6723bf12490822268c9627697ed89643"
+        "commit": "28c9638df3886c45ef9ff59c2d2179d627c0301d"
       },
       "parent": "pdfium"
     },
     {
       "id": "pdfium-harfbuzz",
       "name": "harfbuzz",
-      "version": "ff36703b95013ec1d437e6038e1aa7c881275f4e",
+      "version": "c8f3caa93552614c7f2dac71d506671fbe07dacf",
       "source": "https://pdfium.googlesource.com/pdfium",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
       ],
       "role": "library declared by binary notice",
       "query": {
-        "commit": "ff36703b95013ec1d437e6038e1aa7c881275f4e"
+        "commit": "c8f3caa93552614c7f2dac71d506671fbe07dacf"
       },
       "parent": "pdfium"
     },
@@ -573,8 +584,8 @@
       "version": "2607d3b5b0113992fe84d3848859eae13b3b52c1",
       "source": "https://pdfium.googlesource.com/pdfium",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
       ],
       "role": "library declared by binary notice",
       "query": {
@@ -585,30 +596,33 @@
     {
       "id": "pdfium-icu",
       "name": "icu",
-      "version": "a0ea93436c528ca316a6e698e483e258839101a5",
+      "version": "d3c612f4414600bd06a68db89944df130b5bc248",
       "source": "https://pdfium.googlesource.com/pdfium",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
       ],
       "role": "library declared by binary notice",
       "query": {
-        "commit": "a0ea93436c528ca316a6e698e483e258839101a5"
+        "commit": "d3c612f4414600bd06a68db89944df130b5bc248"
       },
       "parent": "pdfium"
     },
     {
       "id": "pdfium-lcms",
-      "name": "lcms",
-      "version": null,
-      "source": "https://pdfium.googlesource.com/pdfium",
+      "name": "Little CMS",
+      "version": "lcms2.19.1",
+      "source": "https://github.com/mm2/Little-CMS",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json",
+        "tools/security/bundled-sources.json"
       ],
-      "role": "library declared by binary notice",
-      "unqueried_reason": "Bundled PDFium source component without separate revision in retained DEPS",
-      "parent": "pdfium"
+      "role": "PDFium-patched upstream library",
+      "parent": "pdfium",
+      "query": {
+        "commit": "21c582a594fe5279f90c0b93437c398f93bf62b0"
+      }
     },
     {
       "id": "pdfium-jpeg_turbo",
@@ -616,8 +630,8 @@
       "version": "640f254ad0fa03f6b1f29f89b7dd9366f2f6e533",
       "source": "https://pdfium.googlesource.com/pdfium",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
       ],
       "role": "library declared by binary notice",
       "parent": "pdfium",
@@ -627,44 +641,77 @@
     },
     {
       "id": "pdfium-libopenjpeg",
-      "name": "libopenjpeg",
-      "version": null,
-      "source": "https://pdfium.googlesource.com/pdfium",
+      "name": "OpenJPEG",
+      "version": "2.5.4",
+      "source": "https://github.com/uclouvain/openjpeg",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json",
+        "tools/security/bundled-sources.json"
       ],
-      "role": "library declared by binary notice",
-      "unqueried_reason": "Bundled PDFium source component without separate revision in retained DEPS",
-      "parent": "pdfium"
+      "role": "PDFium-patched upstream library",
+      "parent": "pdfium",
+      "query": {
+        "commit": "6c4a29b00211eb0430fa0e5e890f1ce5c80f409f"
+      }
     },
     {
-      "id": "pdfium-libpng",
-      "name": "libpng",
-      "version": "0179a807421cf96731cdfa10008bba04fda243c1",
-      "source": "https://pdfium.googlesource.com/pdfium",
+      "id": "pdfium-brotli",
+      "name": "brotli",
+      "version": "c4af64aa2d6d78ae01849833e945089061a655e6",
+      "source": "https://chromium.googlesource.com/chromium/src/third_party/brotli",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
       ],
       "role": "library declared by binary notice",
       "query": {
-        "commit": "0179a807421cf96731cdfa10008bba04fda243c1"
+        "commit": "c4af64aa2d6d78ae01849833e945089061a655e6"
+      },
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-libyuv",
+      "name": "libyuv",
+      "version": "8fde69a1903629131d371cc072e6409cbe646014",
+      "source": "https://chromium.googlesource.com/libyuv/libyuv",
+      "evidence": [
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "query": {
+        "commit": "8fde69a1903629131d371cc072e6409cbe646014"
+      },
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-rust-library",
+      "name": "rust-library",
+      "version": "b8794ab3b96cbe1cd0698ecec35b7ffcedc9e995",
+      "source": "https://github.com/rust-lang/rust",
+      "evidence": [
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "query": {
+        "commit": "b8794ab3b96cbe1cd0698ecec35b7ffcedc9e995"
       },
       "parent": "pdfium"
     },
     {
       "id": "pdfium-llvm_libc",
       "name": "llvm_libc",
-      "version": "7840ec9fbb6be122103494a8f763e45775ef6353",
+      "version": "a2c6266803b7208fa36f443bac0fd40279ea35c8",
       "source": "https://pdfium.googlesource.com/pdfium",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
       ],
       "role": "library declared by binary notice",
       "query": {
-        "commit": "7840ec9fbb6be122103494a8f763e45775ef6353"
+        "commit": "a2c6266803b7208fa36f443bac0fd40279ea35c8"
       },
       "parent": "pdfium"
     },
@@ -674,8 +721,8 @@
       "version": "f7356eed293f8208c40b3c1b344a50bd70971983",
       "source": "https://pdfium.googlesource.com/pdfium",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
       ],
       "role": "library declared by binary notice",
       "query": {
@@ -686,31 +733,34 @@
     {
       "id": "pdfium-zlib",
       "name": "zlib",
-      "version": "9f9f52c60a14e8e772fb561029ae0a121fef7609",
+      "version": "02826dbec8efeccfcd8960142c75fd704f0ddd03",
       "source": "https://pdfium.googlesource.com/pdfium",
       "evidence": [
-        "licenses/pdfium-8179/manifest.json",
-        "tools/security/pdfium-8179-deps.json"
+        "licenses/pdfium-8244/manifest.json",
+        "tools/security/pdfium-8244-deps.json"
       ],
       "role": "library declared by binary notice",
       "query": {
-        "commit": "9f9f52c60a14e8e772fb561029ae0a121fef7609"
+        "commit": "02826dbec8efeccfcd8960142c75fd704f0ddd03"
       },
       "parent": "pdfium"
     }
   ],
   "metadata": {
-    "tools/security/pdfium-8179-deps.json": "6491b83a38c363cca2e1a72021158d6d635e7b7ca638dd0e2311784fdbe71186",
-    "cmake/Dependencies.cmake": "92a2f765085b4ad52737f667900b2dc40e78a5b4e804f2bbe7e6d31b46b53f75",
-    "licenses/pdfium-8179/manifest.json": "e537113ac84ebce634bd2af0a78b47c665ae06dc5298124e0d7cf8b99b5f020a",
+    "tools/security/pdfium-8244-deps.json": "32824cac37e3860f9f36134d8e34629a6ac4fa4265d7d3644f88878bb7a7c99a",
+    "cmake/Dependencies.cmake": "b765d4788d5d5dee0ca0d0ced4541bb1284598cadfbb0ff257a1b8bc4bc0a8b1",
+    "licenses/pdfium-8244/manifest.json": "c3c25e1d21b7f136c47365b1bc238784b64ad5a72690bf683cbfea011a0e0fd2",
     "tools/security/portals-0.16.0.json": "40858909465f757b3ee64c482ee3b2cabb1145cb9e34480718ce54461315e101",
-    "cmake/OpdsDependencies.cmake": "2a36fccea26e24e07a1743df346fb51453ac1dc3428930592ae5bdeee25cf330",
-    "cmake/Pdfium.cmake": "ccc8d0b8af55b4cfb5e3808edd1796cfaa0a8fb7f641d100e5437be07255a93a",
+    "cmake/OpdsDependencies.cmake": "1bafed3185ec2b3708ff5820ddc24df6cb36b48350aadce9a119a9c982921a87",
+    "cmake/Pdfium.cmake": "fc004a6c87aacdcac7f00b3475ff1089716e5437328a09857f09716a77a883de",
     "cmake/EncodingDependencies.cmake": "fe8166c111ba16b5af67f2e89ae38e8e96407c4603dc76881b54f6d225e9daa4",
     "tools/ci/fetch_portals.py": "719f6666be32e512ed4f9de285ec69751d400324184c0957154d929f12e1f9cc",
     "libs/mobi/NOTICE.md": "0f0a197b274d3f8e6294a9d9642515e8c071a10bccfca7a74a77e50ae1ef1416",
     "src/formats/djvu/NOTICE.md": "087c3479133f0f94d4d90ca130c1633ca5273bba6d6edd4988c5349d71716d6a",
-    "src/formats/chm/NOTICE.md": "5b1097ce7668863d90f39475b705dfd86f8822debb18449880228c76ef5def02"
+    "src/formats/chm/NOTICE.md": "5b1097ce7668863d90f39475b705dfd86f8822debb18449880228c76ef5def02",
+    "licenses/md4c-LICENSE.md": "e547c9a66c120b19f9838a1f7c2f51137f5c71ba27b70c3611b673f2cdb4e02e",
+    "licenses/curl-COPYING.txt": "82f2f4427d6545ee5aaac4f0b80428da6cc8ba41c2cf5da3a03680ec327b9681",
+    "tools/security/bundled-sources.json": "17438b80edeb3d92d7b7c47cfc0faedce19fe9dc84634f40dbeec7d514355626"
   },
   "cmake_roots": [
     "CMakeLists.txt",
@@ -762,8 +812,10 @@
   "limitations": [
     "Pre-build inventory, not binary reachability analysis. Adapted components are queried against upstream revisions conservatively.",
     "Portals 0.16.0 source metadata is copied from its SHA-256 verified release archive. Build overrides require their own provenance.",
-    "PDFium child identities derive from its pinned DEPS and retained binary notices. In-tree components without separate revisions remain unqueried.",
+    "PDFium identities use pinned DEPS, binary notices and vendor README.pdfium revisions. Queries cover upstream baselines before PDFium patches. AGG is a hard fork without a separate query.",
     "System libraries, compiler runtimes and fixture producer toolchains are outside this source inventory.",
-    "OSV coverage is incomplete. A no-match result does not establish safety."
+    "OSV coverage is incomplete. A no-match result does not establish safety.",
+    "OSV-2022-126 matches the MD4C 0.6.0 tag and commit. OSS-Fuzz reports a verified fix but the published range has no fixed boundary. Reader enables tables. Retain the match pending a confirmed mapping.",
+    "Static SDK data uses upstream snapshots verified against the retained tables and font bytes. These identify matching content, not necessarily the original download commits."
   ]
 }

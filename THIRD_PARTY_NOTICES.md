@@ -12,7 +12,7 @@ Original Reader code is Copyright (c) 2026 ttldtor and licensed under BSL-1.0; t
 | --- | --- | --- | --- |
 | Portals | Installed SDK; record the selected revision with build provenance | Boost Software License 1.0, [distribution license](licenses/portals-LICENSE.txt) | `licenses/portals-LICENSE.txt` |
 | pugixml | `ee86beb30e4973f5feffe3ce63bfa4fbadf72f38` | MIT, [LICENSE.md](https://github.com/zeux/pugixml/blob/ee86beb30e4973f5feffe3ce63bfa4fbadf72f38/LICENSE.md) | `licenses/pugixml-LICENSE.md` |
-| Lexbor | `e142a9b495064cd718cf442ffe23b51ea089d9d6` | Apache 2.0, [LICENSE](https://github.com/lexbor/lexbor/blob/e142a9b495064cd718cf442ffe23b51ea089d9d6/LICENSE) and [NOTICE](https://github.com/lexbor/lexbor/blob/e142a9b495064cd718cf442ffe23b51ea089d9d6/NOTICE) | `licenses/lexbor-LICENSE`, `licenses/lexbor-NOTICE` |
+| Lexbor | 2.7.0 (`de30a79397f8db1c22bce2fd5a792d84fd065762`) | Apache 2.0, [LICENSE](https://github.com/lexbor/lexbor/blob/de30a79397f8db1c22bce2fd5a792d84fd065762/LICENSE) and [NOTICE](https://github.com/lexbor/lexbor/blob/de30a79397f8db1c22bce2fd5a792d84fd065762/NOTICE) | `licenses/lexbor-LICENSE`, `licenses/lexbor-NOTICE` |
 | MD4C | `7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4` (0.6.0) | MIT, [LICENSE.md](https://github.com/mity/md4c/blob/7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4/LICENSE.md) | `licenses/md4c-LICENSE.md` |
 | libarchive | `v3.8.11` | BSD-2-Clause, retained BSD-3-Clause/public-domain portions; BLAKE2 uses its CC0 alternative. [COPYING](https://github.com/libarchive/libarchive/blob/v3.8.11/COPYING) | `licenses/libarchive-COPYING.txt`, `licenses/libarchive-NOTICES.txt` |
 | liblzma | `v5.8.4` | BSD Zero Clause (0BSD), [COPYING](https://github.com/tukaani-project/xz/blob/v5.8.4/COPYING) | `licenses/liblzma-COPYING.txt`, `licenses/liblzma-COPYING.0BSD.txt` |
@@ -107,15 +107,15 @@ not a Reader dependency, and is never invoked by Reader or its tests.
 
 ## Native PDF rendering
 
-PDFium 160.0.8179.0 is loaded from the exact Windows/Linux x64 release archives
+PDFium 162.0.8244.0 is loaded from the exact Windows/Linux x64 release archives
 pinned in `cmake/Pdfium.cmake`; Reader does not discover a system PDF library.
-The [binary wrapper release](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F8179)
-uses PDFium revision `b1a236fed093e71dd4692bc82ab8a52052578bfe` and wrapper
-revision `02feff9f75486f5caac18147db45087b6ffbbec6`. JavaScript and XFA are disabled.
+The [binary wrapper release](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F8244)
+uses PDFium revision `2be387ab2df44893ceeafda0a692c20c48bad941` and wrapper
+revision `b7acff4fd5461dc9d3d44a2b77fcda48da2ebb92`. JavaScript and XFA are disabled.
 Archive/runtime hashes, configuration and notice hashes are retained in
-`licenses/pdfium-8179/manifest.json`. These upstream binaries were not locally reproduced.
+`licenses/pdfium-8244/manifest.json`. These upstream binaries were not locally reproduced.
 
-Preserve the entire `licenses/pdfium-8179` directory beside binary distributions,
+Preserve the entire `licenses/pdfium-8244` directory beside binary distributions,
 along with this notice and the other Reader dependency notices. It includes the
 wrapper's MIT license, PDFium's BSD notice and complete dependency notices.
 The retained bytes come from the Linux package; Windows notice contents differ
@@ -125,7 +125,11 @@ FreeType is selected under its FTL alternative, not GPL; AGG uses its permissive
 scripts and ICU4J documentation scripts; those files are outside the selected
 ICU4C C++ GN source targets. These paragraphs remain intact in the distributed
 notice. The LLVM aggregate notice also retains its upstream compatibility text.
-No GPL/AGPL/LGPL application component was identified in this pinned selection.
+The package now carries Brotli, libyuv and Rust standard library notices.
+The complete Rust notice includes descriptions of development dependencies.
+Neither rug nor gmp-mpfr-sys appears in the Rust standard library lockfile at
+the toolchain revision reported by both archives. Notice files alone cannot
+establish which objects were linked into a prebuilt library.
 This statement concerns selected PDF components; OS and compiler runtimes retain
 their separate licenses.
 
@@ -167,7 +171,7 @@ included in this selection.
 
 ## HTTP and TLS for OPDS
 
-Reader statically links [libcurl 8.23.0](https://curl.se/download/curl-8.23.0.tar.xz)
+Reader statically links [libcurl 8.24.0](https://curl.se/download/curl-8.24.0.tar.xz)
 under the permissive [curl license](licenses/curl-COPYING.txt). Only HTTP and
 HTTPS are enabled. Windows uses the native Schannel TLS backend. Linux statically
 links [Mbed TLS 3.6.6 LTS](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.6)

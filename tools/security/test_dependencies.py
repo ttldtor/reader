@@ -86,6 +86,46 @@ class InventoryContracts(unittest.TestCase):
         self.assertEqual(document["dependencies"], [{"ref": "application", "dependsOn": ["example"]}])
         self.assertEqual(document["compositions"][0]["aggregate"], "incomplete")
 
+    def bundled_child(self, commit=None):
+        parent = self.inventory["components"][0]
+        child = {"id": "child", "parent": parent["id"], "name": "Child", "version": "2",
+                 "role": "adaptation", "evidence": [subject.BUNDLED_SOURCES], "source": parent["source"]}
+        record = {"parent": parent["id"], "parent_version": parent["version"],
+                  "parent_query": parent["query"], "version": "2", "upstream": parent["source"]}
+        if commit:
+            child["query"] = {"commit": commit}
+            record["commit"] = commit
+        else:
+            child["unqueried_reason"] = "hard fork"
+        path = self.root / subject.BUNDLED_SOURCES
+        path.parent.mkdir(parents=True)
+        text = json.dumps({"child": record})
+        path.write_text(text)
+        self.inventory["metadata"][subject.BUNDLED_SOURCES] = hashlib.sha256(text.encode()).hexdigest()
+        self.inventory["components"].append(child)
+        return child
+
+    def test_bundled_query_and_sbom_use_verified_commit(self):
+        child = self.bundled_child("a" * 40)
+        component = subject.make_sbom(self.load())["components"][1]
+        self.assertIn({"name": "dependency:osv-commit", "value": "a" * 40}, component["properties"])
+        child["query"]["commit"] = "b" * 40
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            self.load()
+
+    def test_parent_update_requires_new_bundled_evidence(self):
+        self.bundled_child("a" * 40)
+        self.inventory["components"][0]["query"]["version"] = "v2"
+        with self.assertRaisesRegex(ValueError, "parent changed"):
+            self.load()
+
+    def test_hard_fork_cannot_use_unverified_commit(self):
+        child = self.bundled_child()
+        self.assertEqual(self.load()["components"][1]["unqueried_reason"], "hard fork")
+        child["query"] = {"commit": "c" * 40}
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            self.load()
+
     def test_no_overwrite(self):
         path = self.root / "result.json"
         subject.write_new(path, {"original": True})

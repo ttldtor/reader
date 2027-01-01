@@ -152,7 +152,7 @@ class ReleaseHelperTests(unittest.TestCase):
                      "lexilla-style-data-LICENSE.txt", "scintilla-runtime-LICENSE.txt")
             for name in package.SDK_NOTICES:
                 (licenses / name).write_bytes(("SDK notice " + name).encode())
-            pdfium = root / "licenses/pdfium-8179"
+            pdfium = root / "licenses/pdfium-8244"
             pdfium.mkdir(parents=True)
             (pdfium / "manifest.json").write_text("{}")
             stage = root / "stage"
@@ -179,7 +179,7 @@ class ReleaseHelperTests(unittest.TestCase):
             root = Path(temporary)
             sdk = root / "sdk"
             write_hyphenation_fixture(sdk)
-            pdfium = root / "licenses/pdfium-8179"
+            pdfium = root / "licenses/pdfium-8244"
             pdfium.mkdir(parents=True)
             (pdfium / "manifest.json").write_text("{}")
             stage = root / "stage"
@@ -241,7 +241,7 @@ class ReleaseHelperTests(unittest.TestCase):
             notices.mkdir(parents=True)
             for name in package.DRAWING_NOTICES:
                 (notices / name).write_text("drawing " + name)
-            pdfium = root / "licenses/pdfium-8179"
+            pdfium = root / "licenses/pdfium-8244"
             pdfium.mkdir(parents=True)
             (pdfium / "manifest.json").write_text("{}")
             with patch.object(package, "ROOT", root), patch.object(package, "PROJECT_NOTICES", ()), \

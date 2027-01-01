@@ -1,0 +1,102 @@
+{
+  "pdfium-lcms": {
+    "parent": "pdfium",
+    "parent_version": "162.0.8244.0",
+    "metadata": "https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/third_party/lcms/README.pdfium",
+    "metadata_sha256": "177fc3eb5e1bbf566ebe383e68e08ff7cd198fde05098283ae10050e16df9e95",
+    "version": "lcms2.19.1",
+    "upstream": "https://github.com/mm2/Little-CMS",
+    "tree": "a8665853af18c455eb2c29ecf9a80b2992665a9a",
+    "commit": "21c582a594fe5279f90c0b93437c398f93bf62b0",
+    "parent_query": {
+      "commit": "2be387ab2df44893ceeafda0a692c20c48bad941"
+    }
+  },
+  "pdfium-libopenjpeg": {
+    "parent": "pdfium",
+    "parent_version": "162.0.8244.0",
+    "metadata": "https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/third_party/libopenjpeg/README.pdfium",
+    "metadata_sha256": "0819b88a0e2664e978e87aeee57dd30bc8c032a8719796813de5352c0364c10c",
+    "version": "2.5.4",
+    "upstream": "https://github.com/uclouvain/openjpeg",
+    "tree": "6169f385dac71bc0a02a7b9eae48576dce47b7f2",
+    "commit": "6c4a29b00211eb0430fa0e5e890f1ce5c80f409f",
+    "parent_query": {
+      "commit": "2be387ab2df44893ceeafda0a692c20c48bad941"
+    }
+  },
+  "pdfium-agg23": {
+    "parent": "pdfium",
+    "parent_version": "162.0.8244.0",
+    "metadata": "https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/third_party/agg23/README.pdfium",
+    "metadata_sha256": "bd0f79785c304f1b9458fd988cb9c5119ec9744ef731baa34750d87e2aa7b4f0",
+    "version": "2.3",
+    "upstream": "https://sourceforge.net/projects/agg/",
+    "tree": "b95f4d1ad78e079aa407a477783b8e5bb8074d4a",
+    "update": "Static.HardFork(https://crbug.com/538320033)",
+    "parent_query": {
+      "commit": "2be387ab2df44893ceeafda0a692c20c48bad941"
+    }
+  },
+  "sdk-whatwg-encoding": {
+    "parent": "portals-sdk",
+    "parent_version": "0.16.0",
+    "version": "2024-09-18",
+    "upstream": "https://github.com/whatwg/encoding",
+    "commit": "2c3853e461afd718be198772170d024e427aee21",
+    "license_sha256": "85dc6f5ccb57a6fe8c33d158f9fc8fc7ee5655a5d3db2cdd131c6a3d0f48a864",
+    "indexes": [
+      {
+        "name": "Windows-1251",
+        "identifier": "7592ef921679ba168b00a9e9afa3b4eebd67bf13dc7e84c4b6e120de856826e0",
+        "official_file_sha256": "bf29b6293d8b5f8011804c575b78a3b589a3fd6a4ace29ff788e3445157a13c0",
+        "uint32le_payload_sha256": "ca83720c744518ec33d79b998618af74564591376d010dec4c848b6f75f1e8ae"
+      },
+      {
+        "name": "Windows-1252",
+        "identifier": "e56d49d9176e9a412283cf29ac9bd613f5620462f2a080a84eceaf974cfa18b7",
+        "official_file_sha256": "2c5fa192d566f92b8b9e6e116255b1f94016b4ece5b9dacb3b98be70b8c60795",
+        "uint32le_payload_sha256": "ca442906da34b5376d660c3075b1bfc3b30f1d6a7131e900d7210ee99cbc7a65"
+      }
+    ],
+    "parent_query": {
+      "package": {
+        "name": "https://github.com/ttldtor/portals",
+        "ecosystem": "GIT"
+      },
+      "version": "v0.16.0"
+    }
+  },
+  "sdk-drawing-fonts": {
+    "parent": "portals-sdk",
+    "parent_version": "0.16.0",
+    "version": "ffebf8c1ee449e544955a7e813c54f9b73848eac",
+    "upstream": "https://github.com/notofonts/noto-fonts",
+    "commit": "ffebf8c1ee449e544955a7e813c54f9b73848eac",
+    "license_sha256": "0dab92d0544f7b233403f14b84a663bdbfa746982eda629e7f4f9ffe1b036feb",
+    "fonts": [
+      {
+        "file": "NotoSerif-Regular.ttf",
+        "sha256": "c8f669ceb2c9c60ccf55198b305e08a997ffca79a38cc7eeb551e643cbe66505",
+        "official_url": "https://raw.githubusercontent.com/notofonts/noto-fonts/ffebf8c1ee449e544955a7e813c54f9b73848eac/hinted/ttf/NotoSerif/NotoSerif-Regular.ttf"
+      },
+      {
+        "file": "NotoSans-Regular.ttf",
+        "sha256": "b85c38ecea8a7cfb39c24e395a4007474fa5a4fc864f6ee33309eb4948d232d5",
+        "official_url": "https://raw.githubusercontent.com/notofonts/noto-fonts/ffebf8c1ee449e544955a7e813c54f9b73848eac/hinted/ttf/NotoSans/NotoSans-Regular.ttf"
+      },
+      {
+        "file": "NotoSansMono-Regular.ttf",
+        "sha256": "d9e2b23d19f8230be7146f409a52b1d23117e635e28f2e2892cf91b7382f325b",
+        "official_url": "https://raw.githubusercontent.com/notofonts/noto-fonts/ffebf8c1ee449e544955a7e813c54f9b73848eac/hinted/ttf/NotoSansMono/NotoSansMono-Regular.ttf"
+      }
+    ],
+    "parent_query": {
+      "package": {
+        "name": "https://github.com/ttldtor/portals",
+        "ecosystem": "GIT"
+      },
+      "version": "v0.16.0"
+    }
+  }
+}

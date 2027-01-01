@@ -1,6 +1,7 @@
 // Copyright (c) 2026 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "../src/formats/rtf_hex.hpp"
 #include "reader/document.hpp"
 #include <algorithm>
 #include <chrono>
@@ -719,10 +720,23 @@ void independentWorkBudget(Fixtures &fixtures) {
     ErrorCode::LIMIT_EXCEEDED);
 }
 
+void hexEscapes() {
+  using formats::decodeRtfHexByte;
+
+  check(decodeRtfHexByte("00") == 0 && decodeRtfHexByte("fF") == 255, "RTF hex byte boundaries");
+  check(decodeRtfHexByte("A9") == 0xa9, "RTF hex nibble order");
+
+  for (const auto digits : {"", "a", "a}", "gg", "x1", "1x", "000"}) {
+    rejects([&] {
+      decodeRtfHexByte(digits);
+    });
+  }
+}
+
 void malformedAndBounds(Fixtures &fixtures) {
   for (const auto source : {"", "plain", "{\\rtf2 x}", "{\\rtf1 x", "{\\rtf1 x}}", "{\\rtf1 x} trailing",
-                            "{\\rtf1 \\'a}", "{\\rtf1 \\'zz}", "{\\rtf1 \\foo2147483648 x}", "{\\rtf1 \\foo- x}",
-                            "{\\rtf1 \\bin-1 x}", "{\\rtf1 \\bin9 x}", "{\\rtf1 \\u x}", "{\\rtf1 \\deff-1 x}"}) {
+                            "{\\rtf1 \\foo2147483648 x}", "{\\rtf1 \\foo- x}", "{\\rtf1 \\bin-1 x}",
+                            "{\\rtf1 \\bin9 x}", "{\\rtf1 \\u x}", "{\\rtf1 \\deff-1 x}"}) {
     rejects([&] {
       loadBook(fixtures.write(source));
     });
@@ -804,6 +818,7 @@ int main() {
     hiddenDestinationsAndListMarkers(fixtures);
     readableTables(fixtures);
     independentWorkBudget(fixtures);
+    hexEscapes();
     malformedAndBounds(fixtures);
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
