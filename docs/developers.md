@@ -782,3 +782,6 @@ Optional chemistry: `READER_ENABLE_NATIVE_CHEMISTRY=ON`; see the [component and 
 [Security tools](../tools/security/README.md) provide the local workflow policy checker,
 read-only repository protection report and offline tests. All tools expose --help.
 See [SECURITY.md](../SECURITY.md) for private reporting and release attestations.
+
+Use the [dependency inventory](security-dependencies.md) to check pinned identities, produce a CycloneDX SBOM and query OSV.
+See [static analysis](static-analysis.md) and [runtime sanitizers](sanitizers.md) for coverage and CI limits.

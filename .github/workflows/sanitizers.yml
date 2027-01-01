@@ -44,8 +44,9 @@ jobs:
       ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
       TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
-      BUILD_DIR: ${{ runner.temp }}/sanitizer-build
     steps:
+      - name: Select a private build directory
+        run: echo "BUILD_DIR=$RUNNER_TEMP/sanitizer-build" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
