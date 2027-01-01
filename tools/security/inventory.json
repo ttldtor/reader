@@ -1,0 +1,769 @@
+{
+  "project": "Reader",
+  "components": [
+    {
+      "id": "pugixml",
+      "name": "pugixml",
+      "version": "ee86beb30e4973f5feffe3ce63bfa4fbadf72f38",
+      "source": "https://github.com/zeux/pugixml",
+      "evidence": [
+        "cmake/Dependencies.cmake"
+      ],
+      "role": "runtime library",
+      "query": {
+        "commit": "ee86beb30e4973f5feffe3ce63bfa4fbadf72f38"
+      },
+      "sha256": "51c102d4187fac99daa38af281b0772c5e6c586f65004cdc63f8f2e011a21492"
+    },
+    {
+      "id": "lexbor",
+      "name": "Lexbor",
+      "version": "e142a9b495064cd718cf442ffe23b51ea089d9d6",
+      "source": "https://github.com/lexbor/lexbor",
+      "evidence": [
+        "cmake/Dependencies.cmake"
+      ],
+      "role": "runtime library",
+      "query": {
+        "commit": "e142a9b495064cd718cf442ffe23b51ea089d9d6"
+      },
+      "sha256": "de42d7184c547a466f1b6f0998b5271b2c6b9a406dece64515337a8b5a2984ee"
+    },
+    {
+      "id": "miniz",
+      "name": "miniz",
+      "version": "3.1.2",
+      "source": "https://github.com/richgel999/miniz",
+      "evidence": [
+        "cmake/Dependencies.cmake"
+      ],
+      "role": "runtime library",
+      "query": {
+        "package": {
+          "name": "https://github.com/richgel999/miniz",
+          "ecosystem": "GIT"
+        },
+        "version": "3.1.2"
+      },
+      "sha256": "98468f8924934b723276680f85238b6c78bf1f8b49b4459cc9b7214a20e2e9fb"
+    },
+    {
+      "id": "stb",
+      "name": "stb_image",
+      "version": "6b5799bae8a1fe3792691ef4b72ae26434c3e799",
+      "source": "https://github.com/nothings/stb",
+      "evidence": [
+        "cmake/Dependencies.cmake"
+      ],
+      "role": "runtime library",
+      "query": {
+        "commit": "6b5799bae8a1fe3792691ef4b72ae26434c3e799"
+      },
+      "sha256": "87e9ecd2d2e0cb8fa35bf5a93ea6ca3999595ea4f0a4738ed1aac0a34cbd4da9"
+    },
+    {
+      "id": "reader_sqlite_source",
+      "name": "SQLite",
+      "version": "version-3.54.1",
+      "source": "https://github.com/sqlite/sqlite",
+      "evidence": [
+        "cmake/Dependencies.cmake"
+      ],
+      "role": "runtime library",
+      "query": {
+        "package": {
+          "name": "https://github.com/sqlite/sqlite",
+          "ecosystem": "GIT"
+        },
+        "version": "version-3.54.1"
+      },
+      "sha256": "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9"
+    },
+    {
+      "id": "md4c",
+      "name": "MD4C",
+      "version": "7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4",
+      "source": "https://github.com/mity/md4c",
+      "evidence": [
+        "cmake/Dependencies.cmake"
+      ],
+      "role": "runtime library",
+      "query": {
+        "commit": "7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4"
+      },
+      "sha256": "924d9a5443b7fa44a341feb027ae7bfd5db7696278920b17474799dce06ed959"
+    },
+    {
+      "id": "xz",
+      "name": "XZ liblzma",
+      "version": "v5.8.4",
+      "source": "https://github.com/tukaani-project/xz",
+      "evidence": [
+        "cmake/Dependencies.cmake"
+      ],
+      "role": "runtime library",
+      "query": {
+        "package": {
+          "name": "https://github.com/tukaani-project/xz",
+          "ecosystem": "GIT"
+        },
+        "version": "v5.8.4"
+      },
+      "sha256": "b6b34c52e672e810d339db14e0c10b5b6f5f67a30d8d05cdac5d8cb4d82f78d5"
+    },
+    {
+      "id": "libarchive",
+      "name": "libarchive",
+      "version": "v3.8.11",
+      "source": "https://github.com/libarchive/libarchive",
+      "evidence": [
+        "cmake/Dependencies.cmake"
+      ],
+      "role": "runtime library",
+      "query": {
+        "package": {
+          "name": "https://github.com/libarchive/libarchive",
+          "ecosystem": "GIT"
+        },
+        "version": "v3.8.11"
+      },
+      "sha256": "6e9560b2e0659ff688c5efb7717a68bb06b28ef65a69addcd6c424eaf9c319b1"
+    },
+    {
+      "id": "reader_ced_source",
+      "name": "Compact Encoding Detection",
+      "version": "d127078cedef9c6642cbe592dacdd2292b50bb19",
+      "source": "https://github.com/google/compact_enc_det",
+      "evidence": [
+        "cmake/EncodingDependencies.cmake"
+      ],
+      "role": "runtime library",
+      "query": {
+        "commit": "d127078cedef9c6642cbe592dacdd2292b50bb19"
+      },
+      "sha256": "64ac9ec452931253e687939198fbd7236d764f3670bfcb61b3b7f6c40d5332e0"
+    },
+    {
+      "id": "reader_mbedtls",
+      "name": "Mbed TLS",
+      "version": "mbedtls-3.6.6",
+      "source": "https://github.com/Mbed-TLS/mbedtls",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "runtime library",
+      "query": {
+        "package": {
+          "name": "https://github.com/Mbed-TLS/mbedtls",
+          "ecosystem": "GIT"
+        },
+        "version": "mbedtls-3.6.6"
+      },
+      "sha256": "8fb65fae8dcae5840f793c0a334860a411f884cc537ea290ce1c52bb64ca007a"
+    },
+    {
+      "id": "reader_curl_source",
+      "name": "curl",
+      "version": "curl-8_23_0",
+      "source": "https://github.com/curl/curl",
+      "evidence": [
+        "cmake/OpdsDependencies.cmake"
+      ],
+      "role": "runtime library",
+      "query": {
+        "package": {
+          "name": "https://github.com/curl/curl",
+          "ecosystem": "GIT"
+        },
+        "version": "curl-8_23_0"
+      },
+      "sha256": "8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5"
+    },
+    {
+      "id": "portals-sdk",
+      "name": "Portals SDK",
+      "version": "0.16.0",
+      "source": "https://github.com/ttldtor/portals",
+      "evidence": [
+        "tools/ci/fetch_portals.py",
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "prebuilt native SDK",
+      "query": {
+        "package": {
+          "name": "https://github.com/ttldtor/portals",
+          "ecosystem": "GIT"
+        },
+        "version": "v0.16.0"
+      }
+    },
+    {
+      "id": "pdfium",
+      "name": "PDFium",
+      "version": "160.0.8179.0",
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "cmake/Pdfium.cmake",
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "prebuilt native PDF parser",
+      "query": {
+        "commit": "b1a236fed093e71dd4692bc82ab8a52052578bfe"
+      }
+    },
+    {
+      "id": "pdfium-wrapper",
+      "name": "pdfium-binaries wrapper",
+      "version": "02feff9f75486f5caac18147db45087b6ffbbec6",
+      "source": "https://github.com/bblanchon/pdfium-binaries",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json"
+      ],
+      "role": "binary packaging",
+      "query": {
+        "commit": "02feff9f75486f5caac18147db45087b6ffbbec6"
+      },
+      "parent": "pdfium"
+    },
+    {
+      "id": "adapted-mobi",
+      "name": "foliate-js MOBI adaptation",
+      "version": "78914aef4466eb960965702401634c2cb348e9b1",
+      "source": "https://github.com/johnfactotum/foliate-js",
+      "evidence": [
+        "libs/mobi/NOTICE.md"
+      ],
+      "role": "adapted native parser",
+      "query": {
+        "commit": "78914aef4466eb960965702401634c2cb348e9b1"
+      }
+    },
+    {
+      "id": "adapted-djvu",
+      "name": "djvu-rs adaptation",
+      "version": "c8e86c93214f9f10093c2c696945cfef0c9e500d",
+      "source": "https://github.com/matyushkin/djvu-rs",
+      "evidence": [
+        "src/formats/djvu/NOTICE.md"
+      ],
+      "role": "adapted native parser",
+      "query": {
+        "commit": "c8e86c93214f9f10093c2c696945cfef0c9e500d"
+      }
+    },
+    {
+      "id": "adapted-chm",
+      "name": "CHMate adaptation",
+      "version": "03cd69876e2efafc929a699fba3065c406df2786",
+      "source": "https://github.com/Alpaq92/CHMate",
+      "evidence": [
+        "src/formats/chm/NOTICE.md"
+      ],
+      "role": "adapted native parser",
+      "query": {
+        "commit": "03cd69876e2efafc929a699fba3065c406df2786"
+      }
+    },
+    {
+      "id": "sdk-utf8proc",
+      "name": "utf8proc",
+      "version": "79cdd5ab40c79afa559f689ffc13b76812dee1ac",
+      "source": "https://github.com/JuliaStrings/utf8proc",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "runtime library",
+      "query": {
+        "commit": "79cdd5ab40c79afa559f689ffc13b76812dee1ac"
+      },
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "sdk-zlib",
+      "name": "zlib",
+      "version": "v1.4",
+      "source": "https://github.com/madler/zlib",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "optional gzip decoder subset",
+      "query": {
+        "package": {
+          "name": "https://github.com/madler/zlib",
+          "ecosystem": "GIT"
+        },
+        "version": "v1.4"
+      },
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "sdk-monocypher",
+      "name": "Monocypher",
+      "version": "ab2b16dd619ad5f6979a4fbe69cfa324a6fcc35f",
+      "source": "https://github.com/LoupVaillant/Monocypher",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "runtime library",
+      "query": {
+        "commit": "ab2b16dd619ad5f6979a4fbe69cfa324a6fcc35f"
+      },
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "sdk-pfr",
+      "name": "Boost.PFR",
+      "version": "401385c240027423acbb1eb6dea2abe0043db5aa",
+      "source": "https://github.com/boostorg/pfr",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "runtime header library",
+      "query": {
+        "commit": "401385c240027423acbb1eb6dea2abe0043db5aa"
+      },
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "sdk-doctest",
+      "name": "doctest",
+      "version": "v2.4.11",
+      "source": "https://github.com/doctest/doctest",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "test library",
+      "query": {
+        "package": {
+          "name": "https://github.com/doctest/doctest",
+          "ecosystem": "GIT"
+        },
+        "version": "v2.4.11"
+      },
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "sdk-lyra",
+      "name": "Lyra",
+      "version": "4186a07f52392aaac31726c64c574d3496cdc13a",
+      "source": "https://github.com/bfgroup/Lyra",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "optional tool argument parser",
+      "query": {
+        "commit": "4186a07f52392aaac31726c64c574d3496cdc13a"
+      },
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "sdk-doxygen-awesome",
+      "name": "doxygen-awesome-css",
+      "version": "46483f1e5a70ffb9ecd3b82d0a1cd1b24edf13da",
+      "source": "https://github.com/jothepro/doxygen-awesome-css",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "documentation assets",
+      "query": {
+        "commit": "46483f1e5a70ffb9ecd3b82d0a1cd1b24edf13da"
+      },
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "sdk-whatwg-encoding",
+      "name": "WHATWG Encoding indexes",
+      "version": "2024-09-18",
+      "source": "https://github.com/whatwg/encoding",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "static encoding data",
+      "unqueried_reason": "Static data or upstream metadata has no complete immutable version",
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "sdk-hyphenation",
+      "name": "tex-hyphen",
+      "version": "5684c0f51c0b81133db2efbe60a408b4155a3ff5",
+      "source": "https://github.com/hyphenation/tex-hyphen",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "static word hyphenation data",
+      "query": {
+        "commit": "5684c0f51c0b81133db2efbe60a408b4155a3ff5"
+      },
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "sdk-textual",
+      "name": "Textual palette adaptation",
+      "version": "06dbeef4bb70fb718236aa418ed658ef4667a126",
+      "source": "https://github.com/Textualize/textual",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "adapted static colors",
+      "query": {
+        "commit": "06dbeef4bb70fb718236aa418ed658ef4667a126"
+      },
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "sdk-lexilla",
+      "name": "Lexilla",
+      "version": "4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8",
+      "source": "https://github.com/ScintillaOrg/lexilla",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "adapted native lexer library",
+      "query": {
+        "commit": "4f0cf899f01497e7f45ab4c5ffee1cdbf27f86b8"
+      },
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "sdk-scintilla",
+      "name": "Scintilla interface headers",
+      "version": "c4f161912f4afff81b0697f52f78ad7f0620ac25",
+      "source": "https://github.com/mirror/scintilla",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "interface headers",
+      "query": {
+        "commit": "c4f161912f4afff81b0697f52f78ad7f0620ac25"
+      },
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "sdk-scite-data",
+      "name": "SciTE keyword data",
+      "version": "d166c05a44a7177c2771805267345d37adc1211f",
+      "source": "https://github.com/mirror/scite",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "static keyword data",
+      "query": {
+        "commit": "d166c05a44a7177c2771805267345d37adc1211f"
+      },
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "sdk-drawing-stb",
+      "name": "stb_truetype adaptation",
+      "version": "6b5799bae8a1fe3792691ef4b72ae26434c3e799",
+      "source": "https://github.com/nothings/stb",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "optional patched native font parser",
+      "query": {
+        "commit": "6b5799bae8a1fe3792691ef4b72ae26434c3e799"
+      },
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "sdk-drawing-fonts",
+      "name": "Noto drawing fonts",
+      "version": null,
+      "source": "https://github.com/notofonts/noto-fonts",
+      "evidence": [
+        "tools/security/portals-0.16.0.json"
+      ],
+      "role": "optional embedded font data",
+      "unqueried_reason": "Static data or upstream metadata has no complete immutable version",
+      "parent": "portals-sdk"
+    },
+    {
+      "id": "pdfium-abseil",
+      "name": "abseil",
+      "version": "56722f9eb6f40fb1a140caffd36e8f1f61b57aaf",
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "query": {
+        "commit": "56722f9eb6f40fb1a140caffd36e8f1f61b57aaf"
+      },
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-agg23",
+      "name": "agg23",
+      "version": null,
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "unqueried_reason": "Bundled PDFium source component without separate revision in retained DEPS",
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-dragonbox",
+      "name": "dragonbox",
+      "version": "beeeef91cf6fef89a4d4ba5e95d47ca64ccb3a44",
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "query": {
+        "commit": "beeeef91cf6fef89a4d4ba5e95d47ca64ccb3a44"
+      },
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-fast_float",
+      "name": "fast_float",
+      "version": "42f254836ee416ffcf2f4e6576260003ac33d48c",
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "query": {
+        "commit": "42f254836ee416ffcf2f4e6576260003ac33d48c"
+      },
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-freetype",
+      "name": "freetype",
+      "version": "2b01fa2d6723bf12490822268c9627697ed89643",
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "query": {
+        "commit": "2b01fa2d6723bf12490822268c9627697ed89643"
+      },
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-harfbuzz",
+      "name": "harfbuzz",
+      "version": "ff36703b95013ec1d437e6038e1aa7c881275f4e",
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "query": {
+        "commit": "ff36703b95013ec1d437e6038e1aa7c881275f4e"
+      },
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-highway",
+      "name": "highway",
+      "version": "2607d3b5b0113992fe84d3848859eae13b3b52c1",
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "query": {
+        "commit": "2607d3b5b0113992fe84d3848859eae13b3b52c1"
+      },
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-icu",
+      "name": "icu",
+      "version": "a0ea93436c528ca316a6e698e483e258839101a5",
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "query": {
+        "commit": "a0ea93436c528ca316a6e698e483e258839101a5"
+      },
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-lcms",
+      "name": "lcms",
+      "version": null,
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "unqueried_reason": "Bundled PDFium source component without separate revision in retained DEPS",
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-jpeg_turbo",
+      "name": "jpeg_turbo",
+      "version": "640f254ad0fa03f6b1f29f89b7dd9366f2f6e533",
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "parent": "pdfium",
+      "query": {
+        "commit": "640f254ad0fa03f6b1f29f89b7dd9366f2f6e533"
+      }
+    },
+    {
+      "id": "pdfium-libopenjpeg",
+      "name": "libopenjpeg",
+      "version": null,
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "unqueried_reason": "Bundled PDFium source component without separate revision in retained DEPS",
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-libpng",
+      "name": "libpng",
+      "version": "0179a807421cf96731cdfa10008bba04fda243c1",
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "query": {
+        "commit": "0179a807421cf96731cdfa10008bba04fda243c1"
+      },
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-llvm_libc",
+      "name": "llvm_libc",
+      "version": "7840ec9fbb6be122103494a8f763e45775ef6353",
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "query": {
+        "commit": "7840ec9fbb6be122103494a8f763e45775ef6353"
+      },
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-simdutf",
+      "name": "simdutf",
+      "version": "f7356eed293f8208c40b3c1b344a50bd70971983",
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "query": {
+        "commit": "f7356eed293f8208c40b3c1b344a50bd70971983"
+      },
+      "parent": "pdfium"
+    },
+    {
+      "id": "pdfium-zlib",
+      "name": "zlib",
+      "version": "9f9f52c60a14e8e772fb561029ae0a121fef7609",
+      "source": "https://pdfium.googlesource.com/pdfium",
+      "evidence": [
+        "licenses/pdfium-8179/manifest.json",
+        "tools/security/pdfium-8179-deps.json"
+      ],
+      "role": "library declared by binary notice",
+      "query": {
+        "commit": "9f9f52c60a14e8e772fb561029ae0a121fef7609"
+      },
+      "parent": "pdfium"
+    }
+  ],
+  "metadata": {
+    "tools/security/pdfium-8179-deps.json": "6491b83a38c363cca2e1a72021158d6d635e7b7ca638dd0e2311784fdbe71186",
+    "cmake/Dependencies.cmake": "92a2f765085b4ad52737f667900b2dc40e78a5b4e804f2bbe7e6d31b46b53f75",
+    "licenses/pdfium-8179/manifest.json": "e537113ac84ebce634bd2af0a78b47c665ae06dc5298124e0d7cf8b99b5f020a",
+    "tools/security/portals-0.16.0.json": "40858909465f757b3ee64c482ee3b2cabb1145cb9e34480718ce54461315e101",
+    "cmake/OpdsDependencies.cmake": "2a36fccea26e24e07a1743df346fb51453ac1dc3428930592ae5bdeee25cf330",
+    "cmake/Pdfium.cmake": "ccc8d0b8af55b4cfb5e3808edd1796cfaa0a8fb7f641d100e5437be07255a93a",
+    "cmake/EncodingDependencies.cmake": "fe8166c111ba16b5af67f2e89ae38e8e96407c4603dc76881b54f6d225e9daa4",
+    "tools/ci/fetch_portals.py": "719f6666be32e512ed4f9de285ec69751d400324184c0957154d929f12e1f9cc",
+    "libs/mobi/NOTICE.md": "0f0a197b274d3f8e6294a9d9642515e8c071a10bccfca7a74a77e50ae1ef1416",
+    "src/formats/djvu/NOTICE.md": "087c3479133f0f94d4d90ca130c1633ca5273bba6d6edd4988c5349d71716d6a",
+    "src/formats/chm/NOTICE.md": "5b1097ce7668863d90f39475b705dfd86f8822debb18449880228c76ef5def02"
+  },
+  "cmake_roots": [
+    "CMakeLists.txt",
+    "cmake",
+    "libs"
+  ],
+  "fetchcontent": {
+    "cmake/Dependencies.cmake:portals": [
+      "portals-sdk"
+    ],
+    "cmake/Dependencies.cmake:pugixml": [
+      "pugixml"
+    ],
+    "cmake/Dependencies.cmake:lexbor": [
+      "lexbor"
+    ],
+    "cmake/Dependencies.cmake:miniz": [
+      "miniz"
+    ],
+    "cmake/Dependencies.cmake:stb": [
+      "stb"
+    ],
+    "cmake/Dependencies.cmake:reader_sqlite_source": [
+      "reader_sqlite_source"
+    ],
+    "cmake/Dependencies.cmake:md4c": [
+      "md4c"
+    ],
+    "cmake/Dependencies.cmake:xz": [
+      "xz"
+    ],
+    "cmake/Dependencies.cmake:libarchive": [
+      "libarchive"
+    ],
+    "cmake/EncodingDependencies.cmake:reader_ced_source": [
+      "reader_ced_source"
+    ],
+    "cmake/OpdsDependencies.cmake:reader_mbedtls": [
+      "reader_mbedtls"
+    ],
+    "cmake/OpdsDependencies.cmake:reader_curl_source": [
+      "reader_curl_source"
+    ],
+    "cmake/Pdfium.cmake:reader_pdfium": [
+      "pdfium"
+    ]
+  },
+  "vendor_roots": {},
+  "limitations": [
+    "Pre-build inventory, not binary reachability analysis. Adapted components are queried against upstream revisions conservatively.",
+    "Portals 0.16.0 source metadata is copied from its SHA-256 verified release archive. Build overrides require their own provenance.",
+    "PDFium child identities derive from its pinned DEPS and retained binary notices. In-tree components without separate revisions remain unqueried.",
+    "System libraries, compiler runtimes and fixture producer toolchains are outside this source inventory.",
+    "OSV coverage is incomplete. A no-match result does not establish safety."
+  ]
+}
