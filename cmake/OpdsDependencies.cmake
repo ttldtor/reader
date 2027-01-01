@@ -93,8 +93,8 @@ function(reader_configure_http_dependencies)
   endif()
 
   FetchContent_Declare(reader_curl_source
-    URL https://curl.se/download/curl-8.23.0.tar.xz
-    URL_HASH SHA256=8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5)
+    URL https://curl.se/download/curl-8.24.0.tar.xz
+    URL_HASH SHA256=fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174)
   FetchContent_MakeAvailable(reader_curl_source)
   add_library(reader_curl INTERFACE)
   target_link_libraries(reader_curl INTERFACE CURL::libcurl)

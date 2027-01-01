@@ -165,10 +165,11 @@
     {
       "id": "reader_curl_source",
       "name": "curl",
-      "version": "curl-8_23_0",
+      "version": "curl-8_24_0",
       "source": "https://github.com/curl/curl",
       "evidence": [
-        "cmake/OpdsDependencies.cmake"
+        "cmake/OpdsDependencies.cmake",
+        "licenses/curl-COPYING.txt"
       ],
       "role": "runtime library",
       "query": {
@@ -176,9 +177,9 @@
           "name": "https://github.com/curl/curl",
           "ecosystem": "GIT"
         },
-        "version": "curl-8_23_0"
+        "version": "curl-8_24_0"
       },
-      "sha256": "8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5"
+      "sha256": "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174"
     },
     {
       "id": "portals-sdk",
@@ -735,14 +736,15 @@
     "cmake/Dependencies.cmake": "b765d4788d5d5dee0ca0d0ced4541bb1284598cadfbb0ff257a1b8bc4bc0a8b1",
     "licenses/pdfium-8244/manifest.json": "c3c25e1d21b7f136c47365b1bc238784b64ad5a72690bf683cbfea011a0e0fd2",
     "tools/security/portals-0.16.0.json": "40858909465f757b3ee64c482ee3b2cabb1145cb9e34480718ce54461315e101",
-    "cmake/OpdsDependencies.cmake": "2a36fccea26e24e07a1743df346fb51453ac1dc3428930592ae5bdeee25cf330",
+    "cmake/OpdsDependencies.cmake": "1bafed3185ec2b3708ff5820ddc24df6cb36b48350aadce9a119a9c982921a87",
     "cmake/Pdfium.cmake": "db8e41f2af9e6a5ac72182abaff0868f5d341e46671063b8d5d1217243e48966",
     "cmake/EncodingDependencies.cmake": "fe8166c111ba16b5af67f2e89ae38e8e96407c4603dc76881b54f6d225e9daa4",
     "tools/ci/fetch_portals.py": "719f6666be32e512ed4f9de285ec69751d400324184c0957154d929f12e1f9cc",
     "libs/mobi/NOTICE.md": "0f0a197b274d3f8e6294a9d9642515e8c071a10bccfca7a74a77e50ae1ef1416",
     "src/formats/djvu/NOTICE.md": "087c3479133f0f94d4d90ca130c1633ca5273bba6d6edd4988c5349d71716d6a",
     "src/formats/chm/NOTICE.md": "5b1097ce7668863d90f39475b705dfd86f8822debb18449880228c76ef5def02",
-    "licenses/md4c-LICENSE.md": "e547c9a66c120b19f9838a1f7c2f51137f5c71ba27b70c3611b673f2cdb4e02e"
+    "licenses/md4c-LICENSE.md": "e547c9a66c120b19f9838a1f7c2f51137f5c71ba27b70c3611b673f2cdb4e02e",
+    "licenses/curl-COPYING.txt": "82f2f4427d6545ee5aaac4f0b80428da6cc8ba41c2cf5da3a03680ec327b9681"
   },
   "cmake_roots": [
     "CMakeLists.txt",

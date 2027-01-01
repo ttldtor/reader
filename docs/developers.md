@@ -46,6 +46,19 @@ Presets place outputs in `build/windows-debug` and `build/windows-release`. Use 
 
 CMake FetchContent downloads pinned archives and verifies their hashes. The dependency declarations are in `cmake/Dependencies.cmake`; standalone upstream miniz provides ZIP support; statically linked BSD libarchive 3.8.11 supplies RAR4/RAR5 and 7zip readers. Pinned liblzma 5.8.4 (0BSD) is the only enabled external codec; system codec discovery and dependency tools are disabled. Local source overrides can use CMake's `FETCHCONTENT_SOURCE_DIR_<NAME>` cache variables, but an override changes the source actually tested and must be recorded with verification results. Runtime book loading needs no network or Python installation. PDFium is a separately pinned shared runtime, described below.
 
+The OPDS HTTP transport pins [libcurl 8.24.0](https://curl.se/ch/8.24.0.html),
+released on December 9, 2026. Its archive URL and SHA-256 are in
+[OpdsDependencies.cmake](../cmake/OpdsDependencies.cmake). The release archive
+was checked against the upstream release digest and signed release key described
+in [curl release verification](https://curl.se/docs/verify.html). Its curl license
+notice remains in [curl-COPYING.txt](../licenses/curl-COPYING.txt) and is included
+in the dependency inventory. This version includes upstream fixes for the
+[advisories affecting 8.23.0](https://curl.se/docs/vuln-8.23.0.html).
+Reader keeps HTTP/HTTPS, HTTP/1.1 and a TLS 1.2 minimum, with Schannel on Windows
+and Mbed TLS elsewhere. Proxy, cookies, SSH, HTTP/2, HTTP/3 and the curl command-line
+tool remain disabled. Custom dependency or build overrides need their own
+qualification and advisory applicability review.
+
 ## Linux / WSL2 build
 
 Use a WSL2 Ubuntu shell in Windows Terminal with GCC 13 or newer, Ninja, CMake 3.25 or newer and Python 3. Configure and build from the project directory using `linux-debug` and `linux-release`. These presets use Linux GCC and keep their output separate from the Windows presets.
