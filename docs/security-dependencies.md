@@ -118,10 +118,16 @@ introduced Git revision without a fixed boundary. The original
 [OSS-Fuzz issue](https://issues.oss-fuzz.com/issues/42508248#comment6) is
 marked Fixed (Verified) for a build range from December 2023 to January 2024.
 The pinned tag [includes the upstream history through that interval](https://github.com/mity/md4c/compare/e25ea3d...7fc1815).
-This suggests stale advisory metadata, but the tracker does not identify a
-specific corrected release. Reader uses the native parser with tables enabled,
-so build options alone cannot exclude the report.
+[All six published revisions of the OSV source](https://github.com/google/oss-fuzz-vulns/commits/main/vulns/md4c/OSV-2022-126.yaml)
+through the [October 2026 update](https://github.com/google/oss-fuzz-vulns/blob/f67bc8b6e0a3c4239043b35f33c7941c37e4d722/vulns/md4c/OSV-2022-126.yaml)
+lack a fixed boundary. Versions continued to be added after verification.
+Queries for both the tag and the pinned commit return the same ID. These
+are two views of one advisory. The affected version list alone cannot
+establish that a regression occurred after the tracker verification.
 
-Keep the current tag and the visible audit result pending a corrected OSV
-range or an upstream mapping to a fixed revision. Ordinary compatibility tests
-cannot establish exploitability or resolve the conflicting metadata.
+Reader uses the native parser with tables enabled. Keep the current tag
+and the visible audit result until the provider identifies a fixed revision
+or corrects the range. On a metadata change, recheck both the commit and
+the tag, compare the fixed revision with the selected source and run the
+Markdown tests. A tracker status or successful compatibility run alone
+cannot establish applicability to this build.

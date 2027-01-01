@@ -799,6 +799,6 @@
     "PDFium child identities derive from its pinned DEPS and retained binary notices. In-tree components without separate revisions remain unqueried.",
     "System libraries, compiler runtimes and fixture producer toolchains are outside this source inventory.",
     "OSV coverage is incomplete. A no-match result does not establish safety.",
-    "MD4C v0.6.0 at 7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4 still matches OSV-2022-126. As reviewed on 2027-01-01, the published record has no fixed boundary and no newer release tag was found. Reader enables tables. The signal remains unresolved and is not suppressed."
+    "OSV-2022-126 matches the MD4C 0.6.0 tag and commit. OSS-Fuzz reports a verified fix but the published range has no fixed boundary. Reader enables tables. Retain the match pending a confirmed mapping."
   ]
 }
