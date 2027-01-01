@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "markdown_events.hpp"
+#include "markdown_scratch.hpp"
 #include "markdown_ticks.hpp"
 #include "parse_budget.hpp"
 
@@ -378,6 +379,7 @@ private:
   std::unordered_map<std::string, Note> notes;
   std::vector<std::string> usedNotes;
   InlineContext context;
+  Scratch tableScratch{context.maxScratchBytes};
 
   template <class Value> void appendScratch(std::vector<Value> &destination, Value value) {
     if (destination.size() == destination.capacity()) {
@@ -859,16 +861,16 @@ private:
     sink.leaveBlock(BlockKind::CODE);
   }
 
-  std::vector<std::string_view> cells(std::string_view line) {
+  std::pmr::vector<std::string_view> cells(std::string_view line) {
     line = trim(line);
 
     if (!line.empty() && line.front() == '|') {
       line.remove_prefix(1);
     }
 
-    CodeSpans ticks(line);
+    CodeSpans ticks(line, &tableScratch);
     bool label{};
-    std::vector<std::string_view> result;
+    std::pmr::vector<std::string_view> result{&tableScratch};
     std::size_t start{};
 
     for (std::size_t index = 0; index < line.size(); ++index) {
@@ -907,13 +909,13 @@ private:
     return result;
   }
 
-  std::vector<Alignment> tableAlignment(std::string_view line) {
+  std::pmr::vector<Alignment> tableAlignment(std::string_view line) {
     if (line.find('|') == std::string_view::npos || indentation(line) > 3 ||
         line.find_first_not_of("-:| \t") != std::string_view::npos) {
       return {};
     }
 
-    std::vector<Alignment> result;
+    std::pmr::vector<Alignment> result{&tableScratch};
 
     for (auto part : cells(line)) {
       const bool left = part.starts_with(':');
@@ -939,7 +941,7 @@ private:
     return result;
   }
 
-  void tableRow(Line line, const std::vector<Alignment> &alignment, bool header, unsigned depth) {
+  void tableRow(Line line, const std::pmr::vector<Alignment> &alignment, bool header, unsigned depth) {
     auto values = cells(line.text);
 
     sink.enterBlock(BlockKind::ROW);
@@ -1153,7 +1155,7 @@ private:
         continue;
       }
 
-      auto alignment = index + 1 < lines.size() ? tableAlignment(lines[index + 1].text) : std::vector<Alignment>{};
+      auto alignment = index + 1 < lines.size() ? tableAlignment(lines[index + 1].text) : std::pmr::vector<Alignment>{};
 
       if (!alignment.empty()) {
         sink.enterBlock(BlockKind::TABLE);

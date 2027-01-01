@@ -233,6 +233,15 @@ void tablesAndBreaks() {
   const auto wide = parse(wideHeader + "|\n" + separator + "|\nshort row\n");
   check(paragraph(wide, 0).tableCells.size() == 160 && paragraph(wide, 1).tableCells.size() == 160,
         "Wide tables and short rows retain the separator's column count");
+  Limits columns;
+  columns.maxExpandedBytes = 1024 * 1024;
+  std::string tooWide;
+  for (int i = 0; i < 70000; ++i) {
+    tooWide += "|-";
+  }
+  rejects([&] {
+    parse("header\n" + tooWide + "|\n", columns);
+  });
   const auto linked = parse("name | value\n-- | --\n[x](abc \"title|text\") | y\n");
   check(text(linked, 1) == "x | y" && paragraph(linked, 1).spans.front().link == "abc",
         "Pipes in link titles do not truncate the row");

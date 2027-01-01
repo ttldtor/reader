@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "markdown_events.hpp"
+#include "markdown_scratch.hpp"
 #include "markdown_ticks.hpp"
 #include "markdown_unicode.hpp"
 #include "parse_budget.hpp"
@@ -195,36 +196,6 @@ std::size_t entityLength(View input) {
   return 0;
 }
 
-// Bound all live delimiter, bracket and event storage, including vector reallocation.
-class Scratch final : public std::pmr::memory_resource {
-public:
-  explicit Scratch(std::size_t bytes) : available(bytes) {
-  }
-
-private:
-  std::size_t available;
-
-  void *do_allocate(std::size_t bytes, std::size_t alignment) override {
-    if (bytes > available) {
-      throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Markdown inline storage exceeds the configured limit");
-    }
-
-    auto *result = std::pmr::new_delete_resource()->allocate(bytes, alignment);
-    available -= bytes;
-
-    return result;
-  }
-
-  void do_deallocate(void *p, std::size_t bytes, std::size_t alignment) override {
-    std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
-    available += bytes;
-  }
-
-  bool do_is_equal(const std::pmr::memory_resource &other) const noexcept override {
-    return this == &other;
-  }
-};
-
 struct Target {
   View destination;
   std::size_t end;
@@ -403,6 +374,17 @@ private:
   std::pmr::vector<std::size_t> openers{&scratch};
   CodeSpans ticks{input, &scratch};
   std::size_t lastLinkEnd{};
+  unsigned imageDepth{};
+  bool needOffset{true};
+
+  // Only original slices of this inline input reach this method. The block
+  // parser translates byte indices across indentation and line boundaries.
+  void recordSource(View original) {
+    if (needOffset && !imageDepth && context.sourceOffset && !original.empty()) {
+      context.sourceOffset(static_cast<std::size_t>(original.data() - input.data()));
+      needOffset = false;
+    }
+  }
 
   void scan() {
     for (std::size_t at = 0; at < input.size();) {
@@ -676,7 +658,9 @@ private:
     std::size_t start{};
     auto flush = [&](std::size_t end) {
       if (end > start) {
-        sink.textPart(TextKind::NORMAL, text.substr(start, end - start));
+        const auto run = text.substr(start, end - start);
+        recordSource(run);
+        sink.textPart(TextKind::NORMAL, run);
       }
     };
 
@@ -687,6 +671,7 @@ private:
         start = pos - 1;
       } else if (text[pos] == '\0') {
         flush(pos);
+        recordSource(text.substr(pos, 1));
         sink.textPart(TextKind::NULL_CHARACTER, text.substr(pos, 1));
         start = ++pos;
       } else if (text[pos] == '&') {
@@ -698,6 +683,7 @@ private:
         }
 
         flush(pos);
+        recordSource(text.substr(pos, size));
         sink.textPart(TextKind::ENTITY, text.substr(pos, size));
         pos += size;
         start = pos;
@@ -712,6 +698,9 @@ private:
         flush(end);
         const auto kind = backslash || pos - end >= 2 ? TextKind::HARD_BREAK : TextKind::SOFT_BREAK;
         sink.textPart(kind, {});
+        if (kind == TextKind::HARD_BREAK) {
+          needOffset = true;
+        }
         pos += backslash ? 2 : 1;
         while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t')) {
           ++pos;
@@ -748,6 +737,10 @@ private:
   void emit(const Event &event) {
     if (event.action == Action::CLOSE) {
       sink.leaveSpan(event.kind);
+      if (event.kind == SpanKind::IMAGE) {
+        --imageDepth;
+        needOffset = true;
+      }
       --depth;
 
       return;
@@ -764,6 +757,14 @@ private:
       mail = "mailto:";
       mail.append(info.destination);
       info.destination = mail;
+    }
+
+    if (event.action == Action::CODE || info.literalDestination) {
+      recordSource(event.info.destination);
+    } else if (event.action == Action::NOTE) {
+      recordSource(input.substr(event.start, event.end - event.start));
+    } else if (event.kind == SpanKind::IMAGE) {
+      ++imageDepth;
     }
 
     sink.enterSpan(event.kind, info);

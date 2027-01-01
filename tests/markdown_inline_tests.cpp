@@ -100,6 +100,21 @@ void expect(std::string_view source, std::string_view expected) {
   check(recorder.stack.empty(), "Unclosed inline event");
 }
 
+void sourceOffsets() {
+  const LinkReferences links;
+  ParseBudget budget(4096, "inline work");
+  Recorder recorder;
+  std::vector<std::size_t> offsets;
+  InlineContext context{links, {}, budget};
+  context.sourceOffset = [&](std::size_t value) {
+    offsets.push_back(value);
+  };
+  constexpr std::string_view input = "**one**  \n[second](uri)![alt](im)*after*";
+  parseInline(input, recorder, context);
+  check(offsets == std::vector<std::size_t>{input.find("one"), input.find("second"), input.find("after")},
+        "Original offsets survive hard breaks, inline markup and image boundaries");
+}
+
 void limits(std::size_t work, unsigned nesting, std::size_t scratch) {
   const LinkReferences links;
   ParseBudget budget(work, "inline work");
@@ -145,6 +160,7 @@ int main() {
       unmatched += " _word word* ";
     }
     expect(unmatched, unmatched);
+    sourceOffsets();
     limits(1, 10, 4096);
     limits(1000, 1, 4096);
     limits(1000, 10, 1);

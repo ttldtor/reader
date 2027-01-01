@@ -98,6 +98,7 @@ struct InlineContext {
   ParseBudget &work;
   unsigned maxNesting{256};
   std::size_t maxScratchBytes{128 * 1024 * 1024};
+  std::function<void(std::size_t)> sourceOffset{};
 };
 
 /** Return the first byte after a complete parenthesized link target, if present. */
