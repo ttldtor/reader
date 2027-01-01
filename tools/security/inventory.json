@@ -18,16 +18,16 @@
     {
       "id": "lexbor",
       "name": "Lexbor",
-      "version": "e142a9b495064cd718cf442ffe23b51ea089d9d6",
+      "version": "de30a79397f8db1c22bce2fd5a792d84fd065762",
       "source": "https://github.com/lexbor/lexbor",
       "evidence": [
         "cmake/Dependencies.cmake"
       ],
       "role": "runtime library",
       "query": {
-        "commit": "e142a9b495064cd718cf442ffe23b51ea089d9d6"
+        "commit": "de30a79397f8db1c22bce2fd5a792d84fd065762"
       },
-      "sha256": "de42d7184c547a466f1b6f0998b5271b2c6b9a406dece64515337a8b5a2984ee"
+      "sha256": "7ff8755afd64f5dc632d833ecf13e50ef80db1d050df8bdaee47e84ff93a302b"
     },
     {
       "id": "miniz",
@@ -731,7 +731,7 @@
   ],
   "metadata": {
     "tools/security/pdfium-8244-deps.json": "32824cac37e3860f9f36134d8e34629a6ac4fa4265d7d3644f88878bb7a7c99a",
-    "cmake/Dependencies.cmake": "92a2f765085b4ad52737f667900b2dc40e78a5b4e804f2bbe7e6d31b46b53f75",
+    "cmake/Dependencies.cmake": "b765d4788d5d5dee0ca0d0ced4541bb1284598cadfbb0ff257a1b8bc4bc0a8b1",
     "licenses/pdfium-8244/manifest.json": "c3c25e1d21b7f136c47365b1bc238784b64ad5a72690bf683cbfea011a0e0fd2",
     "tools/security/portals-0.16.0.json": "40858909465f757b3ee64c482ee3b2cabb1145cb9e34480718ce54461315e101",
     "cmake/OpdsDependencies.cmake": "2a36fccea26e24e07a1743df346fb51453ac1dc3428930592ae5bdeee25cf330",

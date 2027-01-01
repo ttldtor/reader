@@ -253,8 +253,8 @@ FetchContent_Declare(pugixml
   URL_HASH SHA256=51c102d4187fac99daa38af281b0772c5e6c586f65004cdc63f8f2e011a21492)
 
 FetchContent_Declare(lexbor
-  URL https://codeload.github.com/lexbor/lexbor/tar.gz/e142a9b495064cd718cf442ffe23b51ea089d9d6
-  URL_HASH SHA256=de42d7184c547a466f1b6f0998b5271b2c6b9a406dece64515337a8b5a2984ee)
+  URL https://codeload.github.com/lexbor/lexbor/tar.gz/de30a79397f8db1c22bce2fd5a792d84fd065762
+  URL_HASH SHA256=7ff8755afd64f5dc632d833ecf13e50ef80db1d050df8bdaee47e84ff93a302b)
 
 # Standalone upstream miniz is MIT licensed; no libmobi wrapper is used.
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)

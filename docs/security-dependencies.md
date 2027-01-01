@@ -55,6 +55,18 @@ is performed. A no-match result only describes records returned by OSV for the
 queried identities. OSV coverage, package metadata and upstream version mapping
 are incomplete, so it cannot certify that a component is safe.
 
+## Lexbor source selection
+
+Reader pins Lexbor 2.7.0 at revision
+`de30a79397f8db1c22bce2fd5a792d84fd065762` with a verified archive SHA-256.
+Upstream lists 2.7.0 as the patched version for
+[CVE-2026-29078](https://github.com/lexbor/lexbor/security/advisories/GHSA-mrwr-xh7f-96v3)
+and [CVE-2026-29079](https://github.com/lexbor/lexbor/security/advisories/GHSA-mrpr-v36q-2vp8).
+The static library remains enabled and upstream examples/tests remain disabled.
+The exact upstream LICENSE and NOTICE bytes match the existing release-package
+checksums. This dependency update addresses these two published advisory records.
+It does not establish that all native parsing is safe.
+
 ## Reader binary and adapted components
 
 Portals 0.16.0 metadata in `tools/security/portals-0.16.0.json` comes from the source
