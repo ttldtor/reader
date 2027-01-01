@@ -25,7 +25,7 @@ function(reader_configure_http_dependencies)
       message(FATAL_ERROR "READER_HTTP_CA_BUNDLE is non-Windows only; Schannel uses the Windows trust store")
     endif()
     target_compile_definitions(reader_http_dependencies INTERFACE _WIN32_WINNT=0x0A00 NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(reader_http_dependencies INTERFACE winhttp ws2_32)
+    target_link_libraries(reader_http_dependencies INTERFACE secur32 crypt32 ws2_32)
   else()
     # Mbed TLS declares an older CMake minimum. Keep the parent choices
     # for its example programs and upstream test targets on a clean build.
