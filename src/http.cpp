@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "reader/http.hpp"
-#include "reader/document.hpp"
 #include "http_transport.hpp"
+#include "reader/document.hpp"
+#include <algorithm>
+#include <array>
 #include <boost/asio/buffer.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/url.hpp>
-#include <algorithm>
-#include <array>
 #include <cerrno>
 #include <chrono>
 #include <limits>
@@ -270,7 +270,6 @@ private:
 #endif
 };
 
-
 struct Operation {
   Operation(const HttpLimits &bounds, std::stop_token cancellation)
       : limits(bounds), control{Clock::now() + std::chrono::milliseconds(bounds.totalTimeoutMs), cancellation,
@@ -291,7 +290,12 @@ struct Operation {
   }
 };
 
-using Response = http_detail::ResponseHead;
+struct Response {
+  unsigned status{};
+  std::string location;
+  std::string mediaType;
+  bool encoded{};
+};
 
 std::string_view trim(std::string_view value) {
   while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
@@ -342,8 +346,7 @@ public:
   explicit BeastStream(http_detail::Transport &transport) : transport_(transport) {
   }
 
-  template <class Buffers>
-  std::size_t read_some(const Buffers &buffers, boost::system::error_code &error) {
+  template <class Buffers> std::size_t read_some(const Buffers &buffers, boost::system::error_code &error) {
     for (auto it = boost::asio::buffer_sequence_begin(buffers); it != boost::asio::buffer_sequence_end(buffers); ++it) {
       const boost::asio::mutable_buffer buffer(*it);
 
@@ -372,8 +375,7 @@ public:
     return count;
   }
 
-  template <class Buffers>
-  std::size_t write_some(const Buffers &buffers, boost::system::error_code &error) {
+  template <class Buffers> std::size_t write_some(const Buffers &buffers, boost::system::error_code &error) {
     for (auto it = boost::asio::buffer_sequence_begin(buffers); it != boost::asio::buffer_sequence_end(buffers); ++it) {
       const boost::asio::const_buffer buffer(*it);
 
@@ -438,12 +440,13 @@ template <class Message> Response responseHead(const Message &message) {
 Response performBeast(const http_detail::Endpoint &endpoint, Operation &operation) {
   std::unique_ptr<http_detail::Transport> transport;
 
-#ifndef _WIN32
   if (endpoint.secure) {
+#ifdef _WIN32
+    transport = http_detail::connectSchannel(endpoint, operation.control);
+#else
     transport = http_detail::connectMbedTls(endpoint, operation.control);
-  } else
 #endif
-  {
+  } else {
     transport = http_detail::connectTcp(endpoint, operation.control);
   }
 
@@ -536,37 +539,6 @@ Response performBeast(const http_detail::Endpoint &endpoint, Operation &operatio
   }
 }
 
-#ifdef _WIN32
-Response performWindows(const http_detail::Endpoint &endpoint, Operation &operation) {
-  auto response = http_detail::requestWindows(
-    endpoint, operation.control, operation.limits.maxHeaderBytes - operation.headersObserved);
-
-  if (response.head.headerBytes > operation.limits.maxHeaderBytes - operation.headersObserved) {
-    limitFailure("HTTP response headers exceed the configured byte limit.");
-  }
-
-  operation.headersObserved += response.head.headerBytes;
-
-  if (response.head.status == 200 && response.head.encoded) {
-    ioFailure("The server sent unsupported HTTP content encoding; identity was requested.");
-  }
-
-  std::array<char, BODY_CHUNK_BYTES> bytes;
-
-  for (;;) {
-    const auto count = response.body->readSome(bytes);
-
-    if (!count) {
-      break;
-    }
-
-    consumeBody(operation, response.head, {bytes.data(), count});
-  }
-
-  return std::move(response.head);
-}
-#endif
-
 bool redirectStatus(unsigned status) {
   return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
 }
@@ -575,11 +547,7 @@ std::pair<std::string, std::string> perform(std::string url, Operation &operatio
   for (unsigned redirects = 0;; ++redirects) {
     operation.check();
     const auto endpoint = endpointFor(url);
-#ifdef _WIN32
-    auto response = endpoint.secure ? performWindows(endpoint, operation) : performBeast(endpoint, operation);
-#else
     auto response = performBeast(endpoint, operation);
-#endif
 
     operation.check();
 

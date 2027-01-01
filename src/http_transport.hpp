@@ -39,25 +39,10 @@ public:
   virtual std::size_t writeSome(std::span<const char> bytes) = 0;
 };
 
-struct ResponseHead {
-  unsigned status{};
-  std::string location;
-  std::string mediaType;
-  bool encoded{};
-  std::size_t headerBytes{};
-};
-
-#ifdef _WIN32
-struct WindowsResponse {
-  ResponseHead head;
-  std::unique_ptr<Transport> body;
-};
-
-WindowsResponse requestWindows(const Endpoint &endpoint, const Control &control, std::size_t maxHeaderBytes);
-#endif
-
 std::unique_ptr<Transport> connectTcp(const Endpoint &endpoint, const Control &control);
-#ifndef _WIN32
+#ifdef _WIN32
+std::unique_ptr<Transport> connectSchannel(const Endpoint &endpoint, const Control &control);
+#else
 std::unique_ptr<Transport> connectMbedTls(const Endpoint &endpoint, const Control &control);
 #endif
 } // namespace reader::http_detail

@@ -44,7 +44,7 @@ add_library(reader_http STATIC src/http.cpp src/http_asio.cpp)
 reader_options(reader_http)
 target_link_libraries(reader_http PRIVATE reader_http_dependencies)
 if(WIN32)
-  target_sources(reader_http PRIVATE src/http_winhttp.cpp)
+  target_sources(reader_http PRIVATE src/http_schannel.cpp)
 else()
   target_sources(reader_http PRIVATE src/http_mbedtls.cpp)
 endif()
@@ -617,12 +617,27 @@ if(READER_BUILD_TESTS)
     add_test(NAME reader.http_tls_loopback_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/http_tls_loopback.py" --help)
     set_tests_properties(reader.http_tls_loopback_help PROPERTIES TIMEOUT 15)
-    if(NOT WIN32)
-      find_program(READER_OPENSSL_TEST_EXECUTABLE NAMES openssl REQUIRED)
-      add_test(NAME reader.http_tls_loopback COMMAND "${Python3_EXECUTABLE}"
-        "${PROJECT_SOURCE_DIR}/tests/http_tls_loopback.py"
-        --client "$<TARGET_FILE:reader_http_tls_client>" --openssl "${READER_OPENSSL_TEST_EXECUTABLE}")
-      set_tests_properties(reader.http_tls_loopback PROPERTIES TIMEOUT 90)
+    if(WIN32)
+      add_test(NAME reader.http_windows_loopback_help COMMAND "${Python3_EXECUTABLE}"
+        "${PROJECT_SOURCE_DIR}/tests/http_windows_loopback.py" --help)
+      set_tests_properties(reader.http_windows_loopback_help PROPERTIES TIMEOUT 15)
+    endif()
+    find_program(READER_OPENSSL_TEST_EXECUTABLE NAMES openssl
+      HINTS "$ENV{ProgramFiles}/Git/usr/bin" "$ENV{ProgramFiles}/Git/mingw64/bin")
+    if(READER_OPENSSL_TEST_EXECUTABLE)
+      if(WIN32)
+        add_test(NAME reader.http_windows_loopback COMMAND "${Python3_EXECUTABLE}"
+          "${PROJECT_SOURCE_DIR}/tests/http_windows_loopback.py"
+          --client "$<TARGET_FILE:reader_http_windows_client>" --openssl "${READER_OPENSSL_TEST_EXECUTABLE}")
+        set_tests_properties(reader.http_windows_loopback PROPERTIES TIMEOUT 90)
+      else()
+        add_test(NAME reader.http_tls_loopback COMMAND "${Python3_EXECUTABLE}"
+          "${PROJECT_SOURCE_DIR}/tests/http_tls_loopback.py"
+          --client "$<TARGET_FILE:reader_http_tls_client>" --openssl "${READER_OPENSSL_TEST_EXECUTABLE}")
+        set_tests_properties(reader.http_tls_loopback PROPERTIES TIMEOUT 90)
+      endif()
+    else()
+      message(WARNING "OpenSSL CLI not found: TLS loopback tests are unavailable; help tests remain enabled")
     endif()
   endif()
   if(Python3_Interpreter_FOUND)

@@ -312,25 +312,36 @@ void transfers() {
         "Redirect transfer lost final binary body/metadata");
   check(fetchHttp(server.url("/chunked")).body == std::string("A\0B", 3),
         "Chunked transfer/trailer decoding lost binary bytes");
-  check(fetchHttp(server.url("/close-body")).body == std::string("A\0B", 3),
-        "HTTP/1.0 EOF-delimited body was lost");
+  check(fetchHttp(server.url("/close-body")).body == std::string("A\0B", 3), "HTTP/1.0 EOF-delimited body was lost");
   check(fetchHttp(server.url("/interim")).body == std::string("A\0B", 3),
         "Informational headers hid the final response");
   HttpLimits cumulative;
 
   cumulative.maxHeaderBytes = 256;
-  rejects([&] { fetchHttp(server.url("/interim"), cumulative); },
-          "Informational headers bypassed the cumulative header budget");
-  rejects([&] { fetchHttp(server.url("/chunked-redirect"), cumulative); },
-          "Redirect trailers bypassed the cumulative header budget");
+  rejects(
+    [&] {
+      fetchHttp(server.url("/interim"), cumulative);
+    },
+    "Informational headers bypassed the cumulative header budget");
+  rejects(
+    [&] {
+      fetchHttp(server.url("/chunked-redirect"), cumulative);
+    },
+    "Redirect trailers bypassed the cumulative header budget");
   cumulative = {};
   cumulative.maxBytes = 5;
-  rejects([&] { fetchHttp(server.url("/chunked-redirect"), cumulative); },
-          "Chunked redirect bodies bypassed the cumulative body budget");
+  rejects(
+    [&] {
+      fetchHttp(server.url("/chunked-redirect"), cumulative);
+    },
+    "Chunked redirect bodies bypassed the cumulative body budget");
   cumulative = {};
   cumulative.totalTimeoutMs = 200;
-  rejects([&] { fetchHttp(server.url("/timed-redirect"), cumulative); },
-          "Redirects restarted the total deadline");
+  rejects(
+    [&] {
+      fetchHttp(server.url("/timed-redirect"), cumulative);
+    },
+    "Redirects restarted the total deadline");
 
   std::stop_source waitingStop;
   std::jthread cancelWaiting([&] {
@@ -338,8 +349,11 @@ void transfers() {
     waitingStop.request_stop();
   });
 
-  rejects([&] { fetchHttp(server.url("/delayed"), {}, waitingStop.get_token()); },
-          "Cancellation while waiting for headers was ignored");
+  rejects(
+    [&] {
+      fetchHttp(server.url("/delayed"), {}, waitingStop.get_token());
+    },
+    "Cancellation while waiting for headers was ignored");
 
   HttpLimits bounded;
 

@@ -58,7 +58,8 @@ std::string encodeHttpQuery(std::string_view text);
  * TLS peer and hostname verification are mandatory. Cookies, netrc and ambient proxy credentials are not used.
  * Only HTTP/S is enabled; redirects are bounded and HTTPS cannot downgrade to HTTP.
  * The operation owns its transport and callback storage until all asynchronous completions return.
- * Progress callbacks execute on the calling thread and exceptions propagate there. No UI, state or book files are touched.
+ * Progress callbacks execute on the calling thread and exceptions propagate there. No UI, state or book files are
+ * touched.
  */
 HttpResponse fetchHttp(std::string_view url, const HttpLimits &limits = {}, std::stop_token stop = {});
 /** @param url Explicit HTTP/S URL. @param target New caller-selected file; its parent must exist and its name must

@@ -3,8 +3,8 @@
 
 #include "http_transport.hpp"
 #include "reader/document.hpp"
-#include <boost/asio.hpp>
 #include <algorithm>
+#include <boost/asio.hpp>
 #include <utility>
 #include <vector>
 
