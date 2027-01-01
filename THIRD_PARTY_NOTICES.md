@@ -107,15 +107,15 @@ not a Reader dependency, and is never invoked by Reader or its tests.
 
 ## Native PDF rendering
 
-PDFium 160.0.8179.0 is loaded from the exact Windows/Linux x64 release archives
+PDFium 162.0.8244.0 is loaded from the exact Windows/Linux x64 release archives
 pinned in `cmake/Pdfium.cmake`; Reader does not discover a system PDF library.
-The [binary wrapper release](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F8179)
-uses PDFium revision `b1a236fed093e71dd4692bc82ab8a52052578bfe` and wrapper
-revision `02feff9f75486f5caac18147db45087b6ffbbec6`. JavaScript and XFA are disabled.
+The [binary wrapper release](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F8244)
+uses PDFium revision `2be387ab2df44893ceeafda0a692c20c48bad941` and wrapper
+revision `b7acff4fd5461dc9d3d44a2b77fcda48da2ebb92`. JavaScript and XFA are disabled.
 Archive/runtime hashes, configuration and notice hashes are retained in
-`licenses/pdfium-8179/manifest.json`. These upstream binaries were not locally reproduced.
+`licenses/pdfium-8244/manifest.json`. These upstream binaries were not locally reproduced.
 
-Preserve the entire `licenses/pdfium-8179` directory beside binary distributions,
+Preserve the entire `licenses/pdfium-8244` directory beside binary distributions,
 along with this notice and the other Reader dependency notices. It includes the
 wrapper's MIT license, PDFium's BSD notice and complete dependency notices.
 The retained bytes come from the Linux package; Windows notice contents differ
@@ -125,7 +125,11 @@ FreeType is selected under its FTL alternative, not GPL; AGG uses its permissive
 scripts and ICU4J documentation scripts; those files are outside the selected
 ICU4C C++ GN source targets. These paragraphs remain intact in the distributed
 notice. The LLVM aggregate notice also retains its upstream compatibility text.
-No GPL/AGPL/LGPL application component was identified in this pinned selection.
+The package now carries Brotli, libyuv and Rust standard library notices.
+The complete Rust notice includes descriptions of development dependencies.
+Neither rug nor gmp-mpfr-sys appears in the Rust standard library lockfile at
+the toolchain revision reported by both archives. Notice files alone cannot
+establish which objects were linked into a prebuilt library.
 This statement concerns selected PDF components; OS and compiler runtimes retain
 their separate licenses.
 

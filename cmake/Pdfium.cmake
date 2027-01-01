@@ -7,15 +7,15 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD6
 endif()
 if(WIN32)
   set(_reader_pdfium_archive "pdfium-win-x64.tgz")
-  set(_reader_pdfium_sha256 "836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6")
+  set(_reader_pdfium_sha256 "10b05c6add7e0cdc5d675321b794215356c3ec48bff410c673d62a83538b798b")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(_reader_pdfium_archive "pdfium-linux-x64.tgz")
-  set(_reader_pdfium_sha256 "b4766a6bf2856efbcc6c3cc7d6ae9022bdc6bb36ddc1acdd92d1f1873f773f4b")
+  set(_reader_pdfium_sha256 "ad5d71bf468039425f6022ddcb1e4e30059dba4f5b72c65a22cd1f9b4d9aff44")
 else()
   message(FATAL_ERROR "The pinned PDFium package currently supports Windows/Linux x64 only")
 endif()
 FetchContent_Declare(reader_pdfium
-  URL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8179/${_reader_pdfium_archive}"
+  URL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8244/${_reader_pdfium_archive}"
   URL_HASH "SHA256=${_reader_pdfium_sha256}"
   SOURCE_SUBDIR reader-no-cmake-subdirectory)
 FetchContent_MakeAvailable(reader_pdfium)
@@ -37,7 +37,7 @@ function(reader_pdfium_runtime target)
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:reader_pdfium>" "$<TARGET_FILE_DIR:${target}>"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
-      "${PROJECT_SOURCE_DIR}/licenses/pdfium-8179" "$<TARGET_FILE_DIR:${target}>/licenses/pdfium-8179"
+      "${PROJECT_SOURCE_DIR}/licenses/pdfium-8244" "$<TARGET_FILE_DIR:${target}>/licenses/pdfium-8244"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md" "$<TARGET_FILE_DIR:${target}>/THIRD_PARTY_NOTICES.md"
     VERBATIM)

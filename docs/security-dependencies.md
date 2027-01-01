@@ -64,8 +64,9 @@ Update this snapshot from the exact selected SDK source when changing that pin.
 The SDK's optional and development components remain included conservatively.
 
 PDFium archive/runtime identities and binary notices come from
-`licenses/pdfium-8179/manifest.json`. `tools/security/pdfium-8179-deps.json`
+`licenses/pdfium-8244/manifest.json`. `tools/security/pdfium-8244-deps.json`
 records public revision metadata from the pinned PDFium commit's DEPS file.
+The Rust standard library is tracked by the toolchain commit recorded in both archives, without expanding individual crates from its aggregate notice.
 Child components with retained notices and separate DEPS revisions are queried
 by commit. Components stored within PDFium without a separate pin remain explicit
 gaps. Disabled JavaScript/XFA does not imply that other native parsers are safe.

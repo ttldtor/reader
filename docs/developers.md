@@ -295,7 +295,7 @@ private evidence/state directory and child processes, with no desktop windows.
 
 The pinned PDFium package currently supports Windows x64 and Linux x64, including
 the supported WSL2 configuration. `cmake/Pdfium.cmake` selects the exact
-chromium/8179 archive and SHA-256 for each platform; it never discovers a system
+chromium/8244 archive and SHA-256 for each platform; it never discovers a system
 PDFium copy. The selected build has no V8/JavaScript or XFA support. This CMake
 project compiles Reader locally but consumes an upstream prebuilt PDFium runtime;
 it does not locally reproduce PDFium's native build.

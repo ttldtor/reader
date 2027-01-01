@@ -161,7 +161,7 @@ class RawSnapshotTests(unittest.TestCase):
         files = {'reader-build/reader.exe': b'qualified executable', 'reader-build/pdfium.dll': b'runtime',
                  'reader-build/CMakeCache.txt': b'original cache',
                  'reader-build/Testing/Temporary/LastTest.log': b'CTest passed',
-                 'reader-build/licenses/pdfium-8179/NOTICE': b'notice',
+                 'reader-build/licenses/pdfium-8244/NOTICE': b'notice',
                  'reader-build/_deps/probe-src/LICENSE': b'license',
                  'reader-build/_deps/probe-src/.git/config': b'must not copy',
                  'reader-build/CMakeFiles/unused.obj': b'must not copy',

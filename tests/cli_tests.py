@@ -127,7 +127,7 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     broken_pdf = root / "broken.pdf"
     broken_pdf.write_bytes(b"%PDF-1.7\ntruncated")
     check(run("--inspect", broken_pdf).returncode == 3, "Malformed PDF typed book error")
-    notices = exe.parent / "licenses/pdfium-8179"
+    notices = exe.parent / "licenses/pdfium-8244"
     manifest = json.loads((notices / "manifest.json").read_text())
     for name, digest in manifest["notices"].items():
         check(hashlib.sha256((notices / name).read_bytes()).hexdigest() == digest,

@@ -567,7 +567,7 @@ Encrypted files, even those opened by some readers with an empty password, are
 unsupported. The adapter starts no JavaScript, XFA, embedded program, external
 link handler, browser or converter. This is fixed-page viewing, without PDF text
 search/reflow/selection, code highlighting, interactive forms or active page links.
-The selected native build is PDFium chromium/8179 without V8 or XFA. Its exact
+The selected native build is PDFium chromium/8244 without V8 or XFA. Its exact
 runtime archives, hashes and source/license inventory are maintained with the
 [dependency notices](../THIRD_PARTY_NOTICES.md).
 

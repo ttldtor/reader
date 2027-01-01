@@ -204,7 +204,7 @@ def collect_notices(stage: Path, sdk: Path, sources: dict[str, Path], *, drawing
     for key, files in EXTERNAL_NOTICES.items():
         for source_name, (target_name, expected) in files.items():
             copy(sources[key] / source_name, target_name, expected)
-    pdfium = ROOT / "licenses/pdfium-8179"
+    pdfium = ROOT / "licenses/pdfium-8244"
     files = sorted(path for path in pdfium.rglob("*") if path.is_file())
     if not files or not (pdfium / "manifest.json").is_file():
         raise ValueError("PDFium notice inventory is missing")
@@ -273,9 +273,9 @@ def main() -> int:
     (stage / "samples").mkdir()
     for sample in SAMPLE_FILES:
         shutil.copy2(ROOT / "samples" / sample, stage / "samples" / sample)
-    runtime_notices = args.build / "licenses/pdfium-8179"
-    for file in (ROOT / "licenses/pdfium-8179").rglob("*"):
-        if file.is_file() and digest(runtime_notices / file.relative_to(ROOT / "licenses/pdfium-8179")) != digest(file):
+    runtime_notices = args.build / "licenses/pdfium-8244"
+    for file in (ROOT / "licenses/pdfium-8244").rglob("*"):
+        if file.is_file() and digest(runtime_notices / file.relative_to(ROOT / "licenses/pdfium-8244")) != digest(file):
             raise ValueError("Build PDFium notices do not match the Reader notice manifest")
     provenance = {"reader_version": args.version, "reader_commit": args.commit, "portals_version": receipt["version"], "portals_commit": receipt["source_commit"], "portals_archive_sha256": receipt["archive_sha256"], "platform": args.platform, "architecture": "x64", "configuration": "Release", "features": features}
     (stage / "build-provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
