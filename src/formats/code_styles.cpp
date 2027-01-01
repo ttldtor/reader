@@ -57,6 +57,18 @@ using Sheet = std::unique_ptr<lxb_css_stylesheet_t, DestroySheet>;
 using Memory = std::unique_ptr<lxb_css_memory_t, DestroyMemory>;
 using Tokenizer = std::unique_ptr<lxb_css_syntax_tokenizer_t, DestroyTokenizer>;
 
+Memory createMemory(std::size_t initialCount) {
+  Memory memory(lxb_css_memory_create());
+
+  if (!memory) {
+    throw std::bad_alloc{};
+  }
+
+  checkStatus(lxb_css_memory_init(memory.get(), initialCount));
+
+  return memory;
+}
+
 Parser createParser() {
   Parser parser(lxb_css_parser_create());
 
@@ -621,7 +633,11 @@ void CodeStyles::append(std::string_view css) {
 
   const auto prepared = preflight(css, impl->budget, false);
 
-  Sheet sheet(lxb_css_stylesheet_create(nullptr));
+  // Keep ownership even if Lexbor fails to allocate the sheet from the pool.
+  constexpr std::size_t INITIAL_STYLESHEET_OBJECTS = 1024;
+
+  auto memory = createMemory(INITIAL_STYLESHEET_OBJECTS);
+  Sheet sheet(lxb_css_stylesheet_create(memory.get()));
 
   if (!sheet) {
     throw std::bad_alloc{};
@@ -732,16 +748,9 @@ CodeStyle CodeStyles::evaluate(MarkupNode node) {
   if (!inlineCss.empty()) {
     const auto prepared = preflight(inlineCss, impl->budget, true);
 
-    Memory memory(lxb_css_memory_create());
-
-    if (!memory) {
-      throw std::bad_alloc{};
-    }
-
     constexpr std::size_t INITIAL_DECLARATIONS = 32;
 
-    checkStatus(lxb_css_memory_init(memory.get(), INITIAL_DECLARATIONS));
-
+    auto memory = createMemory(INITIAL_DECLARATIONS);
     auto parser = createParser();
     lxb_css_parser_memory_set(parser.get(), memory.get());
 
