@@ -159,8 +159,7 @@ struct Image {
 
 class Markdown final : public markdown::Sink {
 public:
-  explicit Markdown(const Limits &limits, std::string_view input)
-      : input(input), limits(limits), budget{0, limits.maxExpandedBytes} {
+  explicit Markdown(const Limits &limits) : limits(limits), budget{0, limits.maxExpandedBytes} {
   }
 
   Document document;
@@ -395,16 +394,6 @@ public:
   }
 
   void textPart(TextKind type, std::string_view value) override {
-    // Only original borrowed slices have directly recoverable source offsets.
-    const auto address = reinterpret_cast<std::uintptr_t>(value.data());
-    const auto base = reinterpret_cast<std::uintptr_t>(input.data());
-
-    if (!value.empty() && address >= base && address - base < input.size()) {
-      ensureParagraph();
-      if (!current.sourceByteOffset)
-        current.sourceByteOffset = address - base;
-    }
-
     if (type == TextKind::SOFT_BREAK) {
       text(" ", false);
     } else if (type == TextKind::HARD_BREAK) {
@@ -429,6 +418,11 @@ public:
   }
 
   void sourceOffset(std::size_t offset) override {
+    // A table renders the alternative inline. A standalone illustration
+    // must not lend its label's position to the following paragraph.
+    if (!images.empty() && !tableGroup) {
+      return;
+    }
     pendingSourceOffset = offset;
 
     if (active && !current.sourceByteOffset) {
@@ -438,7 +432,6 @@ public:
 
 private:
   std::optional<std::size_t> pendingSourceOffset;
-  std::string_view input;
   const Limits &limits;
   Budget budget;
   Paragraph current;
@@ -447,6 +440,7 @@ private:
   bool active{};
   bool pendingSpace{};
   bool hardBreakContinuation{};
+  bool inlineImageContinuation{};
   bool containerGapPending{};
   unsigned nesting{};
   unsigned quotes{};
@@ -597,7 +591,8 @@ private:
 
       const bool startsTable = current.tableGroup && (!previous || current.tableGroup != previous->tableGroup);
       const bool followsTable = previous && previous->tableGroup && current.tableGroup != previous->tableGroup;
-      const bool followsImage = !document.blocks.empty() && std::holds_alternative<ImageBlock>(document.blocks.back());
+      const bool followsImage = !inlineImageContinuation && !document.blocks.empty() &&
+                                std::holds_alternative<ImageBlock>(document.blocks.back());
 
       if (!document.blocks.empty() &&
           (containerGapPending || quoteParagraph || startsTable || followsTable || followsImage)) {
@@ -743,6 +738,7 @@ private:
     tableBytes = 0;
     pendingSpace = false;
     pendingSourceOffset.reset();
+    inlineImageContinuation = false;
     active = false;
   }
 
@@ -880,6 +876,9 @@ private:
     }
 
     document.blocks.emplace_back(ImageBlock{std::move(image.uri), std::move(image.alternative)});
+    // The following text in the same authored paragraph continues the line.
+    // Leaving the paragraph restores the separator for a standalone image.
+    inlineImageContinuation = true;
   }
 
   std::string headingSlug() {
@@ -1022,7 +1021,7 @@ Document loadMarkdown(std::string_view validatedUtf8, const Limits &limits) {
     limitExceeded("Markdown input exceeds the parser/content limit");
   }
 
-  Markdown markdown(limits, validatedUtf8);
+  Markdown markdown(limits);
 
   markdown.document.format = BookFormat::MARKDOWN;
   markdown::parseBlocks(validatedUtf8, markdown, limits);

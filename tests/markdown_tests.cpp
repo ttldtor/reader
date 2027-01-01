@@ -606,6 +606,16 @@ void containerCompatibility() {
   check(paragraph(image, 2).sourceByteOffset == imageSource.find(" after"),
         "The paragraph after an inline image resumes at its original source slice");
 
+  check(paragraph(image, 2).geometry.spaceBefore == 0,
+        "An inline image does not insert a paragraph separator before the continuation");
+  const std::string tableSource = "| a | b |\n|---|---|\n| ![cover](art.png) | image |\n";
+  const auto table = parse(tableSource);
+  check(paragraph(table, 1).sourceByteOffset == tableSource.find("cover"),
+        "Table image alternatives retain their original byte position");
+  const auto code = parse("        foo\n    bar\n");
+  check(paragraph(code, 0).sourceByteOffset == 8 && text(code, 0) == "    foo\nbar\n",
+        "Code keeps authored indentation while its source location points at the first text");
+
   std::string zeroSource = "~~~\na";
 
   zeroSource.push_back('\0');

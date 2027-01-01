@@ -1010,8 +1010,11 @@ private:
       const auto content = stripColumns(lines[line], fenced ? fence.indent : 4);
 
       if (firstText) {
-        sink->sourceOffset(content.offset);
-        firstText = false;
+        const auto start = content.text.find_first_not_of(" \t");
+        if (start != std::string_view::npos) {
+          sink->sourceOffset(offsetAt(content, start));
+          firstText = false;
+        }
       }
 
       std::size_t start{};

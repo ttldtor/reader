@@ -374,13 +374,12 @@ private:
   std::pmr::vector<std::size_t> openers{&scratch};
   CodeSpans ticks{input, &scratch};
   std::size_t lastLinkEnd{};
-  unsigned imageDepth{};
   bool needOffset{true};
 
   // Only original slices of this inline input reach this method. The block
   // parser translates byte indices across indentation and line boundaries.
   void recordSource(View original) {
-    if (needOffset && !imageDepth && context.sourceOffset && !original.empty()) {
+    if (needOffset && context.sourceOffset && !original.empty()) {
       context.sourceOffset(static_cast<std::size_t>(original.data() - input.data()));
       needOffset = false;
     }
@@ -738,7 +737,6 @@ private:
     if (event.action == Action::CLOSE) {
       sink.leaveSpan(event.kind);
       if (event.kind == SpanKind::IMAGE) {
-        --imageDepth;
         needOffset = true;
       }
       --depth;
@@ -763,8 +761,6 @@ private:
       recordSource(event.info.destination);
     } else if (event.action == Action::NOTE) {
       recordSource(input.substr(event.start, event.end - event.start));
-    } else if (event.kind == SpanKind::IMAGE) {
-      ++imageDepth;
     }
 
     sink.enterSpan(event.kind, info);
