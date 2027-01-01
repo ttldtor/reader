@@ -57,8 +57,9 @@ std::string encodeHttpQuery(std::string_view text);
  * @return Owning bounded response from HTTP 200; other status codes throw ReaderError(IO_ERROR).
  * TLS peer and hostname verification are mandatory. Cookies, netrc and ambient proxy credentials are not used.
  * Only HTTP/S is enabled; redirects are bounded and HTTPS cannot downgrade to HTTP.
- * The operation owns its CURL handle and callback storage until all callbacks return; callback exceptions
- * are caught at the C boundary and rethrown on the calling thread. No UI, state or book files are touched.
+ * The operation owns its transport and callback storage until all asynchronous completions return.
+ * Progress callbacks execute on the calling thread and exceptions propagate there. No UI, state or book files are
+ * touched.
  */
 HttpResponse fetchHttp(std::string_view url, const HttpLimits &limits = {}, std::stop_token stop = {});
 /** @param url Explicit HTTP/S URL. @param target New caller-selected file; its parent must exist and its name must

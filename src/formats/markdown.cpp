@@ -5,17 +5,24 @@
 #include "internal.hpp"
 #include "xhtml_entities.h"
 
+#include "markdown_events.hpp"
 #include <algorithm>
-#include <exception>
+#include <cstdint>
 #include <limits>
-#include <md4c.h>
 #include <new>
 #include <unordered_map>
 #include <utility>
 
 namespace reader::formats {
 namespace {
+using markdown::BlockInfo;
+using markdown::BlockKind;
+using markdown::SpanInfo;
+using markdown::SpanKind;
+using markdown::TextKind;
+
 constexpr unsigned MAX_MARKDOWN_NESTING = 256;
+constexpr std::size_t MAX_MARKDOWN_SOURCE_BYTES = std::numeric_limits<std::uint32_t>::max();
 constexpr std::size_t MAX_CODE_LANGUAGE_BYTES = 128;
 constexpr double BLOCK_GAP_ROWS = 1;
 
@@ -45,16 +52,16 @@ struct Budget {
   }
 };
 
-// MD4C deliberately reports references verbatim. Decode only these original
-// callbacks/slices; never rescan decoded text (including text inside code).
-template <class Sink> void decodePiece(MD_TEXTTYPE type, std::string_view text, Sink &&sink) {
-  if (type == MD_TEXT_NULLCHAR) {
+// Decode each original entity token exactly once. Code and decoded output
+// are never rescanned for entities.
+template <class Sink> void decodePiece(TextKind type, std::string_view text, Sink &&sink) {
+  if (type == TextKind::NULL_CHARACTER) {
     sink("\xef\xbf\xbd");
 
     return;
   }
 
-  if (type != MD_TEXT_ENTITY || text.size() < 3) {
+  if (type != TextKind::ENTITY || text.size() < 3) {
     sink(text);
 
     return;
@@ -76,6 +83,12 @@ template <class Sink> void decodePiece(MD_TEXTTYPE type, std::string_view text, 
 
   if (radix == 16) {
     digits.remove_prefix(1);
+  }
+
+  if (digits.size() > (radix == 16 ? 6 : 7)) {
+    sink(text);
+
+    return;
   }
 
   std::uint32_t value{};
@@ -144,23 +157,19 @@ struct Image {
   std::string alternative;
 };
 
-class Markdown {
+class Markdown final : public markdown::Sink {
 public:
-  explicit Markdown(const Limits &limits, std::string_view input)
-      : input(input), limits(limits), budget{0, limits.maxExpandedBytes} {
+  explicit Markdown(const Limits &limits) : limits(limits), budget{0, limits.maxExpandedBytes} {
   }
 
-  std::exception_ptr failure;
-  bool nativeAllocationFailure{};
-  bool nativeLimitFailure{};
   Document document;
 
-  void enterBlock(MD_BLOCKTYPE type, void *detail) {
+  void enterBlock(BlockKind type, const BlockInfo &detail) override {
     enterNesting();
     hardBreakContinuation = false;
 
     switch (type) {
-    case MD_BLOCK_QUOTE:
+    case BlockKind::QUOTE:
       flush();
       budget.charge(sizeof(unsigned));
       quoteIndents.push_back(items.empty() ? 0 : items.back().indent);
@@ -168,58 +177,63 @@ public:
       containerGapPending = containerGapPending || items.empty();
 
       break;
-    case MD_BLOCK_UL:
-    case MD_BLOCK_OL:
+    case BlockKind::UNORDERED_LIST:
+    case BlockKind::ORDERED_LIST:
       finishPendingItem();
       flush();
       containerGapPending = containerGapPending || items.empty();
-      lists.push_back({type == MD_BLOCK_OL, type == MD_BLOCK_OL ? static_cast<MD_BLOCK_OL_DETAIL *>(detail)->start : 1,
-                       type == MD_BLOCK_OL ? static_cast<MD_BLOCK_OL_DETAIL *>(detail)->is_tight != 0
-                                           : static_cast<MD_BLOCK_UL_DETAIL *>(detail)->is_tight != 0});
+      lists.push_back({type == BlockKind::ORDERED_LIST, detail.start, detail.tight});
 
       break;
-    case MD_BLOCK_LI:
+    case BlockKind::ITEM:
       flush();
-      beginItem(*static_cast<MD_BLOCK_LI_DETAIL *>(detail));
+      beginItem(detail);
 
       break;
-    case MD_BLOCK_H:
+    case BlockKind::HEADING:
       flush();
-      heading = static_cast<MD_BLOCK_H_DETAIL *>(detail)->level;
+      heading = detail.level;
       headingStart = document.blocks.size();
       headingTitle.clear();
 
       break;
-    case MD_BLOCK_CODE:
+    case BlockKind::CODE:
       flush();
-      beginCode(*static_cast<MD_BLOCK_CODE_DETAIL *>(detail));
+      beginCode(detail);
 
       break;
-    case MD_BLOCK_HR:
+    case BlockKind::THEMATIC_BREAK:
       flush();
       text("---", false);
       flush();
 
       break;
-    case MD_BLOCK_TABLE:
+    case BlockKind::TABLE:
       flush();
       tableGroup = ++tableGroups;
       tableStart = document.blocks.size();
 
       break;
-    case MD_BLOCK_P:
-    case MD_BLOCK_TR:
+    case BlockKind::PARAGRAPH:
+      if (notePrefixPending) {
+        notePrefixPending = false;
+
+        break;
+      }
+
+      [[fallthrough]];
+    case BlockKind::ROW:
       flush();
 
       break;
-    case MD_BLOCK_TH:
-    case MD_BLOCK_TD:
-      beginCell(type == MD_BLOCK_TH, *static_cast<MD_BLOCK_TD_DETAIL *>(detail));
+    case BlockKind::HEADER_CELL:
+    case BlockKind::CELL:
+      beginCell(type == BlockKind::HEADER_CELL, detail);
 
       break;
-    case MD_BLOCK_FOOTNOTE_DEF:
+    case BlockKind::FOOTNOTE:
       flush();
-      beginNote(*static_cast<MD_BLOCK_FOOTNOTE_DEF_DETAIL *>(detail));
+      beginNote(detail);
 
       break;
     default:
@@ -227,60 +241,65 @@ public:
     }
   }
 
-  void leaveBlock(MD_BLOCKTYPE type, void *) {
+  void leaveBlock(BlockKind type) override {
     switch (type) {
-    case MD_BLOCK_H:
+    case BlockKind::HEADING:
       finishHeading();
       heading = 0;
 
       break;
-    case MD_BLOCK_CODE:
+    case BlockKind::CODE:
       flush(true);
       blockCode = false;
       language.clear();
       group = 0;
 
       break;
-    case MD_BLOCK_LI:
+    case BlockKind::ITEM:
       finishPendingItem();
       flush();
       items.pop_back();
 
       break;
-    case MD_BLOCK_UL:
-    case MD_BLOCK_OL:
+    case BlockKind::UNORDERED_LIST:
+    case BlockKind::ORDERED_LIST:
       flush();
       containerGapPending = containerGapPending || lists.size() == 1;
       lists.pop_back();
 
       break;
-    case MD_BLOCK_QUOTE:
+    case BlockKind::QUOTE:
       flush();
       --quotes;
       quoteIndents.pop_back();
       containerGapPending = containerGapPending || items.empty();
 
       break;
-    case MD_BLOCK_P:
-    case MD_BLOCK_TR:
-    case MD_BLOCK_DOC:
+    case BlockKind::PARAGRAPH:
+      if (noteId != 0) {
+        break;
+      }
+
+      [[fallthrough]];
+    case BlockKind::ROW:
+    case BlockKind::DOCUMENT:
       flush();
 
       break;
-    case MD_BLOCK_TH:
-    case MD_BLOCK_TD:
+    case BlockKind::HEADER_CELL:
+    case BlockKind::CELL:
       current.tableCells.back().end = tableBytes;
       pendingSpace = false;
       tableHeader = false;
 
       break;
-    case MD_BLOCK_TABLE:
+    case BlockKind::TABLE:
       flush();
       finishTable();
       tableGroup = 0;
 
       break;
-    case MD_BLOCK_FOOTNOTE_DEF:
+    case BlockKind::FOOTNOTE:
       finishNote();
 
       break;
@@ -291,24 +310,30 @@ public:
     --nesting;
   }
 
-  void enterSpan(MD_SPANTYPE type, void *detail) {
+  void enterSpan(SpanKind type, const SpanInfo &detail) override {
     enterNesting();
 
     switch (type) {
-    case MD_SPAN_EM:
+    case SpanKind::EMPHASIS:
       ++italic;
 
       break;
-    case MD_SPAN_STRONG:
+    case SpanKind::STRONG:
       ++bold;
 
       break;
-    case MD_SPAN_CODE:
+    case SpanKind::CODE:
       ++inlineCode;
 
       break;
-    case MD_SPAN_A: {
-      auto href = attribute(static_cast<MD_SPAN_A_DETAIL *>(detail)->href);
+    case SpanKind::LINK: {
+      std::string href;
+
+      if (detail.literalDestination) {
+        budget.append(href, detail.destination);
+      } else {
+        href = attribute(detail.destination);
+      }
 
       if (href.starts_with('#')) {
         href = internalTarget({}, href);
@@ -318,20 +343,20 @@ public:
 
       break;
     }
-    case MD_SPAN_IMG: {
+    case SpanKind::IMAGE: {
       if (images.empty() && tableGroup == 0) {
         finishPendingItem();
         flush();
       }
 
-      auto uri = attribute(static_cast<MD_SPAN_IMG_DETAIL *>(detail)->src);
+      auto uri = attribute(detail.destination);
 
       images.push_back({std::move(uri), {}});
 
       break;
     }
-    case MD_SPAN_FOOTNOTE_REF:
-      reference(*static_cast<MD_SPAN_FOOTNOTE_REF_DETAIL *>(detail));
+    case SpanKind::FOOTNOTE_REFERENCE:
+      reference(detail);
 
       break;
     default:
@@ -339,25 +364,25 @@ public:
     }
   }
 
-  void leaveSpan(MD_SPANTYPE type, void *) {
+  void leaveSpan(SpanKind type) override {
     switch (type) {
-    case MD_SPAN_EM:
+    case SpanKind::EMPHASIS:
       --italic;
 
       break;
-    case MD_SPAN_STRONG:
+    case SpanKind::STRONG:
       --bold;
 
       break;
-    case MD_SPAN_CODE:
+    case SpanKind::CODE:
       --inlineCode;
 
       break;
-    case MD_SPAN_A:
+    case SpanKind::LINK:
       links.pop_back();
 
       break;
-    case MD_SPAN_IMG:
+    case SpanKind::IMAGE:
       finishImage();
 
       break;
@@ -368,20 +393,10 @@ public:
     --nesting;
   }
 
-  void textCallback(MD_TEXTTYPE type, std::string_view value) {
-    // MD4C may also supply synthetic newlines; only retain offsets into its input.
-    const auto address = reinterpret_cast<std::uintptr_t>(value.data());
-    const auto base = reinterpret_cast<std::uintptr_t>(input.data());
-
-    if (!value.empty() && address >= base && address - base < input.size()) {
-      ensureParagraph();
-      if (!current.sourceByteOffset)
-        current.sourceByteOffset = address - base;
-    }
-
-    if (type == MD_TEXT_SOFTBR) {
+  void textPart(TextKind type, std::string_view value) override {
+    if (type == TextKind::SOFT_BREAK) {
       text(" ", false);
-    } else if (type == MD_TEXT_BR) {
+    } else if (type == TextKind::HARD_BREAK) {
       if (!images.empty()) {
         text(" ", false);
       } else {
@@ -397,13 +412,26 @@ public:
       }
     } else {
       decodePiece(type, value, [&](std::string_view decoded) {
-        text(decoded, type == MD_TEXT_CODE || blockCode || inlineCode != 0);
+        text(decoded, type == TextKind::CODE || blockCode || inlineCode != 0);
       });
     }
   }
 
+  void sourceOffset(std::size_t offset) override {
+    // A table renders the alternative inline. A standalone illustration
+    // must not lend its label's position to the following paragraph.
+    if (!images.empty() && !tableGroup) {
+      return;
+    }
+    pendingSourceOffset = offset;
+
+    if (active && !current.sourceByteOffset) {
+      current.sourceByteOffset = offset;
+    }
+  }
+
 private:
-  std::string_view input;
+  std::optional<std::size_t> pendingSourceOffset;
   const Limits &limits;
   Budget budget;
   Paragraph current;
@@ -412,6 +440,7 @@ private:
   bool active{};
   bool pendingSpace{};
   bool hardBreakContinuation{};
+  bool inlineImageContinuation{};
   bool containerGapPending{};
   unsigned nesting{};
   unsigned quotes{};
@@ -438,6 +467,7 @@ private:
   std::unordered_map<std::string, std::size_t> slugCounts;
   unsigned noteId{};
   unsigned noteReferences{};
+  bool notePrefixPending{};
 
   void enterNesting() {
     if (nesting >= MAX_MARKDOWN_NESTING) {
@@ -447,23 +477,47 @@ private:
     ++nesting;
   }
 
-  std::string attribute(const MD_ATTRIBUTE &value, std::size_t maximum = std::numeric_limits<std::size_t>::max()) {
+  std::string attribute(std::string_view value, std::size_t maximum = std::numeric_limits<std::size_t>::max()) {
     std::string result;
-    std::size_t index{};
+    auto append = [&](std::string_view part) {
+      if (part.size() > maximum - result.size()) {
+        limitExceeded("Markdown attribute exceeds the supported limit");
+      }
 
-    while (value.substr_offsets && value.substr_offsets[index] < value.size) {
-      const auto start = value.substr_offsets[index];
-      const auto end = value.substr_offsets[index + 1];
+      budget.append(result, part);
+    };
 
-      decodePiece(value.substr_types[index], std::string_view(value.text + start, end - start),
-                  [&](std::string_view text) {
-                    if (text.size() > maximum - result.size()) {
-                      limitExceeded("Markdown attribute exceeds the supported limit");
-                    }
+    for (std::size_t index = 0; index < value.size();) {
+      const auto ch = static_cast<unsigned char>(value[index]);
 
-                    budget.append(result, text);
-                  });
-      ++index;
+      if (ch == 0) {
+        decodePiece(TextKind::NULL_CHARACTER, value.substr(index++, 1), append);
+      } else if (ch == '\\' && index + 1 < value.size() &&
+                 ((value[index + 1] >= '!' && value[index + 1] <= '/') ||
+                  (value[index + 1] >= ':' && value[index + 1] <= '@') ||
+                  (value[index + 1] >= '[' && value[index + 1] <= '^') ||
+                  (value[index + 1] >= '{' && value[index + 1] <= '~') || value[index + 1] == '_')) {
+        append(value.substr(index + 1, 1));
+        index += 2;
+      } else if (ch == '&') {
+        constexpr std::size_t MAX_ENTITY_TOKEN_BYTES = 64;
+        const auto candidate = value.substr(index, MAX_ENTITY_TOKEN_BYTES);
+        const auto end = candidate.find(';');
+
+        if (end != std::string_view::npos) {
+          decodePiece(TextKind::ENTITY, candidate.substr(0, end + 1), append);
+          index += end + 1;
+        } else {
+          append(value.substr(index++, 1));
+        }
+      } else {
+        const auto end = value.find_first_of(std::string_view("&\\\0", 3), index);
+        const auto length = end == std::string_view::npos ? value.size() - index : end - index;
+        const auto run = value.substr(index, length == 0 ? 1 : length);
+
+        append(run);
+        index += run.size();
+      }
     }
 
     return result;
@@ -494,6 +548,7 @@ private:
     }
 
     checkBlock();
+    current.sourceByteOffset = pendingSourceOffset;
     active = true;
     current.heading = heading;
     current.preformatted = blockCode;
@@ -536,7 +591,8 @@ private:
 
       const bool startsTable = current.tableGroup && (!previous || current.tableGroup != previous->tableGroup);
       const bool followsTable = previous && previous->tableGroup && current.tableGroup != previous->tableGroup;
-      const bool followsImage = !document.blocks.empty() && std::holds_alternative<ImageBlock>(document.blocks.back());
+      const bool followsImage = !inlineImageContinuation && !document.blocks.empty() &&
+                                std::holds_alternative<ImageBlock>(document.blocks.back());
 
       if (!document.blocks.empty() &&
           (containerGapPending || quoteParagraph || startsTable || followsTable || followsImage)) {
@@ -681,10 +737,12 @@ private:
     paragraphBytes = 0;
     tableBytes = 0;
     pendingSpace = false;
+    pendingSourceOffset.reset();
+    inlineImageContinuation = false;
     active = false;
   }
 
-  void beginCode(const MD_BLOCK_CODE_DETAIL &detail) {
+  void beginCode(const BlockInfo &detail) {
     blockCode = true;
 
     if (codeGroups >= limits.maxBlocks) {
@@ -692,7 +750,7 @@ private:
     }
 
     group = ++codeGroups;
-    language = attribute(detail.lang, MAX_CODE_LANGUAGE_BYTES);
+    language = attribute(detail.language, MAX_CODE_LANGUAGE_BYTES);
 
     if (language.size() > MAX_CODE_LANGUAGE_BYTES) {
       limitExceeded("Markdown code language exceeds the supported limit");
@@ -730,7 +788,7 @@ private:
     }
   }
 
-  void beginCell(bool header, const MD_BLOCK_TD_DETAIL &detail) {
+  void beginCell(bool header, const BlockInfo &detail) {
     if (tableCellCount >= limits.maxBlocks) {
       limitExceeded("Markdown table cells exceed the configured block limit");
     }
@@ -746,14 +804,12 @@ private:
       appendRun(" | ");
     }
 
-    const auto alignment = detail.align == MD_ALIGN_RIGHT    ? Alignment::RIGHT
-                           : detail.align == MD_ALIGN_CENTER ? Alignment::CENTER
-                                                             : Alignment::LEFT;
+    const auto alignment = detail.alignment;
 
     current.tableCells.push_back({tableBytes, tableBytes, alignment});
   }
 
-  void beginItem(const MD_BLOCK_LI_DETAIL &detail) {
+  void beginItem(const BlockInfo &detail) {
     std::string marker;
 
     if (!lists.empty() && lists.back().ordered) {
@@ -762,8 +818,8 @@ private:
       marker = "- ";
     }
 
-    if (detail.is_task) {
-      marker += detail.task_mark == ' ' ? "[ ] " : "[x] ";
+    if (detail.task) {
+      marker += detail.taskMark == ' ' ? "[ ] " : "[x] ";
     }
 
     auto &list = lists.back();
@@ -820,6 +876,9 @@ private:
     }
 
     document.blocks.emplace_back(ImageBlock{std::move(image.uri), std::move(image.alternative)});
+    // The following text in the same authored paragraph continues the line.
+    // Leaving the paragraph restores the separator for a standalone image.
+    inlineImageContinuation = true;
   }
 
   std::string headingSlug() {
@@ -906,8 +965,8 @@ private:
     return "reader:markdown:ref:" + std::to_string(id) + ":" + std::to_string(reference);
   }
 
-  void reference(const MD_SPAN_FOOTNOTE_REF_DETAIL &detail) {
-    const auto label = "[" + std::to_string(detail.id) + "]";
+  void reference(const SpanInfo &detail) {
+    const auto label = "[" + std::to_string(detail.noteId) + "]";
 
     if (!images.empty()) {
       text(label, true);
@@ -916,19 +975,20 @@ private:
     }
 
     ensureParagraph();
-    anchor(referenceTarget(detail.id, detail.ref_id), document.blocks.size());
+    anchor(referenceTarget(detail.noteId, detail.referenceIndex), document.blocks.size());
 
     if (pendingSpace) {
       appendRun(" ");
       pendingSpace = false;
     }
 
-    appendRun(label, noteTarget(detail.id));
+    appendRun(label, noteTarget(detail.noteId));
   }
 
-  void beginNote(const MD_BLOCK_FOOTNOTE_DEF_DETAIL &detail) {
-    noteId = detail.id;
-    noteReferences = detail.ref_count;
+  void beginNote(const BlockInfo &detail) {
+    noteId = detail.noteId;
+    noteReferences = detail.referenceCount;
+    notePrefixPending = true;
     anchor(noteTarget(noteId), document.blocks.size());
     text("[" + std::to_string(noteId) + "] ", true);
   }
@@ -950,92 +1010,21 @@ private:
     flush();
     noteId = 0;
     noteReferences = 0;
+    notePrefixPending = false;
   }
 };
 
-// Every C entry point has one exception barrier. The parser owns no C++ state;
-// its abort path frees native allocations before the original error is rethrown.
-template <class Action> int callback(void *userdata, Action &&action) noexcept {
-  auto &markdown = *static_cast<Markdown *>(userdata);
-
-  try {
-    action(markdown);
-
-    return 0;
-  } catch (...) {
-    markdown.failure = std::current_exception();
-
-    return 1;
-  }
-}
 } // namespace
 
 Document loadMarkdown(std::string_view validatedUtf8, const Limits &limits) {
-  if (validatedUtf8.size() > limits.maxExpandedBytes || validatedUtf8.size() > std::numeric_limits<MD_SIZE>::max()) {
+  if (validatedUtf8.size() > limits.maxExpandedBytes || validatedUtf8.size() > MAX_MARKDOWN_SOURCE_BYTES) {
     limitExceeded("Markdown input exceeds the parser/content limit");
   }
 
-  Markdown markdown(limits, validatedUtf8);
-  MD_PARSER parser{};
+  Markdown markdown(limits);
 
   markdown.document.format = BookFormat::MARKDOWN;
-
-  parser.flags = MD_FLAG_NOHTML | MD_FLAG_TABLES | MD_FLAG_TASKLISTS | MD_FLAG_FOOTNOTES;
-  parser.enter_block = [](MD_BLOCKTYPE type, void *detail, void *userdata) {
-    return callback(userdata, [&](Markdown &state) {
-      state.enterBlock(type, detail);
-    });
-  };
-  parser.leave_block = [](MD_BLOCKTYPE type, void *detail, void *userdata) {
-    return callback(userdata, [&](Markdown &state) {
-      state.leaveBlock(type, detail);
-    });
-  };
-  parser.enter_span = [](MD_SPANTYPE type, void *detail, void *userdata) {
-    return callback(userdata, [&](Markdown &state) {
-      state.enterSpan(type, detail);
-    });
-  };
-  parser.leave_span = [](MD_SPANTYPE type, void *detail, void *userdata) {
-    return callback(userdata, [&](Markdown &state) {
-      state.leaveSpan(type, detail);
-    });
-  };
-  parser.text = [](MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *userdata) {
-    return callback(userdata, [&](Markdown &state) {
-      state.textCallback(type, std::string_view(text, size));
-    });
-  };
-
-  parser.debug_log = [](const char *message, void *userdata) noexcept {
-    auto &state = *static_cast<Markdown *>(userdata);
-    const std::string_view diagnostic(message);
-
-    if (diagnostic == "malloc() failed." || diagnostic == "realloc() failed.") {
-      state.nativeAllocationFailure = true;
-    } else if (diagnostic == "Too many link reference definition instantiations.") {
-      state.nativeLimitFailure = true;
-    }
-  };
-
-  const auto result = md_parse(validatedUtf8.empty() ? "" : validatedUtf8.data(),
-                               static_cast<MD_SIZE>(validatedUtf8.size()), &parser, &markdown);
-
-  if (markdown.failure) {
-    std::rethrow_exception(markdown.failure);
-  }
-
-  if (markdown.nativeAllocationFailure) {
-    throw std::bad_alloc();
-  }
-
-  if (markdown.nativeLimitFailure) {
-    limitExceeded("Markdown reference expansion exceeds the parser limit");
-  }
-
-  if (result != 0) {
-    throw ReaderError(ErrorCode::INVALID_DOCUMENT, "Markdown parser runtime failure");
-  }
+  markdown::parseBlocks(validatedUtf8, markdown, limits);
 
   if (markdown.document.blocks.empty()) {
     if (limits.maxBlocks == 0) {

@@ -151,13 +151,12 @@ void headingsAndLinks() {
     if (label == "first" || label == "second" || label == "unicode") {
       check(document.anchors.contains(span.link), "Literal and percent-encoded fragments resolve");
       ++localLinks;
-    } else if (label == "remote" || label == "other" || label == "bold" || label == "code" ||
-               label == "reference") {
+    } else if (label == "remote" || label == "other" || label == "bold" || label == "code" || label == "reference") {
       const auto expected = label == "remote"  ? "https://example.org/"
                             : label == "other" ? "other.md#mixed-title"
                             : label == "bold"  ? "https://example.org/bold"
                             : label == "code"  ? "../code.md"
-                                                   : "../reference.md";
+                                               : "../reference.md";
       check(span.link == expected && span.underline, "External and relative destinations remain styled and owned");
       if (label == "bold")
         check(span.bold, "Link preserves bold label");
@@ -170,7 +169,6 @@ void headingsAndLinks() {
             "Missing local fragment stays an unresolved local anchor");
     }
   }
-
 
   check(localLinks == 3 && preservedLinks == 5 && missingLink,
         "Local, external, relative and reference links are retained");
@@ -205,7 +203,7 @@ void footnotes() {
                               "[^unused]: omitted\n\n[^note]: A *rich* note &amp; text.\n");
 
   check(document.blocks.size() == 2 && text(document, 0) == "A[1] again[1]. Undefined[^missing].",
-        "Actual MD4C footnote extension and undefined-label fallback");
+        "Native footnote numbering and undefined-label fallback");
   check(text(document, 1) == "[1] A rich note & text. [back 1] [back 2]", "Referenced note with backlinks only");
   check(document.anchors.contains("reader:markdown:note:1") && document.anchors.contains("reader:markdown:ref:1:1") &&
           document.anchors.contains("reader:markdown:ref:1:2"),
@@ -226,6 +224,37 @@ void footnotes() {
 }
 
 void tablesAndBreaks() {
+  std::string wideHeader;
+  std::string separator;
+  for (int i = 0; i < 160; ++i) {
+    wideHeader += "| x ";
+    separator += "| -- ";
+  }
+  const auto wide = parse(wideHeader + "|\n" + separator + "|\nshort row\n");
+  check(paragraph(wide, 0).tableCells.size() == 160 && paragraph(wide, 1).tableCells.size() == 160,
+        "Wide tables and short rows retain the separator's column count");
+  Limits columns;
+  columns.maxExpandedBytes = 1024 * 1024;
+  std::string tooWide;
+  for (int i = 0; i < 70000; ++i) {
+    tooWide += "|-";
+  }
+  rejects([&] {
+    parse("header\n" + tooWide + "|\n", columns);
+  });
+  const auto linked = parse("name | value\n-- | --\n[x](abc \"title|text\") | y\n");
+  check(text(linked, 1) == "x | y" && paragraph(linked, 1).spans.front().link == "abc",
+        "Pipes in link titles do not truncate the row");
+  const auto pipes = parse("| Flag | Description |\n| --- | --- |\n"
+                           "| `one|two` | keep the tail |\n"
+                           "| ``a`|b`` | escaped \\| pipe |\n"
+                           "| `unclosed | another cell |\n");
+  check(text(pipes, 1) == "one|two | keep the tail" && text(pipes, 2) == "a`|b | escaped | pipe" &&
+          text(pipes, 3) == "`unclosed | another cell",
+        "Only matched code spans protect table delimiters");
+  check(text(parse("intro\n" + std::string(200, '|') + " prose\n"), 0).ends_with(" prose"),
+        "Pipe-heavy prose is not a table delimiter row");
+
   const auto table = parse("| Name | Value |\n| :--- | ---: |\n| alpha | **one** |\n");
 
   check(table.blocks.size() == 2 && text(table, 0) == "Name | Value" && text(table, 1) == "alpha | one",
@@ -445,9 +474,181 @@ void headingAndContainerRhythm() {
         "Quote containers do not force loose spacing between tight list items");
 }
 
+void nativeRegressions() {
+  const auto multiline = parse("[Foo\n  bar]: /url\n\n[Baz][Foo bar]\n");
+
+  check(multiline.blocks.size() == 1 && text(multiline, 0) == "Baz" &&
+          paragraph(multiline, 0).spans.front().link == "/url",
+        "CommonMark 541 multiline reference labels normalize before lookup");
+
+  const auto firstDefinition = parse("[foo]: /url1\n\n[foo]: /url2\n\n[bar][foo]\n");
+
+  check(text(firstDefinition, 0) == "bar" && paragraph(firstDefinition, 0).spans.front().link == "/url1",
+        "CommonMark 544 keeps the first definition");
+  check(text(parse("foo  \n"), 0) == "foo", "CommonMark 645 ignores trailing end-of-block spaces");
+
+  const auto entities = parse("&#87654321; &#x1234567;\n");
+
+  check(text(entities, 0) == "&#87654321; &#x1234567;", "Overlong numeric references remain literal");
+
+  const auto literalUrl = parse("<https://example.org/\\*&amp;>\n");
+
+  check(paragraph(literalUrl, 0).spans.front().link == "https://example.org/\\*&amp;" &&
+          text(literalUrl, 0) == "https://example.org/\\*&amp;",
+        "Autolink labels and destinations retain literal backslashes and entity-like text");
+
+  const auto attributes = parse("[target](path/&#87654321;/&#x1234567;)\n");
+
+  check(paragraph(attributes, 0).spans.front().link == "path/&#87654321;/&#x1234567;",
+        "Attribute numeric reference syntax has the same length limits");
+
+  const auto fencedDefinitions = parse("~~~md\n[raw]: /untouched\n~~~\n\n[raw]\n");
+
+  check(text(fencedDefinitions, 0) == "[raw]: /untouched\n" && text(fencedDefinitions, 1) == "[raw]",
+        "Reference-looking lines inside fences remain literal code");
+
+  const auto paragraphDefinition = parse("prose\n[ref]: /url\n\n[ref]\n");
+
+  check(text(paragraphDefinition, 0) == "prose [ref]: /url" && text(paragraphDefinition, 1) == "[ref]",
+        "A definition cannot interrupt an already open paragraph");
+
+  const auto notes = parse("A[^n]\n\n[^n]: first\n\n    second\n");
+
+  check(notes.blocks.size() == 3 && text(notes, 1) == "[1] first" && text(notes, 2) == "second [back 1]",
+        "Multi-paragraph footnotes keep one prefix and final backlinks");
+
+  std::string source;
+
+  for (unsigned index = 0; index < 40; ++index) {
+    source += "> ";
+  }
+
+  source += "deep text";
+
+  const auto nested = parse(source);
+
+  check(paragraph(nested, 0).quoteDepth == 40 && paragraph(nested, 0).sourceByteOffset == source.find("deep"),
+        "Supported nested quotes retain their own source offset");
+}
+
+void containerCompatibility() {
+  const auto internalTabs = parse("    a\ta\n");
+
+  check(text(internalTabs, 0) == "a\ta\n", "Internal code tabs remain authored bytes");
+
+  const auto quoteTabs = parse(">\t\tfoo\n");
+
+  check(text(quoteTabs, 0) == "  foo\n" && paragraph(quoteTabs, 0).quoteDepth == 1,
+        "Partial tabs after quote markers preserve remaining code indentation");
+
+  const auto listTabs = parse("- foo\n\n\t\tbar\n");
+
+  check(text(listTabs, 1) == "  bar\n" && paragraph(listTabs, 1).listIndent == 2,
+        "Partial tabs after list indentation preserve remaining code indentation");
+
+  const auto varying = parse("- a\n - b\n  - c\n   - d\n  - e\n - f\n- g\n");
+
+  check(varying.blocks.size() == 7, "Varying sibling indentation does not create nested lists");
+
+  for (std::size_t index = 0; index < varying.blocks.size(); ++index) {
+    check(paragraph(varying, index).listIndent == 2 && paragraph(varying, index).geometry.spaceBefore == 0,
+          "Tight sibling lists retain their marker geometry");
+  }
+
+  const auto delimiter = parse("1. foo\n2. bar\n3) baz\n");
+
+  check(delimiter.blocks.size() == 3 && text(delimiter, 2) == "baz" && paragraph(delimiter, 2).listMarker == "3. ",
+        "Changing an ordered delimiter starts a new list rather than a lazy continuation");
+
+  const auto quoteFence = parse("> ~~~\nfoo\n~~~\n");
+
+  check(quoteFence.blocks.size() == 3 && text(quoteFence, 0).empty() && text(quoteFence, 1) == "foo" &&
+          paragraph(quoteFence, 0).quoteDepth == 1 && paragraph(quoteFence, 1).quoteDepth == 0,
+        "Unmarked text cannot become lazy content of a quoted code fence");
+
+  const auto quoteSetext = parse("> foo\nbar\n===\n");
+
+  check(quoteSetext.blocks.size() == 1 && text(quoteSetext, 0) == "foo bar ===" &&
+          paragraph(quoteSetext, 0).heading == 0,
+        "A lazy quote continuation cannot introduce a setext heading");
+
+  const auto thematic = parse("* Foo\n* * *\n* Bar\n");
+
+  check(thematic.blocks.size() == 3 && text(thematic, 1) == "---" && paragraph(thematic, 1).listMarker.empty(),
+        "A thematic break takes precedence over a list marker");
+
+  const auto empty = parse("* a\n*\n\n* c\n");
+
+  check(empty.blocks.size() == 3 && text(empty, 1).empty() && text(empty, 2) == "c" &&
+          paragraph(empty, 2).geometry.spaceBefore == 1,
+        "Empty items preserve the containing loose list across blank lines");
+
+  const auto fenceParagraph = parse("1. ~~~\n   foo\n   ~~~\n\n   bar\n");
+
+  check(fenceParagraph.blocks.size() == 2 && paragraph(fenceParagraph, 1).listIndent == 3 &&
+          paragraph(fenceParagraph, 1).geometry.spaceBefore == 1,
+        "A paragraph after a fenced block makes that item loose");
+
+  const auto references = parse("[foo]\n\n> [foo]: /first\n\n[foo]: /second\n");
+
+  check(text(references, 0) == "foo" && paragraph(references, 0).spans.front().link == "/first",
+        "References are global and their first source definition wins across containers");
+
+  const std::string hardSource = "first  \nsecond";
+  const auto hard = parse(hardSource);
+
+  check(paragraph(hard, 0).sourceByteOffset == 0 && paragraph(hard, 1).sourceByteOffset == hardSource.find("second"),
+        "Hard-break paragraphs retain distinct original source offsets");
+
+  const std::string imageSource = "before ![x](x.png) after";
+  const auto image = parse(imageSource);
+
+  check(paragraph(image, 2).sourceByteOffset == imageSource.find(" after"),
+        "The paragraph after an inline image resumes at its original source slice");
+
+  check(paragraph(image, 2).geometry.spaceBefore == 0,
+        "An inline image does not insert a paragraph separator before the continuation");
+  const std::string tableSource = "| a | b |\n|---|---|\n| ![cover](art.png) | image |\n";
+  const auto table = parse(tableSource);
+  check(paragraph(table, 1).sourceByteOffset == tableSource.find("cover"),
+        "Table image alternatives retain their original byte position");
+  const auto code = parse("        foo\n    bar\n");
+  check(paragraph(code, 0).sourceByteOffset == 8 && text(code, 0) == "    foo\nbar\n",
+        "Code keeps authored indentation while its source location points at the first text");
+
+  std::string zeroSource = "~~~\na";
+
+  zeroSource.push_back('\0');
+  zeroSource += "b\n~~~\n";
+  check(text(parse(zeroSource), 0) == "a\xef\xbf\xbd"
+                                      "b\n",
+        "NUL in code becomes one replacement scalar");
+}
+
+void manyBlankLines() {
+  constexpr std::size_t BLANK_LINE_COUNT = 500000;
+  std::string source(BLANK_LINE_COUNT, '\n');
+
+  source += "last\n";
+  const auto document = parse(source);
+
+  check(document.blocks.size() == 1 && text(document, 0) == "last" &&
+          paragraph(document, 0).sourceByteOffset == BLANK_LINE_COUNT,
+        "Blank lines do not multiply full input line tables or consume the logical block limit");
+}
+
 void bounds() {
   Limits limits;
 
+  limits.maxExpandedBytes = 1024 * 1024;
+  const auto indented = parse(std::string(4096, '\t') + "body", limits);
+
+  check(text(indented, 0).ends_with("body\n") && paragraph(indented, 0).sourceByteOffset == 4096,
+        "Expanded indentation keeps byte offsets after a long tab prefix");
+  rejects([&] {
+    parse(std::string(70000, '\t') + "body", limits);
+  });
+  limits = {};
   limits.maxTextParagraphBytes = 5;
   check(text(parse("&NotEqualTilde;", limits), 0) == "\xe2\x89\x82\xcc\xb8", "Exact decoded entity fit");
   limits.maxTextParagraphBytes = 4;
@@ -543,6 +744,9 @@ int main() {
     containersAndTableCells();
     containerOrderAndListSpacing();
     headingAndContainerRhythm();
+    nativeRegressions();
+    containerCompatibility();
+    manyBlankLines();
     bounds();
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

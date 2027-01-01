@@ -88,6 +88,9 @@ SPREAD_PREFIX = '''| Entry | Price |
 ```
 
 '''
+# BookStyle defaults to a three-cell first-line indent. These fixtures
+# use reading columns wide enough to retain it at each checked size.
+FIRST_LINE_CELLS = 3
 SPREAD_GAP_CELLS = 2  # MixedDocumentViewConfig default retained by Reader.
 
 
@@ -217,7 +220,9 @@ def check_table(text, narrow):
     require(header >= prose + 2, 'Table header touches the preceding prose')
     heading_column = separated_heading(text, 'Notes')
     body_column = line_with(text, 'The price belongs').index('The price belongs')
-    require(heading_column == body_column, 'Subheading is centered instead of aligned with body text')
+    margin = rows[header].index('Edition')
+    require(heading_column == margin, 'Subheading is not aligned with the reading margin')
+    require(body_column == margin + FIRST_LINE_CELLS, 'Body lost its first-line indent')
     require(line_with(text, 'Editions and prices').index('Editions and prices') > body_column,
             'Opening title lost its distinct centered placement')
     prices = [line_with(text, token) for token in ('9.50', '125.00', '2.00')]
@@ -265,7 +270,9 @@ def check_spread_blocks(screen):
     text = '\n'.join(lines)
     positions = spread_positions(text)
     require(len(positions) == 2, 'Expected exactly two Markdown reading columns')
-    left, right = positions
+    left, right = (position - FIRST_LINE_CELLS for position in positions)
+    require(line_with(text, 'SPREAD_PRICE').index('SPREAD_PRICE') == left,
+            'First table cell does not start at the reading margin')
     gap_start = right - SPREAD_GAP_CELLS
     prefix_tokens = ('Price', 'SPREAD_PRICE', 'SPREAD_OTHER', 'SPREAD_QUOTE_LIST', 'SPREAD_LIST_QUOTE',
                      'spread_call', 'SPREAD_CODE_END')

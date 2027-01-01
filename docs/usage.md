@@ -343,7 +343,7 @@ versions. `F7` still controls whether illustrations are visible.
 ## Markdown
 
 Open `.md` or `.markdown` directly, for example `reader samples/format-original.md`.
-MD4C 0.6.0 parses headings, emphasis, inline/fenced/indented code, lists, task
+Reader’s built-in Markdown parser handles headings, emphasis, inline/fenced/indented code, lists, task
 markers, tables (readable row text) and footnotes into the same owning book model.
 Fence language labels feed native syntax highlighting. Headings supply contents;
 fragment links and footnote links use ordinary Reader navigation and Back.

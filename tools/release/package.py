@@ -85,10 +85,10 @@ HYPHENATION_NOTICES = (
 PROJECT_NOTICES = (
     "LICENSE.txt", "THIRD_PARTY_NOTICES.md", "licenses/CHMate-LICENSE.txt",
     "licenses/NotoSerif-OFL.txt",
-    "licenses/compact-enc-det-LICENSE.txt", "licenses/curl-COPYING.txt", "licenses/djvu-rs-LICENSE.txt",
+    "licenses/compact-enc-det-LICENSE.txt", "licenses/Boost-LICENSE.txt", "licenses/djvu-rs-LICENSE.txt",
     "licenses/lexilla-LICENSE.txt", "licenses/libarchive-COPYING.txt", "licenses/libarchive-NOTICES.txt",
     "licenses/liblzma-COPYING.0BSD.txt", "licenses/liblzma-COPYING.txt", "licenses/mbedtls-APACHE-2.0.txt",
-    "licenses/md4c-LICENSE.md", "licenses/scintilla-LICENSE.txt", "licenses/scite-LICENSE.txt",
+    "licenses/Unicode-LICENSE.txt", "licenses/scintilla-LICENSE.txt", "licenses/scite-LICENSE.txt",
     "libs/mobi/NOTICE.md", "libs/mobi/LICENSE.txt", "libs/mobi/licenses/foliate-js-LICENSE.txt",
     "src/syntax/NOTICE.md", "src/formats/djvu/NOTICE.md", "src/formats/chm/NOTICE.md",
     "patches/lexilla-dmis-in-place.patch",

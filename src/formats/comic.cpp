@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "reader/comic.hpp"
+#include "parse_budget.hpp"
 #include "rar_archive.hpp"
 #include "seven_zip_archive.hpp"
 #include "source_probe.hpp"
@@ -26,6 +27,7 @@
 namespace reader {
 namespace {
 namespace fs = std::filesystem;
+constexpr std::string_view INDEX_LIMIT_MESSAGE = "Comic metadata exceeds the configured index limit";
 constexpr std::size_t IO_CHUNK_BYTES = 64 * 1024;
 constexpr std::uint64_t FNV_OFFSET = 14695981039346656037ULL;
 constexpr std::uint64_t FNV_PRIME = 1099511628211ULL;
@@ -227,13 +229,6 @@ Stamp stamp(const fs::path &path) {
 void cancelled(std::stop_token stop) {
   if (stop.stop_requested())
     fail(ErrorCode::IO_ERROR, "Comic page read cancelled");
-}
-
-void charge(std::size_t &used, std::size_t amount, std::size_t maximum) {
-  if (amount > maximum - std::min(used, maximum))
-    fail(ErrorCode::LIMIT_EXCEEDED, "Comic metadata exceeds the configured index limit");
-
-  used += amount;
 }
 
 void hash(std::uint64_t &value, std::string_view text) {
@@ -574,16 +569,16 @@ public:
 private:
   void indexRar(std::vector<Entry> &entries) {
     auto archive = formats::inspectRar(path_, limits_);
-    std::size_t metadata = archive.metadataBytes;
+    formats::ParseBudget metadata(limits_.maxIndexBytes, INDEX_LIMIT_MESSAGE);
+
+    metadata.charge(archive.metadataBytes);
     std::set<std::string> identities;
 
     for (std::size_t index = 0; index < archive.members.size(); ++index) {
       auto &member = archive.members[index];
 
-      charge(metadata, INDEX_ENTRY_CHARGE, limits_.maxIndexBytes);
-      charge(metadata, member.name.size(), limits_.maxIndexBytes);
-      charge(metadata, member.name.size(), limits_.maxIndexBytes);
-      charge(metadata, member.name.size(), limits_.maxIndexBytes);
+      metadata.charge(INDEX_ENTRY_CHARGE);
+      metadata.chargeProduct(member.name.size(), 3);
 
       const auto id = memberId(std::move(member.name), member.directory);
 
@@ -610,16 +605,16 @@ private:
 
   void indexSevenZip(std::vector<Entry> &entries) {
     auto archive = formats::inspectSevenZip(path_, limits_);
-    std::size_t metadata = archive.metadataBytes;
+    formats::ParseBudget metadata(limits_.maxIndexBytes, INDEX_LIMIT_MESSAGE);
+
+    metadata.charge(archive.metadataBytes);
     std::set<std::string> identities;
 
     for (std::size_t index = 0; index < archive.members.size(); ++index) {
       auto &member = archive.members[index];
 
-      charge(metadata, INDEX_ENTRY_CHARGE, limits_.maxIndexBytes);
-      charge(metadata, member.name.size(), limits_.maxIndexBytes);
-      charge(metadata, member.name.size(), limits_.maxIndexBytes);
-      charge(metadata, member.name.size(), limits_.maxIndexBytes);
+      metadata.charge(INDEX_ENTRY_CHARGE);
+      metadata.chargeProduct(member.name.size(), 3);
 
       const auto id = memberId(std::move(member.name), member.directory);
 
@@ -652,11 +647,11 @@ private:
     if (count > limits_.maxPages)
       fail(ErrorCode::LIMIT_EXCEEDED, "Comic archive has too many entries");
 
-    std::size_t metadata{};
+    formats::ParseBudget metadata(limits_.maxIndexBytes, INDEX_LIMIT_MESSAGE);
     std::set<std::string> identities;
 
-    charge(metadata, static_cast<std::size_t>(count) * INDEX_ENTRY_CHARGE, limits_.maxIndexBytes);
-    zip.checkMetadata(metadata);
+    metadata.chargeProduct(static_cast<std::size_t>(count), INDEX_ENTRY_CHARGE);
+    zip.checkMetadata(metadata.used());
     entries.reserve(count);
 
     for (mz_uint index = 0; index < count; ++index) {
@@ -670,8 +665,8 @@ private:
       if (nameBytes == 0)
         zip.error("Comic member name is missing");
 
-      charge(metadata, static_cast<std::size_t>(nameBytes) * 3, limits_.maxIndexBytes);
-      zip.checkMetadata(metadata);
+      metadata.chargeProduct(static_cast<std::size_t>(nameBytes), 3);
+      zip.checkMetadata(metadata.used());
 
       std::string name(nameBytes, '\0');
 
@@ -704,7 +699,8 @@ private:
   }
 
   void indexFolder(std::vector<Entry> &entries) {
-    std::size_t count{}, metadata{};
+    std::size_t count{};
+    formats::ParseBudget metadata(limits_.maxIndexBytes, INDEX_LIMIT_MESSAGE);
     std::set<std::string> identities;
 
     if (reparse(path_))
@@ -716,8 +712,8 @@ private:
 
       const auto id = memberId(utf8(item.path().lexically_relative(path_)));
 
-      charge(metadata, INDEX_ENTRY_CHARGE, limits_.maxIndexBytes);
-      charge(metadata, id.size() * 3, limits_.maxIndexBytes);
+      metadata.charge(INDEX_ENTRY_CHARGE);
+      metadata.chargeProduct(id.size(), 3);
 
       if (reparse(item.path()))
         fail(ErrorCode::INVALID_DOCUMENT, "Comic folders may not contain reparse points or symbolic links");
@@ -741,10 +737,11 @@ private:
         fail(ErrorCode::LIMIT_EXCEEDED, "Comic page path size is not representable");
 
       // Each retained Location owns its full native path, including the common root.
-      charge(metadata, (native.capacity() + 1) * sizeof(fs::path::value_type), limits_.maxIndexBytes);
+      metadata.chargeProduct(native.capacity(), sizeof(fs::path::value_type));
+      metadata.charge(sizeof(fs::path::value_type));
 
       for ([[maybe_unused]] const auto &component : item.path())
-        charge(metadata, sizeof(fs::path) + sizeof(std::string), limits_.maxIndexBytes);
+        metadata.charge(sizeof(fs::path) + sizeof(std::string));
 
       entries.push_back({{id, captured.bytes}, {0, 0, item.path(), captured}});
     }

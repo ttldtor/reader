@@ -14,7 +14,7 @@ Reader recognizes strong file signatures and ZIP package markers before using an
 | Container | Text and pictures | Contents and internal links | Boundaries |
 | --- | --- | --- | --- |
 | `.txt` / `.text` | Strict UTF-8 or BOM UTF-16 by default; explicit UTF-16LE/BE, Windows-1251/1252. Reflow paragraphs or literal line/space/tab preservation. | No inferred contents or links; normal reading, search and per-policy bookmarks. | No encoding heuristic or replacement of malformed text. Undefined legacy bytes and NUL input fail. Decoded expansion, blocks and `maxTextParagraphBytes` (default 1 MiB) are bounded; independent renderer/search limits remain. |
-| `.md` / `.markdown` | Native MD4C 0.6.0; decoded UTF-8, emphasis, code fences with language, lists/tasks, readable table rows and relative raster images. | Heading contents/fragment aliases; footnotes with return links. | Raw HTML is literal; remote images use alt text, external/cross-document links are inactive. No browser/CSS or full GitHub-slug promise. |
+| `.md` / `.markdown` | Built-in C++ parser with decoded UTF-8, emphasis, code fences with language, lists/tasks, readable table rows and relative raster images. | Heading contents/fragment aliases; footnotes with return links. | Raw HTML is literal; remote images use alt text, external/cross-document links are inactive. No browser/CSS or full GitHub-slug promise. |
 | `.html` / `.htm` | Tolerant native HTML, shared semantic/code extraction, bounded local raster/CSS. Strict shared text decoder with explicit encoding override. | Headings as contents; same-document fragments/notes. | No meta-charset sniffing, browser/scripts/fonts/remote resources or cross-document navigation. `<base>` is ignored. |
 | `.xhtml` | Namespace-aware native XML using the existing XHTML parser and its encoding/BOM rules. | Same heading/fragment semantics. | Malformed XML fails without HTML fallback; `--encoding` does not override XML encoding. Local asset policy matches HTML. |
 | `.chm` | Native ITSF v2/v3 reader; uncompressed section 0 and LZX-compressed section 1; HTML topics, local raster images and the supported CSS/code subset. | Authored `.hhc` hierarchy, otherwise heading fallback; internal HTML links. | UTF-8, BOM UTF-16, Windows-1251/1252 only; other code pages fail. No scripts, ActiveX, remote resources, external converter, binary navigation rendering or exact browser/Windows Help layout. |
@@ -275,9 +275,9 @@ Those focused checks do not establish fidelity for every book or terminal. Termi
 
 ## Standalone Markdown resources
 
-MD4C is a pinned native C dependency under MIT. Its callbacks are translated to
-owning model values; C++ exceptions are caught before returning through the C
-callback boundary. No parser-owned view escapes loading. Entity references are
+Reader parses blocks and inline spans in process. Event text borrows the decoded
+input or temporary storage for one synchronous call. The adapter copies values
+into the document and propagates errors immediately. Entity references are
 decoded once. A code fence language is authored evidence, not a guessed language.
 
 The local resource context reserves the larger of decoded source bytes and

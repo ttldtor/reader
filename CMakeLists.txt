@@ -40,9 +40,14 @@ add_library(reader_syntax STATIC
 reader_options(reader_syntax)
 find_package(Threads REQUIRED)
 include(cmake/OpdsDependencies.cmake)
-add_library(reader_http STATIC src/http.cpp)
+add_library(reader_http STATIC src/http.cpp src/http_asio.cpp)
 reader_options(reader_http)
-target_link_libraries(reader_http PRIVATE reader_curl)
+target_link_libraries(reader_http PRIVATE reader_http_dependencies)
+if(WIN32)
+  target_sources(reader_http PRIVATE src/http_schannel.cpp)
+else()
+  target_sources(reader_http PRIVATE src/http_mbedtls.cpp)
+endif()
 add_library(reader_opds STATIC src/opds.cpp)
 reader_options(reader_opds)
 target_link_libraries(reader_opds PUBLIC reader_metadata PRIVATE reader_http pugixml::pugixml lexbor_static)
@@ -149,10 +154,10 @@ add_library(reader_formats STATIC
   src/formats/code_styles.cpp src/formats/code_regions.cpp src/formats/markup_styles.cpp src/formats/plain_text.cpp
   src/formats/text_encoding.cpp src/formats/text_detection.cpp
   src/formats/source_text.cpp
-  src/formats/markdown.cpp src/formats/local_source.cpp src/formats/standalone_markup.cpp
+  src/formats/markdown.cpp src/formats/markdown_blocks.cpp src/formats/markdown_inline.cpp src/formats/local_source.cpp src/formats/standalone_markup.cpp
   src/formats/office_package.cpp src/formats/docx.cpp src/formats/odt.cpp src/formats/rtf.cpp src/formats/doc.cpp src/formats/chm.cpp)
 reader_options(reader_formats)
-target_link_libraries(reader_formats PRIVATE reader_chm reader_compound pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_md4c reader_ced)
+target_link_libraries(reader_formats PRIVATE reader_chm reader_compound pugixml::pugixml lexbor_static miniz mobi::core reader_syntax reader_ced)
 if(READER_BUILD_TESTS)
   add_executable(reader_typography_semantics_tests tests/typography_semantics_tests.cpp)
   reader_options(reader_typography_semantics_tests)
@@ -198,6 +203,10 @@ if(READER_BUILD_TESTS)
   target_link_libraries(reader_doc_tests PRIVATE reader_formats)
   add_test(NAME reader.doc COMMAND reader_doc_tests "${PROJECT_SOURCE_DIR}/samples/format-original.doc")
   set_tests_properties(reader.doc PROPERTIES TIMEOUT 60)
+  add_executable(reader_parse_budget_tests tests/parse_budget_tests.cpp)
+  reader_options(reader_parse_budget_tests)
+  add_test(NAME reader.parse_budget COMMAND reader_parse_budget_tests)
+
   add_executable(reader_rtf_tests tests/rtf_tests.cpp)
   reader_options(reader_rtf_tests)
   target_link_libraries(reader_rtf_tests PRIVATE reader_formats)
@@ -231,6 +240,12 @@ if(READER_BUILD_TESTS)
   target_link_libraries(reader_markdown_tests PRIVATE reader_formats pugixml::pugixml)
   add_test(NAME reader.markdown COMMAND reader_markdown_tests)
   set_tests_properties(reader.markdown PROPERTIES TIMEOUT 30)
+  add_executable(reader_markdown_inline_tests tests/markdown_inline_tests.cpp)
+  reader_options(reader_markdown_inline_tests)
+  target_include_directories(reader_markdown_inline_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")
+  target_link_libraries(reader_markdown_inline_tests PRIVATE reader_formats)
+  add_test(NAME reader.markdown_inline COMMAND reader_markdown_inline_tests)
+  set_tests_properties(reader.markdown_inline PROPERTIES TIMEOUT 30)
   add_executable(reader_text_tests tests/text_tests.cpp)
   reader_options(reader_text_tests)
   target_include_directories(reader_text_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/formats")
@@ -510,6 +525,18 @@ if(READER_BUILD_TESTS)
   target_link_libraries(reader_http_tests PRIVATE reader_http Threads::Threads)
   if(WIN32)
     target_link_libraries(reader_http_tests PRIVATE ws2_32)
+    add_executable(reader_http_windows_client tests/http_windows_client.cpp)
+    reader_options(reader_http_windows_client)
+    target_link_libraries(reader_http_windows_client PRIVATE reader_http reader_http_dependencies)
+    add_test(NAME reader.http_windows_client_help COMMAND reader_http_windows_client --help)
+    set_tests_properties(reader.http_windows_client_help PROPERTIES TIMEOUT 10)
+  endif()
+  if(NOT WIN32)
+    add_executable(reader_http_tls_client tests/http_tls_client.cpp)
+    reader_options(reader_http_tls_client)
+    target_link_libraries(reader_http_tls_client PRIVATE reader_http reader_http_dependencies)
+    add_test(NAME reader.http_tls_client_help COMMAND reader_http_tls_client --help)
+    set_tests_properties(reader.http_tls_client_help PROPERTIES TIMEOUT 10)
   endif()
   add_test(NAME reader.http COMMAND reader_http_tests)
   set_tests_properties(reader.http PROPERTIES TIMEOUT 20)
@@ -586,6 +613,33 @@ if(READER_BUILD_TESTS)
   target_link_libraries(reader_image_tests PRIVATE reader_images)
   add_test(NAME reader.images COMMAND reader_image_tests)
   find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME reader.http_tls_loopback_help COMMAND "${Python3_EXECUTABLE}"
+      "${PROJECT_SOURCE_DIR}/tests/http_tls_loopback.py" --help)
+    set_tests_properties(reader.http_tls_loopback_help PROPERTIES TIMEOUT 15 ENVIRONMENT "PYTHONIOENCODING=cp1252")
+    if(WIN32)
+      add_test(NAME reader.http_windows_loopback_help COMMAND "${Python3_EXECUTABLE}"
+        "${PROJECT_SOURCE_DIR}/tests/http_windows_loopback.py" --help)
+      set_tests_properties(reader.http_windows_loopback_help PROPERTIES TIMEOUT 15 ENVIRONMENT "PYTHONIOENCODING=cp1252")
+    endif()
+    find_program(READER_OPENSSL_TEST_EXECUTABLE NAMES openssl
+      HINTS "$ENV{ProgramFiles}/Git/usr/bin" "$ENV{ProgramFiles}/Git/mingw64/bin")
+    if(READER_OPENSSL_TEST_EXECUTABLE)
+      if(WIN32)
+        add_test(NAME reader.http_windows_loopback COMMAND "${Python3_EXECUTABLE}"
+          "${PROJECT_SOURCE_DIR}/tests/http_windows_loopback.py"
+          --client "$<TARGET_FILE:reader_http_windows_client>" --openssl "${READER_OPENSSL_TEST_EXECUTABLE}")
+        set_tests_properties(reader.http_windows_loopback PROPERTIES TIMEOUT 90)
+      else()
+        add_test(NAME reader.http_tls_loopback COMMAND "${Python3_EXECUTABLE}"
+          "${PROJECT_SOURCE_DIR}/tests/http_tls_loopback.py"
+          --client "$<TARGET_FILE:reader_http_tls_client>" --openssl "${READER_OPENSSL_TEST_EXECUTABLE}")
+        set_tests_properties(reader.http_tls_loopback PROPERTIES TIMEOUT 90)
+      endif()
+    else()
+      message(WARNING "OpenSSL CLI not found: TLS loopback tests are unavailable; help tests remain enabled")
+    endif()
+  endif()
   if(Python3_Interpreter_FOUND)
     add_test(NAME reader.polyhydroxy_smoke_help COMMAND "${Python3_EXECUTABLE}"
       "${PROJECT_SOURCE_DIR}/tests/polyhydroxy_smoke.py" --help)
@@ -671,8 +725,8 @@ if(READER_BUILD_DOCS)
       "${PROJECT_SOURCE_DIR}/licenses/libarchive-NOTICES.txt"
       "${PROJECT_SOURCE_DIR}/licenses/liblzma-COPYING.txt"
       "${PROJECT_SOURCE_DIR}/licenses/liblzma-COPYING.0BSD.txt"
-      "${PROJECT_SOURCE_DIR}/licenses/md4c-LICENSE.md"
-      "${PROJECT_SOURCE_DIR}/licenses/curl-COPYING.txt"
+      "${PROJECT_SOURCE_DIR}/licenses/Unicode-LICENSE.txt"
+      "${PROJECT_SOURCE_DIR}/licenses/Boost-LICENSE.txt"
       "${PROJECT_SOURCE_DIR}/licenses/mbedtls-APACHE-2.0.txt"
       "${PROJECT_SOURCE_DIR}/licenses/lexilla-LICENSE.txt"
       "${PROJECT_SOURCE_DIR}/licenses/scintilla-LICENSE.txt"

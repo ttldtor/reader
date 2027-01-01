@@ -1,26 +1,21 @@
-// Copyright (c) 2026 ttldtor.
+// Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
-#ifdef _WIN32
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
-#endif
-
 #include "reader/http.hpp"
+#include "http_transport.hpp"
 #include "reader/document.hpp"
 #include <algorithm>
+#include <array>
+#include <boost/asio/buffer.hpp>
+#include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
+#include <boost/url.hpp>
 #include <cerrno>
 #include <chrono>
-#include <curl/curl.h>
-#include <exception>
 #include <limits>
 #include <memory>
 #include <utility>
 #ifdef _WIN32
-#  ifndef NOMINMAX
-#    define NOMINMAX
-#  endif
 #  include <windows.h>
 #else
 #  include <fcntl.h>
@@ -30,12 +25,15 @@
 
 namespace reader {
 namespace {
+namespace http = boost::beast::http;
+namespace urls = boost::urls;
 constexpr std::size_t MAX_URL_BYTES = 8192;
 constexpr std::size_t MAX_BODY_BYTES = 512 * 1024 * 1024;
 constexpr std::size_t MAX_HEADER_BYTES = 1024 * 1024;
+constexpr std::size_t BODY_CHUNK_BYTES = 16 * 1024;
 constexpr long MAX_TIMEOUT_MS = 300000;
 constexpr unsigned MAX_REDIRECTS = 10;
-using Clock = std::chrono::steady_clock;
+using Clock = http_detail::Clock;
 
 [[noreturn]] void invalid(std::string message) {
   throw ReaderError(ErrorCode::INVALID_DOCUMENT, std::move(message));
@@ -49,68 +47,16 @@ using Clock = std::chrono::steady_clock;
   throw ReaderError(ErrorCode::LIMIT_EXCEEDED, std::move(message));
 }
 
-struct CurlLibrary {
-  CurlLibrary() {
-    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
-      ioFailure("Could not initialize the HTTP client.");
-    }
-  }
-
-  ~CurlLibrary() {
-    curl_global_cleanup();
-  }
-};
-
-void initializeCurl() {
-  static CurlLibrary library;
-}
-
-struct UrlDelete {
-  void operator()(CURLU *url) const noexcept {
-    curl_url_cleanup(url);
-  }
-};
-
-using Url = std::unique_ptr<CURLU, UrlDelete>;
-
-struct CurlDelete {
-  void operator()(CURL *curl) const noexcept {
-    curl_easy_cleanup(curl);
-  }
-};
-
-using Easy = std::unique_ptr<CURL, CurlDelete>;
-
-struct CurlStringDelete {
-  void operator()(char *value) const noexcept {
-    curl_free(value);
-  }
-};
-
-using CurlString = std::unique_ptr<char, CurlStringDelete>;
-
 void validateUrlText(std::string_view value) {
   if (value.size() > MAX_URL_BYTES) {
     limitFailure("HTTP URL exceeds the configured byte limit.");
   }
 
   if (std::ranges::any_of(value, [](unsigned char ch) {
-        return ch <= 32 || ch == 127;
+        return ch <= 32 || ch == 127 || ch == '\\';
       })) {
-    invalid("HTTP URL contains whitespace or control characters.");
+    invalid("HTTP URL contains whitespace, controls or a backslash.");
   }
-}
-
-std::string part(CURLU *url, CURLUPart which, unsigned flags = 0) {
-  char *value{};
-  const auto code = curl_url_get(url, which, &value, flags);
-  CurlString owned(value);
-
-  if (code != CURLUE_OK) {
-    return {};
-  }
-
-  return value;
 }
 
 std::string lowerAscii(std::string value) {
@@ -123,55 +69,95 @@ std::string lowerAscii(std::string value) {
   return value;
 }
 
-std::string finishUrl(CURLU *url) {
-  const auto scheme = lowerAscii(part(url, CURLUPART_SCHEME));
+std::string encodedUri(std::string_view text) {
+  constexpr std::string_view HEX = "0123456789ABCDEF";
+  std::string encoded;
+
+  encoded.reserve(text.size());
+
+  for (unsigned char ch : text) {
+    if (ch < 128) {
+      encoded.push_back(static_cast<char>(ch));
+    } else {
+      encoded.push_back('%');
+      encoded.push_back(HEX[ch >> 4]);
+      encoded.push_back(HEX[ch & 15]);
+    }
+  }
+
+  return encoded;
+}
+
+std::string finishUrl(urls::url url) {
+  const auto scheme = lowerAscii(std::string(url.scheme()));
 
   if (scheme != "http" && scheme != "https") {
     invalid("Only HTTP and HTTPS catalogue URLs are supported.");
   }
 
-  for (const auto which : {CURLUPART_USER, CURLUPART_PASSWORD, CURLUPART_OPTIONS}) {
-    char *value{};
-    const auto code = curl_url_get(url, which, &value, 0);
-    CurlString owned(value);
-
-    if (code == CURLUE_OK) {
-      invalid("Credentials in catalogue URLs are not supported.");
-    }
+  if (!url.has_authority() || url.has_userinfo() || url.host().empty()) {
+    invalid("HTTP URL requires a host and must not contain credentials.");
   }
 
-  const auto host = lowerAscii(part(url, CURLUPART_HOST));
+  const auto host = url.host();
 
-  if (host.empty()) {
-    invalid("HTTP URL has no host.");
+  if (std::ranges::any_of(host, [](unsigned char ch) {
+        return ch <= 32 || ch == 127 || ch == '/' || ch == '\\' || ch == '@';
+      })) {
+    invalid("HTTP URL host contains an invalid character.");
   }
 
-  if (curl_url_set(url, CURLUPART_SCHEME, scheme.c_str(), 0) != CURLUE_OK ||
-      curl_url_set(url, CURLUPART_HOST, host.c_str(), 0) != CURLUE_OK ||
-      curl_url_set(url, CURLUPART_FRAGMENT, nullptr, 0) != CURLUE_OK) {
-    invalid("Could not normalize the HTTP URL.");
+  if (url.has_port() && !url.port().empty() && url.port_number() == 0) {
+    invalid("HTTP URL has an invalid port.");
   }
 
-  auto result = part(url, CURLUPART_URL, CURLU_NO_DEFAULT_PORT);
+  url.set_scheme(scheme);
+  url.remove_fragment();
+  url.normalize();
 
-  if (result.empty()) {
-    invalid("Invalid HTTP URL.");
+  if (url.encoded_path().empty()) {
+    url.set_path("/");
   }
+
+  if ((scheme == "http" && url.port() == "80") || (scheme == "https" && url.port() == "443") ||
+      (url.has_port() && url.port().empty())) {
+    url.remove_port();
+  }
+
+  auto result = std::string(url.buffer());
 
   validateUrlText(result);
 
   return result;
 }
 
-Url makeUrl() {
-  initializeCurl();
-  Url result(curl_url());
+http_detail::Endpoint endpointFor(std::string_view value) {
+  const auto parsed = urls::parse_uri(value);
 
-  if (!result) {
-    throw std::bad_alloc();
+  if (!parsed) {
+    invalid("Invalid HTTP URL.");
   }
 
-  return result;
+  const auto &url = *parsed;
+  http_detail::Endpoint endpoint;
+
+  endpoint.secure = url.scheme() == "https";
+  endpoint.host = url.host();
+
+  if (url.host_type() == urls::host_type::ipv6) {
+    endpoint.host = url.host_ipv6_address().to_string();
+  }
+
+  endpoint.service = url.has_port() ? std::string(url.port()) : endpoint.secure ? "443" : "80";
+  endpoint.authority = url.encoded_authority();
+  endpoint.target = url.encoded_path();
+
+  if (url.has_query()) {
+    endpoint.target += '?';
+    endpoint.target += url.encoded_query();
+  }
+
+  return endpoint;
 }
 
 void validateLimits(const HttpLimits &limits) {
@@ -286,49 +272,30 @@ private:
 
 struct Operation {
   Operation(const HttpLimits &bounds, std::stop_token cancellation)
-      : limits(bounds), stop(cancellation), deadline(Clock::now() + std::chrono::milliseconds(bounds.totalTimeoutMs)) {
+      : limits(bounds), control{Clock::now() + std::chrono::milliseconds(bounds.totalTimeoutMs), cancellation,
+                                std::chrono::milliseconds(bounds.connectTimeoutMs)} {
   }
 
   const HttpLimits &limits;
-  std::stop_token stop;
-  Clock::time_point deadline;
+  http_detail::Control control;
   std::size_t bodyObserved{};
   std::size_t headersObserved{};
   std::uint64_t written{};
-  std::exception_ptr failure;
   std::string body;
   OutputFile *file{};
   std::function<void(std::uint64_t)> progress;
 
   void check() const {
-    if (stop.stop_requested()) {
-      ioFailure("HTTP request cancelled.");
-    }
-
-    if (Clock::now() >= deadline) {
-      ioFailure("HTTP operation timed out.");
-    }
+    control.check();
   }
 };
 
 struct Response {
-  explicit Response(Operation &state) : operation(state) {
-  }
-
-  Operation &operation;
-  long status{};
+  unsigned status{};
   std::string location;
   std::string mediaType;
   bool encoded{};
 };
-
-std::size_t callbackBytes(std::size_t size, std::size_t count) {
-  if (size != 0 && count > std::numeric_limits<std::size_t>::max() / size) {
-    limitFailure("HTTP callback size overflow.");
-  }
-
-  return size * count;
-}
 
 std::string_view trim(std::string_view value) {
   while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
@@ -343,191 +310,248 @@ std::string_view trim(std::string_view value) {
   return value;
 }
 
-std::size_t headerCallback(char *bytes, std::size_t size, std::size_t count, void *context) noexcept {
-  auto &response = *static_cast<Response *>(context);
-  auto &operation = response.operation;
+void consumeBody(Operation &operation, const Response &response, std::string_view bytes) {
+  operation.check();
 
-  try {
-    operation.check();
-    const auto length = callbackBytes(size, count);
+  if (bytes.size() > operation.limits.maxBytes - operation.bodyObserved) {
+    limitFailure("HTTP response body exceeds the configured byte limit.");
+  }
 
-    if (length > operation.limits.maxHeaderBytes - operation.headersObserved) {
+  operation.bodyObserved += bytes.size();
+
+  if (response.status != 200) {
+    return;
+  }
+
+  if (response.encoded) {
+    ioFailure("The server sent unsupported HTTP content encoding; identity was requested.");
+  }
+
+  if (operation.file) {
+    operation.file->write(bytes);
+    operation.written += bytes.size();
+
+    if (operation.progress && !bytes.empty()) {
+      // The callback runs synchronously, outside transport callback frames.
+      operation.progress(operation.written);
+    }
+  } else {
+    operation.body.append(bytes);
+  }
+}
+
+// Adapt the owning transport to Beast's synchronous stream requirements.
+class BeastStream {
+public:
+  explicit BeastStream(http_detail::Transport &transport) : transport_(transport) {
+  }
+
+  template <class Buffers> std::size_t read_some(const Buffers &buffers, boost::system::error_code &error) {
+    for (auto it = boost::asio::buffer_sequence_begin(buffers); it != boost::asio::buffer_sequence_end(buffers); ++it) {
+      const boost::asio::mutable_buffer buffer(*it);
+
+      if (buffer.size()) {
+        const auto count = transport_.readSome({static_cast<char *>(buffer.data()), buffer.size()});
+
+        error = count ? boost::system::error_code{} : boost::asio::error::eof;
+
+        return count;
+      }
+    }
+
+    error.clear();
+
+    return 0;
+  }
+
+  template <class Buffers> std::size_t read_some(const Buffers &buffers) {
+    boost::system::error_code error;
+    const auto count = read_some(buffers, error);
+
+    if (error) {
+      throw boost::system::system_error(error);
+    }
+
+    return count;
+  }
+
+  template <class Buffers> std::size_t write_some(const Buffers &buffers, boost::system::error_code &error) {
+    for (auto it = boost::asio::buffer_sequence_begin(buffers); it != boost::asio::buffer_sequence_end(buffers); ++it) {
+      const boost::asio::const_buffer buffer(*it);
+
+      if (buffer.size()) {
+        error.clear();
+
+        return transport_.writeSome({static_cast<const char *>(buffer.data()), buffer.size()});
+      }
+    }
+
+    error.clear();
+
+    return 0;
+  }
+
+  template <class Buffers> std::size_t write_some(const Buffers &buffers) {
+    boost::system::error_code error;
+    const auto count = write_some(buffers, error);
+
+    if (error) {
+      throw boost::system::system_error(error);
+    }
+
+    return count;
+  }
+
+private:
+  http_detail::Transport &transport_;
+};
+
+void parserResult(boost::system::error_code error) {
+  if (error == http::error::body_limit || error == http::error::header_limit) {
+    limitFailure("HTTP response exceeds the configured body or header limit.");
+  }
+
+  if (error) {
+    ioFailure("Invalid or incomplete HTTP response: " + error.message());
+  }
+}
+
+template <class Message> Response responseHead(const Message &message) {
+  Response response;
+
+  response.status = message.result_int();
+
+  for (const auto &field : message.base()) {
+    const auto value = trim(std::string_view(field.value().data(), field.value().size()));
+
+    if (field.name() == http::field::location) {
+      validateUrlText(value);
+      response.location = value;
+    } else if (field.name() == http::field::content_type) {
+      response.mediaType = lowerAscii(std::string(trim(value.substr(0, value.find(';')))));
+    } else if (field.name() == http::field::content_encoding) {
+      response.encoded |= !value.empty() && lowerAscii(std::string(value)) != "identity";
+    }
+  }
+
+  return response;
+}
+
+Response performBeast(const http_detail::Endpoint &endpoint, Operation &operation) {
+  std::unique_ptr<http_detail::Transport> transport;
+
+  if (endpoint.secure) {
+#ifdef _WIN32
+    transport = http_detail::connectSchannel(endpoint, operation.control);
+#else
+    transport = http_detail::connectMbedTls(endpoint, operation.control);
+#endif
+  } else {
+    transport = http_detail::connectTcp(endpoint, operation.control);
+  }
+
+  BeastStream stream(*transport);
+  http::request<http::empty_body> request(http::verb::get, endpoint.target, 11);
+
+  request.set(http::field::host, endpoint.authority);
+  request.set(http::field::user_agent, "Reader/0.1 OPDS");
+  request.set(http::field::accept_encoding, "identity");
+  request.keep_alive(false);
+
+  boost::system::error_code error;
+
+  http::write(stream, request, error);
+  parserResult(error);
+
+  boost::beast::flat_buffer buffer(operation.limits.maxHeaderBytes + BODY_CHUNK_BYTES);
+
+  for (;;) {
+    http::response_parser<http::buffer_body> parser;
+
+    parser.header_limit(static_cast<std::uint32_t>(operation.limits.maxHeaderBytes - operation.headersObserved));
+    parser.body_limit(operation.limits.maxBytes - operation.bodyObserved);
+    bool trailers{};
+    std::size_t trailerPrefix{};
+
+    auto chunkHeader = [&](std::uint64_t size, boost::beast::string_view extensions, boost::system::error_code &) {
+      if (size == 0) {
+        trailers = true;
+        // The extension view points into flat_buffer during the parser callback.
+        // Exclude the final chunk marker and its CRLF from actual trailer bytes.
+        const auto *begin = static_cast<const char *>(buffer.data().data());
+
+        trailerPrefix = static_cast<std::size_t>(extensions.data() + extensions.size() + 2 - begin);
+      }
+    };
+
+    parser.on_chunk_header(chunkHeader);
+
+    const auto headerBytes = http::read_header(stream, buffer, parser, error);
+
+    parserResult(error);
+
+    if (headerBytes > operation.limits.maxHeaderBytes - operation.headersObserved) {
       limitFailure("HTTP response headers exceed the configured byte limit.");
     }
 
-    operation.headersObserved += length;
-    const std::string_view line(bytes, length);
+    operation.headersObserved += headerBytes;
+    auto response = responseHead(parser.get());
 
-    if (line.starts_with("HTTP/")) {
-      const auto separator = line.find(' ');
+    if (response.status >= 100 && response.status < 200 && response.status != 101) {
+      continue;
+    }
 
-      if (separator == std::string_view::npos || separator + 3 >= line.size()) {
-        ioFailure("Invalid HTTP response status.");
-      }
+    if (response.status == 200 && response.encoded) {
+      ioFailure("The server sent unsupported HTTP content encoding; identity was requested.");
+    }
 
-      const auto digits = line.substr(separator + 1, 3);
+    std::array<char, BODY_CHUNK_BYTES> bytes;
 
-      if (!std::ranges::all_of(digits, [](char ch) {
-            return ch >= '0' && ch <= '9';
-          })) {
-        ioFailure("Invalid HTTP response status.");
-      }
+    while (!parser.is_done()) {
+      operation.check();
+      parser.get().body().data = bytes.data();
+      parser.get().body().size = bytes.size();
+      const auto readingTrailers = trailers;
+      const auto consumed = http::read_some(stream, buffer, parser, error);
 
-      response.status = (digits[0] - '0') * 100 + (digits[1] - '0') * 10 + digits[2] - '0';
-      response.location.clear();
-      response.mediaType.clear();
-      response.encoded = false;
-    } else if (const auto colon = line.find(':'); colon != std::string_view::npos) {
-      const auto name = lowerAscii(std::string(line.substr(0, colon)));
-      const auto value = trim(line.substr(colon + 1));
+      if (trailers) {
+        const auto prefix = readingTrailers ? 0 : trailerPrefix;
 
-      if (name == "location") {
-        if (value.size() > MAX_URL_BYTES) {
-          limitFailure("HTTP redirect URL exceeds the configured byte limit.");
+        if (consumed < prefix || consumed - prefix > operation.limits.maxHeaderBytes - operation.headersObserved) {
+          limitFailure("HTTP response trailers exceed the configured header limit.");
         }
 
-        response.location = value;
-      } else if (name == "content-type") {
-        response.mediaType = lowerAscii(std::string(trim(value.substr(0, value.find(';')))));
-      } else if (name == "content-encoding") {
-        response.encoded = !value.empty() && lowerAscii(std::string(value)) != "identity";
-      }
-    }
-
-    return length;
-  } catch (...) {
-    if (!operation.failure) {
-      operation.failure = std::current_exception();
-    }
-
-    return 0;
-  }
-}
-
-std::size_t bodyCallback(char *bytes, std::size_t size, std::size_t count, void *context) noexcept {
-  auto &response = *static_cast<Response *>(context);
-  auto &operation = response.operation;
-
-  try {
-    operation.check();
-    const auto length = callbackBytes(size, count);
-
-    if (length > operation.limits.maxBytes - operation.bodyObserved) {
-      limitFailure("HTTP response body exceeds the configured byte limit.");
-    }
-
-    operation.bodyObserved += length;
-
-    // Discard bounded redirect/error bodies. Only an HTTP200 body reaches the caller/file.
-    if (response.status == 200) {
-      if (response.encoded) {
-        ioFailure("The server sent unsupported HTTP content encoding; identity was requested.");
+        operation.headersObserved += consumed - prefix;
       }
 
-      if (operation.file) {
-        operation.file->write({bytes, length});
-        operation.written += length;
+      const auto count = bytes.size() - parser.get().body().size;
 
-        if (operation.progress) {
-          operation.progress(operation.written);
-        }
-      } else {
-        operation.body.append(bytes, length);
+      consumeBody(operation, response, {bytes.data(), count});
+
+      if (error == http::error::need_buffer) {
+        error.clear();
       }
+
+      parserResult(error);
     }
 
-    return length;
-  } catch (...) {
-    if (!operation.failure) {
-      operation.failure = std::current_exception();
-    }
-
-    return 0;
+    return response;
   }
 }
 
-int progressCallback(void *context, curl_off_t, curl_off_t, curl_off_t, curl_off_t) noexcept {
-  auto &operation = *static_cast<Operation *>(context);
-
-  try {
-    operation.check();
-
-    return 0;
-  } catch (...) {
-    if (!operation.failure) {
-      operation.failure = std::current_exception();
-    }
-
-    return 1;
-  }
-}
-
-template <class Value> void option(CURL *curl, CURLoption which, Value value) {
-  if (curl_easy_setopt(curl, which, value) != CURLE_OK) {
-    ioFailure("Could not configure the HTTP client.");
-  }
-}
-
-bool redirectStatus(long status) {
+bool redirectStatus(unsigned status) {
   return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
 }
 
 std::pair<std::string, std::string> perform(std::string url, Operation &operation) {
-  initializeCurl();
-
   for (unsigned redirects = 0;; ++redirects) {
     operation.check();
-    // Callback storage must outlive the easy handle, including connection cleanup.
-    Response response(operation);
-    Easy curl(curl_easy_init());
-
-    if (!curl) {
-      throw std::bad_alloc();
-    }
-
-    const auto remaining = std::max<long>(
-      1, static_cast<long>(
-           std::chrono::duration_cast<std::chrono::milliseconds>(operation.deadline - Clock::now()).count()));
-
-    option(curl.get(), CURLOPT_URL, url.c_str());
-    option(curl.get(), CURLOPT_PROTOCOLS_STR, "http,https");
-    option(curl.get(), CURLOPT_FOLLOWLOCATION, 0L);
-    option(curl.get(), CURLOPT_NOSIGNAL, 1L);
-    option(curl.get(), CURLOPT_HTTP09_ALLOWED, 0L);
-    option(curl.get(), CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(operation.limits.maxBytes));
-    option(curl.get(), CURLOPT_CONNECTTIMEOUT_MS, std::min(operation.limits.connectTimeoutMs, remaining));
-    option(curl.get(), CURLOPT_TIMEOUT_MS, remaining);
-    option(curl.get(), CURLOPT_SSL_VERIFYPEER, 1L);
-    option(curl.get(), CURLOPT_SSL_VERIFYHOST, 2L);
-    option(curl.get(), CURLOPT_SSLVERSION, static_cast<long>(CURL_SSLVERSION_TLSv1_2));
-    option(curl.get(), CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_1_1));
-    option(curl.get(), CURLOPT_USERAGENT, "Reader/0.1 OPDS");
-    option(curl.get(), CURLOPT_ACCEPT_ENCODING, "identity");
-    option(curl.get(), CURLOPT_HTTP_CONTENT_DECODING, 0L);
-    option(curl.get(), CURLOPT_HEADERFUNCTION, &headerCallback);
-    option(curl.get(), CURLOPT_HEADERDATA, &response);
-    option(curl.get(), CURLOPT_WRITEFUNCTION, &bodyCallback);
-    option(curl.get(), CURLOPT_WRITEDATA, &response);
-    option(curl.get(), CURLOPT_XFERINFOFUNCTION, &progressCallback);
-    option(curl.get(), CURLOPT_XFERINFODATA, &operation);
-    option(curl.get(), CURLOPT_NOPROGRESS, 0L);
-    const auto code = curl_easy_perform(curl.get());
-
-    if (operation.failure) {
-      std::rethrow_exception(operation.failure);
-    }
+    const auto endpoint = endpointFor(url);
+    auto response = performBeast(endpoint, operation);
 
     operation.check();
 
-    if (code != CURLE_OK) {
-      ioFailure(std::string("HTTP transfer failed: ") + curl_easy_strerror(code));
-    }
-
     if (response.status == 200) {
-      if (response.encoded) {
-        ioFailure("The server sent unsupported HTTP content encoding; identity was requested.");
-      }
-
       return {std::move(url), std::move(response.mediaType)};
     }
 
@@ -558,30 +582,35 @@ std::pair<std::string, std::string> perform(std::string url, Operation &operatio
 }
 } // namespace
 
-std::string normalizeHttpUrl(std::string_view url) {
-  validateUrlText(url);
-  auto parsed = makeUrl();
-  const std::string owned(url);
+std::string normalizeHttpUrl(std::string_view value) {
+  validateUrlText(value);
+  const auto encoded = encodedUri(value);
+  const auto parsed = urls::parse_uri(encoded);
 
-  if (curl_url_set(parsed.get(), CURLUPART_URL, owned.c_str(), 0) != CURLUE_OK) {
+  if (!parsed) {
     invalid("Invalid HTTP URL.");
   }
 
-  return finishUrl(parsed.get());
+  return finishUrl(urls::url(*parsed));
 }
 
 std::string resolveHttpUrl(std::string_view base, std::string_view reference) {
   validateUrlText(reference);
-  auto parsed = makeUrl();
   const auto normalized = normalizeHttpUrl(base);
-  const std::string owned(reference);
+  const auto encoded = encodedUri(reference);
+  const auto ref = urls::parse_uri_reference(encoded);
 
-  if (curl_url_set(parsed.get(), CURLUPART_URL, normalized.c_str(), 0) != CURLUE_OK ||
-      (!reference.empty() && curl_url_set(parsed.get(), CURLUPART_URL, owned.c_str(), 0) != CURLUE_OK)) {
+  if (!ref) {
     invalid("Invalid relative HTTP URL.");
   }
 
-  return finishUrl(parsed.get());
+  urls::url resolved(normalized);
+
+  if (!resolved.resolve(*ref)) {
+    invalid("Invalid relative HTTP URL.");
+  }
+
+  return finishUrl(std::move(resolved));
 }
 
 std::string encodeHttpQuery(std::string_view text) {

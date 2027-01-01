@@ -143,7 +143,34 @@ private:
     std::string headers;
     std::string body = std::string("A\0B", 3);
 
-    if (path == "/redirect") {
+    if (path == "/chunked" || path == "/chunked-redirect") {
+      const auto redirect = path == "/chunked-redirect";
+      const auto prefix = redirect ? "HTTP/1.1 302 Found\r\nLocation: /binary\r\n"
+                                   : "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n";
+      const auto bodyBytes = redirect ? std::string("abc") : std::string("A\0B", 3);
+      const auto trailer = redirect ? std::string(96, 't') : std::string("ok");
+
+      sendBytes(client, std::string(prefix) + "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\n" +
+                          bodyBytes + "\r\n0\r\nX-Trailer: " + trailer + "\r\n\r\n");
+
+      return;
+    }
+
+    if (path == "/interim") {
+      sendBytes(client, "HTTP/1.1 103 Early Hints\r\nX-Interim: " + std::string(180, 'x') + "\r\n\r\n");
+    }
+
+    if (path == "/close-body") {
+      sendBytes(client, std::string("HTTP/1.0 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n") + body);
+
+      return;
+    }
+
+    if (path == "/timed-redirect") {
+      std::this_thread::sleep_for(150ms);
+      status = "302 Found";
+      headers = "Location: /delayed\r\n";
+    } else if (path == "/redirect") {
       status = "302 Found";
       headers = "Location: /binary\r\n";
       body = "discarded redirect body";
@@ -156,6 +183,8 @@ private:
     } else if (path == "/file") {
       status = "302 Found";
       headers = "Location: file:///etc/passwd\r\n";
+    } else if (path == "/stream") {
+      body.assign(128 * 1024, 's');
     } else if (path == "/large") {
       body.assign(8192, 'x');
     } else if (path == "/headers") {
@@ -253,6 +282,15 @@ void urls() {
   check(resolveHttpUrl("https://example.com/a/b", "?q=x") == "https://example.com/a/b?q=x",
         "Query-only reference changed");
   check(encodeHttpQuery("a b&я") == "a%20b%26%D1%8F", "UTF8 query encoding changed");
+  check(normalizeHttpUrl("http://[::1]:80/a") == "http://[::1]/a", "IPv6 normalization changed");
+  check(normalizeHttpUrl("https://example.test/книга") == "https://example.test/%D0%BA%D0%BD%D0%B8%D0%B3%D0%B0",
+        "Unicode URL path was lost");
+  check(resolveHttpUrl("https://example.test/a?old=1", "#new") == "https://example.test/a?old=1",
+        "Fragment reference changed its base query");
+  check(resolveHttpUrl("https://example.test/a", "//other.test/b") == "https://other.test/b",
+        "Network-path reference changed");
+  check(resolveHttpUrl("https://example.test/a?old=1", "") == "https://example.test/a?old=1",
+        "Empty reference changed its base");
 
   for (const auto url : {"file:///book", "ftp://example.com/book", "http://user:password@example.com/",
                          "http://@example.com/", "https://example.com/a b", "https://example.com/\n"}) {
@@ -272,6 +310,51 @@ void transfers() {
   check(response.body == std::string("A\0B", 3) && response.mediaType == "application/octet-stream" &&
           response.url == server.url("/binary"),
         "Redirect transfer lost final binary body/metadata");
+  check(fetchHttp(server.url("/chunked")).body == std::string("A\0B", 3),
+        "Chunked transfer/trailer decoding lost binary bytes");
+  check(fetchHttp(server.url("/close-body")).body == std::string("A\0B", 3), "HTTP/1.0 EOF-delimited body was lost");
+  check(fetchHttp(server.url("/interim")).body == std::string("A\0B", 3),
+        "Informational headers hid the final response");
+  HttpLimits cumulative;
+
+  cumulative.maxHeaderBytes = 256;
+  rejects(
+    [&] {
+      fetchHttp(server.url("/interim"), cumulative);
+    },
+    "Informational headers bypassed the cumulative header budget");
+  rejects(
+    [&] {
+      fetchHttp(server.url("/chunked-redirect"), cumulative);
+    },
+    "Redirect trailers bypassed the cumulative header budget");
+  cumulative = {};
+  cumulative.maxBytes = 5;
+  rejects(
+    [&] {
+      fetchHttp(server.url("/chunked-redirect"), cumulative);
+    },
+    "Chunked redirect bodies bypassed the cumulative body budget");
+  cumulative = {};
+  cumulative.totalTimeoutMs = 200;
+  rejects(
+    [&] {
+      fetchHttp(server.url("/timed-redirect"), cumulative);
+    },
+    "Redirects restarted the total deadline");
+
+  std::stop_source waitingStop;
+  std::jthread cancelWaiting([&] {
+    std::this_thread::sleep_for(30ms);
+    waitingStop.request_stop();
+  });
+
+  rejects(
+    [&] {
+      fetchHttp(server.url("/delayed"), {}, waitingStop.get_token());
+    },
+    "Cancellation while waiting for headers was ignored");
+
   HttpLimits bounded;
 
   bounded.maxBytes = 2;
@@ -327,6 +410,17 @@ void transfers() {
     },
     "Existing file was overwritten");
   check(std::filesystem::file_size(target) == 3, "Existing file changed after rejection");
+
+  const auto streamed = fixture.root / "streamed.part";
+  std::uint64_t last{};
+  const auto streaming = downloadHttp(server.url("/stream"), streamed, {}, {}, [&](std::uint64_t value) {
+    check(value > last && value <= 128 * 1024, "Streaming progress is not monotonic and bounded");
+    last = value;
+  });
+
+  check(streaming.bytes == 128 * 1024 && last == streaming.bytes &&
+          std::filesystem::file_size(streamed) == streaming.bytes,
+        "Streaming download lost bytes or final progress");
 
   for (const auto path : {"/broken", "/auth", "/loop"}) {
     const auto partial = fixture.root / "failed.part";
