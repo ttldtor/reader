@@ -213,10 +213,20 @@ POSIX modes and file descriptor flags are restored on normal exit and handled se
 
 See [format contracts](formats.md), [developer checks](developers.md), and the public declarations in `include/reader` for the concrete interfaces.
 
-Standalone Markdown is decoded by the shared strict text decoder and parsed with
-pinned native MD4C callbacks. The adapter owns styles, code language labels,
-heading aliases, note links and all output text. Callback failures are rethrown
-only after returning from the C parser. Deferred image URIs are resolved by
+The DOC and CHM readers use `checkedSlice` to validate offsets and lengths before
+narrowing or borrowing bytes. `ParseBudget` checks each charge against the
+remaining allowance before addition or multiplication. A failed charge leaves
+the balance intact. Callers share a budget by reference for a single operation.
+The unit depends on the caller, including expanded bytes and Markdown scan work.
+
+The strict text decoder feeds standalone Markdown to an in-process C++ block
+parser. It resolves definitions and feeds inline runs to a delimiter and bracket
+parser. Backtick runs are indexed by width and position. The inline scratch
+allocator bounds live syntax containers, including reallocation. Temporary
+strings and the final model have separate lifetimes. Event slices are valid
+only during the synchronous sink call. The adapter owns styles, code language
+labels, heading aliases, note links and all output text. Exceptions abort loading.
+Deferred image URIs are resolved by
 `LocalSource` after the complete text budget has been admitted; block replacement
 for remote alternatives preserves source indices and anchors. The local context
 canonicalizes paths, caches repeated payloads and charges aggregate asset bytes.
@@ -393,7 +403,10 @@ The reader follows [OPDS Catalog 1.2](https://specs.opds.io/opds-1.2) and
 publishes owning snapshots to the UI; there is no network work in painting or
 local folder scanning. The bounded Atom/OpenSearch parser preserves catalogue
 entry identity, metadata and link relations separately from local paths. The
-HTTP transport validates HTTP(S) URLs and TLS, bounds redirects, time and bytes,
+HTTP transport resolves references through Boost.URL. HTTP uses Asio and
+Beast. HTTPS uses WinHTTP with Schannel on Windows and Mbed TLS over Asio
+on Linux. Reader controls redirects, byte budgets and cancellation for both
+paths. The transport validates HTTP(S) URLs and TLS, bounds redirects, time and bytes,
 and cooperatively cancels; it never falls back to insecure TLS. A direct chosen
 acquisition writes an exclusively created partial file, then publishes it under
 an opaque local name before adding its source origin and metadata to the local

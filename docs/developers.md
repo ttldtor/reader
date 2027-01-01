@@ -46,18 +46,15 @@ Presets place outputs in `build/windows-debug` and `build/windows-release`. Use 
 
 CMake FetchContent downloads pinned archives and verifies their hashes. The dependency declarations are in `cmake/Dependencies.cmake`; standalone upstream miniz provides ZIP support; statically linked BSD libarchive 3.8.11 supplies RAR4/RAR5 and 7zip readers. Pinned liblzma 5.8.4 (0BSD) is the only enabled external codec; system codec discovery and dependency tools are disabled. Local source overrides can use CMake's `FETCHCONTENT_SOURCE_DIR_<NAME>` cache variables, but an override changes the source actually tested and must be recorded with verification results. Runtime book loading needs no network or Python installation. PDFium is a separately pinned shared runtime, described below.
 
-The OPDS HTTP transport pins [libcurl 8.24.0](https://curl.se/ch/8.24.0.html),
-released on December 9, 2026. Its archive URL and SHA-256 are in
-[OpdsDependencies.cmake](../cmake/OpdsDependencies.cmake). The release archive
-was checked against the upstream release digest and signed release key described
-in [curl release verification](https://curl.se/docs/verify.html). Its curl license
-notice remains in [curl-COPYING.txt](../licenses/curl-COPYING.txt) and is included
-in the dependency inventory. This version includes upstream fixes for the
-[advisories affecting 8.23.0](https://curl.se/docs/vuln-8.23.0.html).
-Reader keeps HTTP/HTTPS, HTTP/1.1 and a TLS 1.2 minimum, with Schannel on Windows
-and Mbed TLS elsewhere. Proxy, cookies, SSH, HTTP/2, HTTP/3 and the curl command-line
-tool remain disabled. Custom dependency or build overrides need their own
-qualification and advisory applicability review.
+OPDS uses [Boost 1.93.0](https://github.com/boostorg/boost/releases/tag/boost-1.93.0).
+CMake selects Asio, Beast and URL and their prerequisites from the checked
+archive in [OpdsDependencies.cmake](../cmake/OpdsDependencies.cmake).
+HTTP runs over Asio. Windows HTTPS uses WinHTTP and the Windows trust store.
+On Linux, Mbed TLS verifies certificates against a system CA bundle.
+Set `READER_HTTP_CA_BUNDLE` to an existing bundle at configure time to
+override detection on Linux. Keep HTTPS verification enabled when testing.
+The transport supports HTTP/1.1 with TLS 1.2 or newer for HTTPS.
+Local document loading starts no network requests or helper processes.
 
 ## Linux / WSL2 build
 
@@ -239,8 +236,15 @@ large-input limits.
 `reader.markdown` covers native Markdown callbacks, ownership and limits;
 `reader.local_documents` exercises actual loading, local/remote image policy,
 URI/symlink containment, exact aggregate bounds and the existing SIXEL encoder.
-The MD4C archive pin/hash is recorded beside the other FetchContent dependencies;
-only its native parser source is compiled. Keep `licenses/md4c-LICENSE.md` intact.
+`reader.markdown_inline` covers delimiter matching, code spans, autolinks,
+reference normalization, literal escapes and limits. `reader.parse_budget`
+checks exact fits and rejected operations. Markdown uses Unicode 17.0.0
+[CaseFolding.txt](https://www.unicode.org/Public/17.0.0/ucd/CaseFolding.txt)
+(common and full mappings encoded as UTF-8) and
+[UnicodeData.txt](https://www.unicode.org/Public/17.0.0/ucd/UnicodeData.txt)
+(adjacent punctuation and symbol code points coalesced into ranges).
+When refreshing these tables, verify source digests, regenerate the sorted
+arrays in `markdown_unicode.hpp` and refresh the inventory and license.
 
 Standalone HTML/XHTML regressions are part of `reader.local_documents` and
 `reader.cli`: actual format dispatch, namespace/entity and empty-element rules,

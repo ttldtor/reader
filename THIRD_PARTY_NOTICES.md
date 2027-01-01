@@ -13,7 +13,7 @@ Original Reader code is Copyright (c) 2026 ttldtor and licensed under BSL-1.0; t
 | Portals | Installed SDK; record the selected revision with build provenance | Boost Software License 1.0, [distribution license](licenses/portals-LICENSE.txt) | `licenses/portals-LICENSE.txt` |
 | pugixml | `ee86beb30e4973f5feffe3ce63bfa4fbadf72f38` | MIT, [LICENSE.md](https://github.com/zeux/pugixml/blob/ee86beb30e4973f5feffe3ce63bfa4fbadf72f38/LICENSE.md) | `licenses/pugixml-LICENSE.md` |
 | Lexbor | 2.7.0 (`de30a79397f8db1c22bce2fd5a792d84fd065762`) | Apache 2.0, [LICENSE](https://github.com/lexbor/lexbor/blob/de30a79397f8db1c22bce2fd5a792d84fd065762/LICENSE) and [NOTICE](https://github.com/lexbor/lexbor/blob/de30a79397f8db1c22bce2fd5a792d84fd065762/NOTICE) | `licenses/lexbor-LICENSE`, `licenses/lexbor-NOTICE` |
-| MD4C | `7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4` (0.6.0) | MIT, [LICENSE.md](https://github.com/mity/md4c/blob/7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4/LICENSE.md) | `licenses/md4c-LICENSE.md` |
+| Unicode Character Database | [17.0.0](https://www.unicode.org/Public/17.0.0/ucd/) case folding and character categories for Markdown | [Unicode-3.0](https://www.unicode.org/license.txt) | `licenses/Unicode-LICENSE.txt` |
 | libarchive | `v3.8.11` | BSD-2-Clause, retained BSD-3-Clause/public-domain portions; BLAKE2 uses its CC0 alternative. [COPYING](https://github.com/libarchive/libarchive/blob/v3.8.11/COPYING) | `licenses/libarchive-COPYING.txt`, `licenses/libarchive-NOTICES.txt` |
 | liblzma | `v5.8.4` | BSD Zero Clause (0BSD), [COPYING](https://github.com/tukaani-project/xz/blob/v5.8.4/COPYING) | `licenses/liblzma-COPYING.txt`, `licenses/liblzma-COPYING.0BSD.txt` |
 | miniz | `3.1.2` | MIT, [LICENSE](https://github.com/richgel999/miniz/blob/3.1.2/LICENSE) | `licenses/miniz-LICENSE` |
@@ -171,22 +171,22 @@ included in this selection.
 
 ## HTTP and TLS for OPDS
 
-Reader statically links [libcurl 8.24.0](https://curl.se/download/curl-8.24.0.tar.xz)
-under the permissive [curl license](licenses/curl-COPYING.txt). Only HTTP and
-HTTPS are enabled. Windows uses the native Schannel TLS backend. Linux statically
+Reader uses [Boost 1.93.0](https://github.com/boostorg/boost/releases/tag/boost-1.93.0)
+(Asio, Beast, URL and prerequisites) under the
+[Boost Software License 1.0](licenses/Boost-LICENSE.txt).
+Windows HTTPS uses the system WinHTTP and Schannel libraries. Linux statically
 links [Mbed TLS 3.6.6 LTS](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.6)
 under its **Apache-2.0 alternative**, including its Apache-licensed Everest and
 p256 helpers. The GPL alternative is not selected. See the retained
 [Apache license and copyrights](licenses/mbedtls-APACHE-2.0.txt).
 
-The selected build disables external SSL, GnuTLS, SSH, PSL, IDN, authentication,
-proxy, cookie and HTTP compression dependencies. It uses the operating system
-trust store/bundle and does not disable certificate or hostname verification.
+Reader uses the operating system trust store or CA bundle and verifies
+certificates and hostnames. The transport does not require OpenSSL at runtime.
 No GPL/LGPL application component is added. Reader remains BSL-1.0.
 
 Pinned source archive SHA-256 values:
 
-- curl: `8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5`
+- Boost: `86e28244650fe9204838a7e74fd08e3a31ba4913cafe9cd9e4da30fa192646e5`
 - Mbed TLS: `8fb65fae8dcae5840f793c0a334860a411f884cc537ea290ce1c52bb64ca007a`
 
 ## Text encoding detection
