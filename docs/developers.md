@@ -776,3 +776,9 @@ shows the unittest runner help without running tests. See [release recovery](rel
 
 
 Optional chemistry: `READER_ENABLE_NATIVE_CHEMISTRY=ON`; see the [component and focused checks](chemistry.md).
+
+## Workflow supply chain
+
+[Security tools](../tools/security/README.md) provide the local workflow policy checker,
+read-only repository protection report and offline tests. All tools expose --help.
+See [SECURITY.md](../SECURITY.md) for private reporting and release attestations.

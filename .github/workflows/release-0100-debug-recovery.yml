@@ -15,8 +15,9 @@ jobs:
             config: Debug
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ github.sha }}
           fetch-depth: 0
       - name: Verify fixed source, producer failure and harness scope
@@ -74,7 +75,7 @@ jobs:
           New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/qualification-evidence" | Out-Null
           @{ source_commit = $env:RELEASE_SOURCE; harness_commit = $env:RELEASE_HARNESS; overlay_blobs = $blobs } |
             ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/qualification-evidence/identity.json"
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         if: runner.os == 'Windows'
         with:
           arch: x64
@@ -209,7 +210,7 @@ jobs:
           # END raw qualification snapshot
       - name: Retain raw build and packaging inputs
         if: always() && steps.build.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: inputs-${{ matrix.sdk }}-${{ matrix.config }}
           path: ${{ runner.temp }}/retained-inputs
@@ -261,7 +262,7 @@ jobs:
             ConvertTo-Json | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/qualification-evidence/gates.json"
       - name: Preserve qualification evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: qualification-${{ matrix.sdk }}-${{ matrix.config }}
           path: |
@@ -281,8 +282,9 @@ jobs:
   windows-debug-ui:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ github.sha }}
           fetch-depth: 0
       - name: Verify fixed source, producer failure and harness scope
@@ -321,13 +323,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git checkout --detach e407c9d0f251e99aae0108e3d79f32f988cac596
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: inputs-windows-Debug
           path: retained
           github-token: ${{ github.token }}
           run-id: 52554326291
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: qualification-windows-Debug
           path: producer-qualification
@@ -420,7 +422,7 @@ jobs:
           }
       - name: Preserve retained qualification continuation
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: qualification-windows-Debug-continuation
           path: |
@@ -434,8 +436,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ github.sha }}
       - name: Verify complete producer qualification
         env:
@@ -460,19 +463,19 @@ jobs:
                   raise TimeoutError('Producer remains incomplete; retain Linux Debug and retry only this pixel job after completion')
               time.sleep(15)
           PY
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: inputs-windows-Release
           path: retained
           github-token: ${{ github.token }}
           run-id: 52554326291
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: qualification-windows-Release
           path: qualification
           github-token: ${{ github.token }}
           run-id: 52554326291
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: reader-windows
           path: package
@@ -520,7 +523,7 @@ jobs:
           done
       - name: Preserve reference-terminal frames and provenance
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: terminal-pixels-windows-Release
           path: pixels

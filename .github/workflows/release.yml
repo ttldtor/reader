@@ -16,8 +16,9 @@ jobs:
       version: ${{ steps.tag.outputs.version }}
       harness: ${{ steps.harness.outputs.harness }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - id: tag
         shell: bash
@@ -81,8 +82,9 @@ jobs:
             config: Debug
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.validate.outputs.commit }}
           fetch-depth: 0
       - name: Apply and identify the admitted test harness
@@ -104,7 +106,7 @@ jobs:
           New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/qualification-evidence" | Out-Null
           @{ source_commit = $env:RELEASE_SOURCE; harness_commit = $env:RELEASE_HARNESS; overlay_blobs = $blobs } |
             ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/qualification-evidence/identity.json"
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         if: runner.os == 'Windows'
         with:
           arch: x64
@@ -221,7 +223,7 @@ jobs:
           # END raw qualification snapshot
       - name: Retain raw build and packaging inputs
         if: always() && steps.build.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: inputs-${{ matrix.sdk }}-${{ matrix.config }}
           path: ${{ runner.temp }}/retained-inputs
@@ -234,7 +236,7 @@ jobs:
         run: |
           python tools/release/package.py --platform ${{ matrix.sdk }} --build "$env:RUNNER_TEMP/reader-build" --sdk-root "$env:RUNNER_TEMP/portals" --pugixml-source "$env:RUNNER_TEMP/reader-build/_deps/pugixml-src" --lexbor-source "$env:RUNNER_TEMP/reader-build/_deps/lexbor-src" --miniz-source "$env:RUNNER_TEMP/reader-build/_deps/miniz-src" --stb-source "$env:RUNNER_TEMP/reader-build/_deps/stb-src" --output "$env:RUNNER_TEMP/package" --version '${{ needs.validate.outputs.version }}' --commit '${{ needs.validate.outputs.commit }}'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: matrix.config == 'Release' && steps.build_test.outcome == 'success'
         with:
           name: reader-${{ matrix.sdk }}
@@ -294,7 +296,7 @@ jobs:
             ConvertTo-Json | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/qualification-evidence/gates.json"
       - name: Preserve qualification evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: qualification-${{ matrix.sdk }}-${{ matrix.config }}
           path: |
@@ -318,18 +320,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.validate.outputs.harness }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: inputs-windows-Release
           path: retained
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: qualification-windows-Release
           path: qualification
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: reader-windows
           path: package
@@ -375,23 +378,47 @@ jobs:
           done
       - name: Preserve reference-terminal frames and provenance
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: terminal-pixels-windows-Release
           path: pixels
           if-no-files-found: error
           retention-days: 14
-  draft:
+  provenance:
     needs: [validate, native, terminal-pixels]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: reader-*
+          path: dist
+      - name: Verify the qualified archive checksums
+        run: |
+          set -euo pipefail
+          (cd dist/reader-windows && sha256sum -c SHA256SUMS)
+          (cd dist/reader-linux && sha256sum -c SHA256SUMS)
+      - name: Attest the qualified portable archives
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: |
+            dist/reader-windows/*.zip
+            dist/reader-linux/*.tar.gz
+  draft:
+    needs: [validate, native, terminal-pixels, provenance]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ needs.validate.outputs.commit }}
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: reader-*
           path: dist

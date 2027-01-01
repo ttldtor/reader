@@ -8,8 +8,9 @@ jobs:
   graphics:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Fetch recovery metadata
         shell: pwsh
@@ -21,14 +22,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh api "repos/${{ github.repository }}/actions/runs/51402357071/attempts/1/jobs?per_page=100" | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/graphics-evidence/jobs.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           artifact-ids: 17693418458
           merge-multiple: true
           path: ${{ runner.temp }}/retained-inputs
           run-id: 51402357071
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           artifact-ids: 17694246655
           merge-multiple: true
@@ -124,7 +125,7 @@ jobs:
             ConvertTo-Json | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/graphics-evidence/gates.json"
       - name: Preserve graphics evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: recovery-windows-Debug-graphics-continuation
           path: |

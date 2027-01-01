@@ -8,8 +8,9 @@ jobs:
   windows-debug-ui:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Verify immutable product and original qualification
         shell: pwsh
@@ -53,13 +54,13 @@ jobs:
             $artifact = Invoke-RestMethod -Uri "$api/artifacts/$($expected[0])" -Headers $headers
             if ($artifact.name -cne $expected[1] -or $artifact.expired -or $artifact.workflow_run.id -ne 51210862231) { throw 'Unexpected retained artifact identity' }
           }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: inputs-windows-Debug
           run-id: 51210862231
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/retained-debug
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: qualification-windows-Debug
           run-id: 51210862231
@@ -132,7 +133,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -cne '0404a2c8e612ed075036e213143213b67827e64dc21617bffd194c0539f70c74') { throw 'Retained executable changed during UI checks' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: reader-v0.5.0-ui-continuation

@@ -32,8 +32,9 @@ jobs:
             sdk: linux
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - id: impact
         shell: pwsh
@@ -43,7 +44,7 @@ jobs:
         run: |
           python tools/ci/select_checks.py --base $env:IMPACT_BASE --head $env:IMPACT_HEAD --output $env:GITHUB_OUTPUT
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         if: runner.os == 'Windows' && steps.impact.outputs.mode != 'none'
         with:
           arch: x64

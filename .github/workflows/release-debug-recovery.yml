@@ -17,8 +17,9 @@ jobs:
   windows-debug:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           ref: ${{ inputs.source_commit }}
           fetch-depth: 0
       - name: Verify source and test overlay
@@ -56,7 +57,7 @@ jobs:
           New-Item -ItemType Directory -Path $evidence -Force | Out-Null
           @{ source_commit = $source; harness_commit = $harness; release_tag = $tag; overlay_blobs = @{ 'tests/reader_ui_smoke.py' = (git hash-object -- $expected[0]) } } |
             ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 "$evidence/identity.json"
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: x64
       - name: Test harness contracts
@@ -100,7 +101,7 @@ jobs:
           }
           python tests/two_page_smoke.py --exe $exe --evidence-dir "$evidence/two-page-smoke" --conpty-dll $dll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: reader-windows-debug-recovery

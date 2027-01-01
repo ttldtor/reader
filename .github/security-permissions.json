@@ -1,0 +1,19 @@
+{
+  ".github/workflows/release-0110-test-recovery.yml/draft": [
+    "contents",
+    "id-token",
+    "attestations"
+  ],
+  ".github/workflows/release-091-graphics-continuation.yml/draft": [
+    "contents",
+    "id-token",
+    "attestations"
+  ],
+  ".github/workflows/release.yml/provenance": [
+    "id-token",
+    "attestations"
+  ],
+  ".github/workflows/release.yml/draft": [
+    "contents"
+  ]
+}

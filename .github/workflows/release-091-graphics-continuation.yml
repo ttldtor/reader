@@ -18,7 +18,9 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Validate observer and retained graphics admission contracts
         run: |
           set -euo pipefail
@@ -33,8 +35,9 @@ jobs:
       windows_package: ${{ steps.admit.outputs.windows_package }}
       linux_package: ${{ steps.admit.outputs.linux_package }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Fetch original qualification metadata
         env:
@@ -92,7 +95,7 @@ jobs:
           python3 tests/native_graphics_contract_tests.py
       - name: Preserve original admission evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: graphics-091-original-admission
           path: admission
@@ -108,17 +111,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           artifact-ids: ${{ matrix.inputs }}
           merge-multiple: true
           path: ${{ runner.temp }}/retained-inputs
           run-id: 52181273272
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           artifact-ids: ${{ matrix.evidence }}
           merge-multiple: true
@@ -209,7 +213,7 @@ jobs:
             ConvertTo-Json | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/recovery/graphics-evidence/gates.json"
       - name: Preserve continuation captures and provenance
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: graphics-091-${{ matrix.platform }}-${{ matrix.config }}
           path: ${{ runner.temp }}/recovery
@@ -221,19 +225,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           artifact-ids: ${{ needs.validate.outputs.windows_inputs }}
           merge-multiple: true
           path: retained
           run-id: 52181273272
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: graphics-091-windows-Release
           path: qualification
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           artifact-ids: ${{ needs.validate.outputs.windows_package }}
           merge-multiple: true
@@ -278,7 +284,7 @@ jobs:
           done
       - name: Preserve reference-terminal frames and provenance
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: graphics-091-terminal-pixels-windows-Release
           path: pixels
@@ -290,19 +296,22 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           artifact-ids: ${{ needs.validate.outputs.windows_package }}
           merge-multiple: true
           path: dist/reader-windows
           run-id: 52181273272
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           artifact-ids: ${{ needs.validate.outputs.linux_package }}
           merge-multiple: true
@@ -332,9 +341,15 @@ jobs:
           cat dist/reader-windows/SHA256SUMS dist/reader-linux/SHA256SUMS > dist/SHA256SUMS
           printf '%s\n' 'Draft: add reviewed release notes before publication.' > dist/notes.md
           gh release create v0.9.1 --verify-tag --draft --title 'Reader v0.9.1' --notes-file dist/notes.md dist/reader-windows/*.zip dist/reader-linux/*.tar.gz dist/SHA256SUMS
+      - name: Attest the verified portable archives
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: |
+            dist/reader-windows/*.zip
+            dist/reader-linux/*.tar.gz
       - name: Preserve original package identities
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: graphics-091-original-package-identity
           path: dist/original-package-identity.json
