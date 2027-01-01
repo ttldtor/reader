@@ -49,12 +49,22 @@ CMake FetchContent downloads pinned archives and verifies their hashes. The depe
 OPDS uses [Boost 1.93.0](https://github.com/boostorg/boost/releases/tag/boost-1.93.0).
 CMake selects Asio, Beast and URL and their prerequisites from the checked
 archive in [OpdsDependencies.cmake](../cmake/OpdsDependencies.cmake).
-HTTP runs over Asio. Windows HTTPS uses WinHTTP and the Windows trust store.
+Beast parses HTTP/1.1 over Asio, including TLS streams. Windows HTTPS uses
+Schannel through SSPI with the Windows trust store and chain revocation checks.
 On Linux, Mbed TLS verifies certificates against a system CA bundle.
 Set `READER_HTTP_CA_BUNDLE` to an existing bundle at configure time to
 override detection on Linux. Keep HTTPS verification enabled when testing.
 The transport supports HTTP/1.1 with TLS 1.2 or newer for HTTPS.
 Local document loading starts no network requests or helper processes.
+For the TLS loopback tests, install the OpenSSL command-line tool on PATH.
+Native CI checks that the platform test is registered. Reader does not run
+OpenSSL when opening documents or accessing a catalogue.
+
+Mbed TLS 3.6.6 accepted RSA and ECDSA with TLS 1.3 and ECDSA with TLS 1.2 in
+the interoperability checks. The TLS 1.2 RSA fixture succeeded with
+`rsa_pkcs1_sha256`. A TLS 1.2 server choosing RSA-PSS signature scheme
+`0x0804` failed negotiation in this configuration. Reader reports a connection
+error without disabling certificate validation or lowering the TLS minimum.
 
 ## Linux / WSL2 build
 
@@ -194,6 +204,8 @@ Keep local test evidence and machine-specific helper scripts outside user-facing
 | `python tests/text_smoke.py --help` | Windows ConPTY / Linux PTY plain-text checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`, optional `--conpty-dll FILE`. Creates only original private text/state/VT/JSON fixtures and owned hidden children. Checks reflow/literal indentation, Unicode/legacy decoding, automatic and ambiguous choices, modal keyboard/wheel navigation, search and separate bookmark policies. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error; no GUI or user state. |
 | `python tests/search_smoke.py --help` | Windows ConPTY / Linux PTY literal-search interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional `--conpty-dll FILE` selects an existing Windows runtime. Creates original EPUBs and private VT/text/JSON, never reading state or GUI windows. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Checks next/previous, Unicode, no-match, commit/cancel, compact resize, source replacement and orderly exit. |
 | `python tests/reader_ui_smoke.py --help` | Windows ConPTY / Linux PTY chrome checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`, optional Windows `--conpty-dll FILE` and `--scenario document-open`, `commands`, `contents`, `themes`, `keymaps`, `library`, `opds`, `details`, `ux`, `settings`, `chooser`, `source` or `all` (default). The document-open group verifies visible TXT, FB2 and Markdown content, including a TXT fixture with control characters. On Windows a two-process Python probe checks job accounting before each Reader session is required to remain a single process through exit. Counts include exited children within the job. After each document becomes visible the observer reads the effective Windows dynamic code policy. Reader requires ProhibitDynamicCode without thread opt-out or remote downgrade at startup and exits with code 4 if unavailable. This prevents generating dynamic code or modifying existing executable code after the policy takes effect. It does not sandbox file access or prevent reuse of existing code. Linux checks display only. These observations cannot rule out in-process execution or actions delegated to unrelated processes. Checks status separation, command capability/shortcut consistency, alignment, notice/editor cancellation, menu scrolling, format replacement, full-page activation and wide/narrow contents navigation by keyboard and mouse. The library group uses synthetic FB2 files and checks catalogue interactions without touching user books. The ux group checks clean reading defaults, on-demand path/folder/catalogue forms, cancellation, focus and delayed-save navigation at48/80/144 columns in both themes. The details group checks local and remote descriptions/covers, card-only state preservation, focus/scroll/reopen, error/cancellation paths and explicit acquisition with original fixtures. The OPDS group runs a loopback HTTP server with original feed and book fixtures, checks saved catalogue management and persistence, navigation, search, download, cancellation and local metadata, then closes only its own server and child processes. The keymaps group exercises profile routing, reload and fallback with synthetic books. The chooser group creates 2500 directories and 17000 unsupported files, checks complete paging and a Unicode filename query beyond legacy limits, Back/Up selection and page restoration, Home, type-policy switching, cancellation/focus and native-path activation at48/144 columns. Real bidirectional and rapid resizing checks page/selection, applied query and unfinished editor text/focus across scene recreation. The source group checks native C++/JSON colors, Unicode source paths, chooser admission, recent persistence and source-specific exact positions in both themes. The settings group checks menu discovery, native appearance preview/apply/cancel, persistence, resize and recovery-close without changing the book or leaking modal navigation. The themes group supplies synthetic OSC10/11 replies and checks fallback, manual precedence, cached F12 switching, editor focus and persistence. Creates original fixtures and private VT/text/color/JSON evidence with owned hidden processes; no GUI or user state. Exit0 pass/help,1 runtime/assertion/I/O failure,2 usage error. Colors reconstruct captured VT cells, not physical terminal pixels. |
+| `python tests/http_windows_loopback.py --help` | Windows Schannel checks with `--client BUILD/reader_http_windows_client.exe`. The optional `--openssl FILE` and `--evidence-dir NEW_DIRECTORY` select the OpenSSL command (default PATH) and enable logs. Uses temporary certificates without changing the trust store. Exit 0 pass/help, 1 failure, 2 usage error. |
+| `reader_http_windows_client --help` | Test helper taking MODE URL. Loopback modes use HTTPS with default total/connect budgets of 5/2 seconds. Only explicit `--public-get` and `--public-header-limit` contact a selected HTTPS robots.txt URL. Prints checks, writes no files. Exit 0 pass/help, 1 contract failure, 2 usage error. |
 | `python tests/http_tls_loopback.py --help` | Linux Mbed TLS checks with `--client BUILD/reader_http_tls_client`. OpenSSL is required for local test certificates and the RSA fixture. `--openssl FILE` overrides PATH. Optional `--evidence-dir NEW_DIRECTORY` retains logs. `--skip-system-ca` is for testing this adapter outside Linux. Temporary keys are removed, the trust store stays unchanged. Exit 0 pass/help, 1 failure, 2 usage error. |
 | `reader_http_tls_client --help` | Linux test helper for the preceding script. Takes MODE HOST PORT CA_FILE, contacts loopback only, writes no files. The default total and connection timeouts are 10 and 5 seconds. Exit 0 pass/help, 1 contract failure, 2 usage error. |
 | `python tests/opds_navigation_smoke.py --help` | Focused loopback OPDS keyboard, failure/retry and depth checks on an existing executable; a compact subset also runs through `reader_ui_smoke.py --scenario opds`. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`, optional `--conpty-dll FILE`, and `--scenario navigation\|errors\|depth\|all` (default all). Checks48/112 columns, both themes and Standard/Vim/Emacs; writes owned VT/input/text/color/JSON evidence, never public catalogue traffic or user state. Exit0 pass/help,1 failure,2 usage error. RU: целевая проверка навигации OPDS, ошибок, Retry и вложенности; только локальный сервер и свои процессы. Кадры восстанавливаются из реального вывода, физические пиксели терминала не проверяются. |
@@ -474,6 +486,15 @@ images must be distinguished from actual Reader output. See the supported
 Для адресной проверки палитры используйте `--theme both|light|dark` (по умолчанию обе).
 
 Проверка режимов ширины: `python tests/width_modes_smoke.py --help` доступна без сборки и записи файлов. Рабочий запуск требует `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; `--theme both|light|dark` выбирает палитры (по умолчанию обе), `--conpty-dll FILE` — среду ConPTY в Windows. Создаются собственные фикстуры, состояние и VT/JSON-свидетельства; закрываются только собственные процессы, буфер обмена не меняется. Коды: 0 — успех/справка, 1 — ошибка, 2 — неверные параметры. Транспортные данные не подтверждают физические пиксели терминала.
+
+В Windows тест `python tests/http_windows_loopback.py --client BUILD/reader_http_windows_client.exe`
+проверяет Schannel на локальном сервере. Параметры `--openssl FILE` и
+`--evidence-dir NEW_DIRECTORY` выбирают OpenSSL вместо поиска в PATH и включают
+запись отчётов. Клиент `reader_http_windows_client MODE URL` использует локальный
+HTTPS с тайм-аутами 5 и 2 секунды. Только при явном выборе `--public-get` или
+`--public-header-limit` он обращается к указанному адресу HTTPS с путём
+`/robots.txt`. Системное хранилище не меняется. Справка `--help` работает без
+входных данных. Коды 0, 1 и 2 означают успех, ошибку проверки и ошибку аргументов.
 
 Проверка TLS для Linux запускается командой
 `python tests/http_tls_loopback.py --client BUILD/reader_http_tls_client`.

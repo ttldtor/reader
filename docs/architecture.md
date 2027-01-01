@@ -403,9 +403,9 @@ The reader follows [OPDS Catalog 1.2](https://specs.opds.io/opds-1.2) and
 publishes owning snapshots to the UI; there is no network work in painting or
 local folder scanning. The bounded Atom/OpenSearch parser preserves catalogue
 entry identity, metadata and link relations separately from local paths. The
-HTTP transport resolves references through Boost.URL. HTTP uses Asio and
-Beast. HTTPS uses WinHTTP with Schannel on Windows and Mbed TLS over Asio
-on Linux. Reader controls redirects, byte budgets and cancellation for both
+HTTP transport resolves references through Boost.URL. Beast parses HTTP over
+an Asio connection for both schemes. For HTTPS the stream uses Schannel
+through SSPI on Windows and Mbed TLS on Linux. Reader controls redirects, byte budgets and cancellation for both
 paths. The transport validates HTTP(S) URLs and TLS, bounds redirects, time and bytes,
 and cooperatively cancels; it never falls back to insecure TLS. A direct chosen
 acquisition writes an exclusively created partial file, then publishes it under

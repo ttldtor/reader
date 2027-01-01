@@ -87,6 +87,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $testArgs = @('--test-dir', "$env:RUNNER_TEMP/reader-build", '--output-on-failure', '--parallel', '2')
           if ('${{ steps.impact.outputs.mode }}' -eq 'keymap') { $testArgs += '-R', '${{ steps.impact.outputs.tests }}' }
+          if ('${{ steps.impact.outputs.mode }}' -ne 'keymap') {
+            $tlsTest = if ($IsWindows) { 'reader.http_windows_loopback' } else { 'reader.http_tls_loopback' }
+            $registry = ctest --test-dir "$env:RUNNER_TEMP/reader-build" --show-only=json-v1 | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $tlsTest -notin $registry.tests.name) {
+              throw "Missing TLS loopback coverage for $tlsTest. Check Python and the OpenSSL command-line tool."
+            }
+          }
           ctest @testArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Document opening and UI smoke

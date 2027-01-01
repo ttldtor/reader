@@ -175,7 +175,7 @@ The Boost 1.93.0 archive query returns two matches. Keep both in the audit.
   `basic_regex_formatter`. A transitive include directory exposes Boost.Regex,
   but the transport does not call its replacement formatter. The Windows
   Release compiler dependency lists for the HTTP client, TCP transport and
-  WinHTTP adapter contain no Boost.Graph or Boost.Regex headers.
+  Schannel adapter contain no Boost.Graph or Boost.Regex headers.
 
 These observations apply to the selected transport. Recheck module selection,
 compiler dependencies and call sites after a source or dependency change.

@@ -174,7 +174,7 @@ included in this selection.
 Reader uses [Boost 1.93.0](https://github.com/boostorg/boost/releases/tag/boost-1.93.0)
 (Asio, Beast, URL and prerequisites) under the
 [Boost Software License 1.0](licenses/Boost-LICENSE.txt).
-Windows HTTPS uses the system WinHTTP and Schannel libraries. Linux statically
+Windows HTTPS uses the system Schannel provider through SSPI. Linux statically
 links [Mbed TLS 3.6.6 LTS](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.6)
 under its **Apache-2.0 alternative**, including its Apache-licensed Everest and
 p256 helpers. The GPL alternative is not selected. See the retained
