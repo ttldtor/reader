@@ -29,7 +29,7 @@ constexpr long CONNECTION_TIMEOUT_MS = 5000;
 constexpr std::string_view HELP = R"(Linux TLS loopback client for Reader regression tests.
 Usage: reader_http_tls_client MODE HOST PORT CA_FILE
        reader_http_tls_client --help
-MODE is ok, certificate-failure, system-failure, protocol-failure,
+MODE is ok, handshake, certificate-failure, system-failure, protocol-failure,
 timeout, connection-timeout, cancel, body-cancel, truncated, or invalid-ca.
 HOST must be localhost or 127.0.0.1. PORT is 1..65535. CA_FILE is a test
 CA certificate, except system-failure uses Reader's configured/system roots.
@@ -143,9 +143,17 @@ int main(int argc, char **argv) {
 
   const std::string mode(argv[1]);
   const std::string host(argv[2]);
-  constexpr std::array MODES{"ok",        "certificate-failure", "system-failure", "protocol-failure",
-                             "timeout",   "connection-timeout",  "cancel",         "body-cancel",
-                             "truncated", "invalid-ca"};
+  constexpr std::array MODES{"ok",
+                             "handshake",
+                             "certificate-failure",
+                             "system-failure",
+                             "protocol-failure",
+                             "timeout",
+                             "connection-timeout",
+                             "cancel",
+                             "body-cancel",
+                             "truncated",
+                             "invalid-ca"};
 
   if (std::ranges::find(MODES, mode) == MODES.end() || (host != "localhost" && host != "127.0.0.1")) {
     std::cerr << "Invalid loopback mode or host.\n";
@@ -184,7 +192,9 @@ int main(int argc, char **argv) {
       auto transport = mode == "system-failure" ? connectMbedTls(endpoint, control)
                                                 : connectMbedTls(endpoint, control, std::filesystem::path(argv[4]));
 
-      exchange(*transport);
+      if (mode != "handshake") {
+        exchange(*transport);
+      }
     } catch (const ReaderError &error) {
       if (!expectedFailure(mode, error)) {
         throw;
@@ -195,7 +205,9 @@ int main(int argc, char **argv) {
 
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
 
-    if ((mode == "ok" && failed) || (mode != "ok" && !failed)) {
+    const bool expectSuccess = mode == "ok" || mode == "handshake";
+
+    if ((expectSuccess && failed) || (!expectSuccess && !failed)) {
       throw std::runtime_error("TLS outcome did not match the selected mode.");
     }
 

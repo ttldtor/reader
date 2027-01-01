@@ -84,7 +84,15 @@ def make_certificates(openssl, directory):
     wrong = directory / "wrong.pem"
     command([openssl, "x509", "-req", "-in", csr, "-CA", ca, "-CAkey", root_key, "-CAserial", directory / "ca.srl",
              "-days", "2", "-sha256", "-extfile", wrong_extensions, "-out", wrong])
-    # The same public test key is also issued a deliberately expired leaf for date verification.
+    rsa_key = directory / "rsa-server.key"
+    rsa_csr = directory / "rsa-server.csr"
+    rsa_certificate = directory / "rsa-server.pem"
+    command([openssl, "req", "-new", "-newkey", "rsa:2048", "-nodes", "-sha256", "-config", config,
+             "-subj", "/CN=localhost", "-keyout", rsa_key, "-out", rsa_csr])
+    command([openssl, "x509", "-req", "-in", rsa_csr, "-CA", ca, "-CAkey", root_key,
+             "-CAserial", directory / "ca.srl", "-days", "2", "-sha256", "-extfile", extensions,
+             "-out", rsa_certificate])
+    # The same test key is also issued a deliberately expired leaf for date verification.
     (directory / "index.txt").write_text("", encoding="ascii")
     (directory / "serial").write_text("0100\n", encoding="ascii")
     (directory / "issued").mkdir()
@@ -103,7 +111,7 @@ def make_certificates(openssl, directory):
              "-startdate", "20200101000000Z", "-enddate", "20210101000000Z", "-out", expired])
     invalid = directory / "invalid-ca.pem"
     invalid.write_text("This test file contains no certificate.\n", encoding="ascii")
-    return {"ca": ca, "key": key, "certificate": certificate, "expired": expired, "wrong": wrong, "invalid": invalid}
+    return {"ca": ca, "key": key, "certificate": certificate, "expired": expired, "wrong": wrong, "invalid": invalid, "rsa_key": rsa_key, "rsa_certificate": rsa_certificate}
 
 
 class Loopback:
@@ -132,8 +140,10 @@ class Loopback:
             if version == ssl.TLSVersion.TLSv1_1:
                 self.context.set_ciphers("DEFAULT:@SECLEVEL=0")
         self.context.set_alpn_protocols(["http/1.1"])
-        certificate_name = "expired" if expired else "wrong" if behavior == "wrong-name" else "certificate"
-        self.context.load_cert_chain(certificates[certificate_name], certificates["key"])
+        certificate_name = ("rsa_certificate" if behavior == "rsa" else "expired" if expired
+                            else "wrong" if behavior == "wrong-name" else "certificate")
+        key_name = "rsa_key" if behavior == "rsa" else "key"
+        self.context.load_cert_chain(certificates[certificate_name], certificates[key_name])
         self.thread = threading.Thread(target=self.serve, name="owned-tls-loopback")
         self.thread.start()
 
@@ -211,11 +221,57 @@ class Loopback:
         self.close()
 
 
+class OpenSslLoopback:
+    """Own a TLS 1.2 RSA server whose advertised signature scheme is explicit."""
+    def __init__(self, openssl, certificates):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            self.port = reservation.getsockname()[1]
+        options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        self.arguments = [str(openssl), "s_server", "-accept", f"127.0.0.1:{self.port}",
+                          "-cert", str(certificates["rsa_certificate"]), "-key", str(certificates["rsa_key"]),
+                          "-tls1_2", "-sigalgs", "rsa_pkcs1_sha256", "-www", "-naccept", "2", "-state"]
+        self.process = subprocess.Popen(self.arguments, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **options)
+        self.log = ""
+        try:
+            # One successful TCP probe consumes the first accept. Only the test client uses TLS.
+            ready = False
+            deadline = time.monotonic() + 5
+            while self.process.poll() is None and time.monotonic() < deadline:
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    probe.settimeout(0.1)
+                    if probe.connect_ex(("127.0.0.1", self.port)) == 0:
+                        ready = True
+                        break
+                time.sleep(0.02)
+            require(ready, "Owned OpenSSL TLS server did not start")
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+        try:
+            self.log, _ = self.process.communicate(timeout=3)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.log, _ = self.process.communicate(timeout=3)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        self.close()
+
+
 def run(args, work, evidence):
     certificates = make_certificates(args.openssl, work)
     cases = [
         ("tls12-valid", "ok", "localhost", "normal", ssl.TLSVersion.TLSv1_2, False),
         ("tls13-valid", "ok", "localhost", "normal", ssl.TLSVersion.TLSv1_3, False),
+        ("tls13-rsa-valid", "ok", "localhost", "rsa", ssl.TLSVersion.TLSv1_3, False),
         ("wrong-hostname", "certificate-failure", "127.0.0.1", "wrong-name", None, False),
         ("expired-leaf", "certificate-failure", "127.0.0.1", "normal", None, True),
         ("tls11-rejected", "protocol-failure", "127.0.0.1", "normal", ssl.TLSVersion.TLSv1_1, False),
@@ -237,6 +293,8 @@ def run(args, work, evidence):
             result = command([args.client, mode, host, server.port, ca_file], CLIENT_TIMEOUT_SECONDS)
             if mode != "invalid-ca":
                 require(server.connected.is_set(), f"{label} never reached the owned server")
+            else:
+                require(not server.connected.is_set(), "Invalid trust file caused network I/O")
             if behavior == "body-stall":
                 require(server.request_received.is_set(), f"{label} never reached the post-handshake body stage")
             if mode == "ok":
@@ -249,6 +307,17 @@ def run(args, work, evidence):
             print(result.stdout.strip())
             if evidence:
                 (evidence / (label + ".log")).write_text(result.stdout + result.stderr, encoding="utf-8")
+    with OpenSslLoopback(args.openssl, certificates) as server:
+        started = time.monotonic()
+        result = command([args.client, "handshake", "localhost", server.port, certificates["ca"]],
+                         CLIENT_TIMEOUT_SECONDS)
+    results.append({"name": "tls12-rsa-pkcs1-valid", "passed": True,
+                    "elapsed_seconds": time.monotonic() - started, "client": result.stdout.strip(),
+                    "server_protocol": "TLSv1.2", "server_signature_algorithms": ["rsa_pkcs1_sha256"]})
+    print(result.stdout.strip())
+    if evidence:
+        (evidence / "tls12-rsa-pkcs1-valid.log").write_text(result.stdout + result.stderr + server.log,
+                                                          encoding="utf-8")
     return {"passed": True, "cases": results,
             "system_ca_case": "omitted by explicit flag" if args.skip_system_ca else "included",
             "limits": "Loopback TLS stream contracts only. HTTP parser semantics and production system roots require separate qualification."}
