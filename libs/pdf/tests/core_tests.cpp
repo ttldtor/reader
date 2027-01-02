@@ -121,6 +121,11 @@ void ordinary() {
   pixel(gray, 1, 0, {85, 85, 85});
   pixel(gray, 0, 1, {170, 170, 170});
 
+  const auto fractional =
+    Document::open(pdf("/MediaBox [0 0 612.5 792.25]", {}, false, false, "q 612.5 0 0 792.25 0 0 cm /Im0 Do Q"));
+  check(fractional.pages()[0].widthPoints == 612.5 && fractional.pages()[0].heightPoints == 792.25,
+        "An adjacent real coordinate must not be read as a reference generation");
+
   const auto unicode = Document::open(pdf({}, {}, false, false, {}, {}, "<FEFF03A9D83DDE42>"));
   check(unicode.title() == "\xce\xa9\xf0\x9f\x99\x82", "Unicode Title mismatch");
 
@@ -237,6 +242,17 @@ void limitsAndCallbacks() {
       Document::open(pdf(), limits);
     },
     ErrorCode::LIMIT);
+  limits = {};
+  limits.maxSyntaxBytes = 64 * 1024;
+  check(Document::open(pdf(), limits).title() == "Scan", "Short title should fit the syntax budget");
+  for (const auto &title : {"(" + std::string(20000, 'A') + ")", "<" + std::string(40000, '4') + ">"}) {
+    rejects(
+      [&] {
+        Document::open(pdf({}, {}, false, false, {}, {}, title), limits);
+      },
+      ErrorCode::LIMIT);
+  }
+
   limits = {};
   limits.maxDepth = 1;
   rejects(

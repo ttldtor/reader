@@ -51,6 +51,13 @@ struct Budget {
     syntax += bytes;
   }
 
+  // Charge before growing token storage, including headroom for string growth.
+  void append(std::string &text, char byte) {
+    constexpr std::size_t TOKEN_BYTE_COST = 4;
+    allocate(TOKEN_BYTE_COST);
+    text += byte;
+  }
+
   void value() {
     charge();
 
@@ -201,14 +208,12 @@ public:
           fail(ErrorCode::INVALID, "Invalid PDF name escape");
         }
 
-        result += static_cast<char>(hex(input[position]) * 16 + hex(input[position + 1]));
+        budget.append(result, static_cast<char>(hex(input[position]) * 16 + hex(input[position + 1])));
         position += 2;
       } else {
-        result += ch;
+        budget.append(result, ch);
       }
     }
-
-    budget.allocate(result.size() * 2);
 
     return result;
   }
@@ -297,13 +302,13 @@ public:
           if (upper < 0) {
             upper = digit;
           } else {
-            result.text += static_cast<char>(upper * 16 + digit);
+            budget.append(result.text, static_cast<char>(upper * 16 + digit));
             upper = -1;
           }
         }
 
         if (upper >= 0) {
-          result.text += static_cast<char>(upper * 16);
+          budget.append(result.text, static_cast<char>(upper * 16));
         }
       } else {
         std::size_t nesting = 1;
@@ -378,11 +383,9 @@ public:
             }
           }
 
-          result.text += next;
+          budget.append(result.text, next);
         }
       }
-
-      budget.allocate(result.text.size() * 2);
     } else {
       const auto token = word();
 
@@ -411,9 +414,14 @@ public:
           skip();
 
           if (position < input.size() && input[position] >= '0' && input[position] <= '9') {
-            const auto generation = integer();
+            // The following token can be the next real coordinate in an array.
+            // Commit the lookahead only after seeing an integer generation and R.
+            const auto candidate = word();
+            std::size_t generation{};
+            const auto last = candidate.data() + candidate.size();
+            const auto parsedGeneration = std::from_chars(candidate.data(), last, generation);
 
-            if (take("R")) {
+            if (parsedGeneration.ec == std::errc{} && parsedGeneration.ptr == last && take("R")) {
               std::size_t object{};
               const auto parsed = std::from_chars(token.data(), token.data() + token.size(), object);
 
@@ -540,12 +548,16 @@ void metadataScalar(std::string &out, std::uint32_t scalar, bool &pendingSpace) 
   utf8(out, scalar);
 }
 
-std::string titleText(const Value &value) {
+std::string titleText(const Value &value, Budget &budget) {
   if (value.kind != Kind::STRING) {
     fail(ErrorCode::INVALID, "PDF Title must be a string");
   }
 
   const auto &text = value.text;
+
+  // UTF-16BE expands to at most three UTF-8 bytes per two source bytes.
+  // The token was already charged at four units per byte, so this product fits.
+  budget.allocate(text.size() * 4);
 
   if (text.starts_with("\xfe\xff")) {
     if (text.size() % 2 != 0) {
@@ -742,7 +754,7 @@ public:
            {"Title", "Author", "Subject", "Keywords", "Creator", "Producer", "CreationDate", "ModDate", "Trapped"});
 
       if (const auto *title = optional(values, "Title")) {
-        data.title = titleText(resolve(*title));
+        data.title = titleText(resolve(*title), budget);
       }
     }
 
