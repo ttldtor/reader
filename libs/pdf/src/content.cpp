@@ -41,6 +41,8 @@ struct State {
   Style graphics;
   TextStyle text;
   ColorSpace fillSpace, strokeSpace;
+  bool patternSpace{};
+  const Object *pattern{}; // Borrowed from the current parser during compilation.
 };
 
 TextOperand operand(Value value, Budget &budget) {
@@ -116,6 +118,7 @@ struct Frame {
   TextState text;
   std::vector<State> stack;
   std::size_t markedDepth{}, compatibilityDepth{};
+  bool pageCoordinates{};
 };
 
 const Value &resource(const Resources &r, const Dictionary &local, std::string_view kind, std::string_view name) {
@@ -148,6 +151,10 @@ public:
       }
     }
     Frame f;
+    const auto &initial = state.graphics.ctm;
+    f.pageCoordinates = initial.a == 1 && initial.d == 1 && initial.b == 0 && initial.c == 0 &&
+                        initial.e == 0 && initial.f == 0;
+    state.graphics.basicStructureOnly = r.budget.limits.basicStructureOnly;
     f.state = std::move(state);
     Lexer lexer(commands, r.budget);
     std::vector<TextOperand> args;
@@ -159,13 +166,31 @@ public:
       if (std::string_view("0123456789.+-/[(<").find(ch) != std::string_view::npos) {
         if (args.size() >= 64)
           fail(ErrorCode::LIMIT, "Too many PDF operands");
-        args.push_back(operand(lexer.parse(0, false), r.budget));
+        const bool reuse = !r.budget.limits.basicStructureOnly;
+        if (reuse && args.size() == args.capacity()) {
+          const auto slots = args.empty() ? std::size_t{4} : args.size() * 2;
+          r.budget.allocate(slots * sizeof(TextOperand));
+          args.reserve(slots);
+        }
+        if (reuse && std::string_view("0123456789.+-").find(ch) != std::string_view::npos) {
+          // Stream coordinates directly into a bounded reusable operand slot.
+          // No syntax tree node is created. Charge both the token and its bytes.
+          r.budget.charge();
+          auto &arg = args.emplace_back();
+          arg.number = Lexer::number(lexer.word());
+        } else {
+          args.push_back(operand(lexer.parse(0, false), r.budget));
+        }
         continue;
       }
       if (delimiter(static_cast<unsigned char>(ch)))
         fail(ErrorCode::INVALID, "Unexpected PDF content delimiter");
       const auto op = lexer.word();
-      execute(op, args, local, f, depth);
+      if (op == "BI" && !r.budget.limits.basicStructureOnly && args.empty() && !f.text.active) {
+        inlineImage(lexer, f.state.graphics);
+      } else {
+        execute(op, args, local, f, depth);
+      }
       args.clear();
     }
     if (!args.empty() || !f.stack.empty() || f.text.active || f.path.clipping || !f.path.contours.empty() ||
@@ -182,6 +207,20 @@ private:
   std::shared_ptr<std::set<const Object *>> forms;
   std::map<const Dictionary *, std::shared_ptr<const std::vector<Color>>> shadingTables;
 
+  // Resource dictionaries are stable for this page compilation only.
+  std::map<const Value *, ColorSpace> colorSpaces;
+
+  ColorSpace namedColorSpace(const Dictionary &local, std::string_view name) {
+    const auto &entry = resource(r, local, "ColorSpace", name);
+    if (const auto it = colorSpaces.find(&entry); it != colorSpaces.end()) {
+      return it->second;
+    }
+    auto selected = colorSpace(r, entry);
+    r.budget.allocate(sizeof(ColorSpace) + 8 * sizeof(void *));
+    colorSpaces.emplace(&entry, selected);
+    return selected;
+  }
+
   Letter lookup(const Dictionary &local, std::string_view name, std::string_view bytes) {
     const auto &dictionary = r.dictionary(resource(r, local, "Font", name));
     auto it = fonts.find(&dictionary);
@@ -192,19 +231,97 @@ private:
     return it->second(bytes);
   }
 
+  void placeImage(Scan image, const Style &style) {
+    checkMatrix(style.ctm);
+    if (std::abs(style.ctm.a * style.ctm.d - style.ctm.b * style.ctm.c) < 1e-12) {
+      fail(ErrorCode::UNSUPPORTED, "Degenerate image matrix");
+    }
+    r.budget.allocate(2 * (sizeof(Scan) + sizeof(Item)));
+    page.scene.emplace_back(Placement{page.images.size(), style.ctm, style.clip, style.effects, style.fill});
+    page.images.push_back(std::move(image));
+  }
+
+  void inlineImage(Lexer &lexer, const Style &style) {
+    Dictionary fields;
+    while (!lexer.take("ID")) {
+      auto name = lexer.name();
+      if (name == "Width") name = "W";
+      if (name == "Height") name = "H";
+      if (name == "BitsPerComponent") name = "BPC";
+      if (name == "ImageMask") name = "IM";
+      if (name == "ColorSpace") name = "CS";
+      if (name != "W" && name != "H" && name != "BPC" && name != "IM" && name != "CS") {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported inline image parameter");
+      }
+      if (!fields.emplace(std::move(name), lexer.parse(0, false)).second) {
+        fail(ErrorCode::INVALID, "Duplicate inline image parameter");
+      }
+    }
+
+    Scan scan;
+    scan.width = positive(required(fields, "W"));
+    scan.height = positive(required(fields, "H"));
+    if (const auto *mask = optional(fields, "IM")) {
+      if (mask->kind != Kind::BOOLEAN) {
+        fail(ErrorCode::INVALID, "Invalid inline image mask");
+      }
+      scan.stencil = mask->number != 0;
+    }
+    if (scan.stencil) {
+      if (optional(fields, "CS")) {
+        fail(ErrorCode::INVALID, "Inline stencil specifies a color space");
+      }
+      scan.components = 1;
+    } else {
+      const auto &cs = required(fields, "CS");
+      if (named(cs, "CMYK") || named(cs, "DeviceCMYK")) {
+        scan.components = 4;
+      } else if (named(cs, "RGB") || named(cs, "DeviceRGB")) {
+        scan.components = 3;
+      } else if (named(cs, "G") || named(cs, "DeviceGray")) {
+        scan.components = 1;
+      } else {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported inline image color space");
+      }
+    }
+    const auto *precision = optional(fields, "BPC");
+    const auto bits = precision ? positive(*precision) : 1;
+    if (bits != (scan.stencil ? 1u : 8u)) {
+      fail(ErrorCode::UNSUPPORTED, "Unsupported inline sample precision");
+    }
+    const auto count = byteCount(scan.width, scan.height, scan.components, r.budget.limits.maxDecodedBytes);
+    const auto size = scan.stencil ? ((scan.width + 7) / 8) * scan.height : count;
+    // Unfiltered data has an exact length. A binary EI sequence inside
+    // the samples is not a terminator. Only consume the ID separator.
+    auto &pos = lexer.position;
+    const auto input = lexer.input;
+    if (pos == input.size() || !space(static_cast<unsigned char>(input[pos]))) {
+      fail(ErrorCode::INVALID, "Missing inline image separator");
+    }
+    pos += input.substr(pos).starts_with("\r\n") ? 2 : 1;
+    if (size >= input.size() - pos || !space(static_cast<unsigned char>(input[pos + size]))) {
+      fail(ErrorCode::INVALID, "Truncated inline image");
+    }
+    Resources local = r;
+    local.bytes = {reinterpret_cast<const std::uint8_t *>(input.data() + pos), size};
+    pos += size;
+    if (!lexer.take("EI")) {
+      fail(ErrorCode::INVALID, "Missing inline image terminator");
+    }
+    Object object;
+    object.streamLength = size;
+    r.budget.allocate(sizeof(std::vector<std::uint8_t>) + 64);
+    scan.samples = std::make_shared<const std::vector<std::uint8_t>>(
+        imageSamples(local, object, scan, static_cast<unsigned>(bits), 1));
+    placeImage(std::move(scan), style);
+  }
+
   void xobject(const Dictionary &local, const std::string &name, const State &parent, std::size_t depth) {
     const auto &object = r.stream(resource(r, local, "XObject", name));
     const auto &fields = object.value.dictionary;
     const auto &type = required(fields, "Subtype");
     if (named(type, "Image")) {
-      const auto &style = parent.graphics;
-      checkMatrix(style.ctm);
-      if (std::abs(style.ctm.a * style.ctm.d - style.ctm.b * style.ctm.c) < 1e-12) {
-        fail(ErrorCode::UNSUPPORTED, "Degenerate image matrix");
-      }
-      r.budget.allocate(2 * (sizeof(Scan) + sizeof(Item)));
-      page.scene.emplace_back(Placement{page.images.size(), style.ctm, style.clip, style.effects, style.fill});
-      page.images.push_back(imageSource(r, object));
+      placeImage(imageSource(r, object), parent.graphics);
       return;
     }
     if (!named(type, "Form"))
@@ -212,10 +329,30 @@ private:
     form(object, local, parent, depth);
   }
 
+  void clipBox(Style &style, const std::array<double, 4> &box) {
+    const auto &m = style.ctm;
+    if ((m.a == 0 && m.d == 0) || (m.b == 0 && m.c == 0) || r.budget.limits.basicStructureOnly) {
+      style.clip = formClip(m, box, style.clip);
+    } else {
+      Path boundary;
+      const std::array rect{box[0], box[1], box[2] - box[0], box[3] - box[1]};
+      pathOperator("re", rect, boundary, style, page.scene, charge);
+      pathOperator("W", {}, boundary, style, page.scene, charge);
+      pathOperator("n", {}, boundary, style, page.scene, charge);
+    }
+  }
+
   void form(const Object &object, const Dictionary &local, const State &parent, std::size_t depth) {
     const auto &fields = object.value.dictionary;
     keys(fields, {"Type", "Subtype", "FormType", "BBox", "Matrix", "Resources", "Length", "Filter", "Name", "Group",
-                  "StructParents", "Metadata"});
+                  "StructParents", "Metadata", "OPI"});
+    if (const auto *opi = optional(fields, "OPI")) {
+      // Render the embedded form. Never open external prepress artwork.
+      if (r.budget.limits.basicStructureOnly || object.streamLength == 0) {
+        fail(ErrorCode::UNSUPPORTED, "OPI requires an embedded form preview");
+      }
+      keys(r.dictionary(*opi), {"1.3", "2.0"});
+    }
     if (const auto *group = optional(fields, "Group")) {
       const auto &g = r.dictionary(*group);
       keys(g, {"S", "CS", "I", "K", "Type"});
@@ -240,7 +377,7 @@ private:
       style.ctm = style.ctm * Matrix{m[0], m[1], m[2], m[3], m[4], m[5]};
     }
     checkMatrix(style.ctm);
-    style.clip = formClip(style.ctm, numbers<4>(r, required(fields, "BBox")), style.clip);
+    clipBox(style, numbers<4>(r, required(fields, "BBox")));
     const auto *resources = optional(fields, "Resources");
     auto content = r.read(object);
     if (optional(fields, "Group")) {
@@ -271,7 +408,17 @@ private:
   void graphicsState(const Dictionary &local, const std::string &name, Frame &f, std::size_t depth) {
     const auto &dict = r.dictionary(resource(r, local, "ExtGState", name));
     keys(dict, {"Type", "LW", "LC", "LJ", "ML", "D",     "RI",   "OP", "op",  "OPM", "SA",   "SM",
-                "AIS",  "TK", "BM", "CA", "ca", "SMask", "Name", "TR", "TR2", "BG2", "UCR2", "HT"});
+                "AIS",  "TK", "BM", "CA", "ca", "SMask", "Name", "TR", "TR2", "BG2", "UCR2", "HT", "BG", "UCR"});
+    // Black generation and undercolor removal are used for conversion
+    // to printing inks. This renderer outputs RGB and does no such conversion.
+    for (const auto key : {"BG", "UCR"}) {
+      if (const auto *entry = optional(dict, key)) {
+        if (r.budget.limits.basicStructureOnly ||
+            !optional(functionDictionary(r, *entry), "FunctionType")) {
+          fail(ErrorCode::UNSUPPORTED, "Unsupported prepress separation function");
+        }
+      }
+    }
     // A resource name is descriptive. Only identity transfer or the default
     // device transfer is meaningful on our uncalibrated RGB output.
     constexpr std::string_view defaults[] = {"Name", "TR", "TR2", "BG2", "UCR2", "HT"};
@@ -423,7 +570,13 @@ private:
       fail(ErrorCode::INVALID, "Invalid PDF shading domain");
     }
     if (const auto *bbox = optional(fields, "BBox")) {
-      result.clip = formClip(style.ctm, numbers<4>(r, *bbox), result.clip);
+      Style clipped;
+      clipped.ctm = style.ctm;
+      clipped.clip = style.clip;
+      clipped.effects = style.effects;
+      clipBox(clipped, numbers<4>(r, *bbox));
+      result.clip = clipped.clip;
+      result.effects = std::move(clipped.effects);
     }
     const auto color = colorSpace(r, required(fields, "ColorSpace"));
     if (const auto *background = optional(fields, "Background")) {
@@ -466,6 +619,88 @@ private:
     r.budget.allocate(pattern.size() * sizeof(double));
     style.dash = std::move(pattern);
     style.dashPhase = args[1].number;
+  }
+
+  void tileFill(Frame &frame, std::string_view op, std::size_t depth) {
+    const auto *tile = frame.state.pattern;
+    if (!tile || frame.path.clipping || !frame.pageCoordinates || forms->contains(tile)) {
+      fail(ErrorCode::UNSUPPORTED, "Unsupported nested or clipping PDF pattern fill");
+    }
+
+    const auto &fields = tile->value.dictionary;
+    keys(fields, {"Type", "PatternType", "PaintType", "TilingType", "BBox", "XStep", "YStep",
+                  "Resources", "Matrix", "Length", "Filter"});
+    if (positive(r.resolve(required(fields, "PatternType"))) != 1 ||
+        positive(r.resolve(required(fields, "PaintType"))) != 1 ||
+        positive(r.resolve(required(fields, "TilingType"))) > 3) {
+      fail(ErrorCode::UNSUPPORTED, "Expected a colored PDF tiling pattern");
+    }
+
+    Matrix grid;
+    if (const auto *matrix = optional(fields, "Matrix")) {
+      const auto m = numbers<6>(r, *matrix);
+      grid = {m[0], m[1], m[2], m[3], m[4], m[5]};
+    }
+
+    const auto box = numbers<4>(r, required(fields, "BBox"));
+    const auto dx = std::abs(scalar(r, required(fields, "XStep"))) * grid.a;
+    const auto dy = std::abs(scalar(r, required(fields, "YStep"))) * grid.d;
+    if (grid.b != 0 || grid.c != 0 || !(dx > 0 && dy > 0) || !std::isfinite(dx) || !std::isfinite(dy) ||
+        box[0] >= box[2] || box[1] >= box[3]) {
+      fail(ErrorCode::UNSUPPORTED, "Unsupported PDF tile geometry");
+    }
+
+    State cell;
+    cell.graphics.clip = frame.state.graphics.clip;
+    cell.graphics.effects = frame.state.graphics.effects;
+    pathOperator(op == "f*" ? "W*" : "W", {}, frame.path, cell.graphics, page.scene, charge);
+    pathOperator("n", {}, frame.path, cell.graphics, page.scene, charge);
+    const auto clip = cell.graphics.clip;
+    if (clip.left >= clip.right || clip.bottom >= clip.top) {
+      return;
+    }
+
+    // The pattern matrix is relative to the default page coordinate system.
+    // Select only cells whose transformed bounding box can touch the fill.
+    const auto low = grid.map({box[0], box[1]}), high = grid.map({box[2], box[3]});
+    const auto index = [](double value) {
+      constexpr double MAX_TILE_INDEX = 1e9;
+      if (!std::isfinite(value) || std::abs(value) > MAX_TILE_INDEX) {
+        fail(ErrorCode::LIMIT, "PDF pattern index out of range");
+      }
+
+      return static_cast<std::int64_t>(value);
+    };
+    const auto firstX = index(std::floor((clip.left - high.x) / dx)) + 1;
+    const auto firstY = index(std::floor((clip.bottom - high.y) / dy)) + 1;
+    const auto endX = index(std::ceil((clip.right - low.x) / dx));
+    const auto endY = index(std::ceil((clip.top - low.y) / dy));
+    const auto &resources = r.dictionary(required(fields, "Resources"));
+    const auto bytes = r.read(*tile);
+    if (firstX >= endX || firstY >= endY || bytes.empty()) {
+      return;
+    }
+
+    const std::string_view commands(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+    const auto columns = static_cast<std::size_t>(endX - firstX);
+    const auto rows = static_cast<std::size_t>(endY - firstY);
+    if (columns > r.budget.limits.maxWorkUnits / rows) {
+      fail(ErrorCode::LIMIT, "Too many PDF pattern cells");
+    }
+    r.budget.charge(columns * rows);
+    forms->insert(tile);
+    for (auto y = firstY; y < endY; ++y) {
+      for (auto x = firstX; x < endX; ++x) {
+        auto &transform = cell.graphics.ctm;
+        transform = grid;
+        transform.e += double(x) * dx;
+        transform.f += double(y) * dy;
+        checkMatrix(transform);
+        cell.graphics.clip = formClip(transform, box, clip);
+        run(resources, cell, commands, depth + 1);
+      }
+    }
+    forms->erase(tile);
   }
 
   void execute(std::string_view op, std::span<const TextOperand> args, const Dictionary &local, Frame &f,
@@ -513,13 +748,28 @@ private:
       } else if (op == "sh") {
         shading(local, args[0].text, graphics);
       } else {
+        if (op == "cs") {
+          state.pattern = nullptr;
+          state.patternSpace = args[0].text == "Pattern" && !r.budget.limits.basicStructureOnly;
+          if (state.patternSpace) {
+            return;
+          }
+        }
         Value direct;
         direct.kind = Kind::NAME;
         direct.text = args[0].text;
-        const auto &v = direct.text.starts_with("Device") ? direct : resource(r, local, "ColorSpace", direct.text);
-        auto selected = colorSpace(r, v);
+        if (op == "cs" && !r.budget.limits.basicStructureOnly && !direct.text.starts_with("Device")) {
+          const auto &space = r.resolve(resource(r, local, "ColorSpace", direct.text));
+          if (space.kind == Kind::ARRAY && space.array.size() == 1 && named(r.resolve(space.array[0]), "Pattern")) {
+            state.patternSpace = true;
+            return;
+          }
+        }
+        auto selected = direct.text.starts_with("Device") ? colorSpace(r, direct) : namedColorSpace(local, direct.text);
         std::array<double, 4> initial{};
-        if (selected.palette && !selected.indexed) {
+        if (selected.process[0]) {
+          initial.fill(1);
+        } else if (selected.palette && !selected.indexed) {
           // Separation and single-colorant DeviceN start at full tint.
           initial[0] = 1;
         } else if (selected.components == 4) {
@@ -531,6 +781,27 @@ private:
       }
 
       return;
+    }
+    if (state.patternSpace) {
+      if (op == "scn") {
+        if (args.size() != 1 || args.front().kind != TextOperand::Kind::NAME) {
+          fail(ErrorCode::UNSUPPORTED, "Expected a colored PDF pattern name");
+        }
+        state.pattern = &r.stream(resource(r, local, "Pattern", args.front().text));
+        return;
+      }
+      if ((op == "f" || op == "F" || op == "f*") && args.empty() && !f.text.active) {
+        tileFill(f, op, depth);
+        return;
+      }
+      if (op == "sc" || op == "B" || op == "b" || op == "B*" || op == "b*" || op == "Do" ||
+          op == "Tj" || op == "TJ" || op == "'" || op == "\"" || op == "f" || op == "F" || op == "f*") {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported PDF pattern operation");
+      }
+      if (op == "rg" || op == "g" || op == "k") {
+        state.patternSpace = false;
+        state.pattern = nullptr;
+      }
     }
     if (op == "sc" || op == "SC" || op == "scn" || op == "SCN") {
       std::array<double, 4> components{};
@@ -589,9 +860,17 @@ private:
     const Lookup find = [&](std::string_view name, std::string_view bytes) {
       return lookup(local, name, bytes);
     };
-    if (textOperator(op, args, f.text, state.text, graphics, find, page.scene, page.text, charge))
+    if (textOperator(op, args, f.text, state.text, graphics, find, page.scene, page.text, charge)) {
+      // Text clipping accumulates glyphs for the entire text object and
+      // intersects the current graphics state only at ET.
+      if (op == "ET" && f.text.pendingClip) {
+        f.text.pendingClip->previous = graphics.effects.path;
+        graphics.effects.path = std::move(f.text.pendingClip);
+      }
       return;
-    if (f.text.active && op != "rg" && op != "RG" && op != "g" && op != "G" && op != "k" && op != "K" && op != "w") {
+    }
+    const bool lineStyle = !r.budget.limits.basicStructureOnly && (op == "M" || op == "J" || op == "j");
+    if (f.text.active && !lineStyle && op != "rg" && op != "RG" && op != "g" && op != "G" && op != "k" && op != "K" && op != "w") {
       fail(ErrorCode::UNSUPPORTED, "Unsupported PDF text object command");
     }
     std::array<double, 6> values{};

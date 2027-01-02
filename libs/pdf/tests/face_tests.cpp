@@ -73,6 +73,32 @@ void embeddedCff() {
   const auto accent = loadFace(resources, latin)("\xe9");
   check(accent.utf8 == "\xc3\xa9" && accent.glyph->advance == .8 && !accent.glyph->contours.empty());
 
+  const auto implicitDifference = parse("<< /Subtype /TrueType /BaseFont /Test /Encoding "
+                                        "<< /Differences [65 /B] >> /FontDescriptor << /FontFile2 3 0 R >> >>").dictionary;
+  const auto changed = loadFace(resources, implicitDifference)("A");
+  check(changed.utf8 == "B" && changed.glyph->advance == .8);
+
+  const auto mac = parse("<< /Subtype /TrueType /BaseFont /Test /Encoding /MacRomanEncoding "
+                         "/FontDescriptor << /FontFile2 3 0 R >> /FirstChar 142 /Widths [810] >>")
+                     .dictionary;
+  const auto macFace = loadFace(resources, mac);
+  const auto macAccent = macFace(std::string(1, char(142)));
+  check(macAccent.utf8 == "\xc3\xa9" && macAccent.glyph->advance == .810 && !macAccent.glyph->contours.empty());
+  check(macFace("A").utf8 == "A");
+
+  const auto macDifference = parse("<< /Subtype /TrueType /BaseFont /Test /Encoding "
+                                   "<< /BaseEncoding /MacRomanEncoding /Differences [142 /A] >> "
+                                   "/FontDescriptor << /FontFile2 3 0 R >> >>")
+                               .dictionary;
+  check(loadFace(resources, macDifference)(std::string(1, char(142))).utf8 == "A");
+
+  const auto noUnicode = parse("<< /Subtype /Type0 /BaseFont /Test /Encoding /Identity-H "
+                               "/DescendantFonts [<< /Subtype /CIDFontType2 /BaseFont /Test /CIDToGIDMap /Identity "
+                               "/FontDescriptor << /FontFile2 3 0 R >> >>] >>")
+                           .dictionary;
+  const auto unmapped = loadFace(resources, noUnicode)(std::string("\x00\x01", 2));
+  check(unmapped.consumed == 2 && unmapped.utf8 == "\xef\xbf\xbd" && !unmapped.glyph->contours.empty());
+
   source.assign(source.size(), '\0');
   check(face("A").glyph == letter.glyph);
 
@@ -95,6 +121,36 @@ void embeddedCff() {
   }
   check(visibleRejected);
 
+  dictionary = parse("<< /Subtype /TrueType /BaseFont /Arial,Bold /Encoding /WinAnsiEncoding "
+                     "/FirstChar 65 /Widths [720] >>")
+                 .dictionary;
+  face = loadFace(resources, dictionary);
+  check(face("A").utf8 == "A" && !face("A").glyph->contours.empty() && face("A").glyph->advance == .720);
+  check(face(" ").glyph->advance == .25);
+  check(!face(std::string(1, char(167))).glyph->contours.empty());
+  check(face(std::string(1, char(12))).utf8 == "\xef\xbf\xbd" &&
+        face(std::string(1, char(12))).glyph->contours.size() == 2);
+  check(face(std::string(1, char(141))).utf8 == "\xe2\x80\xa2");
+
+  for (const auto *alias : {"Century-Light", "AB260+Century-Light", "FranklinGothic-DemiCndItal",
+                            "NewCenturySchlbk-Roman", "Calibri,Bold", "Times New Roman,Italic"}) {
+    auto aliased = dictionary;
+    aliased["Subtype"] = namedValue("Type1");
+    aliased["BaseFont"] = namedValue(alias);
+    check(!loadFace(resources, aliased)("A").glyph->contours.empty());
+  }
+
+  auto limited = resources.budget.limits;
+  resources.budget.limits.basicStructureOnly = true;
+  bool substitutionDeclined{};
+  try {
+    loadFace(resources, dictionary);
+  } catch (const Error &error) {
+    substitutionDeclined = error.code() == ErrorCode::UNSUPPORTED;
+  }
+  resources.budget.limits = limited;
+  check(substitutionDeclined);
+
   dictionary = parse("<< /Subtype /Type1 /BaseFont /Symbol "
                      "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [31 /minus] >> "
                      "/FirstChar 31 /Widths [549] >>")
@@ -102,6 +158,22 @@ void embeddedCff() {
   face = loadFace(resources, dictionary);
   check(face(std::string(1, char(31))).utf8 == "\xe2\x88\x92" &&
         face(std::string(1, char(31))).glyph->contours.size() == 1);
+
+  dictionary = parse("<< /Subtype /Type1 /BaseFont /ZapfDingbats "
+                     "/Encoding << /Differences [1 /a73] >> /FirstChar 1 /Widths [761] >>")
+                 .dictionary;
+  const auto square = loadFace(resources, dictionary)(std::string(1, char(1)));
+  check(square.utf8 == "\xe2\x96\xa0" && square.glyph->contours.size() == 1 && square.glyph->advance == .761);
+
+  dictionary = parse("<< /Subtype /Type1 /BaseFont /Symbol "
+                     "/Encoding << /Differences [1 /Ifraktur /approxequal] >> >>")
+                 .dictionary;
+  const auto math = loadFace(resources, dictionary);
+  check(math(std::string(1, char(1))).utf8 == "\xe2\x84\x91" && !math(std::string(1, char(1))).glyph->contours.empty());
+  check(math(std::string(1, char(2))).utf8 == "\xe2\x89\x88" && !math(std::string(1, char(2))).glyph->contours.empty());
+
+  dictionary = parse("<< /Subtype /Type1 /BaseFont /Symbol >>").dictionary;
+  check(!loadFace(resources, dictionary)(std::string(1, char(211))).glyph->contours.empty());
 
   auto invalid = parse("<< /Subtype /Type1 /BaseFont /Helvetica "
                        "/Encoding << /Differences [/A] >> >>")

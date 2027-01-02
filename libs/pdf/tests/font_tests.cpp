@@ -1,7 +1,10 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "../src/cff.hpp"
+#include "../src/cff_names.hpp"
 #include "../src/content.hpp"
+#include "../src/win_ansi.hpp"
 #include "test_cff_fixture.hpp"
 #include "test_font_fixture.hpp"
 
@@ -224,6 +227,67 @@ void cffFonts(const Charge &charge) {
   require(retained('A', charge).contours[0].size() == b.contours[0].size(), "CFF name mapping/ownership changed");
 }
 
+Data macFont(unsigned format) {
+  auto data = reader_pdf::test::makeTrueTypeFixture();
+  const auto count = unsigned(data.at(4)) * 256 + data.at(5);
+  for (unsigned index = 0; index < count; ++index) {
+    const auto entry = 12 + std::size_t(index) * 16;
+    if (get32(data, entry) != 0x636d6170) {
+      continue;
+    }
+
+    const auto length = format == 0 ? 262u : 10u + 256u * 2u;
+    const auto offset = data.size();
+    data.resize(offset + 12 + length);
+    reader_pdf::test::put32(data, entry + 8, static_cast<std::uint32_t>(offset));
+    reader_pdf::test::put32(data, entry + 12, 12 + length);
+    reader_pdf::test::put16(data, offset + 2, 1);
+    reader_pdf::test::put16(data, offset + 4, 1);
+    reader_pdf::test::put32(data, offset + 8, 12);
+    reader_pdf::test::put16(data, offset + 12, format);
+    reader_pdf::test::put16(data, offset + 14, length);
+    if (format == 0) {
+      data.at(offset + 18 + 'A') = 1;
+      data.at(offset + 18 + 142) = 2;
+    } else {
+      reader_pdf::test::put16(data, offset + 20, 256);
+      reader_pdf::test::put16(data, offset + 22 + 'A' * 2, 1);
+      reader_pdf::test::put16(data, offset + 22 + 142 * 2, 2);
+    }
+
+    return data;
+  }
+
+  throw std::runtime_error("Missing cmap fixture");
+}
+
+void macCmap(const Charge &charge) {
+  for (auto format : {0u, 6u}) {
+    FontSpec spec;
+    spec.truetype = macFont(format);
+    spec.pdfEncoding = true;
+    const auto mapped = makeFont(spec, charge);
+    checkOutline(mapped('A', charge));
+    checkOutline(mapped(0xe9, charge));
+    error(
+      [&] {
+        mapped(0x410, charge);
+      },
+      ErrorCode::UNSUPPORTED);
+
+    spec.pdfEncoding = false;
+    const auto builtin = makeFont(spec, charge);
+    checkOutline(builtin(142, charge));
+
+    spec.basicProfile = true;
+    error(
+      [&] {
+        makeFont(spec, charge);
+      },
+      ErrorCode::UNSUPPORTED);
+  }
+}
+
 void runTests() {
   std::size_t work = 0, bytes = 0;
   const Charge charge = [&](std::size_t w, std::size_t b) {
@@ -378,6 +442,70 @@ void runTests() {
       checkOutline(font(0x1f600, charge));
     }
   }
+
+  FontSpec punct;
+  punct.base = "Helvetica";
+  const auto punctuation = makeFont(punct, charge);
+  for (const auto code : {0x2013u, 0x2014u, 0x2022u, 0xb0u, 0xabu, 0xbbu, 0x2018u, 0x2019u, 0x201cu, 0x201du, 0x2020u,
+                          0x2021u, 0xc5u, 0xe7u, 0xe9u}) {
+    checkOutline(punctuation(code, charge));
+  }
+  punct.basicProfile = true;
+  error(
+    [&] {
+      makeFont(punct, charge)(0x2014, charge);
+    },
+    ErrorCode::UNSUPPORTED);
+
+  FontSpec bulletCff;
+  bulletCff.cff = reader_pdf::test::makeCff();
+  bulletCff.pdfEncoding = true;
+  bulletCff.winAnsi = true;
+  const std::uint8_t charset[] = {0, 0, 34, 0, 35};
+  const auto table = std::search(bulletCff.cff.begin(), bulletCff.cff.end(), std::begin(charset), std::end(charset));
+  require(table != bulletCff.cff.end(), "Missing CFF charset fixture");
+  const auto bulletSid = std::find(std::begin(CFF_STANDARD_STRINGS), std::end(CFF_STANDARD_STRINGS), "bullet") -
+                         std::begin(CFF_STANDARD_STRINGS);
+  table[1] = static_cast<std::uint8_t>(bulletSid >> 8);
+  table[2] = static_cast<std::uint8_t>(bulletSid);
+  const auto cffBullet = makeFont(bulletCff, charge);
+  for (const auto code : {127u, 129u, 141u, 143u, 144u, 157u}) {
+    require(winAnsiScalar(code) == 0x2022, "WinAnsi bullet slot");
+    checkOutline(cffBullet(code, charge));
+  }
+  require(winAnsiScalar(12) == 0, "WinAnsi control slot must remain undefined");
+
+  FontSpec expert;
+  expert.cff = reader_pdf::test::makeCff();
+  cff::Cursor cursor{expert.cff, 4};
+  (void)cff::index(cursor, charge);
+  const auto tops = cff::index(cursor, charge);
+  require(tops.size() == 1 && tops[0].size() >= 12 && tops[0][6] == 29 && tops[0][11] == 16,
+          "Expected fixed-width CFF Encoding operand");
+  const auto encoding = static_cast<std::size_t>(tops[0].data() - expert.cff.data()) + 7;
+  reader_pdf::test::put32(expert.cff, encoding, 1);
+  expert.pdfEncoding = true;
+  const auto overridden = makeFont(expert, charge);
+  checkOutline(overridden('A', charge));
+  require(overridden('A', charge).contours[0].size() == 5, "PDF encoding selected the wrong CFF glyph");
+  expert.pdfEncoding = false;
+  expert.glyphNames.emplace(1, "B");
+  const auto difference = makeFont(expert, charge);
+  checkOutline(difference(1, charge));
+  require(difference(1, charge).contours[0].size() > 10, "Differences did not select the curved CFF glyph");
+  error(
+    [&] {
+      difference('A', charge);
+    },
+    ErrorCode::UNSUPPORTED);
+  expert.basicProfile = true;
+  error(
+    [&] {
+      makeFont(expert, charge);
+    },
+    ErrorCode::UNSUPPORTED);
+
+  macCmap(charge);
 
   FontSpec identity;
   identity.identity = true;

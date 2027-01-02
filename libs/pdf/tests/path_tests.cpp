@@ -99,6 +99,33 @@ void tiledSpanCoverage() {
   }
 }
 
+void denseStroke() {
+  Contour outline;
+  for (int i = 0; i <= 32; ++i) {
+    outline.push_back({2 + i * 0.25, 4});
+  }
+  outline.push_back({10, 12});
+  outline.push_back({2, 12});
+  GlyphRun run;
+  run.mode = 1;
+  run.clip = {0, 0, 20, 20};
+  run.lineWidth = 2;
+  run.stroke = {0, 0, 0};
+  run.strokeAlpha = 1;
+  const auto draw = [&](Contour path) {
+    run.letters = {{std::make_shared<const Glyph>(Glyph{1, {std::move(path)}}), Matrix{}}};
+    Image image{20, 20, std::vector<std::uint8_t>(20 * 20 * 3, 255)};
+    paintText(image, run, Matrix{}, {});
+    return image;
+  };
+  const auto reference = draw({{2, 4}, {10, 4}, {10, 12}, {2, 12}});
+  const auto dense = draw(outline);
+  check(black(dense, 6, 4) && dense.pixels == reference.pixels, "Dense collinear stroke changed its coverage");
+  outline[16].y = 7;
+  const auto corner = draw(outline);
+  check(corner.pixels != dense.pixels && value(corner, 6, 6) < value(dense, 6, 6), "Stroke simplification erased a corner");
+}
+
 void textCoverageReuse() {
   auto rectangle = std::make_shared<const Glyph>(
     Glyph{1, {{{0, 0}, {2, 0}, {2, 1.5}, {0, 1.5}}}});
@@ -551,6 +578,15 @@ void strokesAndColors() {
   check(value(hairlineImage, 0, 10) == 128 && value(hairlineImage, 1, 10) == 128,
         "Hairline must retain one device-pixel of coverage with unequal raster scales");
 
+  Fixture scaledPen;
+  scaledPen.op("cm", {2, 0, 0, 1, 0, 0});
+  scaledPen.op("w", {2});
+  scaledPen.op("re", {3, 5, 4, 10});
+  scaledPen.op("S");
+  const auto scaled = scaledPen.render();
+  check(value(scaled, 4, 10) == 0 && value(scaled, 3, 10) == 255 && value(scaled, 10, 4) == 0 &&
+          value(scaled, 10, 3) == 255, "Nonuniform pen must retain both axis widths");
+
   Fixture tinyNonuniform;
 
   tinyNonuniform.op("cm", {0.000000001, 0, 0, 0.0000000001, 0, 0});
@@ -564,10 +600,18 @@ void strokesAndColors() {
   Fixture shear;
 
   shear.op("cm", {1, 0, 1, 1, 0, 0});
-  shear.op("re", {1, 1, 3, 3});
-  rejects(ErrorCode::UNSUPPORTED, [&] {
-    shear.op("S");
-  });
+  shear.op("w", {2});
+  shear.op("m", {2, 4});
+  shear.op("l", {12, 4});
+  shear.op("S");
+  const auto slanted = shear.render();
+  check(black(slanted, 10, 15) && black(slanted, 10, 16) && value(slanted, 10, 14) == 255 &&
+        value(slanted, 5, 16) < value(slanted, 5, 15), "Sheared pen or butt caps");
+
+  Fixture singular;
+  singular.op("cm", {1, 2, 1, 2, 0, 0});
+  singular.op("re", {1, 1, 3, 3});
+  rejects(ErrorCode::UNSUPPORTED, [&] { singular.op("S"); });
 }
 
 void errorsAndCancellation() {
@@ -622,6 +666,7 @@ int main() {
   try {
     tiledSpanCoverage();
     textCoverageReuse();
+    denseStroke();
     coverageAndCompositing();
     fillsAndTransforms();
     curvesAndClipping();

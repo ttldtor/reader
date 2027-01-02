@@ -58,6 +58,7 @@ struct ScanPage {
   std::string heightPoints{"72"};
   bool jpx{};
   std::string decodeParameters{};
+  bool cmyk{};
 };
 
 /** @brief Construct an unencrypted PDF with original image streams and classic xref.
@@ -84,7 +85,7 @@ inline std::string scanPdf(const std::vector<ScanPage> &pages, std::size_t extra
                       "] /Rotate " + std::to_string(page.rotation) + " /Resources << /XObject << /Im0 " +
                       std::to_string(imageId) + " 0 R >> >> /Contents " + std::to_string(contentId) + " 0 R >>");
     const auto filter = page.jpx ? " /Filter /JPXDecode" : page.jpeg ? " /Filter /DCTDecode" : page.flate ? " /Filter /FlateDecode" : "";
-    const auto color = page.gray ? "/DeviceGray" : "/DeviceRGB";
+    const auto color = page.gray ? "/DeviceGray" : page.cmyk ? "/DeviceCMYK" : "/DeviceRGB";
     objects.push_back("<< /Type /XObject /Subtype /Image /Width " + std::to_string(page.width) + " /Height " +
                       std::to_string(page.height) + " /ColorSpace " + color + " /BitsPerComponent 8" + filter +
                       page.decodeParameters + " /Length " + std::to_string(page.samples.size()) + " >>\nstream\n" +

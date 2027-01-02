@@ -4,6 +4,7 @@
 #include "cff.hpp"
 #include "content.hpp"
 #include "fonts_metrics.hpp"
+#include "mac_roman.hpp"
 #include "standard_glyphs.hpp"
 #include <numbers>
 
@@ -176,8 +177,9 @@ Glyph flatten(const RawGlyph &raw, double units, double advance, double origin, 
 
 class TrueType {
 public:
-  explicit TrueType(std::vector<std::uint8_t> bytes, bool identity, const Charge &charge)
-      : storage_(std::move(bytes)), identity_(identity) {
+  explicit TrueType(std::vector<std::uint8_t> bytes, bool identity, const Charge &charge, bool pdfEncoding,
+                    bool basicProfile)
+      : storage_(std::move(bytes)), identity_(identity), pdfEncoding_(pdfEncoding), basicProfile_(basicProfile) {
     const Bytes source{storage_};
     const auto version = source.u32(0);
 
@@ -279,7 +281,7 @@ public:
 
 private:
   std::vector<std::uint8_t> storage_;
-  bool identity_{};
+  bool identity_{}, pdfEncoding_{}, basicProfile_{}, macCmap_{};
   unsigned units_{}, glyphs_{}, metrics_{};
   bool longLoca_{};
   Bytes hmtx_, loca_, glyf_, cmap_;
@@ -297,11 +299,25 @@ private:
     const auto entries = cmap.u16(2);
     cmap.slice(4, std::size_t(entries) * 8);
 
+    Bytes mac;
+    unsigned macFormat{};
     for (unsigned index = 0; index < entries; ++index) {
       charge(1, 0);
       const auto entry = 4 + std::size_t(index) * 8;
       const auto platform = cmap.u16(entry);
       const auto encoding = cmap.u16(entry + 2);
+
+      if (!basicProfile_ && platform == 1 && encoding == 0) {
+        const auto offset = cmap.u32(entry + 4);
+        const auto format = cmap.u16(offset);
+        if (format == 0 || format == 6) {
+          const auto candidate = cmap.slice(offset, cmap.u16(std::size_t(offset) + 2));
+          if (mac.data.empty() || format > macFormat) {
+            mac = candidate;
+            macFormat = format;
+          }
+        }
+      }
 
       if (platform != 0 && !(platform == 3 && (encoding == 1 || encoding == 10))) {
         continue;
@@ -324,7 +340,25 @@ private:
     }
 
     if (!cmapFormat_) {
-      unsupported("Unicode cmap format 4 or 12 is required");
+      if (mac.data.empty()) {
+        unsupported("Unicode cmap format 4 or 12 is required");
+      }
+
+      cmap_ = mac;
+      cmapFormat_ = macFormat;
+      macCmap_ = true;
+      if (macFormat == 0) {
+        cmap_.slice(0, 262);
+      } else {
+        const auto first = cmap_.u16(6), count = cmap_.u16(8);
+        if (first > 255 || count > 256 - first) {
+          unsupported("Macintosh Roman cmap exceeds one-byte codes");
+        }
+
+        cmap_.slice(10, std::size_t(count) * 2);
+      }
+
+      return;
     }
 
     if (cmapFormat_ == 12) {
@@ -382,6 +416,29 @@ private:
   unsigned lookup(std::uint32_t code, const Charge &charge) const {
     if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
       unsupported("Invalid Unicode scalar");
+    }
+
+    if (macCmap_) {
+      auto encoded = code;
+      if (pdfEncoding_ && code >= 128) {
+        const auto found = std::find(MAC_ROMAN.begin(), MAC_ROMAN.end(), code);
+        if (found == MAC_ROMAN.end()) {
+          return 0;
+        }
+
+        encoded = static_cast<std::uint32_t>(found - MAC_ROMAN.begin()) + 128;
+      }
+
+      if (encoded > 255) {
+        return 0;
+      }
+
+      if (cmapFormat_ == 0) {
+        return cmap_.data[6 + encoded];
+      }
+
+      const auto first = cmap_.u16(6), count = cmap_.u16(8);
+      return encoded >= first && encoded - first < count ? cmap_.u16(10 + (encoded - first) * 2) : 0;
     }
 
     if (cmapFormat_ == 12) {
@@ -855,6 +912,7 @@ struct StandardDesign {
 };
 
 struct StandardFont {
+  bool extended{};
   bool mono{}, serif{}, bold{}, italic{};
 
   double advance(std::uint32_t code) const {
@@ -872,6 +930,121 @@ struct StandardFont {
 
   Glyph glyph(std::uint32_t code, const Charge &charge) const {
     charge(1, 0);
+
+    if (extended &&
+        (code == 0x2018 || code == 0x2019 || code == 0x201a || code == 0x201c || code == 0x201d || code == 0x201e)) {
+      auto result = glyph(code >= 0x201c ? '"' : '\'', charge);
+      const bool left = code == 0x2018 || code == 0x201c;
+      const bool lower = code == 0x201a || code == 0x201e;
+      for (auto &contour : result.contours) {
+        charge(contour.size(), 0);
+        for (auto &point : contour) {
+          if (left) {
+            point.x = result.advance - point.x;
+          }
+          if (lower) {
+            point.y -= .6;
+          }
+        }
+        if (left) {
+          std::reverse(contour.begin(), contour.end());
+        }
+      }
+
+      return result;
+    }
+
+    if (extended && (code == 0xc5 || code == 0xe7 || code == 0xe9)) {
+      auto result = glyph(code == 0xc5 ? 'A' : code == 0xe7 ? 'c' : 'e', charge);
+      auto accent = glyph(code == 0xc5 ? 'o' : code == 0xe7 ? ',' : '\'', charge);
+      const auto width = code == 0xc5 ? .22 : .16;
+      for (auto &contour : accent.contours) {
+        charge(contour.size(), 0);
+        for (auto &point : contour) {
+          point.x = point.x * width / accent.advance + (result.advance - width) / 2;
+          point.y = code == 0xc5 ? point.y * .28 + .74 : code == 0xe7 ? point.y - .06 : point.y * .45 + .46;
+        }
+      }
+
+      charge(1, accent.contours.size() * sizeof(Contour));
+      result.contours.insert(result.contours.end(), std::make_move_iterator(accent.contours.begin()),
+                             std::make_move_iterator(accent.contours.end()));
+      return result;
+    }
+
+    if (extended && (code == 0x2020 || code == 0x2021)) {
+      charge(1, sizeof(Glyph) + 3 * sizeof(Contour) + 15 * sizeof(Point));
+      Glyph result;
+      result.advance = .5;
+      result.contours = {{{.225, -.1}, {.275, -.1}, {.275, .8}, {.225, .8}, {.225, -.1}},
+                         {{.04, .5}, {.46, .5}, {.46, .55}, {.04, .55}, {.04, .5}}};
+      if (code == 0x2021) {
+        result.contours.push_back({{.04, .15}, {.46, .15}, {.46, .2}, {.04, .2}, {.04, .15}});
+      }
+      return result;
+    }
+
+    if (extended && (code == 0x2013 || code == 0x2014)) {
+      auto result = glyph('-', charge);
+      const auto width = code == 0x2014 ? 1.0 : .5;
+      for (auto &contour : result.contours) {
+        charge(contour.size(), 0);
+        for (auto &point : contour) {
+          point.x *= width / result.advance;
+        }
+      }
+
+      result.advance = width;
+      return result;
+    }
+
+    if (extended && code == 0x2022) {
+      constexpr unsigned POINTS = 24;
+      charge(POINTS, sizeof(Glyph) + 2 * sizeof(Contour) + (POINTS + 1) * 2 * sizeof(Point));
+      Glyph result;
+      result.advance = .6;
+      Contour ring;
+      for (unsigned n = 0; n <= POINTS; ++n) {
+        const auto angle = 2 * std::numbers::pi * n / POINTS;
+        ring.push_back({.3 + .11 * std::cos(angle), .28 + .11 * std::sin(angle)});
+      }
+
+      result.contours.push_back(std::move(ring));
+      return result;
+    }
+
+    if (extended && code == 0xb0) {
+      auto result = glyph('o', charge);
+      for (auto &contour : result.contours) {
+        charge(contour.size(), 0);
+        for (auto &point : contour) {
+          point.x *= .55;
+          point.y = .55 * point.y + .46;
+        }
+      }
+
+      result.advance *= .55;
+      return result;
+    }
+
+    if (extended && (code == 0xab || code == 0xbb)) {
+      auto first = glyph(code == 0xab ? '<' : '>', charge);
+      auto second = glyph(code == 0xab ? '<' : '>', charge);
+      for (auto *part : {&first, &second}) {
+        for (auto &contour : part->contours) {
+          charge(contour.size(), 0);
+          for (auto &point : contour) {
+            point.x = point.x * .6 + (part == &first ? 0 : .24);
+          }
+        }
+      }
+
+      charge(1, second.contours.size() * sizeof(Contour));
+      first.contours.insert(first.contours.end(), std::make_move_iterator(second.contours.begin()),
+                            std::make_move_iterator(second.contours.end()));
+      first.advance = first.advance * .6 + .24;
+      return first;
+    }
 
     if (code < 32 || code > 126) {
       unsupported("Standard font supports printable ASCII Latin only");
@@ -951,7 +1124,7 @@ Font makeFont(FontSpec spec, const Charge &charge) {
   if (!spec.cff.empty()) {
     charge(1, spec.cff.size() + sizeof(cff::Program) * 2);
     auto font = std::make_shared<const cff::Program>(std::move(spec.cff), spec.identity, std::move(spec.glyphNames),
-                                                     charge, spec.pdfEncoding, spec.winAnsi);
+                                                     charge, spec.pdfEncoding, spec.winAnsi, spec.basicProfile);
 
     return [font = std::move(font)](std::uint32_t code, const Charge &glyphCharge) {
       return font->glyph(code, glyphCharge);
@@ -960,7 +1133,8 @@ Font makeFont(FontSpec spec, const Charge &charge) {
 
   if (!spec.truetype.empty()) {
     charge(1, spec.truetype.size() + sizeof(TrueType) * 2);
-    auto font = std::make_shared<const TrueType>(std::move(spec.truetype), spec.identity, charge);
+    auto font = std::make_shared<const TrueType>(std::move(spec.truetype), spec.identity, charge, spec.pdfEncoding,
+                                                 spec.basicProfile);
 
     return [font = std::move(font)](std::uint32_t code, const Charge &glyphCharge) {
       return font->glyph(code, glyphCharge);
@@ -976,6 +1150,7 @@ Font makeFont(FontSpec spec, const Charge &charge) {
   }
 
   StandardFont font;
+  font.extended = !spec.basicProfile;
   const auto separator = base.find('-');
   const auto family = base.substr(0, separator);
   const auto variant = separator == base.npos ? std::string_view{} : base.substr(separator + 1);

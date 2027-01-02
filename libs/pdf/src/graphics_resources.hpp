@@ -347,15 +347,112 @@ FunctionProgram compileFunction(const Resources &r, const Value &reference, std:
   return result;
 }
 
+// The fast DeviceN path is valid only for a projection onto CMYK.
+// Prove that the supplied tint transform is that projection. An arbitrary
+// tint transform can produce different colors even for standard ink names.
+void checkProcessTint(const Resources &r, const Value &ref, std::span<const unsigned char> order) {
+  const auto &stream = r.stream(ref);
+  const auto &fields = stream.value.dictionary;
+  const auto type = boundedInteger(r, required(fields, "FunctionType"), 4);
+  const auto unit = [&](std::string_view key, std::size_t count) {
+    const auto values = numberArray(r, required(fields, key), 8);
+    if (values.size() != count * 2) {
+      return false;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+      if (values[2 * i] != 0 || values[2 * i + 1] != 1) {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (!unit("Domain", order.size()) || !unit("Range", 4)) {
+    fail(ErrorCode::UNSUPPORTED, "Unsupported PDF process tint ranges");
+  }
+  const auto bytes = r.read(stream);
+  if (type == 4) {
+    // Accept only literal zero insertions and fixed rotations. The stack
+    // contains symbolic one-based output channels, zero for an absent ink.
+    std::array<unsigned char, 4> channels{};
+    std::copy(order.begin(), order.end(), channels.begin());
+    Lexer lexer({reinterpret_cast<const char *>(bytes.data()), bytes.size()}, r.budget);
+    lexer.skip();
+    if (lexer.position == bytes.size() || bytes[lexer.position++] != '{') {
+      fail(ErrorCode::INVALID, "Invalid process tint procedure");
+    }
+    for (std::size_t n = order.size(); n < channels.size(); ++n) {
+      if (!lexer.take("0")) {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported process tint operation");
+      }
+      const auto count = lexer.integer();
+      if (!count || count > n + 1 || !lexer.take("1") || !lexer.take("roll")) {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported process tint rotation");
+      }
+      std::rotate(channels.begin() + n + 1 - count, channels.begin() + n, channels.begin() + n + 1);
+    }
+    if (!lexer.take("}")) {
+      fail(ErrorCode::UNSUPPORTED, "Unsupported process tint expression");
+    }
+    lexer.skip();
+    if (lexer.position != bytes.size()) {
+      fail(ErrorCode::INVALID, "Trailing process tint instructions");
+    }
+    for (std::size_t c = 0; c < channels.size(); ++c) {
+      if (channels[c] && channels[c] != c + 1) {
+        fail(ErrorCode::UNSUPPORTED, "Process tint reorders ink channels");
+      }
+    }
+    return;
+  }
+  if (type != 0 || scalar(r, required(fields, "BitsPerSample")) != 8 || optional(fields, "Encode") ||
+      optional(fields, "Decode") || optional(fields, "Order")) {
+    fail(ErrorCode::UNSUPPORTED, "Unsupported process tint function");
+  }
+  const auto size = numberArray(r, required(fields, "Size"), 4);
+  if (size.size() != order.size()) {
+    fail(ErrorCode::INVALID, "Inconsistent process tint dimensions");
+  }
+  std::size_t total = 4;
+  for (auto dimension : size) {
+    if (dimension < 2 || dimension > 65536 || std::floor(dimension) != dimension ||
+        total > bytes.size() / static_cast<std::size_t>(dimension)) {
+      fail(ErrorCode::INVALID, "Invalid process tint grid");
+    }
+    total *= static_cast<std::size_t>(dimension);
+  }
+  if (total != bytes.size()) {
+    fail(ErrorCode::INVALID, "Unexpected process tint sample count");
+  }
+  for (std::size_t i = 0; i < total; i += 4) {
+    r.budget.charge(4);
+    std::array<double, 4> expected{};
+    auto index = i / 4;
+    for (std::size_t axis = 0; axis < size.size(); ++axis) {
+      const auto samples = static_cast<std::size_t>(size[axis]);
+      expected[order[axis] - 1] = 255.0 * (index % samples) / (samples - 1);
+      index /= samples;
+    }
+    for (std::size_t c = 0; c < 4; ++c) {
+      if (std::abs(bytes[i + c] - expected[c]) > 1) {
+        fail(ErrorCode::UNSUPPORTED, "Nonlinear process tint grid");
+      }
+    }
+  }
+}
+
 struct ColorSpace {
   unsigned components{1};
   bool indexed{};
   std::shared_ptr<const std::vector<Color>> palette;
+  InkOrder process{};
 };
 
 Color colorValue(const ColorSpace &space, std::span<const double> values) {
   if (values.size() != space.components) {
     fail(ErrorCode::INVALID, "Wrong PDF color component count");
+  }
+  if (space.process[0]) {
+    return processChannels(space.process, values);
   }
   if (!space.palette) {
     return deviceColor(values);
@@ -394,6 +491,29 @@ ColorSpace colorSpace(const Resources &r, const Value &reference, std::size_t de
   }
   const auto &a = value.array;
   const auto &kind = r.resolve(a.front());
+  if (named(kind, "CalRGB") && a.size() == 2 && !r.budget.limits.basicStructureOnly) {
+    // A common calibrated space approximates the sRGB primaries with
+    // a simple gamma curve. Keep this approximation restricted to that space.
+    const auto &fields = r.dictionary(a[1]);
+    keys(fields, {"WhitePoint", "Matrix", "Gamma", "BlackPoint"});
+    const auto matchesCalibration = [&](std::string_view key, std::initializer_list<double> expected) {
+      const auto *v = optional(fields, key);
+      if (!v) {
+        return false;
+      }
+      const auto supplied = numberArray(r, *v, expected.size());
+
+      return std::equal(supplied.begin(), supplied.end(), expected.begin(), expected.end(),
+                        [](double x, double y) { return std::abs(x - y) <= 0.001; });
+    };
+    if (matchesCalibration("WhitePoint", {0.9505, 1, 1.089}) &&
+        matchesCalibration("Matrix", {.4124, .2126, .0193, .3576, .7152, .1192, .1805, .0722, .9505}) &&
+        (matchesCalibration("Gamma", {2.2222, 2.2222, 2.2222}) || matchesCalibration("Gamma", {2.2, 2.2, 2.2})) &&
+        (!optional(fields, "BlackPoint") || matchesCalibration("BlackPoint", {0, 0, 0}))) {
+      return {3};
+    }
+    fail(ErrorCode::UNSUPPORTED, "Unsupported calibrated PDF RGB primaries");
+  }
   if (named(kind, "ICCBased")) {
     if (r.budget.limits.basicStructureOnly) {
       fail(ErrorCode::UNSUPPORTED, "ICCBased fallback requires the extended PDF color profile");
@@ -443,8 +563,31 @@ ColorSpace colorSpace(const Resources &r, const Value &reference, std::size_t de
     }
     if (named(kind, "DeviceN")) {
       const auto &names = r.resolve(a[1]);
-      if (names.kind != Kind::ARRAY || names.array.size() != 1) {
-        fail(ErrorCode::UNSUPPORTED, "Only single-component PDF DeviceN is supported");
+      if (names.kind != Kind::ARRAY || names.array.empty() || names.array.size() > 4) {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported PDF DeviceN colorants");
+      }
+      if (names.array.size() > 1) {
+        if (r.budget.limits.basicStructureOnly || !named(r.resolve(a[2]), "DeviceCMYK")) {
+          fail(ErrorCode::UNSUPPORTED, "Unsupported PDF DeviceN alternate");
+        }
+        // All colorants are already present in the process ink model.
+        // No alternate tint program is evaluated in this case.
+        constexpr std::array<std::string_view, 4> inks{"Cyan", "Magenta", "Yellow", "Black"};
+        ColorSpace result{static_cast<unsigned>(names.array.size())};
+        for (std::size_t i = 0; i < names.array.size(); ++i) {
+          const auto &ink = r.resolve(names.array[i]);
+          const auto it = std::find(inks.begin(), inks.end(), ink.text);
+          if (ink.kind != Kind::NAME || it == inks.end()) {
+            fail(ErrorCode::UNSUPPORTED, "Unknown PDF DeviceN process ink");
+          }
+          const auto channel = static_cast<unsigned char>(it - inks.begin() + 1);
+          if (std::find(result.process.begin(), result.process.end(), channel) != result.process.end()) {
+            fail(ErrorCode::INVALID, "Repeated PDF process colorant");
+          }
+          result.process[i] = channel;
+        }
+        checkProcessTint(r, a[3], std::span(result.process).first(names.array.size()));
+        return result;
       }
     }
     const auto alternate = colorSpace(r, a[2], depth + 1);

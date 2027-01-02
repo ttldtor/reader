@@ -228,18 +228,27 @@ void emit(const Path &path, const Style &style, Scene &scene, bool stroke, bool 
   }
 
   double scale = 1;
-
+  Matrix pen;
   if (stroke) {
     const auto &m = style.ctm;
     const auto x = std::hypot(m.a, m.b), y = std::hypot(m.c, m.d);
     constexpr double RELATIVE_TRANSFORM_TOLERANCE = 1e-8;
-
-    if (x == 0 || y == 0 || std::abs(x - y) > RELATIVE_TRANSFORM_TOLERANCE * std::max(x, y) ||
-        std::abs((m.a / x) * (m.c / y) + (m.b / x) * (m.d / y)) > RELATIVE_TRANSFORM_TOLERANCE) {
-      unsupported("Nonuniform PDF stroke transformations are not supported");
+    if (x == 0 || y == 0) {
+      unsupported("Degenerate PDF stroke");
     }
-
-    scale = x;
+    const auto dot = (m.a / x) * (m.c / y) + (m.b / x) * (m.d / y);
+    const auto determinant = m.a * m.d - m.b * m.c;
+    if (std::abs(dot) <= RELATIVE_TRANSFORM_TOLERANCE &&
+        std::abs(x - y) <= RELATIVE_TRANSFORM_TOLERANCE * std::max(x, y)) {
+      scale = x;
+    } else {
+      constexpr double MIN_STROKE_SCALE = 1e-8;
+      if (style.basicStructureOnly || std::min(x, y) < MIN_STROKE_SCALE ||
+          std::abs(determinant) <= RELATIVE_TRANSFORM_TOLERANCE * x * y) {
+        unsupported("Unsupported nonuniform PDF stroke transform");
+      }
+      pen = {m.a, m.b, m.c, m.d, 0, 0};
+    }
   }
 
   account(charge, 1, 2 * sizeof(Item));
@@ -256,6 +265,21 @@ void emit(const Path &path, const Style &style, Scene &scene, bool stroke, bool 
   shape.closed = path.closed;
   shape.color = stroke ? style.stroke : style.fill;
   shape.clip = style.clip;
+  if (pen.a != 1 || pen.b != 0 || pen.c != 0 || pen.d != 1) {
+    // Undo only the pen's linear transformation. The path was constructed
+    // in page coordinates and may include earlier changes of matrix.
+    shape.pen = pen;
+    const auto det = pen.a * pen.d - pen.b * pen.c;
+    const Matrix undo{pen.d / det, -pen.b / det, -pen.c / det, pen.a / det, 0, 0};
+    for (auto &contour : shape.contours) {
+      account(charge, contour.size());
+      for (auto &point : contour) {
+        point = undo.map(point);
+        checked(point);
+      }
+    }
+  }
+
   shape.effects = style.effects;
   shape.effects.alpha = stroke ? style.strokeAlpha : style.effects.alpha;
   shape.dash = style.dash;
@@ -283,6 +307,7 @@ struct Edge {
 struct Crossing {
   double x;
   int winding;
+  const Edge *source;
 };
 
 // Reuse small coverage blocks across rows. The list records only blocks touched
@@ -437,7 +462,6 @@ struct FillBuffers {
   std::vector<std::pair<double, double>> rowBands;
   std::vector<Crossing> crossings;
   std::vector<double> levels;
-  std::vector<const Edge *> rowEdges;
   CoverageRow coverage;
 };
 
@@ -459,7 +483,7 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
           const Matrix &toPixels, const Charge &charge, FillBuffers &buffers, const Matrix *glyph = nullptr,
           const PaintContext &context = {}) {
   constexpr unsigned VERTICAL_SAMPLES = 4;
-  auto &[edges, rowBands, crossings, levels, rowEdges, coverage] = buffers;
+  auto &[edges, rowBands, crossings, levels, coverage] = buffers;
   std::size_t count{};
   for (const auto &contour : contours) {
     account(charge, 1);
@@ -471,7 +495,7 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
     }
   }
 
-  rowEdges.clear();
+  crossings.clear();
   resetBuffer(edges, count, charge);
   resetBuffer(rowBands, contours.size(), charge);
   const auto mapPoint = [&](Point p) {
@@ -572,7 +596,6 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
 
   resetBuffer(crossings, edges.size(), charge);
   resetBuffer(levels, edges.size(), charge);
-  resetBuffer(rowEdges, edges.size(), charge);
 
   account(charge, edges.size());
 
@@ -588,6 +611,59 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
     return a < b;
   });
   levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
+  // Keep the crossing order between successive sample lines. Edges remain
+  // stationary in memory after sorting and no crossing escapes this fill.
+  const auto lower = [](const Edge &edge) { return std::min(edge.a.y, edge.b.y); };
+  std::sort(edges.begin(), edges.end(), [&](const Edge &a, const Edge &b) {
+    account(charge, 1);
+    return lower(a) < lower(b);
+  });
+  auto pending = edges.begin();
+  const auto updateCrossings = [&](double y) {
+    while (pending != edges.end() && lower(*pending) <= y) {
+      account(charge, 1);
+      crossings.push_back({0, pending->b.y > pending->a.y ? 1 : -1, &*pending});
+      ++pending;
+    }
+    std::size_t active{};
+    std::size_t ordered = crossings.size();
+    chargedItems(crossings, charge, [&](Crossing hit) {
+      const auto &edge = *hit.source;
+      if (std::max(edge.a.y, edge.b.y) <= y) {
+        return;
+      }
+      hit.x = edge.a.x + (y - edge.a.y) / (edge.b.y - edge.a.y) * (edge.b.x - edge.a.x);
+      if (active && hit.x < crossings[active - 1].x) {
+        ordered = std::min(ordered, active);
+      }
+      crossings[active++] = hit;
+    });
+    crossings.resize(active);
+    const auto byX = [&](const Crossing &a, const Crossing &b) {
+      account(charge, 1);
+      return a.x < b.x;
+    };
+    // A vertex normally changes just one edge. Repair a short disorder
+    // locally and fall back to a full sort before shifts become quadratic.
+    auto shifts = active * 2;
+    for (auto i = ordered; i < active; ++i) {
+      const auto hit = crossings[i];
+      if (!byX(hit, crossings[i - 1])) {
+        continue;
+      }
+      const auto end = crossings.begin() + i;
+      const auto position = std::upper_bound(crossings.begin(), end, hit, byX);
+      const auto distance = static_cast<std::size_t>(end - position);
+      if (distance > shifts) {
+        std::sort(crossings.begin(), crossings.end(), byX);
+        break;
+      }
+      account(charge, distance);
+      shifts -= distance;
+      std::move_backward(position, end, end + 1);
+      *position = hit;
+    }
+  };
   auto nextLevel = levels.begin();
 
   for (const auto band : rowBands) {
@@ -597,15 +673,6 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
       const auto rowTop = std::min(top, static_cast<double>(y) + 1);
       auto sliceBottom = std::max(bottom, static_cast<double>(y));
 
-      // Freeze the edge vector before borrowing from it. Only edges that
-      // overlap this pixel row can intersect any of its sample lines.
-      rowEdges.clear();
-      chargedItems(edges, charge, [&](const Edge &edge) {
-        if (std::min(edge.a.y, edge.b.y) < rowTop && std::max(edge.a.y, edge.b.y) > sliceBottom) {
-          rowEdges.push_back(&edge);
-        }
-      });
-
       while (sliceBottom < rowTop) {
         while (nextLevel != levels.end() && *nextLevel <= sliceBottom) {
           ++nextLevel;
@@ -613,28 +680,13 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
 
         const auto sliceTop = nextLevel == levels.end() ? rowTop : std::min(rowTop, *nextLevel);
         const auto height = sliceTop - sliceBottom;
-        const auto samples = diagonal ? std::max(1u, static_cast<unsigned>(std::ceil(height * VERTICAL_SAMPLES))) : 1u;
+        const auto samples = diagonal ? std::max(1u, static_cast<unsigned>(std::ceil(height * VERTICAL_SAMPLES)))
+                                        : 1u;
         const auto weight = height / samples;
 
         for (unsigned sample = 0; sample < samples; ++sample) {
           account(charge, 1);
-          crossings.clear();
-
-          const auto scanY = sliceBottom + (sample + 0.5) * weight;
-
-          chargedItems(rowEdges, charge, [&](const Edge *candidate) {
-            const auto &edge = *candidate;
-
-            if ((edge.a.y <= scanY && edge.b.y > scanY) || (edge.b.y <= scanY && edge.a.y > scanY)) {
-              const auto x = edge.a.x + (scanY - edge.a.y) / (edge.b.y - edge.a.y) * (edge.b.x - edge.a.x);
-              crossings.push_back({x, edge.b.y > edge.a.y ? 1 : -1});
-            }
-          });
-
-          std::sort(crossings.begin(), crossings.end(), [&](const auto &a, const auto &b) {
-            account(charge, 1);
-            return a.x < b.x;
-          });
+          updateCrossings(sliceBottom + (sample + 0.5) * weight);
 
           int winding{};
           double start{};
@@ -716,6 +768,7 @@ Shape dashedShape(const Shape &shape, const Charge &charge) {
   result.clip = shape.clip;
   result.stroke = true;
   result.lineWidth = shape.lineWidth;
+  result.pen = shape.pen;
   result.cap = shape.cap;
   result.join = shape.join;
   result.miterLimit = shape.miterLimit;
@@ -812,6 +865,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
 
     return;
   }
+  const auto penMatrix = matrix * shape.pen;
   if (shape.lineWidth == 0) {
     // Hairlines have one device-pixel width, even with unequal page raster scales.
     for (const auto &contour : shape.contours) {
@@ -825,7 +879,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
     for (auto &contour : raster.contours) {
       for (auto &point : contour) {
         account(charge, 1);
-        point = matrix.map(point);
+        point = penMatrix.map(point);
         checked(point);
       }
     }
@@ -848,6 +902,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
       return;
     }
 
+    raster.pen = {};
     raster.lineWidth = 1;
     stroke(image, raster, Matrix{}, charge, context);
     return;
@@ -882,7 +937,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
 
     if (points.size() < 2) {
       if (!points.empty() && shape.cap == 1 && (closed || input.size() > 1)) {
-        disk(outlines, points.front(), radius, matrix, charge);
+        disk(outlines, points.front(), radius, penMatrix, charge);
       }
 
       continue;
@@ -899,7 +954,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
 
       if (length == 0) {
         if (shape.cap == 1) {
-          disk(outlines, a, radius, matrix, charge);
+          disk(outlines, a, radius, penMatrix, charge);
         }
 
         continue;
@@ -914,11 +969,11 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
 
       if (!closed && shape.cap == 1) {
         if (i == 0) {
-          disk(outlines, a, radius, matrix, charge);
+          disk(outlines, a, radius, penMatrix, charge);
         }
 
         if (i + 1 == count) {
-          disk(outlines, b, radius, matrix, charge);
+          disk(outlines, b, radius, penMatrix, charge);
         }
       }
 
@@ -938,7 +993,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
       const auto turn = cross(tangent, nextTangent);
 
       if (shape.join == 1) {
-        disk(outlines, b, radius, matrix, charge);
+        disk(outlines, b, radius, penMatrix, charge);
       } else if (std::abs(turn) > 1e-12) {
         const auto side = turn > 0 ? -1.0 : 1.0;
         const auto outer = add(b, multiply(normal, side));
@@ -956,6 +1011,15 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
     }
   }
 
+  if (shape.pen.a != 1 || shape.pen.b != 0 || shape.pen.c != 0 || shape.pen.d != 1) {
+    for (auto &contour : outlines) {
+      account(charge, contour.size());
+      for (auto &point : contour) {
+        point = shape.pen.map(point);
+        checked(point);
+      }
+    }
+  }
   FillBuffers buffers(charge);
   fill(image, outlines, shape.color, shape.clip, false, matrix, charge, buffers, nullptr, context);
 }
@@ -1104,6 +1168,51 @@ bool pathOperator(std::string_view op, std::span<const double> args, Path &path,
   return true;
 }
 
+namespace {
+// Font outlines are flattened in font space. At small text sizes many
+// successive chords project onto the same fraction of a pixel. Coalesce
+// only monotone runs whose full centerline stays within the device error.
+void simplifyStroke(Contour &points, const Matrix &device, const Charge &charge) {
+  constexpr std::size_t MAX_CHORDS = 32;
+  constexpr double MAX_PIXEL_ERROR = 1.0 / 8;
+  if (points.size() < MAX_CHORDS) {
+    return;
+  }
+  std::size_t output = 1;
+  for (std::size_t first = 0; first + 1 < points.size();) {
+    const auto start = device.map(points[first]);
+    std::size_t end = first + 1;
+    while (end + 1 < points.size() && end - first < MAX_CHORDS) {
+      const auto direction = subtract(device.map(points[end + 1]), start);
+      const auto length = std::hypot(direction.x, direction.y);
+      if (!std::isfinite(length) || length == 0) {
+        break;
+      }
+      const auto tangent = multiply(direction, 1 / length);
+      double previous{};
+      bool fits = true;
+      for (auto k = first + 1; k <= end; ++k) {
+        account(charge, 1);
+        const auto offset = subtract(device.map(points[k]), start);
+        const auto along = offset.x * tangent.x + offset.y * tangent.y;
+        if (along < previous || along > length || std::abs(cross(tangent, offset)) > MAX_PIXEL_ERROR) {
+          fits = false;
+          break;
+        }
+        previous = along;
+      }
+      if (!fits) {
+        break;
+      }
+      ++end;
+    }
+    points[output++] = points[end];
+    first = end;
+  }
+  points.resize(output);
+}
+} // namespace
+
 void paintText(Image &image, const GlyphRun &run, const Matrix &device, const Charge &charge,
                const PaintContext &context) {
   validateRaster(image);
@@ -1140,6 +1249,7 @@ void paintText(Image &image, const GlyphRun &run, const Matrix &device, const Ch
       for (auto point : source) {
         target.push_back(letter.transform.map(point));
       }
+      simplifyStroke(target, device, charge);
     }
     shape.stroke = true;
     shape.color = run.stroke;

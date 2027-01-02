@@ -152,6 +152,32 @@ void expandedImages() {
     }
   };
 
+  // Page information followed by one immediate generic region, white
+  // center on a black 3x3 canvas. Exercise both grayscale and stencil use.
+  const std::string jbig2{
+      "\x00\x00\x00\x01\x30\x00\x01\x00\x00\x00\x13\x00\x00\x00\x03\x00\x00\x00"
+      "\x03\x00\x00\x00\x00\x00\x00\x00\x00\x44\x00\x00\x00\x00\x00\x02\x26\x00"
+      "\x01\x00\x00\x00\x1e\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00"
+      "\x00\x00\x01\x04\x00\x00\xff\x00\xff\x00\xff\x00\xff\x84\xc7\xff\xac", 71};
+  const auto bilevel = imagePdf(3, 3, 1, "/DeviceGray", jbig2,
+      "/Filter [/JBIG2Decode] /DecodeParms [<< /JBIG2Globals 6 0 R >>]", false, {streamBytes("")});
+  const auto grayPage = open(bilevel).renderPage(0, 3, 3);
+  check(pixelColor(grayPage, 0, 0) == Color{0, 0, 0} && pixelColor(grayPage, 1, 1) == Color{255, 255, 255},
+        "JBIG2 grayscale polarity");
+  const auto stencilPage = open(imagePdf(3, 3, 1, "", jbig2, "/Filter /JBIG2Decode /Decode [1 0]", true))
+                               .renderPage(0, 3, 3);
+  check(pixelColor(stencilPage, 0, 0) == Color{255, 255, 255} && pixelColor(stencilPage, 1, 1) == Color{255, 0, 0},
+        "JBIG2 stencil inversion");
+  bad(imagePdf(3, 3, 8, "/DeviceGray", jbig2, "/Filter /JBIG2Decode"), ErrorCode::UNSUPPORTED);
+
+  const auto inlineRgb = open(graphicsPdf("20 0 0 20 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID\r\n EI EI", ""));
+  check(pixelColor(inlineRgb.renderPage(0, 3, 3), 1, 1) == Color{32, 69, 73}, "Inline binary EI and whitespace");
+  const auto inlineMask = open(graphicsPdf("1 0 0 rg 20 0 0 20 0 0 cm BI /W 2 /H 1 /IM true ID @ EI", ""));
+  const auto maskPixels = inlineMask.renderPage(0, 2, 1);
+  check(pixelColor(maskPixels, 0, 0) == Color{255, 0, 0} && pixelColor(maskPixels, 1, 0) == Color{255, 255, 255},
+        "Inline mask row padding");
+  bad(graphicsPdf("BI /W 2 /H 1 /CS /RGB /BPC 8 ID abc EI", ""), ErrorCode::INVALID);
+
   const auto gray1 = imagePdf(3, 2, 1, "/DeviceGray", std::string{char(0xa0), char(0x40)});
   auto image = open(gray1).renderPage(0, 3, 2);
   check(pixelColor(image, 0, 0) == Color{255, 255, 255} && pixelColor(image, 1, 0) == Color{0, 0, 0} &&
@@ -405,6 +431,14 @@ void graphicsPrograms() {
   check(edge[0] == 255 && std::abs(int(edge[1]) - 128) <= 1 && edge[1] == edge[2],
         "A rectangular clip reduced fractional coverage twice");
 
+  Limits maskLimits;
+  maskLimits.maxWorkUnits = 200000;
+  const auto bounded = open(graphicsPdf(
+      "0 0 m 20 0 l 0 20 l h W n 1 0 0 rg 1 1 1 1 re f 15 15 1 1 re f 0 0 1 rg 7 7 1 1 re f", ""), maskLimits);
+  const auto smallMarks = bounded.renderPage(0, 400, 400);
+  check(pixelColor(smallMarks, 30, 370) == Color{255, 0, 0} && pixelColor(smallMarks, 310, 90) == Color{255, 255, 255} &&
+        pixelColor(smallMarks, 150, 250) == Color{0, 0, 255}, "Clip work or coverage escaped the mark bounds");
+
   auto reset = open(graphicsPdf("1 0 0 rg /DeviceGray cs 0 0 20 20 re f", ""));
   check(pixelColor(reset.renderPage(0, 20, 20), 5, 5) == Color{0, 0, 0}, "Color space selection initial color");
 
@@ -468,6 +502,38 @@ void graphicsPrograms() {
     check(pixelColor(fullTint.renderPage(0, 20, 20), 5, 5) == Color{0, 0, 0}, "Spot color must start at full tint");
   }
 
+  const auto process = open(graphicsPdf("/CS cs 1 0 scn 0 0 20 20 re f",
+      "/ColorSpace << /CS [/DeviceN [/Cyan /Black] /DeviceCMYK 5 0 R] >>",
+      {streamBytes("{0 2 1 roll 0 3 1 roll}", "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]")}));
+  check(pixelColor(process.renderPage(0, 20, 20), 5, 5) == Color{0, 174, 239}, "DeviceN process ink order");
+  try {
+    (void)open(graphicsPdf("/CS cs 1 0 scn 0 0 20 20 re f",
+      "/ColorSpace << /CS [/DeviceN [/Varnish /Black] /DeviceCMYK 5 0 R] >>"));
+    check(false, "Unsupported spot mapped to process color");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::UNSUPPORTED, "Unknown ink classification");
+  }
+
+  try {
+    (void)open(graphicsPdf("/CS cs 1 0 scn 0 0 20 20 re f",
+      "/ColorSpace << /CS [/DeviceN [/Cyan /Black] /DeviceCMYK 5 0 R] >>",
+      {streamBytes("{pop pop 0 0 0 0}", "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]")}));
+    check(false, "Non-projecting DeviceN tint function ignored");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::UNSUPPORTED, "DeviceN tint classification");
+  }
+
+  const auto sampled = open(graphicsPdf("/CS cs 1 0 scn 0 0 20 20 re f",
+      "/ColorSpace << /CS [/DeviceN [/Cyan /Black] /DeviceCMYK 5 0 R] >>",
+      {streamBytes(std::string{0, 0, 0, 0, char(255), 0, 0, 0, 0, 0, 0, char(255), char(255), 0, 0, char(255)},
+                   "/FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] /Size [2 2] /BitsPerSample 8")}));
+  check(pixelColor(sampled.renderPage(0, 20, 20), 5, 5) == Color{0, 174, 239}, "DeviceN projection grid");
+
+  const auto calibrated = open(graphicsPdf("/CS cs 1 0 0 scn 0 0 20 20 re f",
+      "/ColorSpace << /CS [/CalRGB << /WhitePoint [.9505 1 1.089] /Gamma [2.2 2.2 2.2] "
+      "/Matrix [.4124 .2126 .0193 .3576 .7152 .1192 .1805 .0722 .9505] >>] >>"));
+  check(pixelColor(calibrated.renderPage(0, 20, 20), 5, 5) == Color{255, 0, 0}, "Calibrated RGB primary");
+
   auto spot =
     open(graphicsPdf("/CS cs 1 scn 0 0 20 20 re f", "/ColorSpace << /CS [/Separation /Ink /DeviceCMYK 5 0 R] >>",
                      {streamBytes("{0 0 0 4 -1 roll}", "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]")}));
@@ -491,6 +557,207 @@ void graphicsPrograms() {
   check(pixelColor(image, 2, 2) == Color{0, 174, 239}, "Four-channel image conversion");
 }
 
+void tilingPatterns() {
+  const auto pattern = streamBytes("1 0 0 rg 0 0 2 4 re f",
+      "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 4 4] "
+      "/XStep 4 /YStep 4 /Matrix [1 0 0 1 1 0] /Resources << >>");
+  const auto input = graphicsPdf("q 1 0 0 1 2 0 cm /Pattern cs /Tile scn 0 0 11 20 re f Q "
+                                 "0 0 1 rg 15 0 5 20 re f", "/Pattern << /Tile 5 0 R >>", {pattern});
+  const auto image = open(input).renderPage(0, 20, 20);
+
+  for (unsigned y = 0; y < 20; ++y) {
+    for (unsigned x = 0; x < 20; ++x) {
+      Color expected{255, 255, 255};
+      if (x >= 2 && x < 13 && (x + 3) % 4 < 2) {
+        expected = {255, 0, 0};
+      }
+      if (x >= 15) {
+        expected = {0, 0, 255};
+      }
+      check(pixelColor(image, x, y) == expected, "Tile origin, repeated cell, clip or graphics restore");
+    }
+  }
+
+  Limits basic;
+  basic.basicStructureOnly = true;
+  try {
+    (void)open(input, basic);
+    check(false, "Pattern escaped the extended profile");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::UNSUPPORTED, "Basic pattern classification");
+  }
+  const auto form = streamBytes("/Named cs /Tile scn 0 0 20 20 re f",
+      "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << /ColorSpace << /Named [/Pattern] >> "
+      "/Pattern << /Tile 6 0 R >> >>");
+  const auto nested = open(graphicsPdf("/F Do", "/XObject << /F 5 0 R >>", {form, pattern}));
+  const auto cells = nested.renderPage(0, 20, 20);
+  check(pixelColor(cells, 1, 3) == Color{255, 0, 0} && pixelColor(cells, 3, 3) == Color{255, 255, 255},
+        "Named pattern in a page-aligned form");
+
+  const auto tiny = streamBytes("0 0 1 1 re f", "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                                                  "/BBox [0 0 1 1] /XStep 0.00001 /YStep 0.00001 /Resources << >>");
+  try {
+    (void)open(graphicsPdf("/Pattern cs /T scn 0 0 20 20 re f", "/Pattern << /T 5 0 R >>", {tiny}));
+    check(false, "Tile count limit bypassed");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::LIMIT, "Pattern cell budget");
+  }
+  check(!open(graphicsPdf("BT 4 M 1 j 2 J ET 0 0 3 3 re f", "")).renderPage(0, 20, 20).pixels.empty(),
+        "General line parameters in a text object");
+}
+
+void extendedClipping() {
+  const auto resources = "/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>";
+  const auto painted = open(graphicsPdf("1 0 0 rg BT /F 10 Tf 2 4 Td (A) Tj (B) Tj ET", resources));
+  const auto clipped = open(graphicsPdf("BT /F 10 Tf 7 Tr 2 4 Td (A) Tj (B) Tj ET 1 0 0 rg 0 0 20 20 re f", resources));
+  const auto direct = painted.renderPage(0, 80, 80);
+  const auto mask = clipped.renderPage(0, 80, 80);
+  int maximum{};
+  std::size_t total{};
+  for (std::size_t n = 0; n < direct.pixels.size(); ++n) {
+    const auto delta = std::abs(int(direct.pixels[n]) - int(mask.pixels[n]));
+    maximum = std::max(maximum, delta);
+    total += static_cast<unsigned>(delta);
+  }
+  // The combined clip splits scanlines at vertices from both letters.
+  // Direct text samples each glyph separately, so curved edges can differ.
+  check(maximum <= 8 && total < direct.pixels.size() / 8,
+        "Text clip must combine glyphs until ET without painting the text twice");
+
+  const auto form = streamBytes("1 0 0 rg -20 -20 40 40 re f",
+      "/Type /XObject /Subtype /Form /Matrix [1 1 -1 1 10 0] /BBox [0 0 10 10]");
+  const auto rotated = open(graphicsPdf("/F Do", "/XObject << /F 5 0 R >>", {form})).renderPage(0, 20, 20);
+  check(pixelColor(rotated, 10, 10) == Color{255, 0, 0} && pixelColor(rotated, 2, 2) == Color{255, 255, 255},
+        "Transformed form must clip to its quadrilateral");
+}
+
+void imageSoftMasks() {
+  const auto masked = [](const std::string &pixels, unsigned width, const std::string &extra = {},
+                         const std::string &state = {}, const std::string &commands = {}) {
+    return graphicsPdf(
+      "0 0 1 rg 0 0 20 20 re f " + commands + " 20 0 0 20 0 0 cm /I Do", "/XObject << /I 5 0 R >> " + state,
+      {streamBytes(std::string{char(255), 0, 0}, "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
+                                                 "/BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 6 0 R"),
+       streamBytes(pixels, "/Type /XObject /Subtype /Image /Width " + std::to_string(width) +
+                             " /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray " + extra)});
+  };
+  auto doc = open(masked(std::string{0, char(128)}, 2));
+  auto image = doc.renderPage(0, 8, 4);
+  check(pixelColor(image, 0, 0) == Color{0, 0, 255} && pixelColor(image, 7, 0) == Color{128, 0, 127},
+        "Image opacity or independent mask dimensions");
+  const auto inverse = open(masked(std::string{0, char(128)}, 2, "/Decode [1 0]")).renderPage(0, 8, 4);
+  check(pixelColor(inverse, 0, 0) == Color{255, 0, 0} && pixelColor(inverse, 7, 0) == Color{127, 0, 128},
+        "Soft mask decode mapping");
+  const auto smooth = open(masked(std::string{0, char(255)}, 2, "/Interpolate true")).renderPage(0, 8, 4);
+  const unsigned expected[] = {0, 0, 32, 96, 159, 223, 255, 255};
+  for (unsigned x = 0; x < 8; ++x) {
+    check(pixelColor(smooth, x, 0)[0] == expected[x], "Soft mask interpolation");
+  }
+  const auto alpha =
+    open(masked(std::string(1, char(128)), 1, {}, "/ExtGState << /G << /ca 0.5 >> >>", "/G gs")).renderPage(0, 8, 4);
+  check(pixelColor(alpha, 0, 0) == Color{64, 0, 191}, "Image opacity with constant alpha");
+
+  const auto external =
+    graphicsPdf("0 0 1 rg 0 0 20 20 re f /G gs 0 0 10 20 re W n 20 0 0 20 0 0 cm /I Do",
+                "/XObject << /I 5 0 R >> /ExtGState << /G << /SMask << /S /Luminosity /G 7 0 R /BC [0] >> >> >>",
+                {streamBytes(std::string{char(255), 0, 0}, "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
+                                                           "/BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 6 0 R"),
+                 streamBytes(std::string(1, char(255)), "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
+                                                        "/BitsPerComponent 8 /ColorSpace /DeviceGray"),
+                 streamBytes("0 g 0 0 20 20 re f",
+                             "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Group << /S /Transparency >>")});
+  const auto overrideMask = open(external).renderPage(0, 8, 4);
+  check(pixelColor(overrideMask, 1, 0) == Color{255, 0, 0} && pixelColor(overrideMask, 6, 0) == Color{0, 0, 255},
+        "Image mask overrides graphics-state mask while preserving path clipping");
+
+  auto compressed = open(masked("fake", 2, "/Filter /FlateDecode"));
+  unsigned admitted{}, calls{};
+  try {
+    (void)compressed.renderPage(0, 8, 4, {}, [&](std::size_t) {
+      ++admitted;
+    });
+    check(false, "Missing soft-mask decoder accepted");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::UNSUPPORTED && admitted == 0, "Mask decoder preflight or admission ordering");
+  }
+  const auto decode = [&](auto, ImageEncoding encoding, std::size_t width, std::size_t height, unsigned components,
+                          auto) {
+    check(admitted == 1 && encoding == ImageEncoding::FLATE && width == 2 && height == 1 && components == 1,
+          "Mask decoded before admission or with different geometry");
+    ++calls;
+    return std::vector<std::uint8_t>{0, 128};
+  };
+  const auto decoded = compressed.renderPage(0, 8, 4, decode, [&](std::size_t bytes) {
+    check(bytes == 96, "Masked image pixel admission");
+    ++admitted;
+  });
+  check(calls == 1 && decoded.pixels == image.pixels, "Deferred image soft-mask result");
+
+  struct Rejected {};
+
+  calls = 0;
+  try {
+    (void)compressed.renderPage(0, 8, 4, decode, [](std::size_t) {
+      throw Rejected{};
+    });
+    check(false, "Masked image admission exception lost");
+  } catch (const Rejected &) {
+  }
+  check(calls == 0, "Mask decoded after rejected admission");
+  try {
+    (void)compressed.renderPage(0, 8, 4, [](auto, auto, auto, auto, auto, auto) {
+      return std::vector<std::uint8_t>(1);
+    });
+    check(false, "Wrong mask decoder sample count accepted");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::INVALID, "Mask sample mismatch category");
+  }
+
+  auto replacement = open(graphicsPdf("0 1 0 rg 0 0 20 20 re f", ""));
+  const auto reentrant = compressed.renderPage(0, 8, 4, [&](auto, auto, auto, auto, auto, auto) {
+    compressed = replacement;
+    return std::vector<std::uint8_t>{0, 128};
+  });
+  check(reentrant.pixels == image.pixels, "Mask source lifetime during reentrant decoder");
+
+  const auto large =
+    graphicsPdf("20 0 0 20 0 0 cm /I Do", "/XObject << /I 5 0 R >>",
+                {streamBytes("parent", "/Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                                       "/BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /FlateDecode /SMask 6 0 R"),
+                 streamBytes("mask", "/Type /XObject /Subtype /Image /Width 8 /Height 4 "
+                                     "/BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode")});
+  Limits bounded;
+  bounded.maxDecodedBytes = 64;
+  auto limited = open(large, bounded);
+  calls = 0;
+  try {
+    (void)limited.renderPage(0, 1, 1, [&](auto, auto, auto width, auto height, auto components, auto) {
+      ++calls;
+      return std::vector<std::uint8_t>(width * height * components, 255);
+    });
+    check(false, "Combined primary/mask sample limit ignored");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::LIMIT && calls == 1, "Mask sample admission did not include primary image");
+  }
+
+  Limits basic;
+  basic.basicStructureOnly = true;
+  try {
+    (void)open(masked(std::string(1, char(255)), 1), basic);
+    check(false, "Preferred profile accepted a soft mask");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::UNSUPPORTED, "Soft mask compatibility profile category");
+  }
+  for (const auto *parameters : {"/Matte [1 1 1]", "/SMask 5 0 R"}) {
+    try {
+      (void)open(masked(std::string(1, char(255)), 1, parameters));
+      check(false, "Unsupported preblending or recursive soft mask accepted");
+    } catch (const Error &error) {
+      check(error.code() == ErrorCode::UNSUPPORTED, "Unsupported soft mask category");
+    }
+  }
+}
+
 void identityTransfer() {
   const auto state = [](const std::string &parameters) {
     return graphicsPdf("/G gs 1 0 0 rg 0 0 20 20 re f", "/ExtGState << /G << /Name /G " + parameters + " >> >>");
@@ -498,6 +765,12 @@ void identityTransfer() {
   const auto out =
     open(state("/TR /Identity /TR2 /Default /HT /Default /BG2 /Default /UCR2 /Default")).renderPage(0, 5, 5);
   check(pixelColor(out, 2, 2) == Color{255, 0, 0}, "Identity transfer modified the fill");
+  check(open(state("/BG << /FunctionType 2 >> /UCR << /FunctionType 2 >>")).renderPage(0, 5, 5).pixels == out.pixels,
+        "Print-only ink functions changed RGB output");
+  const auto preview = graphicsPdf("/F Do", "/XObject << /F 5 0 R >>",
+      {streamBytes("1 0 0 rg 0 0 20 20 re f", "/Type /XObject /Subtype /Form /BBox [0 0 20 20] "
+                                             "/OPI << /2.0 << /F (external-preview) >> >>")});
+  check(open(preview).renderPage(0, 5, 5).pixels == out.pixels, "Embedded form preview not painted");
   const auto screen = state("/HT << /Type /Halftone /HalftoneType 1 /Frequency 80 /Angle 45 /SpotFunction /Round >>");
   check(open(screen).renderPage(0, 5, 5).pixels == out.pixels, "Print screen modified RGB output");
   try {
@@ -646,6 +919,9 @@ void content() {
 
 int main() {
   try {
+    imageSoftMasks();
+    tilingPatterns();
+    extendedClipping();
     identityTransfer();
     alignedScans();
     content();

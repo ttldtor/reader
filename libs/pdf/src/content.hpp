@@ -110,6 +110,7 @@ struct Style {
   Matrix ctm;
   Color fill{}, stroke{};
   double width{1};
+  bool basicStructureOnly{};
   unsigned cap{}, join{};
   double miterLimit{10};
   Box clip;
@@ -126,6 +127,7 @@ struct Shape {
   bool evenOdd{};
   bool stroke{};
   double lineWidth{1};
+  Matrix pen;
   unsigned cap{}, join{};
   double miterLimit{10};
   std::vector<bool> closed;
@@ -195,6 +197,7 @@ struct FontSpec {
   std::vector<std::uint8_t> cff;
   std::map<unsigned, std::string> glyphNames;
   bool pdfEncoding{};
+  bool basicProfile{};
   bool winAnsi{};
   bool identity{};
   bool bold{};
@@ -235,6 +238,7 @@ struct TextStyle {
 struct TextState {
   bool active{};
   Matrix line, matrix;
+  std::shared_ptr<Clip> pendingClip;
 };
 
 bool textOperator(std::string_view op, std::span<const TextOperand> args, TextState &state, TextStyle &text,

@@ -218,6 +218,25 @@ public:
     return result;
   }
 
+  static double number(std::string_view token) {
+    double value{};
+    auto numberToken = token;
+
+    if (numberToken.starts_with('+')) {
+      numberToken.remove_prefix(1);
+    }
+
+    const auto [end, error] =
+      std::from_chars(numberToken.data(), numberToken.data() + numberToken.size(), value);
+
+    if (error != std::errc{} || end != numberToken.data() + numberToken.size() || !std::isfinite(value) ||
+        token.find_first_of("eE") != std::string_view::npos) {
+      fail(ErrorCode::INVALID, "Invalid PDF number");
+    }
+
+    return value;
+  }
+
   Value parse(std::size_t depth = 0, bool references = true) {
     budget.value();
 
@@ -393,20 +412,7 @@ public:
         result.kind = Kind::BOOLEAN;
         result.number = token == "true" ? 1 : 0;
       } else if (token != "null") {
-        auto numberToken = token;
-
-        if (numberToken.starts_with('+')) {
-          numberToken.remove_prefix(1);
-        }
-
-        const auto [end, error] =
-          std::from_chars(numberToken.data(), numberToken.data() + numberToken.size(), result.number);
-
-        if (error != std::errc{} || end != numberToken.data() + numberToken.size() || !std::isfinite(result.number) ||
-            token.find_first_of("eE") != std::string_view::npos) {
-          fail(ErrorCode::INVALID, "Invalid PDF number");
-        }
-
+        result.number = number(token);
         result.kind = Kind::NUMBER;
         const auto afterNumber = position;
 
@@ -491,6 +497,14 @@ struct Object {
   bool stream{};
 };
 
+struct FaxOptions {
+  int k{-1};
+  bool endOfLine{};
+  bool byteAlign{};
+  bool endOfBlock{true};
+  bool blackIs1{};
+};
+
 struct Scan {
   std::size_t width{};
   std::size_t height{};
@@ -503,6 +517,11 @@ struct Scan {
   bool interpolate{};
   bool stencil{};
   bool packedFlate{};
+  bool fax{};
+  FaxOptions faxOptions;
+  bool jbig2{};
+  std::shared_ptr<const std::vector<std::uint8_t>> jbig2Globals;
+  std::shared_ptr<const Scan> alpha;
   std::shared_ptr<const std::vector<std::uint8_t>> samples;
   std::shared_ptr<const std::vector<std::uint8_t>> encoded;
   std::array<double, 8> decode{0, 1, 0, 1, 0, 1, 0, 1};

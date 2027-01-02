@@ -3,6 +3,8 @@
 
 #include "process_color.hpp"
 #include "syntax.hpp"
+#include "fax.hpp"
+#include "jbig2.hpp"
 
 namespace reader_pdf::detail {
 namespace {
@@ -187,30 +189,30 @@ void paintAligned(Image &out, const Scan &scan, std::span<const std::uint8_t> sa
   }
 }
 
-void paintImage(Image &out, const Placement &placement, const Scan &scan, const Matrix &device,
-                std::span<const std::uint8_t> source, const DecodeImage &decode, Budget &budget,
-                std::size_t &remainingSamples, const PaintContext &context) {
-  const auto &clip = placement.clip;
-  if (clip.left >= clip.right || clip.bottom >= clip.top) {
-    return;
-  }
-  const auto toPage = inverse(device);
-  const auto imageToDevice = device * placement.transform;
-  const auto toUnit = inverse(imageToDevice);
-  const auto clipBounds = bounds(out, device, clip);
-  const auto imageBounds = bounds(out, imageToDevice, {0, 0, 1, 1});
-  RasterBox area{std::max(clipBounds.left, imageBounds.left), std::max(clipBounds.bottom, imageBounds.bottom),
-                 std::min(clipBounds.right, imageBounds.right), std::min(clipBounds.top, imageBounds.top)};
-  if (area.left >= area.right || area.bottom >= area.top) {
-    return;
-  }
-  auto samples = scan.samples ? std::span<const std::uint8_t>(*scan.samples)
+// Owners belong to the synchronous paint stack. A decoder may reenter the
+// document, while the immutable source remains held by renderPage.
+std::span<const std::uint8_t> imageSamplesForPaint(const Scan &scan, std::span<const std::uint8_t> source,
+                                                   const DecodeImage &decode, Budget &budget,
+                                                   std::size_t &remainingSamples, std::vector<std::uint8_t> &decoded,
+                                                   std::vector<std::uint8_t> &expanded) {
+  auto samples = scan.samples   ? std::span<const std::uint8_t>(*scan.samples)
                  : scan.encoded ? std::span<const std::uint8_t>(*scan.encoded)
                                 : source.subspan(scan.offset, scan.length);
-  std::vector<std::uint8_t> decoded;
   const auto count = byteCount(scan.width, scan.height, scan.components, budget.limits.maxDecodedBytes);
-  std::vector<std::uint8_t> expanded;
-  if (scan.encoding) {
+  if (scan.fax || scan.jbig2) {
+    if (count > remainingSamples) {
+      fail(ErrorCode::LIMIT, "PDF decoded monochrome image budget exceeded");
+    }
+    remainingSamples -= count;
+    if (scan.jbig2) {
+      const auto globals = scan.jbig2Globals ? std::span<const std::uint8_t>(*scan.jbig2Globals)
+                                             : std::span<const std::uint8_t>{};
+      decoded = decodeJbig2(samples, globals, scan.width, scan.height, budget);
+    } else {
+      decoded = decodeFax(samples, scan.width, scan.height, scan.faxOptions, budget);
+    }
+    samples = decoded;
+  } else if (scan.encoding) {
     const auto sampleWidth = scan.packedFlate ? (scan.width + 7) / 8 : scan.width;
     const auto packedCount = byteCount(sampleWidth, scan.height, scan.components, budget.limits.maxDecodedBytes);
     if (count > remainingSamples || (scan.packedFlate && packedCount > remainingSamples - count)) {
@@ -244,11 +246,41 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
       samples = decoded;
     }
   }
-  if (!scan.stencil && !scan.interpolate && toUnit.b == 0 && toUnit.c == 0 && toPage.b == 0 && toPage.c == 0) {
+
+  return samples;
+}
+
+void paintImage(Image &out, const Placement &placement, const Scan &scan, const Matrix &device,
+                std::span<const std::uint8_t> source, const DecodeImage &decode, Budget &budget,
+                std::size_t &remainingSamples, const PaintContext &context) {
+  const auto &clip = placement.clip;
+  if (clip.left >= clip.right || clip.bottom >= clip.top) {
+    return;
+  }
+  const auto toPage = inverse(device);
+  const auto imageToDevice = device * placement.transform;
+  const auto toUnit = inverse(imageToDevice);
+  const auto clipBounds = bounds(out, device, clip);
+  const auto imageBounds = bounds(out, imageToDevice, {0, 0, 1, 1});
+  RasterBox area{std::max(clipBounds.left, imageBounds.left), std::max(clipBounds.bottom, imageBounds.bottom),
+                 std::min(clipBounds.right, imageBounds.right), std::min(clipBounds.top, imageBounds.top)};
+  if (area.left >= area.right || area.bottom >= area.top) {
+    return;
+  }
+  std::vector<std::uint8_t> decoded, expanded, alphaDecoded, alphaExpanded;
+  const auto samples = imageSamplesForPaint(scan, source, decode, budget, remainingSamples, decoded, expanded);
+  const auto alpha = scan.alpha ? imageSamplesForPaint(*scan.alpha, source, decode, budget, remainingSamples,
+                                                       alphaDecoded, alphaExpanded)
+                                : std::span<const std::uint8_t>{};
+  if (!scan.alpha && !scan.stencil && !scan.interpolate && toUnit.b == 0 && toUnit.c == 0 && toPage.b == 0 &&
+      toPage.c == 0) {
     paintAligned(out, scan, samples, area, clip, toPage, toUnit, budget, context);
     return;
   }
-  const auto samplesPerPixel = scan.interpolate ? 4u : 1u;
+  auto samplesPerPixel = scan.interpolate ? 4u : 1u;
+  if (scan.alpha) {
+    samplesPerPixel += scan.alpha->interpolate ? 4u : 1u;
+  }
   for (auto y = area.bottom; y < area.top; ++y) {
     for (unsigned tap = 0; tap < samplesPerPixel; ++tap) {
       budget.charge(area.right - area.left);
@@ -263,9 +295,16 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
       if (!(uv.x >= 0 && uv.x < 1 && uv.y >= 0 && uv.y < 1)) {
         continue;
       }
-      const auto color = sampleImage(scan, samples, uv);
-      compositePixel(out, (y * out.width + x) * 3, scan.stencil ? placement.stencilColor : color,
-                     scan.stencil ? 1 - color[0] / 255.0 : 1, context);
+      auto color = sampleImage(scan, samples, uv);
+      double coverage = 1;
+      if (scan.stencil) {
+        coverage = 1 - color[0] / 255.0;
+        color = placement.stencilColor;
+      } else if (scan.alpha) {
+        coverage = sampleImage(*scan.alpha, alpha, uv)[0] / 255.0;
+      }
+
+      compositePixel(out, (y * out.width + x) * 3, color, coverage, context);
     }
   }
 }
@@ -346,24 +385,35 @@ void paintShading(Image &out, const Shading &shade, const Matrix &device, Budget
   }
 }
 
+Effects itemEffects(const Page &page, const Item &item) {
+  auto effects = std::visit(
+    [](const auto &value) {
+      return value.effects;
+    },
+    item);
+  if (const auto *placement = std::get_if<Placement>(&item); placement && page.images.at(placement->image).alpha) {
+    // An image SMask overrides the current graphics-state soft mask. A path
+    // clip still applies, as do the current constant alpha and blend mode.
+    effects.mask.reset();
+  }
+
+  return effects;
+}
+
 bool needsDecoder(const Page &page, Budget &budget, std::size_t depth = 0) {
   if (depth >= budget.limits.maxDepth) {
     fail(ErrorCode::LIMIT, "PDF decoder preflight depth exceeded");
   }
   for (const auto &image : page.images) {
     budget.charge();
-    if (image.encoding) {
+    if (image.encoding || (image.alpha && image.alpha->encoding)) {
       return true;
     }
   }
   std::set<const SoftMask *> checked;
   for (const auto &item : page.scene) {
     budget.charge();
-    const auto &effects = std::visit(
-      [](const auto &value) -> const Effects & {
-        return value.effects;
-      },
-      item);
+    const auto effects = itemEffects(page, item);
     if (const auto *group = std::get_if<Group>(&item); group && needsDecoder(*group->page, budget, depth + 1)) {
       return true;
     }
@@ -376,6 +426,61 @@ bool needsDecoder(const Page &page, Budget &budget, std::size_t depth = 0) {
   }
 
   return false;
+}
+
+// A mark reads its clip mask only where it can paint. In particular,
+// many small strokes can share a page-sized compound clipping path.
+RasterBox maskBounds(const Image &image, const Matrix &device, const Item &item, Budget &budget) {
+  const auto clip = std::visit([](const auto &mark) { return mark.clip; }, item);
+  auto area = bounds(image, device, clip);
+  const auto intersect = [&](RasterBox box) {
+    return RasterBox{std::max(area.left, box.left), std::max(area.bottom, box.bottom),
+                     std::min(area.right, box.right), std::min(area.top, box.top)};
+  };
+  if (const auto *placement = std::get_if<Placement>(&item)) {
+    return intersect(bounds(image, device * placement->transform, {0, 0, 1, 1}));
+  }
+  Box extent{double(image.width), double(image.height), 0, 0};
+  const auto include = [&](const auto &contours, const Matrix &transform) {
+    for (const auto &contour : contours) {
+      budget.charge(1 + contour.size());
+      for (const auto point : contour) {
+        const auto p = transform.map(point);
+        extent.left = std::min(extent.left, p.x);
+        extent.right = std::max(extent.right, p.x);
+        extent.bottom = std::min(extent.bottom, p.y);
+        extent.top = std::max(extent.top, p.y);
+      }
+    }
+  };
+  const auto expand = [&](double width, double miter, const Matrix &pen) {
+    // Include square caps, joins, and the one-device-pixel hairline.
+    const auto radius = std::max(2.0, miter) * 0.5;
+    const auto dx = width ? radius * width * std::hypot(pen.a, pen.c) : radius;
+    const auto dy = width ? radius * width * std::hypot(pen.b, pen.d) : radius;
+    extent.left -= dx;
+    extent.right += dx;
+    extent.bottom -= dy;
+    extent.top += dy;
+  };
+  if (const auto *shape = std::get_if<Shape>(&item)) {
+    const auto pen = device * shape->pen;
+    include(shape->contours, pen);
+    if (shape->stroke) {
+      expand(shape->lineWidth, shape->miterLimit, pen);
+    }
+  } else if (const auto *run = std::get_if<GlyphRun>(&item)) {
+    for (const auto &letter : run->letters) {
+      include(letter.outline->contours, device * letter.transform);
+    }
+    if (run->mode == 1 || run->mode == 2) {
+      expand(run->lineWidth, run->miterLimit, device);
+    }
+  } else {
+    return area;
+  }
+  // Round outward by one more pixel for composed matrix rounding.
+  return intersect(bounds(image, Matrix{}, {extent.left - 1, extent.bottom - 1, extent.right + 1, extent.top + 1}));
 }
 
 void paintPage(Image &output, const Page &page, const Matrix &device, std::span<const std::uint8_t> source,
@@ -397,20 +502,40 @@ void paintPage(Image &output, const Page &page, const Matrix &device, std::span<
   const SoftMask *lastMask{};
   bool initialized{};
   RasterBox lastArea;
-  for (const auto &item : page.scene) {
+  std::size_t sharedEnd{};
+  bool individualBounds{};
+  RasterBox sharedArea;
+  for (std::size_t i = 0; i < page.scene.size(); ++i) {
     cancelled(budget.stop);
-    const auto &effects = std::visit(
-      [](const auto &value) -> const Effects & {
-        return value.effects;
-      },
-      item);
+    const auto &item = page.scene[i];
+    const auto effects = itemEffects(page, item);
     if (effects.path || effects.mask) {
-      const auto itemClip = std::visit(
-        [](const auto &value) {
-          return value.clip;
-        },
-        item);
-      const auto area = bounds(output, device, itemClip);
+      // Retain a common mask for consecutive marks in the same graphics
+      // state. Per-mark bounds would repeatedly rasterize the entire path.
+      if (i >= sharedEnd) {
+        sharedEnd = i + 1;
+        const auto clipArea = [&](const Item &mark) {
+          return bounds(output, device, std::visit([](const auto &v) { return v.clip; }, mark));
+        };
+        sharedArea = clipArea(item);
+        while (sharedEnd < page.scene.size()) {
+          budget.charge();
+          const auto &next = page.scene[sharedEnd];
+          const auto other = itemEffects(page, next);
+          if (other.path != effects.path || other.mask != effects.mask || clipArea(next) != sharedArea) {
+            break;
+          }
+          ++sharedEnd;
+        }
+        // A path mask requires at least initialization, clearing and
+        // composition. A full-area pass may already exceed the remaining
+        // work even though the individual marks are small.
+        constexpr std::size_t MIN_MASK_PASSES = 3;
+        const auto pixels = (sharedArea.right - sharedArea.left) * (sharedArea.top - sharedArea.bottom);
+        const auto remaining = budget.limits.maxWorkUnits - budget.work;
+        individualBounds = !effects.mask && (sharedEnd == i + 1 || pixels > remaining / MIN_MASK_PASSES);
+      }
+      const auto area = individualBounds ? maskBounds(output, device, item, budget) : sharedArea;
       const auto eachPixel = [&](const auto &action) {
         for (auto y = area.bottom; y < area.top; ++y) {
           budget.charge(area.right >= area.left ? area.right - area.left : 0);

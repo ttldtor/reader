@@ -4,6 +4,7 @@
 
 #include "cff_names.hpp"
 #include "content.hpp"
+#include "win_ansi.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -304,9 +305,9 @@ private:
 class Program {
 public:
   Program(std::vector<std::uint8_t> storage, bool identity, std::map<unsigned, std::string> names, const Charge &charge,
-          bool pdfEncoding = false, bool winAnsi = false)
+          bool pdfEncoding = false, bool winAnsi = false, bool basicProfile = false)
       : storage_(std::move(storage)), identity_(identity), names_(std::move(names)), pdfEncoding_(pdfEncoding),
-        winAnsi_(winAnsi) {
+        winAnsi_(winAnsi), basicProfile_(basicProfile) {
     Cursor cursor{storage_};
     if (cursor.byte() != 1 || cursor.byte() != 0) {
       unsupported("Unsupported CFF version");
@@ -399,18 +400,15 @@ public:
       if (named != names_.end()) {
         id = namedGlyph(named->second, charge);
       } else if (pdfEncoding_) {
-        auto scalar = code;
-        if (winAnsi_ && code >= 128 && code < 160) {
-          constexpr std::array<std::uint32_t, 32> CP1252{0x20ac, 0,      0x201a, 0x192,  0x201e, 0x2026, 0x2020, 0x2021,
-                                                         0x2c6,  0x2030, 0x160,  0x2039, 0x152,  0,      0x17d,  0,
-                                                         0,      0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
-                                                         0x2dc,  0x2122, 0x161,  0x203a, 0x153,  0,      0x17e,  0x178};
-          scalar = CP1252[code - 128];
-        }
+        const auto scalar = winAnsi_ ? winAnsiScalar(code) : code;
         id = namedGlyph(winAnsi_ ? unicodeGlyphName(scalar) : standardEncodingName(code), charge);
       } else {
         if (code > 255) {
           unsupported("CFF character code is outside its encoding");
+        }
+
+        if (expertEncoding_) {
+          unsupported("CFF expert encoding is unsupported");
         }
 
         id = encoding_[code];
@@ -434,7 +432,7 @@ private:
   std::vector<std::uint8_t> storage_;
   bool identity_{}, cid_{};
   std::map<unsigned, std::string> names_;
-  bool pdfEncoding_{}, winAnsi_{};
+  bool pdfEncoding_{}, winAnsi_{}, basicProfile_{}, expertEncoding_{};
   Index strings_, globals_, chars_;
   std::vector<unsigned> charset_;
   std::vector<Private> privates_;
@@ -566,7 +564,14 @@ private:
     }
 
     if (location == 1) {
-      unsupported("CFF expert encoding is unsupported");
+      if (basicProfile_) {
+        unsupported("CFF expert encoding is unsupported");
+      }
+
+      // PDF encodings and Differences take precedence over this built-in
+      // table. Defer the unsupported profile until a code actually needs it.
+      expertEncoding_ = true;
+      return;
     }
 
     Cursor cursor{storage_, location};

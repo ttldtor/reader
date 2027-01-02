@@ -22,11 +22,18 @@ individual pages on request. Each render returns an independent RGB24 image.
   paths are painted in content order. The embedding application supplies
   synchronous stream expansion and enforces the given output limit.
 - Lines, rectangles, cubic curves, nonzero and even-odd fills, solid and dashed
-  strokes, joins, caps, affine placement and bounded clipping paths. Strokes need a
-  uniform orthogonal transform. DeviceGray, DeviceRGB and approximate
+  strokes, joins, caps, affine placement and bounded clipping paths. A
+  nonsingular pen can be scaled or sheared independently of the page clip.
+  Colored tiling patterns support bounded axis-aligned cells with local
+  resources. DeviceGray, DeviceRGB and approximate
   DeviceCMYK colors are supported. The process-color approximation interpolates
   81 reference patches, without ICC color management. Indexed palettes,
   Separation and single-channel DeviceN support selected tint functions.
+  Multi-ink DeviceN accepts named CMYK process channels with verified
+  projection tables or zero-insertion transforms. Selected CalRGB spaces
+  are approximated by RGB. Print-only black generation and undercolor
+  removal are not applied to RGB output. Embedded OPI previews are rendered
+  without resolving external artwork.
   The renderer handles constant alpha, Normal and Multiply blending,
   luminosity masks and axial and radial shading. Text and path edges use fractional pixel
   coverage. Sampling is local to the spans of each path, with no full-page
@@ -38,8 +45,17 @@ individual pages on request. Each render returns an independent RGB24 image.
 - Scans use nearest-neighbor sampling at output pixel centers by default.
   Axis-aligned scans reuse a bounded strip of column coordinates and a
   local table for single-channel colors. Interpolate requests use bilinear
-  filtering of mapped colors. Encoded images require a matching JPEG,
-  JPEG 2000 or Flate decoder.
+  filtering of mapped colors. The core decodes common Group 3 and Group 4
+  CCITT Fax scans and JBIG2 generic regions (arithmetic or MMR), Huffman
+  symbol dictionaries and text regions, including shared global segments.
+  Monochrome image decoding begins after raster admission. JBIG2 refinement,
+  aggregate symbols, arithmetic text and halftone regions are unsupported.
+  Fax extension mode and damaged-row recovery are unsupported.
+  One grayscale image soft mask may have independent dimensions, Decode
+  and interpolation. Nested image masks and Matte preblending are unsupported.
+  Unfiltered inline images accept one-bit stencils and eight-bit device colors.
+  External callbacks provide JPEG, JPEG 2000 and Flate decoding. Reader's
+  JPEG adapter preserves four CMYK channels, including YCCK conversion.
   JPEG 2000 requires an explicit color space and matching sample planes.
   Raw/Flate samples support 1, 2, 4, 8 and 16 bits with row padding and selected
   PNG or TIFF predictors. One-bit Flate gray scans and stencils stay compressed
@@ -53,18 +69,30 @@ individual pages on request. Each render returns an independent RGB24 image.
   default device space, requiring matching component counts and unit ranges.
   This fallback does not implement ICC color management. Missing decoders are reported before pixel admission.
 - Text matrices, spacing, leading, rise, horizontal scaling, string and array
-  operators and rendering modes 0 through 3. The twelve Helvetica, Times
+  operators and rendering modes 0 through 3. Clip-only text (mode 7)
+  accumulates glyph contours until the end of the text object. Modes
+  combining clipping and painting are unsupported. The twelve Helvetica, Times
   and Courier variants use [standard advances](NOTICE.md) and original
-  approximate curved outlines for printable ASCII. Stroke weight, slant and
+  approximate curved outlines for printable ASCII and selected punctuation
+  and accented letters. Stroke weight, slant and
   serifs are synthetic. Outline-only text can show internal edges where
   independent strokes meet. Embedded TrueType
   supports simple and composite glyf outlines without executing hint programs.
-  Supported mappings include simple WinAnsi fonts and horizontal Identity-H
-  CIDFontType2 with identity glyph mapping and ToUnicode bfchar/bfrange.
+  Supported mappings include WinAnsi, MacRoman, Macintosh TrueType cmap
+  formats 0 and 6, and horizontal Identity-H CIDFontType2 with identity
+  glyph mapping. Missing ToUnicode data can leave replacement characters
+  in extracted text. Embedded Type 1 FontFile programs support bounded
+  outlines, local subroutines, seac and flex without a PostScript interpreter.
   Embedded Type1C and CIDFontType0C programs with Type 2 outlines support
   local and global subroutines, Differences and bounded curve subdivision.
+  Explicit PDF mappings may override CFF ExpertEncoding. Glyphs that still
+  require the built-in ExpertEncoding table remain unsupported.
   Hint instructions do not move outlines. PDF widths control advances.
-  Missing TrueType outlines are allowed only for spacing without visible ink.
+  For selected missing faces such as Arial and Calibri, the extended
+  profile substitutes approximate shapes using the supplied advances.
+  Some Symbol and Dingbats characters are approximations. Stroked glyphs
+  coalesce short monotone runs with at most 1/8 pixel centerline deviation.
+  These substitutions do not reproduce the original typography.
 - Document::pageText returns borrowed UTF-8 in content order. Line breaks
   and spaces can be inferred from positioning. There is no OCR or reconstruction
   of reading order across columns. Document::outline exposes local page
