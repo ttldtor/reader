@@ -526,16 +526,22 @@ The default `--pdf-engine pdfium` keeps the full fixed-page behavior.
 The experimental [C++ engine](../libs/pdf/README.md) accepts classic xref
 tables, hybrid references, selected linearized files, revision chains and a
 subset of xref and object streams. It paints raw, JPEG, JPEG 2000 and Flate
-images, including selected packed samples, predictors and stencil masks.
+images, including four-channel JPEG, selected packed samples, predictors,
+stencil masks and grayscale soft masks. It decodes common CCITT Fax and
+JBIG2 profiles directly. The library guide lists unsupported segment types.
 ICCBased images use alternate device colors without profile conversion.
 The renderer also supports paths, Form XObjects and text, including
-embedded TrueType and CFF outlines. Process colors and blending are approximate.
+embedded TrueType, Type 1 and CFF outlines. Process colors and blending are approximate.
 Standard font shapes are approximate. Text stays part of the fixed page in Reader.
 The engine indexes at most 10,000 pages and caps decoded samples and each RGB
 raster separately at 64 MiB. Reader's configured limits still apply. Nearest-neighbor
 sampling can differ from PDFium at image edges.
 
 - Up to 32 MiB the native renderer prepares all page programs at open.
+  Explicit `native` mode allows 262,144 syntax values, 128 MiB of cumulative
+  syntax charges and 268,435,456 work units for the complete eager parse.
+  It also limits the work of each render independently. The compatibility
+  mode retains its smaller eager budget.
 - In `native` mode, larger files up to `PdfOptions::maxIndexedBytes` (128 MiB
   by default) use a shared immutable index and per-request compilation.
   A page can fail independently of a successful open. The index and each page

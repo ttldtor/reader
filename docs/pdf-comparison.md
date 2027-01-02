@@ -25,7 +25,10 @@ raster. Compressed fixtures accept an end-of-line counted in the stream length
 and reject other trailing data. The tests also check pre-cancellation and source and pixel
 limits, changes to the opened file, admission exceptions and decoded size mismatches.
 A file with an unused 32 MiB stream checks indexed rendering and selection at the
-eager profile boundary. The JPEG 2000 case checks raw and wrapped codestreams,
+eager profile boundary. The four-channel JPEG cases check channel order and YCCK conversion before
+comparing the complete raster. The standalone Fax, JBIG2 and Type 1 suites
+cover generated bitstreams, glyphs, resource limits and cancellation.
+The JPEG 2000 case checks raw and wrapped codestreams,
 sample dimensions, cancellation and a complete PDF render.
 
 The executable is also a local diagnostic. Its `--help` describes the command,
@@ -41,7 +44,7 @@ private temporary directory and removed on exit. A process killed externally may
 leave its temporary directory behind.
 
 The corpus covers selected inputs. It cannot establish typographic fidelity,
-transparency, arbitrary transforms, general JPEG 2000 support, JBIG2 or PDF parity. A future broader corpus should compare representative inputs and report
+transparency, arbitrary transforms, general JPEG 2000 or JBIG2 support, or PDF parity. A future broader corpus should compare representative inputs and report
 whole-page and local discrepancies. Do not silently downgrade an unsupported
 page to a partial result. The [Ghent PDF Output Suite](https://gwg.org/resources/ghent-pdf-output-suite/)
 is a potential external graphics corpus and has separate distribution terms.
