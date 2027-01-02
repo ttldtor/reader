@@ -64,6 +64,51 @@ void checkOutline(const Glyph &glyph) {
   }
 }
 
+void standardRasterContracts(const Font &font, bool italic, const Charge &charge) {
+  if (!italic) {
+    const auto n = font('n', charge);
+    double left = n.advance, right = 0;
+    for (const auto &contour : n.contours) {
+      for (auto point : contour) {
+        left = std::min(left, point.x);
+        right = std::max(right, point.x);
+      }
+    }
+
+    // Two adjacent stems need at least one pixel of clearance at 24 px/em,
+    // including the terminals on the bold serif face.
+    require((n.advance + left - right) * 24 >= 1, "Adjacent n stems touch");
+
+    for (char code : std::string_view{"ft"}) {
+      const auto glyph = font(code, charge);
+      const auto &bar = glyph.contours.back();
+      const auto [first, last] = std::minmax_element(bar.begin(), bar.end(), [](Point a, Point b) {
+        return a.x < b.x;
+      });
+      require(last->x - first->x >= .65 * glyph.advance, "Narrow glyph lost its crossbar");
+    }
+  }
+
+  for (char code : std::string_view{"O8"}) {
+    const auto glyph = font(code, charge);
+    Image image{128, 128, std::vector<std::uint8_t>(128 * 128 * 3, 255)};
+    Shape shape;
+    shape.contours = glyph.contours;
+    shape.clip = {0, 0, 1, 1};
+    paintShape(image, shape, Matrix{128, 0, 0, 128, 0, 0}, charge);
+
+    // Counter centers must stay white. A filled blob can have the correct
+    // advance and closed contours while making O/8 unreadable.
+    for (double y : (code == '8' ? std::vector<double>{.175, .535} : std::vector<double>{.350})) {
+      const auto x = static_cast<std::size_t>((glyph.advance * .5 + (italic ? y * .2 : 0)) * 128);
+      const auto row = static_cast<std::size_t>(y * 128);
+      require(image.pixels.at((row * image.width + x) * 3) == 255, "Standard glyph counter is filled");
+    }
+
+    require(std::count(image.pixels.begin(), image.pixels.end(), 0) > 300, "Standard glyph disappeared");
+  }
+}
+
 void runTests() {
   std::size_t work = 0, bytes = 0;
   const Charge charge = [&](std::size_t w, std::size_t b) {
@@ -94,6 +139,28 @@ void runTests() {
       require(descends, "Missing lowercase descender");
     }
 
+    standardRasterContracts(font,
+                            std::string_view{name}.find("Italic") != std::string_view::npos ||
+                              std::string_view{name}.find("Oblique") != std::string_view::npos,
+                            charge);
+    if (std::string_view{name}.starts_with("Courier")) {
+      const auto width = [&](char code) {
+        const auto glyph = font(code, charge);
+        double first = 10, last = -10;
+
+        for (const auto &contour : glyph.contours) {
+          for (auto point : contour) {
+            first = std::min(first, point.x);
+            last = std::max(last, point.x);
+          }
+        }
+
+        return last - first;
+      };
+
+      require(width('0') + .05 < width('O'), "Monospaced zero is indistinguishable from capital O");
+    }
+
     require(font(32, charge).contours.empty(), "Space is visible");
     error(
       [&] {
@@ -112,6 +179,46 @@ void runTests() {
   timesSpec.base = "Times-Roman";
   const auto times = makeFont(timesSpec, charge);
   require(std::abs(times('A', charge).advance - .722) < 1e-10, "Wrong Times-Roman standard width");
+
+  const auto beforeFailure = helvetica('S', charge);
+  unsigned calls{};
+  bool callbackFailure{};
+  try {
+    helvetica('S', [&](std::size_t, std::size_t) {
+      if (++calls == 7) {
+        throw std::logic_error("Mid-glyph budget callback");
+      }
+    });
+  } catch (const std::logic_error &) {
+    callbackFailure = true;
+  }
+
+  require(callbackFailure, "Glyph did not propagate a mid-outline callback failure");
+
+  const auto afterFailure = helvetica('S', charge);
+  require(beforeFailure.advance == afterFailure.advance &&
+            beforeFailure.contours.size() == afterFailure.contours.size(),
+          "Failed glyph changed the reusable font");
+
+  for (std::size_t i = 0; i < beforeFailure.contours.size(); ++i) {
+    const auto &left = beforeFailure.contours[i], &right = afterFailure.contours[i];
+    require(left.size() == right.size(), "Failed glyph changed its point count");
+
+    for (std::size_t j = 0; j < left.size(); ++j) {
+      require(left[j].x == right[j].x && left[j].y == right[j].y, "Failed glyph changed its outline");
+    }
+  }
+
+  const auto closedD = helvetica('D', charge);
+  Image dOutline{128, 128, std::vector<std::uint8_t>(128 * 128 * 3, 255)};
+  Shape dShape;
+  dShape.contours = closedD.contours;
+  dShape.clip = {0, 0, 1, 1};
+  dShape.stroke = true;
+  dShape.lineWidth = .012;
+  paintShape(dOutline, dShape, Matrix{128, 0, 0, 128, 0, 0}, charge);
+  // Sample the base of the left stem at its centerline (0.0825 em).
+  require(dOutline.pixels.at(10 * 3) == 255, "Closed D outline exposes an internal end cap");
 
   FontSpec absent;
   absent.base = "Unknown";

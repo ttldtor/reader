@@ -81,37 +81,6 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
   }
 }
 
-void paintText(Image &image, const GlyphRun &run, const Matrix &device, const Charge &charge) {
-  for (const auto &letter : run.letters) {
-    Shape shape;
-    shape.clip = run.clip;
-    shape.cap = run.cap;
-    shape.join = run.join;
-    shape.lineWidth = run.lineWidth;
-    shape.miterLimit = run.miterLimit;
-    const auto &outlines = letter.outline->contours;
-    charge(1, outlines.size() * (sizeof(Contour) + sizeof(bool)));
-    shape.closed.assign(outlines.size(), true);
-    shape.contours.reserve(outlines.size());
-    for (const auto &source : outlines) {
-      charge(source.size(), source.size() * sizeof(Point));
-      auto &target = shape.contours.emplace_back();
-      target.reserve(source.size());
-      for (auto point : source) {
-        target.push_back(letter.transform.map(point));
-      }
-    }
-    if (run.mode != 1) {
-      shape.color = run.fill;
-      paintShape(image, shape, device, charge);
-    }
-    if (run.mode == 1 || run.mode == 2) {
-      shape.stroke = true;
-      shape.color = run.stroke;
-      paintShape(image, shape, device, charge);
-    }
-  }
-}
 } // namespace
 
 Image render(const Page &page, unsigned rotation, std::span<const std::uint8_t> source, std::size_t width,

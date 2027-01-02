@@ -3,6 +3,8 @@
 
 #include "content.hpp"
 #include "fonts_metrics.hpp"
+#include "standard_glyphs.hpp"
+#include <numbers>
 
 #include <algorithm>
 #include <limits>
@@ -635,205 +637,221 @@ private:
   }
 };
 
-// These geometric skeletons were authored for this renderer. They approximate the
-// standard PDF families: proportions/serifs/slant are synthetic. Standard ASCII
-// advances come from Adobe AFM measurements; these are not copied font outlines.
-// Coordinates use a 4 by 6 grid. Y values a and b are one and two steps below
-// the baseline for descenders. A dash lifts the pen between separate strokes.
-std::string_view skeleton(char code) {
-  switch (code) {
-  case 'A':
-    return "002640-1232";
-  case 'B':
-    return "00063645443303-334241301000";
-  case 'C':
-    return "4536160501103041";
-  case 'D':
-    return "00062645413000";
-  case 'E':
-    return "46060040-0333";
-  case 'F':
-    return "000646-0333";
-  case 'G':
-    return "45361605011030414323";
-  case 'H':
-    return "0006-4046-0343";
-  case 'I':
-    return "062646-2620-002040";
-  case 'J':
-    return "064641301001";
-  case 'K':
-    return "0006-460340";
-  case 'L':
-    return "060040";
-  case 'M':
-    return "0006224640";
-  case 'N':
-    return "00064046";
-  case 'O':
-    return "103041453616050110";
-  case 'P':
-    return "00063645443303";
-  case 'Q':
-    return "103041453616050110-2240";
-  case 'R':
-    return "00063645443303-2340";
-  case 'S':
-    return "453616050413334241301001";
-  case 'T':
-    return "0646-2620";
-  case 'U':
-    return "060110304146";
-  case 'V':
-    return "062046";
-  case 'W':
-    return "0610233046";
-  case 'X':
-    return "0640-0046";
-  case 'Y':
-    return "062346-2320";
-  case 'Z':
-    return "06460040";
-  case 'a':
-    return "0314344340-421201103041";
-  case 'b':
-    return "0600-0314344341301001";
-  case 'c':
-    return "4334140301103041";
-  case 'd':
-    return "4640-4334140301103041";
-  case 'e':
-    return "02424334140301103041";
-  case 'f':
-    return "10152646-0434";
-  case 'g':
-    return "444a3b1b0a-4334140301103041";
-  case 'h':
-    return "0600-0314344340";
-  case 'i':
-    return "2024-2625";
-  case 'j':
-    return "242a1b0b-2625";
-  case 'k':
-    return "0600-440240";
-  case 'l':
-    return "16262030";
-  case 'm':
-    return "0004-03142320-23344340";
-  case 'n':
-    return "0004-0314344340";
-  case 'o':
-    return "103041433414030110";
-  case 'p':
-    return "0b04-0314344341301001";
-  case 'q':
-    return "444b-4334140301103041";
-  case 'r':
-    return "0004-02133444";
-  case 's':
-    return "44341403123241301000";
-  case 't':
-    return "16112040-0434";
-  case 'u':
-    return "0401103041-4440";
-  case 'v':
-    return "042044";
-  case 'w':
-    return "0400224044";
-  case 'x':
-    return "0440-0044";
-  case 'y':
-    return "042044-201a0b";
-  case 'z':
-    return "04440040";
-  case '0':
-    return "103041453616050110-0145";
-  case '1':
-    return "052620-1040";
-  case '2':
-    return "05163645430040";
-  case '3':
-    return "06163645443323-334241301001";
-  case '4':
-    return "3036-360242";
-  case '5':
-    return "460603334241301001";
-  case '6':
-    return "453616050110304142331303";
-  case '7':
-    return "064620";
-  case '8':
-    return "133344453616050413-1302011030414233";
-  case '9':
-    return "011030414536160504133343";
-  case '!':
-    return "2622-2021";
-  case '"':
-    return "1614-3634";
-  case '#':
-    return "1016-3036-0444-0242";
-  case '$':
-    return "463606030343403000-2620";
-  case '%':
-    return "0046-0506161505-3031414030";
-  case '&':
-    return "4034160620103043";
-  case '\'':
-    return "2624";
-  case '(':
-    return "3616021030";
-  case ')':
-    return "1636423010";
-  case '*':
-    return "0424-1434-2622-0434-3404";
-  case '+':
-    return "0343-2125";
-  case ',':
-    return "21201a";
-  case '-':
-    return "0343";
-  case '.':
-    return "2021";
-  case '/':
-    return "0046";
-  case ':':
-    return "2425-2021";
-  case ';':
-    return "2425-21201a";
-  case '<':
-    return "440240";
-  case '=':
-    return "0444-0242";
-  case '>':
-    return "044200";
-  case '?':
-    return "053646432322-2021";
-  case '@':
-    return "403000064646413121243444";
-  case '[':
-    return "36161030";
-  case '\\':
-    return "0640";
-  case ']':
-    return "16363010";
-  case '^':
-    return "042644";
-  case '_':
-    return "0040";
-  case '`':
-    return "1635";
-  case '{':
-    return "36162403122030";
-  case '|':
-    return "2620";
-  case '}':
-    return "16362443122010";
-  case '~':
-    return "03142443";
-  default:
-    return {};
+// Standard outlines are original centerline designs. Curves are flattened in em
+// space and stroked into connected contours. This keeps bowls smooth and avoids
+// internal rectangle overlaps when text is stroked as well as filled.
+constexpr double STANDARD_CURVE_TOLERANCE = .0015;
+constexpr unsigned STANDARD_MAX_CURVE_DEPTH = 10;
+constexpr std::size_t STANDARD_MAX_POINTS = 1024;
+constexpr double STANDARD_BOLD_STROKE = .105;
+constexpr double STANDARD_SERIF_STROKE = .065;
+constexpr double STANDARD_SANS_STROKE = .075;
+constexpr double STANDARD_SIDE_SPACE = .045;
+constexpr double STANDARD_SERIF_EXTENSION = .02;
+constexpr double STANDARD_MAX_BEARING_RATIO = .30;
+
+void appendStandard(Contour &points, Point point, const Charge &charge) {
+  if (points.size() == STANDARD_MAX_POINTS) {
+    throw Error(ErrorCode::LIMIT, "Standard glyph outline exceeds its point limit");
+  }
+
+  charge(1, 2 * sizeof(Point));
+  points.push_back(point);
+}
+
+void standardQuadratic(Contour &points, Point start, Point control, Point finish, unsigned depth,
+                       const Charge &charge) {
+  charge(1, 0);
+
+  const auto chord = std::hypot(finish.x - start.x, finish.y - start.y);
+  const auto polygon =
+    std::hypot(control.x - start.x, control.y - start.y) + std::hypot(finish.x - control.x, finish.y - control.y);
+
+  if (polygon - chord <= STANDARD_CURVE_TOLERANCE) {
+    appendStandard(points, finish, charge);
+    return;
+  }
+
+  if (depth == STANDARD_MAX_CURVE_DEPTH) {
+    throw Error(ErrorCode::LIMIT, "Standard glyph curve exceeds its subdivision limit");
+  }
+
+  const auto first = midpoint(start, control);
+  const auto second = midpoint(control, finish);
+  const auto center = midpoint(first, second);
+
+  standardQuadratic(points, start, first, center, depth + 1, charge);
+  standardQuadratic(points, center, second, finish, depth + 1, charge);
+}
+
+double standardArea(const Contour &contour) {
+  double area{};
+
+  for (std::size_t i = 1; i < contour.size(); ++i) {
+    area += contour[i - 1].x * contour[i].y - contour[i - 1].y * contour[i].x;
+  }
+
+  if (!contour.empty()) {
+    area += contour.back().x * contour.front().y - contour.back().y * contour.front().x;
+  }
+
+  return area;
+}
+
+void addStandardContour(Glyph &glyph, Contour contour, bool positive, const Charge &charge) {
+  if (contour.empty()) {
+    return;
+  }
+
+  appendStandard(contour, contour.front(), charge);
+
+  if ((standardArea(contour) > 0) != positive) {
+    std::reverse(contour.begin(), contour.end());
+  }
+
+  charge(1, 2 * sizeof(Contour));
+  glyph.contours.push_back(std::move(contour));
+}
+
+void standardStroke(Glyph &glyph, Contour points, bool closed, double thickness, bool serif, const Charge &charge) {
+  points.erase(std::unique(points.begin(), points.end(),
+                           [](Point a, Point b) {
+                             return a.x == b.x && a.y == b.y;
+                           }),
+               points.end());
+
+  if (closed && points.size() > 1 && points.front().x == points.back().x && points.front().y == points.back().y) {
+    points.pop_back();
+  }
+
+  if (points.size() < 2) {
+    return;
+  }
+
+  const auto half = thickness / 2;
+
+  if (!closed && points.size() == 2 && std::hypot(points[1].x - points[0].x, points[1].y - points[0].y) < .015) {
+    constexpr unsigned DOT_SEGMENTS = 12;
+    const auto center = midpoint(points[0], points[1]);
+    Contour dot;
+
+    for (unsigned i = 0; i < DOT_SEGMENTS; ++i) {
+      const auto angle = 2 * std::numbers::pi * i / DOT_SEGMENTS;
+
+      appendStandard(dot, {center.x + half * std::cos(angle), center.y + half * std::sin(angle)}, charge);
+    }
+
+    addStandardContour(glyph, std::move(dot), true, charge);
+    return;
+  }
+
+  const auto normal = [&](std::size_t first, std::size_t second) {
+    const auto dx = points[second].x - points[first].x;
+    const auto dy = points[second].y - points[first].y;
+    const auto length = std::hypot(dx, dy);
+
+    return Point{-dy / length, dx / length};
+  };
+  Contour left, right;
+
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    charge(1, 0);
+
+    const auto previous = i ? i - 1 : points.size() - 1;
+    const auto next = i + 1 == points.size() ? 0 : i + 1;
+    const auto incoming = !closed && i == 0 ? normal(i, next) : normal(previous, i);
+    const auto outgoing = !closed && i + 1 == points.size() ? incoming : normal(i, next);
+    const auto dot = incoming.x * outgoing.x + incoming.y * outgoing.y;
+    Point offset;
+
+    if (dot > -.999) {
+      const auto scale = half / (1 + dot);
+      offset = {(incoming.x + outgoing.x) * scale, (incoming.y + outgoing.y) * scale};
+
+      const auto length = std::hypot(offset.x, offset.y);
+      constexpr double MITER_LIMIT = 3;
+
+      if (length > half * MITER_LIMIT) {
+        const auto cap = half * MITER_LIMIT / length;
+        offset = {offset.x * cap, offset.y * cap};
+      }
+    } else {
+      offset = {outgoing.x * half, outgoing.y * half};
+    }
+
+    appendStandard(left, {points[i].x + offset.x, points[i].y + offset.y}, charge);
+    appendStandard(right, {points[i].x - offset.x, points[i].y - offset.y}, charge);
+  }
+
+  if (closed) {
+    // A counter winds opposite to its outer boundary under PDF nonzero fill.
+    const auto counterClockwise = standardArea(points) > 0;
+    addStandardContour(glyph, std::move(left), !counterClockwise, charge);
+    addStandardContour(glyph, std::move(right), counterClockwise, charge);
+    return;
+  }
+
+  for (auto it = right.rbegin(); it != right.rend(); ++it) {
+    appendStandard(left, *it, charge);
+  }
+
+  addStandardContour(glyph, std::move(left), true, charge);
+
+  if (serif) {
+    // Add small terminals only at the ends of nearly vertical stems.
+    for (const auto indices :
+         {std::pair{std::size_t{0}, std::size_t{1}}, std::pair{points.size() - 1, points.size() - 2}}) {
+      const auto tip = points[indices.first], adjacent = points[indices.second];
+
+      if (std::abs(tip.y - adjacent.y) > .15 && std::abs(tip.x - adjacent.x) < .03) {
+        const auto reach = half + STANDARD_SERIF_EXTENSION;
+        Contour terminal{{tip.x - reach, tip.y - half / 2},
+                         {tip.x + reach, tip.y - half / 2},
+                         {tip.x + reach, tip.y + half / 2},
+                         {tip.x - reach, tip.y + half / 2}};
+        charge(1, 2 * terminal.size() * sizeof(Point));
+        addStandardContour(glyph, std::move(terminal), true, charge);
+      }
+    }
   }
 }
+
+struct StandardDesign {
+  std::string_view input;
+  std::size_t position{};
+
+  void skip() {
+    while (position < input.size() && input[position] == ' ') {
+      ++position;
+    }
+  }
+
+  int number() {
+    skip();
+
+    const bool negative = position < input.size() && input[position] == '-';
+
+    if (negative) {
+      ++position;
+    }
+
+    if (position == input.size() || input[position] < '0' || input[position] > '9') {
+      invalid("Invalid built-in standard glyph coordinate");
+    }
+
+    int value{};
+
+    while (position < input.size() && input[position] >= '0' && input[position] <= '9') {
+      value = value * 10 + input[position++] - '0';
+
+      if (value > 2000) {
+        invalid("Built-in standard glyph coordinate exceeds its design range");
+      }
+    }
+
+    return negative ? -value : value;
+  }
+};
 
 struct StandardFont {
   bool mono{}, serif{}, bold{}, italic{};
@@ -858,75 +876,69 @@ struct StandardFont {
       unsupported("Standard font supports printable ASCII Latin only");
     }
 
-    const auto widthAdvance = advance(code);
     Glyph result;
-    result.advance = widthAdvance;
+    result.advance = advance(code);
 
     if (code == 32) {
       return result;
     }
 
-    const auto design = skeleton(char(code));
+    const auto thickness = bold ? STANDARD_BOLD_STROKE : (serif ? STANDARD_SERIF_STROKE : STANDARD_SANS_STROKE);
+    // Reserve the same clear space beside stems at either weight. Keep the
+    // centerline design wide enough even on the narrowest punctuation.
+    // Horizontal butt caps end at the design boundary, unlike vertical stems.
+    const bool crossbarEnds = code == 'f' || code == 't' || code == 'I' || code == 'l';
+    const auto inset = STANDARD_SIDE_SPACE + (crossbarEnds ? 0 : thickness / 2);
+    const auto bearing = std::min(result.advance * STANDARD_MAX_BEARING_RATIO, inset);
+    const auto width = result.advance - bearing * 2;
+    StandardDesign design{standardGlyphPath(char(code))};
+    Contour points;
+    const auto map = [&](int x, int y) {
+      const auto height = double(y) / 1000;
+      const auto horizontal = mono && code == '0' ? 10 + double(x) * .8 : double(x);
 
-    if (design.empty()) {
-      unsupported("Standard font glyph is absent");
-    }
-
-    const auto thickness = bold ? .105 : .075;
-    const auto width = widthAdvance - .16;
-    const auto map = [&](char x, char y) {
-      const int row = y == 'a' ? -1 : y == 'b' ? -2 : y - '0';
-      const auto height = row * .115;
-
-      return Point{.08 + double(x - '0') * width / 4 + (italic ? height * .2 : 0), height};
+      return Point{bearing + horizontal * width / 100 + (italic ? height * .2 : 0), height};
     };
-    std::optional<Point> previous;
+    const auto point = [&]() {
+      const auto x = design.number();
+      const auto y = design.number();
 
-    for (std::size_t index = 0; index < design.size();) {
-      if (design[index] == '-') {
-        previous.reset();
-        ++index;
-        continue;
+      return map(x, y);
+    };
+    const auto finish = [&](bool closed) {
+      standardStroke(result, std::move(points), closed, thickness, serif, charge);
+      points = {};
+    };
+
+    while (design.position < design.input.size()) {
+      design.skip();
+
+      if (design.position == design.input.size()) {
+        break;
       }
 
-      const auto point = map(design[index], design[index + 1]);
-      index += 2;
+      charge(1, 0);
 
-      if (previous) {
-        const auto dx = point.x - previous->x;
-        const auto dy = point.y - previous->y;
-        const auto length = std::hypot(dx, dy);
+      const auto command = design.input[design.position++];
 
-        if (length > 0) {
-          const auto nx = -dy / length * thickness / 2;
-          const auto ny = dx / length * thickness / 2;
-          charge(1, sizeof(Contour) * 2 + sizeof(Point) * 10);
-          // Overlap segment ends so joined strokes stay connected at small sizes.
-          const Point start{previous->x - ny / 2, previous->y + nx / 2};
-          const Point finish{point.x + ny / 2, point.y - nx / 2};
-          result.contours.push_back({{start.x + nx, start.y + ny},
-                                     {start.x - nx, start.y - ny},
-                                     {finish.x - nx, finish.y - ny},
-                                     {finish.x + nx, finish.y + ny},
-                                     {start.x + nx, start.y + ny}});
+      if (command == 'M') {
+        finish(false);
+        appendStandard(points, point(), charge);
+      } else if (command == 'L' && !points.empty()) {
+        appendStandard(points, point(), charge);
+      } else if (command == 'Q' && !points.empty()) {
+        const auto control = point();
+        const auto end = point();
 
-          if (serif && std::abs(dy) > .15 && std::abs(dx) < .02) {
-            // Small horizontal terminals distinguish the original serif variant.
-            for (auto end : {*previous, point}) {
-              charge(1, sizeof(Contour) * 2 + sizeof(Point) * 10);
-              const auto half = thickness;
-              result.contours.push_back({{end.x - half, end.y - thickness / 3},
-                                         {end.x + half, end.y - thickness / 3},
-                                         {end.x + half, end.y + thickness / 3},
-                                         {end.x - half, end.y + thickness / 3},
-                                         {end.x - half, end.y - thickness / 3}});
-            }
-          }
-        }
+        standardQuadratic(points, points.back(), control, end, 0, charge);
+      } else if (command == 'Z') {
+        finish(true);
+      } else {
+        invalid("Invalid built-in standard glyph command");
       }
-
-      previous = point;
     }
+
+    finish(false);
 
     return result;
   }

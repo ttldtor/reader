@@ -18,7 +18,9 @@ rendering for arbitrary images. The vector, composite and packed fixtures must
 match byte for byte in `NATIVE_ONLY`. The shipped text sample allows a mean
 error below 15 per page. Both engines must paint over 300 white pixels in the
 first title band. A separate unsupported action fixture checks exact PDFium
-fallback and local outlines in `PREFER_NATIVE`. The tests also check pre-cancellation and source and pixel
+fallback and local outlines in `PREFER_NATIVE`. A generated linearized
+fixture checks that a confirmed forward cross-reference layout selects
+the compatible renderer and that its raster matches the default engine. The tests also check pre-cancellation and source and pixel
 limits, changes to the opened file, admission exceptions and decoded size mismatches.
 
 The executable is also a local diagnostic. Its `--help` describes the command,
@@ -38,6 +40,33 @@ transparency, arbitrary transforms, JPEG 2000, JBIG2 or general PDF parity. A fu
 whole-page and local discrepancies. Do not silently downgrade an unsupported
 page to a partial result. The [Ghent PDF Output Suite](https://gwg.org/resources/ghent-pdf-output-suite/)
 is a potential external graphics corpus and has separate distribution terms.
+
+## Repeating a private collection check
+
+Use the same local list and unchanged files on both builds. Keep the list, book
+contents, file names and raw logs outside the source tree. No external document
+is required by CI. A practical sample uses up to 24 different PDFs per size
+band (up to 2 MiB, over 2 to 12 MiB, over 12 to 32 MiB, over 32 to 512 MiB).
+Record the directory selection and limits. A bounded sample cannot represent
+all books or estimate support for every publisher.
+
+1. Run `reader --inspect --pdf-engine pdfium FILE`, then repeat with
+   `native` and `prefer-native`. Count successes and rejection categories by
+   engine. Inspection checks the index only. An unsupported profile, a limit
+   and an invalid file have different outcomes.
+2. Use `openPdf` with each policy and `PageSource::renderPage` at 144 DPI
+   with the default limits for the first page. Check admission, dimensions,
+   page count, outline, source fingerprint and pixels against the default
+   engine. Record fallback separately from strict native support.
+3. For each accepted native file, run `reader_pdf_comparison_tests --file FILE`
+   to compare all pages. Record the completed page count, per-channel error
+   and any early failures. Keep the same DPI and input order between builds.
+4. For interactive checks, give each run a fresh `--state-dir`. Hold the
+   terminal geometry, cell size, page, zoom, fit mode and input sequence
+   constant. Compare RGB crops with full resampling and SIXEL payloads with the
+   baseline. Report page rendering, crop preparation and input-to-output times
+   separately. A measured terminal byte stream does not establish a display
+   refresh rate.
 
 ## Русская справка
 
@@ -59,3 +88,15 @@ is a potential external graphics corpus and has separate distribution terms.
 локальный файл, не изменяя его. При неподдерживаемом формате собственный движок
 сообщит об ошибке. Напечатанные времена не являются полноценным бенчмарком.
 Временные файлы автоматических тестов удаляются при обычном завершении.
+
+### Проверка локальной коллекции
+
+Для обеих сборок используйте одинаковый список книг и отдельные каталоги
+состояния. Файлы, их названия и сырые журналы храните вне репозитория.
+Разделите выборку по размеру на группы до 2, 12, 32 и 512 МиБ. Сравните
+`--inspect` во всех трёх режимах, затем отрисуйте первую страницу через
+`PageSource::renderPage` при 144 DPI. Отдельно учитывайте строгий режим,
+переход на PDFium и ошибки. Для поддерживаемых книг сравните все страницы
+через `reader_pdf_comparison_tests --file FILE`. При замере прокрутки сохраняйте
+одинаковые размеры терминала и ячейки, страницу, масштаб и команды. Время
+подготовки фрагмента и время до окончания вывода SIXEL измеряйте отдельно.

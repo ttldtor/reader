@@ -1,6 +1,7 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "linearized_fixture.hpp"
 #include "reader_pdf/pdf.hpp"
 #include <algorithm>
 #include <array>
@@ -229,6 +230,86 @@ void profile() {
     ErrorCode::INVALID);
 }
 
+void linearizedClassification() {
+  const auto open = [](const std::string &source, Limits limits = {}, std::stop_token stop = {}) {
+    return Document::open({source.begin(), source.end()}, limits, stop);
+  };
+  const auto reject = [&](std::string source, ErrorCode error) {
+    rejects(
+      [&] {
+        open(source);
+      },
+      error);
+  };
+  const auto replace = [](std::string source, const std::string &old, const std::string &value) {
+    const auto at = source.find(old);
+    check(at != std::string::npos && old.size() == value.size(), "Invalid structural test replacement");
+    source.replace(at, old.size(), value);
+
+    return source;
+  };
+  const auto linearized = reader_pdf::test::linearizedPdf();
+  reject(linearized, ErrorCode::UNSUPPORTED);
+  reject(replace(linearized, "/Linearized 1", "/Linearized 2"), ErrorCode::INVALID);
+  reject(replace(linearized, "/Linearized 1", "/Disguised  1"), ErrorCode::INVALID);
+  const auto lengthAt = linearized.find("/L ") + 3;
+  reject(replace(linearized, linearized.substr(lengthAt, 10), "0000000001"), ErrorCode::INVALID);
+
+  const auto rowsAt = linearized.find("0000000000 65535 f \n") + 20;
+  const auto objectOffset = linearized.substr(rowsAt, 10);
+  const auto wrongObject = linearized.substr(rowsAt + 20, 10);
+  auto misdirected = linearized;
+  misdirected.replace(rowsAt, 10, wrongObject);
+  reject(misdirected, ErrorCode::INVALID);
+  reject(replace(linearized, "1 0 obj", "9 0 obj"), ErrorCode::INVALID);
+  reject(replace(linearized, "1 0 obj", "1 1 obj"), ErrorCode::INVALID);
+  reject(replace(linearized, objectOffset + " 00000 n ", "0000000000 00000 n "), ErrorCode::INVALID);
+  reject(replace(linearized, objectOffset + " 00000 n ", "9999999999 00000 n "), ErrorCode::INVALID);
+  reject(replace(linearized, objectOffset + " 00000 n ", objectOffset + " 65536 n "), ErrorCode::INVALID);
+  const auto prevAt = linearized.find("/Prev ") + 6;
+  reject(replace(linearized, linearized.substr(prevAt, 10), "0000000000"), ErrorCode::INVALID);
+  reject(replace(linearized, linearized.substr(prevAt, 10), "9999999999"), ErrorCode::INVALID);
+  reject(replace(linearized, "/Prev ", "/Past "), ErrorCode::INVALID);
+
+  // The text of a marker inside an ordinary PDF cannot legitimize forward rows.
+  auto ordinary = pdf({}, {}, false, false, {}, {}, "(contains /Linearized 1)");
+  std::string source(ordinary.begin(), ordinary.end());
+  const auto row = source.find("0000000000 65535 f \n") + 20;
+  std::ostringstream forward;
+  forward << std::setfill('0') << std::setw(10) << source.find("xref\n") + 10;
+  source.replace(row, 10, forward.str());
+  reject(source, ErrorCode::INVALID);
+
+  Limits limits;
+  limits.maxWorkUnits = 20;
+  rejects(
+    [&] {
+      open(linearized, limits);
+    },
+    ErrorCode::LIMIT);
+  limits = {};
+  limits.maxSyntaxBytes = 32;
+  rejects(
+    [&] {
+      open(linearized, limits);
+    },
+    ErrorCode::LIMIT);
+  limits = {};
+  limits.maxObjects = 2;
+  rejects(
+    [&] {
+      open(linearized, limits);
+    },
+    ErrorCode::LIMIT);
+  std::stop_source stop;
+  stop.request_stop();
+  rejects(
+    [&] {
+      open(linearized, {}, stop.get_token());
+    },
+    ErrorCode::CANCELLED);
+}
+
 void limitsAndCallbacks() {
   auto limits = Limits{};
   limits.maxFileBytes = 1;
@@ -431,6 +512,7 @@ int main() {
     ordinary();
     rotations();
     profile();
+    linearizedClassification();
     limitsAndCallbacks();
     decodersAndConcurrency();
     std::cout << "Passed standalone PDF core contracts.\n";

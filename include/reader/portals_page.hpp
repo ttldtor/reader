@@ -17,7 +17,9 @@ struct PortalsPagePresentation {
  * Creation is cold. Each page gets a separate source identity; switching pages cannot
  * publish an old page's tile under a new page number. A null source provides an inert
  * one-pixel image for an initially hidden viewport. The root charges retained RGB and
- * resampling overlap; backend-specific codec scratch keeps its existing format limits.
+ * resampling overlap. For vertical scrolling the provider retains at most one
+ * immutable tile alias in the same raster domain and releases it on replacement
+ * or source destruction. Backend-specific codec scratch keeps its existing limits.
  * @param book Immutable Reader source, or null placeholder. @param page Zero-based index.
  * @param budget Shared aggregate root. @param raster Domain on that root.
  * @param limits Reader decoder caps. @param options SDK tile/zoom capacities.

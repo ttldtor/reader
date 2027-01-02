@@ -5,6 +5,7 @@
 #include "reader_pdf/pdf.hpp"
 #include "test_font_fixture.hpp"
 #include <algorithm>
+#include <cstdlib>
 #include <iostream>
 
 namespace {
@@ -77,7 +78,41 @@ void sharedFontPages() {
   auto image = document.renderPage(PAGE_COUNT - 1, 450, 1000, {}, [&](std::size_t) {
     document = open(mixed());
   });
-  check(std::count(image.pixels.begin(), image.pixels.end(), 0) > 5000, "Cached glyphs lost after reentrant admission");
+  // Integrate coverage so the assertion also accepts antialiased narrow strokes.
+  std::size_t ink{};
+
+  for (auto component : image.pixels) {
+    ink += 255 - component;
+  }
+
+  check(ink > 5000 * 255, "Cached glyphs lost after reentrant admission");
+}
+
+void denseText() {
+  std::string source = "BT /F 10 Tf 12 TL 10 980 Td ";
+  for (int line = 0; line < 80; ++line) {
+    source += "(A regular paragraph filled with words on a page of editable text.) Tj T* ";
+  }
+  source += "ET";
+  auto document = open(classic({"<< /Type /Catalog /Pages 2 0 R >>",
+                                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 450 1000] "
+                                "/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>",
+                                streamBytes(source), "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"}));
+
+  // Compare the first and last line after thousands of glyphs have shared
+  // the default render budget. Fractional coverage can round differently
+  // after translation, so allow one pixel of total RGB error per line.
+  const auto image = document.renderPage(0, 900, 2000);
+  const auto stride = image.width * 3;
+  const auto first = image.pixels.begin() + 24 * stride;
+  const auto last = first + 79 * 24 * stride;
+  check(std::count(first, first + 24 * stride, 0) > 500, "Empty first text row");
+  int difference{};
+  for (std::size_t i = 0; i < 24 * stride; ++i) {
+    difference += std::abs(int(first[i]) - int(last[i]));
+  }
+  check(difference <= 3 * 255, "Dense text changed across rows");
 }
 
 void outlineBudget() {
@@ -101,6 +136,7 @@ void outlineBudget() {
 void content() {
   outlineBudget();
   sharedFontPages();
+  denseText();
   const auto packedPage = open(packed(
     [](const std::string &s) {
       return s;
