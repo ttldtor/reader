@@ -3,7 +3,7 @@
 `reader.pdf_comparison` compares PDFium with the experimental C++ PDF reader in
 one process. The CTest target uses generated, self-contained files with classic
 cross-reference tables. The corpus contains an RGB scan, a two-page RGB and
-monochrome scan, a JPEG scan, a four-color orientation scan, and the original
+monochrome scan, JPEG and Flate scans, a four-color orientation scan, and the original
 Reader vector fixture.
 
 For each supported page the check compares source identity, title, page and
@@ -15,7 +15,7 @@ a mean difference of 12 for interpolation. This is not a claim of pixel-identica
 rendering for arbitrary images. The vector fixture must be
 rejected by `NATIVE_ONLY`. `PREFER_NATIVE` must retain the PDFium result, including
 its local outline. The tests also check pre-cancellation and source and pixel
-limits.
+limits, changes to the opened file, admission exceptions and decoded size mismatches.
 
 The executable is also a local diagnostic. Its `--help` describes the command,
 inputs, outputs, exit codes, and side effects in English and Russian. To compare
@@ -40,10 +40,12 @@ is a potential external graphics corpus and has separate distribution terms.
 ## Русская справка
 
 Тест `reader.pdf_comparison` сравнивает два движка в одном процессе. Проверяются
-сгенерированные RGB-сканы, двухстраничный документ с оттенками серого, JPEG и
+сгенерированные RGB-сканы, двухстраничный документ с оттенками серого, JPEG, Flate и
 исходный пример Reader с векторной графикой. Размеры, отпечаток, оглавление,
 допуск памяти и ошибки пикселей сравниваются отдельно. Допустимая ошибка для
-сканов — не более 12 на канал и 2 в среднем. Она не доказывает полную
+однотонных сканов — не более 12 на канал и 2 в среднем. Для четырёхцветного
+скана отдельно проверяются углы и средняя ошибка до 12 из-за разницы в
+интерполяции. Корпус не доказывает полную
 совместимость для произвольных изображений.
 
 Запуск `reader_pdf_comparison_tests --file FILE` сравнивает существующий

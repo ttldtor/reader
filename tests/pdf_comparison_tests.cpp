@@ -5,6 +5,7 @@
 #include "pdf_scan_fixtures.hpp"
 #include "reader/image.hpp"
 #include "reader/pdf.hpp"
+#include <reader_pdf/pdf.hpp>
 
 #include <algorithm>
 #include <array>
@@ -224,6 +225,22 @@ void cancellationAndLimits(const fs::path &path) {
     },
     ErrorCode::LIMIT_EXCEEDED, "Pixel limit was not enforced");
   require(calls == 0, "A rejected pixel limit reached admission");
+
+  struct Rejected final : reader_pdf::Error {
+    Rejected() : reader_pdf::Error(reader_pdf::ErrorCode::LIMIT, "Rejected by caller") {
+    }
+  };
+
+  try {
+    source->renderPage(0, {}, [&](std::size_t) {
+      ++calls;
+      throw Rejected();
+    });
+    require(false, "Admission exception was lost");
+  } catch (const Rejected &) {
+    require(calls == 1, "Rejected admission was retried");
+  }
+
   options.maxFileBytes = 1;
   rejects(
     [&] {
@@ -240,11 +257,14 @@ void fixtures() {
   const auto single = files.write("rgb.pdf", scanPdf({{1, 1, false, false, rgb}}));
   const auto multiple = files.write("multipage.pdf", scanPdf({{1, 1, false, false, rgb}, {1, 1, true, false, gray}}));
   const auto jpeg = files.write("jpeg.pdf", scanPdf({{4, 4, false, true, scanJpeg()}}));
+  // zlib-compressed single RGB pixel, identical to rgb.pdf.
+  const std::string compressed("\x78\x9c\x33\xaa\xd8\x07\x00\x02\x47\x01\x69", 11);
+  const auto flate = files.write("flate.pdf", scanPdf({{1, 1, false, false, compressed, true}}));
   const auto colors = std::string("\xff\x00\x00\x00\xff\x00\x00\x00\xff\xff\xff\xff", 12);
   const auto pattern = files.write("corners.pdf", scanPdf({{2, 2, false, false, colors}}));
   const auto unsupported = files.write("vector.pdf", originalPdf());
 
-  for (const auto &path : {single, multiple, jpeg}) {
+  for (const auto &path : {single, multiple, jpeg, flate}) {
     for (int dpi : {73, 144}) {
       compare(path, PdfEngine::NATIVE_ONLY, dpi, false, true);
     }
@@ -255,6 +275,30 @@ void fixtures() {
   }
 
   cancellationAndLimits(multiple);
+  compare(single, PdfEngine::PREFER_NATIVE, DEFAULT_PDF_DPI, true, true);
+  const auto wrongSize = files.write("different-dimensions.pdf", scanPdf({{1, 1, false, true, scanJpeg()}}));
+  const auto shortSamples = files.write("short.pdf", scanPdf({{2, 1, false, false, compressed, true}}));
+  PdfOptions preferred;
+  preferred.engine = PdfEngine::PREFER_NATIVE;
+
+  for (const auto &path : {wrongSize, shortSamples}) {
+    const auto source = openPdf(path, preferred);
+    rejects(
+      [&] {
+        render(*source, 0);
+      },
+      ErrorCode::INVALID_IMAGE, "Mismatched scan dimensions must fail rendering");
+  }
+
+  const auto changed = files.write("changed.pdf", scanPdf({{1, 1, false, false, rgb}}));
+  const auto source = openPdf(changed, preferred);
+  std::ofstream(changed, std::ios::binary | std::ios::app) << " ";
+  rejects(
+    [&] {
+      render(*source, 0);
+    },
+    ErrorCode::IO_ERROR, "Changed scan source was rendered");
+
   PdfOptions native;
   native.engine = PdfEngine::NATIVE_ONLY;
   rejects(
