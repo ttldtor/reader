@@ -283,6 +283,11 @@ struct Imports {
       if (found == resources.end())
         fail(ErrorCode::INVALID, "Missing JBIG2 referenced segment");
       const auto &resource = found->second;
+      // Keep every imported prefix within the same object limit before
+      // growth, so later subtraction from that limit remains well defined.
+      if (resource.symbols.size() > budget.limits.maxObjects - symbols.size()) {
+        fail(ErrorCode::LIMIT, "JBIG2 imported symbol count exceeds limit");
+      }
       budget.allocate(resource.symbols.size() * sizeof(Symbols::value_type));
       symbols.insert(symbols.end(), resource.symbols.begin(), resource.symbols.end());
       if (resource.table) {
