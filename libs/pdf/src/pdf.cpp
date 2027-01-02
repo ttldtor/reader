@@ -1241,7 +1241,11 @@ Image Document::renderPage(std::size_t index, std::size_t width, std::size_t hei
   cancelled(stop);
   Image output{width, height, std::vector<std::uint8_t>(bytes)};
   const auto scaled = [](std::size_t value, std::size_t dimension, std::size_t extent) {
-    return static_cast<std::size_t>(static_cast<std::uint64_t>(value) * dimension / extent);
+    // Map the destination pixel center into source space. Both dimensions are
+    // bounded by INT32_MAX, so the doubled product fits in uint64_t.
+    const auto center = 2 * static_cast<std::uint64_t>(value) + 1;
+
+    return static_cast<std::size_t>(center * dimension / (2 * static_cast<std::uint64_t>(extent)));
   };
 
   for (std::size_t y = 0; y < height; ++y) {

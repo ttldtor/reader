@@ -30,7 +30,7 @@ FlateDecode. A synchronous caller-supplied decoder is required for encoded
 images. The decoder returns the authored number of top-down component samples.
 No decoder is bundled with the library.
 
-The rasterizer uses nearest-neighbor sampling and preserves the four page
+The rasterizer uses nearest-neighbor sampling at output pixel centers and preserves the four page
 rotations. It does not promise pixel identity with a different interpolation
 kernel in another renderer.
 

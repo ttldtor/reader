@@ -138,8 +138,15 @@ void metadata(const PageSource &reference, const PageSource &actual) {
   }
 }
 
-void compare(const fs::path &path, PdfEngine candidate, int dpi, bool exact, bool enforceTolerance,
-             bool patterned = false) {
+enum class Comparison {
+  EXACT,
+  UNIFORM,
+  CORNERS,
+  ROTATED,
+  REPORT
+};
+
+void compare(const fs::path &path, PdfEngine candidate, int dpi, Comparison policy) {
   PdfOptions options;
   options.dpi = dpi;
   const auto begin = Clock::now();
@@ -169,7 +176,7 @@ void compare(const fs::path &path, PdfEngine candidate, int dpi, bool exact, boo
               << " candidate_us=" << std::chrono::duration_cast<std::chrono::microseconds>(end - actualStart).count()
               << "\n";
 
-    if (patterned) {
+    if (policy == Comparison::CORNERS) {
       const std::array<std::array<unsigned, 3>, 4> expected{{{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 255}}};
 
       for (std::size_t corner = 0; corner < expected.size(); ++corner) {
@@ -187,9 +194,11 @@ void compare(const fs::path &path, PdfEngine candidate, int dpi, bool exact, boo
       }
 
       require(diff.mean <= 12.0, "Patterned scan mean error exceeded its interpolation allowance");
-    } else if (exact) {
+    } else if (policy == Comparison::ROTATED) {
+      require(diff.mean <= 8.0, "Rotated gray pattern exceeds the sampling tolerance");
+    } else if (policy == Comparison::EXACT) {
       require(diff.maximum == 0, "Fallback raster differs from PDFium");
-    } else if (enforceTolerance) {
+    } else if (policy == Comparison::UNIFORM) {
       // Independent interpolation can affect edge pixels. Both the worst error
       // and the whole-page mean are bounded, so missing content cannot pass.
       require(diff.maximum <= 12 && diff.mean <= 2.0, "Scan RGB differs beyond the documented tolerance");
@@ -266,16 +275,31 @@ void fixtures() {
 
   for (const auto &path : {single, multiple, jpeg, flate}) {
     for (int dpi : {73, 144}) {
-      compare(path, PdfEngine::NATIVE_ONLY, dpi, false, true);
+      compare(path, PdfEngine::NATIVE_ONLY, dpi, Comparison::UNIFORM);
     }
   }
 
   for (int dpi : {73, 144}) {
-    compare(pattern, PdfEngine::NATIVE_ONLY, dpi, false, true, true);
+    compare(pattern, PdfEngine::NATIVE_ONLY, dpi, Comparison::CORNERS);
   }
 
+  // Fractional geometry exercises resampling with different horizontal and
+  // vertical ratios. Include all quarter turns on a non-square source.
+  std::vector<ScanPage> rotated;
+  for (const int rotation : {0, 90, 180, 270}) {
+    std::string stripes;
+    for (int y = 0; y < 24; ++y) {
+      for (int x = 0; x < 32; ++x) {
+        stripes += static_cast<char>(32 + 60 * ((x + y + 2 * (rotation / 90)) % 4));
+      }
+    }
+
+    rotated.push_back({32, 24, true, false, stripes, false, rotation, "90.5", "125.25"});
+  }
+
+  compare(files.write("rotated.pdf", scanPdf(rotated)), PdfEngine::NATIVE_ONLY, 144, Comparison::ROTATED);
   cancellationAndLimits(multiple);
-  compare(single, PdfEngine::PREFER_NATIVE, DEFAULT_PDF_DPI, true, true);
+  compare(single, PdfEngine::PREFER_NATIVE, DEFAULT_PDF_DPI, Comparison::EXACT);
   const auto wrongSize = files.write("different-dimensions.pdf", scanPdf({{1, 1, false, true, scanJpeg()}}));
   const auto shortSamples = files.write("short.pdf", scanPdf({{2, 1, false, false, compressed, true}}));
   PdfOptions preferred;
@@ -306,7 +330,7 @@ void fixtures() {
       openPdf(unsupported, native);
     },
     ErrorCode::UNSUPPORTED_FORMAT, "Native-only mode must reject a vector page instead of silently falling back");
-  compare(unsupported, PdfEngine::PREFER_NATIVE, DEFAULT_PDF_DPI, true, true);
+  compare(unsupported, PdfEngine::PREFER_NATIVE, DEFAULT_PDF_DPI, Comparison::EXACT);
   std::cout << "PDF comparison corpus passed.\n";
 }
 
@@ -338,7 +362,7 @@ template <class Character> int run(int argc, Character **argv) {
 
   try {
     if (argc == 3) {
-      compare(fs::path(argv[2]), PdfEngine::NATIVE_ONLY, DEFAULT_PDF_DPI, false, false);
+      compare(fs::path(argv[2]), PdfEngine::NATIVE_ONLY, DEFAULT_PDF_DPI, Comparison::REPORT);
     } else {
       fixtures();
     }

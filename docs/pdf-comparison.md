@@ -3,7 +3,7 @@
 `reader.pdf_comparison` compares PDFium with the experimental C++ PDF reader in
 one process. The CTest target uses generated, self-contained files with classic
 cross-reference tables. The corpus contains an RGB scan, a two-page RGB and
-monochrome scan, JPEG and Flate scans, a four-color orientation scan, and the original
+monochrome scan, JPEG and Flate scans, a four-color orientation scan, a striped grayscale pattern at all four quarter turns, and the original
 Reader vector fixture.
 
 For each supported page the check compares source identity, title, page and
@@ -11,7 +11,8 @@ outline metadata, image dimensions, RGB allocation admission, maximum and mean
 per-channel error. The generated scans allow a maximum channel error of 12 and
 a mean channel error of 2.0. These bounds cover small decoder or sampling
 differences. The four-color scan checks individual corner positions and allows
-a mean difference of 12 for interpolation. This is not a claim of pixel-identical
+a mean difference of 12 for interpolation. Four non-square grayscale pages with
+fractional dimensions at 144 DPI allow a mean difference of 8 per page. This is not a claim of pixel-identical
 rendering for arbitrary images. The vector fixture must be
 rejected by `NATIVE_ONLY`. `PREFER_NATIVE` must retain the PDFium result, including
 its local outline. The tests also check pre-cancellation and source and pixel
@@ -30,7 +31,7 @@ private temporary directory and removed on exit. A process killed externally may
 leave its temporary directory behind.
 
 The generated corpus represents a narrow set of simple scans. It does not
-qualify transparency, text or font rendering, rotated or cropped pages,
+qualify transparency, text or font rendering, arbitrary transforms or cropped pages,
 JPEG 2000, JBIG2, metadata recovery, malformed documents, or PDF rendering in
 general. A future broader corpus should compare representative inputs and report
 whole-page and local discrepancies. Do not silently downgrade an unsupported
@@ -45,7 +46,8 @@ is a potential external graphics corpus and has separate distribution terms.
 допуск памяти и ошибки пикселей сравниваются отдельно. Допустимая ошибка для
 однотонных сканов — не более 12 на канал и 2 в среднем. Для четырёхцветного
 скана отдельно проверяются углы и средняя ошибка до 12 из-за разницы в
-интерполяции. Корпус не доказывает полную
+интерполяции. Для полосатого скана при четырёх поворотах допустимо до 8 в среднем
+на каждой странице. Корпус не доказывает полную
 совместимость для произвольных изображений.
 
 Запуск `reader_pdf_comparison_tests --file FILE` сравнивает существующий

@@ -39,6 +39,9 @@ struct ScanPage {
   bool jpeg;
   std::string samples;
   bool flate{};
+  int rotation{};
+  std::string widthPoints{"72"};
+  std::string heightPoints{"72"};
 };
 
 /** @brief Construct an unencrypted PDF with original image streams and classic xref.
@@ -60,7 +63,8 @@ inline std::string scanPdf(const std::vector<ScanPage> &pages) {
     const auto &page = pages[index];
     const auto imageId = 4 + 3 * index;
     const auto contentId = 5 + 3 * index;
-    objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << /XObject << /Im0 " +
+    objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + page.widthPoints + " " + page.heightPoints +
+                      "] /Rotate " + std::to_string(page.rotation) + " /Resources << /XObject << /Im0 " +
                       std::to_string(imageId) + " 0 R >> >> /Contents " + std::to_string(contentId) + " 0 R >>");
     const auto filter = page.jpeg ? " /Filter /DCTDecode" : page.flate ? " /Filter /FlateDecode" : "";
     const auto color = page.gray ? "/DeviceGray" : "/DeviceRGB";
@@ -68,7 +72,7 @@ inline std::string scanPdf(const std::vector<ScanPage> &pages) {
                       std::to_string(page.height) + " /ColorSpace " + color + " /BitsPerComponent 8" + filter +
                       " /Length " + std::to_string(page.samples.size()) + " >>\nstream\n" + page.samples +
                       "\nendstream");
-    const std::string commands = "q 72 0 0 72 0 0 cm /Im0 Do Q\n";
+    const std::string commands = "q " + page.widthPoints + " 0 0 " + page.heightPoints + " 0 0 cm /Im0 Do Q\n";
     objects.push_back("<< /Length " + std::to_string(commands.size()) + " >>\nstream\n" + commands + "endstream");
   }
 

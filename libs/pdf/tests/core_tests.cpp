@@ -116,6 +116,12 @@ void ordinary() {
   pixel(image, 0, 5, {0, 0, 255});
   pixel(image, 7, 5, {255, 255, 255});
 
+  const auto uneven = doc.renderPage(0, 3, 3);
+  pixel(uneven, 0, 0, {255, 0, 0});
+  pixel(uneven, 1, 0, {0, 255, 0});
+  pixel(uneven, 0, 1, {0, 0, 255});
+  pixel(uneven, 1, 1, {255, 255, 255});
+
   const auto gray = Document::open(pdf({}, {}, true)).renderPage(0, 2, 2);
   pixel(gray, 0, 0, {0, 0, 0});
   pixel(gray, 1, 0, {85, 85, 85});
