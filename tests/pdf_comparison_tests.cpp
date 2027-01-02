@@ -1,0 +1,318 @@
+// Copyright (c) 2027 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
+#include "pdf_fixtures.hpp"
+#include "pdf_scan_fixtures.hpp"
+#include "reader/image.hpp"
+#include "reader/pdf.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <stop_token>
+#include <string_view>
+
+namespace {
+namespace fs = std::filesystem;
+using namespace reader;
+using Clock = std::chrono::steady_clock;
+
+void require(bool condition, std::string_view message) {
+  if (!condition) {
+    throw std::runtime_error(std::string(message));
+  }
+}
+
+template <class F> void rejects(F operation, ErrorCode expected, std::string_view message) {
+  try {
+    operation();
+  } catch (const ReaderError &error) {
+    require(error.code == expected, message);
+
+    return;
+  }
+
+  throw std::runtime_error(std::string(message));
+}
+
+class Fixtures final {
+public:
+  Fixtures()
+      : root_(fs::temp_directory_path() /
+              ("reader-pdf-comparison-" + std::to_string(Clock::now().time_since_epoch().count()))) {
+    require(fs::create_directory(root_), "Cannot create a private fixture directory");
+  }
+
+  ~Fixtures() {
+    std::error_code ignored;
+
+    if (root_.parent_path() == fs::temp_directory_path() &&
+        root_.filename().string().starts_with("reader-pdf-comparison-")) {
+      fs::remove_all(root_, ignored);
+    }
+  }
+
+  fs::path write(std::string_view name, const std::string &bytes) const {
+    const auto path = root_ / name;
+    std::ofstream out(path, std::ios::binary);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    require(static_cast<bool>(out), "Cannot write PDF fixture");
+
+    return path;
+  }
+
+private:
+  fs::path root_;
+};
+
+std::shared_ptr<const RgbImage> render(const PageSource &source, std::size_t page, std::stop_token stop = {}) {
+  unsigned calls{};
+  std::size_t admitted{};
+  auto pixels = source.renderPage(
+    page, {},
+    [&](std::size_t bytes) {
+      ++calls;
+      admitted = bytes;
+    },
+    stop);
+  require(calls == 1 && pixels && admitted == pixels->pixels.size(), "RGB admission contract changed");
+  require(pixels->size.width > 0 && pixels->size.height > 0 &&
+            pixels->pixels.size() == static_cast<std::size_t>(pixels->size.width) * pixels->size.height * 3,
+          "Invalid owning RGB buffer");
+
+  return pixels;
+}
+
+struct Differences {
+  unsigned maximum{};
+  double mean{};
+  std::size_t changed{};
+};
+
+Differences differences(const RgbImage &reference, const RgbImage &actual) {
+  require(reference.size.width == actual.size.width && reference.size.height == actual.size.height &&
+            reference.pixels.size() == actual.pixels.size(),
+          "PDF raster dimensions differ");
+  Differences result;
+  std::uint64_t total{};
+
+  for (std::size_t index = 0; index < reference.pixels.size(); ++index) {
+    const auto value = static_cast<unsigned>(
+      std::abs(static_cast<int>(reference.pixels[index]) - static_cast<int>(actual.pixels[index])));
+    result.maximum = std::max(result.maximum, value);
+    result.changed += value != 0;
+    total += value;
+  }
+
+  result.mean = static_cast<double>(total) / reference.pixels.size();
+
+  return result;
+}
+
+void metadata(const PageSource &reference, const PageSource &actual) {
+  require(reference.sourcePath() == actual.sourcePath() && reference.format() == BookFormat::PDF &&
+            actual.format() == BookFormat::PDF && reference.title() == actual.title(),
+          "PDF metadata changed");
+  require(reference.fingerprint() == actual.fingerprint(), "PDF saved-position fingerprint changed");
+  require(reference.pages().size() == actual.pages().size(), "PDF page count changed");
+
+  for (std::size_t index = 0; index < reference.pages().size(); ++index) {
+    require(reference.pages()[index].id == actual.pages()[index].id &&
+              reference.pages()[index].encodedBytes == actual.pages()[index].encodedBytes,
+            "PDF page identity changed");
+  }
+
+  require(reference.outline().size() == actual.outline().size(), "PDF outline size changed");
+
+  for (std::size_t index = 0; index < reference.outline().size(); ++index) {
+    const auto &left = reference.outline()[index];
+    const auto &right = actual.outline()[index];
+    require(left.title == right.title && left.page == right.page && left.depth == right.depth,
+            "PDF outline destination changed");
+  }
+}
+
+void compare(const fs::path &path, PdfEngine candidate, int dpi, bool exact, bool enforceTolerance,
+             bool patterned = false) {
+  PdfOptions options;
+  options.dpi = dpi;
+  const auto begin = Clock::now();
+  auto reference = openPdf(path, options);
+  const auto afterReferenceOpen = Clock::now();
+  options.engine = candidate;
+  auto actual = openPdf(path, options);
+  const auto afterActualOpen = Clock::now();
+  metadata(*reference, *actual);
+  std::cout << "open dpi=" << dpi << " pages=" << reference->pages().size() << " pdfium_us="
+            << std::chrono::duration_cast<std::chrono::microseconds>(afterReferenceOpen - begin).count()
+            << " candidate_us="
+            << std::chrono::duration_cast<std::chrono::microseconds>(afterActualOpen - afterReferenceOpen).count()
+            << "\n";
+
+  for (std::size_t page = 0; page < reference->pages().size(); ++page) {
+    const auto referenceStart = Clock::now();
+    auto left = render(*reference, page);
+    const auto actualStart = Clock::now();
+    auto right = render(*actual, page);
+    const auto end = Clock::now();
+    const auto diff = differences(*left, *right);
+    std::cout << "page=" << page + 1 << " rgb=" << left->size.width << "x" << left->size.height
+              << " bytes=" << left->pixels.size() << " max=" << diff.maximum << " mean=" << diff.mean
+              << " changed_channels=" << diff.changed << " pdfium_us="
+              << std::chrono::duration_cast<std::chrono::microseconds>(actualStart - referenceStart).count()
+              << " candidate_us=" << std::chrono::duration_cast<std::chrono::microseconds>(end - actualStart).count()
+              << "\n";
+
+    if (patterned) {
+      const std::array<std::array<unsigned, 3>, 4> expected{{{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 255}}};
+
+      for (std::size_t corner = 0; corner < expected.size(); ++corner) {
+        const auto x = (corner % 2 == 0 ? left->size.width / 8 : left->size.width * 7 / 8);
+        const auto y = (corner / 2 == 0 ? left->size.height / 8 : left->size.height * 7 / 8);
+        const auto offset = (static_cast<std::size_t>(y) * left->size.width + x) * 3;
+
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+          for (const auto *image : {left.get(), right.get()}) {
+            require(std::abs(static_cast<int>(image->pixels[offset + channel]) -
+                             static_cast<int>(expected[corner][channel])) <= 12,
+                    "A scan corner changed color, position, or orientation");
+          }
+        }
+      }
+
+      require(diff.mean <= 12.0, "Patterned scan mean error exceeded its interpolation allowance");
+    } else if (exact) {
+      require(diff.maximum == 0, "Fallback raster differs from PDFium");
+    } else if (enforceTolerance) {
+      // Independent interpolation can affect edge pixels. Both the worst error
+      // and the whole-page mean are bounded, so missing content cannot pass.
+      require(diff.maximum <= 12 && diff.mean <= 2.0, "Scan RGB differs beyond the documented tolerance");
+    }
+  }
+}
+
+void cancellationAndLimits(const fs::path &path) {
+  PdfOptions options;
+  options.engine = PdfEngine::NATIVE_ONLY;
+  const auto source = openPdf(path, options);
+  std::stop_source cancelled;
+  cancelled.request_stop();
+  unsigned calls{};
+  rejects(
+    [&] {
+      source->renderPage(
+        0, {},
+        [&](std::size_t) {
+          ++calls;
+        },
+        cancelled.get_token());
+    },
+    ErrorCode::IO_ERROR, "Pre-cancelled rendering must report IO_ERROR");
+  require(calls == 0, "Pre-cancelled rendering admitted memory");
+  Limits small;
+  small.maxImagePixels = 1;
+  rejects(
+    [&] {
+      source->renderPage(0, small, [&](std::size_t) {
+        ++calls;
+      });
+    },
+    ErrorCode::LIMIT_EXCEEDED, "Pixel limit was not enforced");
+  require(calls == 0, "A rejected pixel limit reached admission");
+  options.maxFileBytes = 1;
+  rejects(
+    [&] {
+      openPdf(path, options);
+    },
+    ErrorCode::LIMIT_EXCEEDED, "PDF source byte limit was not enforced");
+}
+
+void fixtures() {
+  using namespace reader::test_pdf;
+  Fixtures files;
+  const auto rgb = std::string("\x32\x78\xbe", 3);
+  const auto gray = std::string("\x80", 1);
+  const auto single = files.write("rgb.pdf", scanPdf({{1, 1, false, false, rgb}}));
+  const auto multiple = files.write("multipage.pdf", scanPdf({{1, 1, false, false, rgb}, {1, 1, true, false, gray}}));
+  const auto jpeg = files.write("jpeg.pdf", scanPdf({{4, 4, false, true, scanJpeg()}}));
+  const auto colors = std::string("\xff\x00\x00\x00\xff\x00\x00\x00\xff\xff\xff\xff", 12);
+  const auto pattern = files.write("corners.pdf", scanPdf({{2, 2, false, false, colors}}));
+  const auto unsupported = files.write("vector.pdf", originalPdf());
+
+  for (const auto &path : {single, multiple, jpeg}) {
+    for (int dpi : {73, 144}) {
+      compare(path, PdfEngine::NATIVE_ONLY, dpi, false, true);
+    }
+  }
+
+  for (int dpi : {73, 144}) {
+    compare(pattern, PdfEngine::NATIVE_ONLY, dpi, false, true, true);
+  }
+
+  cancellationAndLimits(multiple);
+  PdfOptions native;
+  native.engine = PdfEngine::NATIVE_ONLY;
+  rejects(
+    [&] {
+      openPdf(unsupported, native);
+    },
+    ErrorCode::UNSUPPORTED_FORMAT, "Native-only mode must reject a vector page instead of silently falling back");
+  compare(unsupported, PdfEngine::PREFER_NATIVE, DEFAULT_PDF_DPI, true, true);
+  std::cout << "PDF comparison corpus passed.\n";
+}
+
+void help() {
+  std::cout << "Compare Reader PDF engines using owned scan fixtures and optional local PDF.\n"
+               "Usage: reader_pdf_comparison_tests [--file FILE] [--help]\n"
+               "Without arguments run the fixture corpus. --file compares one existing local PDF.\n"
+               "Both engines execute in this process. No network or user files are modified.\n"
+               "Print metadata, page sizes, per-channel differences and timings in microseconds.\n"
+               "Exit 0 for pass/help, 1 for a mismatch, unsupported document or I/O error, 2 for usage.\n"
+               "RU: сравнение PDF-движков на встроенных образцах или локальном файле --file.\n"
+               "Выводятся размер страниц, различия цветов и время. Входной файл не меняется.\n"
+               "Коды: 0 — успех/справка, 1 — несовпадение или ошибка, 2 — неверные аргументы.\n";
+}
+} // namespace
+
+template <class Character> int run(int argc, Character **argv) {
+  if (argc == 2 && fs::path(argv[1]) == fs::path("--help")) {
+    help();
+
+    return 0;
+  }
+
+  if (argc != 1 && !(argc == 3 && fs::path(argv[1]) == fs::path("--file"))) {
+    help();
+
+    return 2;
+  }
+
+  try {
+    if (argc == 3) {
+      compare(fs::path(argv[2]), PdfEngine::NATIVE_ONLY, DEFAULT_PDF_DPI, false, false);
+    } else {
+      fixtures();
+    }
+
+    return 0;
+  } catch (const std::exception &error) {
+    std::cerr << "PDF comparison failed: " << error.what() << '\n';
+
+    return 1;
+  }
+}
+
+#if defined(_WIN32) && defined(_MSC_VER)
+int wmain(int argc, wchar_t **argv) {
+  return run(argc, argv);
+}
+#else
+int main(int argc, char **argv) {
+  return run(argc, argv);
+}
+#endif
