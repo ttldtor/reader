@@ -214,6 +214,26 @@ void expandedImages() {
   check(pixelColor(image, 0, 0) == Color{255, 255, 255} && pixelColor(image, 1, 0) == Color{0, 0, 0} &&
           pixelColor(image, 2, 0) == Color{255, 255, 255}, "Packed TIFF differencing");
 
+  const auto chained = imagePdf(1, 1, 8, "/DeviceRGB", "outer",
+                                "/Filter [/FlateDecode /DCTDecode] /DecodeParms [null <<>>]");
+  bool admitted{};
+  unsigned decoded{};
+  const auto nested = Document::open({chained.begin(), chained.end()}, {}, {}, [](auto bytes, auto limit, auto) {
+    check(bytes.size() == 5 && limit >= 3, "Wrong outer Flate input");
+
+    return std::vector<std::uint8_t>{7, 8, 9};
+  });
+  const DecodeImage jpeg = [&](auto bytes, auto type, auto width, auto height, auto channels, auto) {
+    check(admitted && type == ImageEncoding::JPEG && width == 1 && height == 1 && channels == 3 &&
+            bytes.size() == 3 && bytes[0] == 7 && bytes[2] == 9, "Filtered JPEG lost owner or admission order");
+    ++decoded;
+
+    return std::vector<std::uint8_t>{40, 100, 200};
+  };
+  image = nested.renderPage(0, 1, 1, jpeg, [&](auto) { admitted = true; });
+  check(decoded == 1 && pixelColor(image, 0, 0) == Color{40, 100, 200}, "Filtered JPEG decoding");
+  bad(chained, ErrorCode::UNSUPPORTED);
+
   const auto color = imagePdf(1, 1, 8, "[/ICCBased 6 0 R]", std::string{char(40), char(100), char(200)}, "", false,
                               {streamBytes("Original profile placeholder", "/N 3 /Alternate /DeviceRGB /Range [0 1 0 1 0 1]")});
   check(pixelColor(open(color).renderPage(0, 1, 1), 0, 0) == Color{40, 100, 200}, "ICCBased alternate components");
