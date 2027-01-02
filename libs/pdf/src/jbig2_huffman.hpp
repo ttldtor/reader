@@ -75,6 +75,13 @@ public:
       }
       code -= counts[length];
     }
+    std::erase_if(rows_, [](const auto &row) {
+      return row.length == 0;
+    });
+    std::sort(rows_.begin(), rows_.end(), [&](const auto &a, const auto &b) {
+      budget.charge();
+      return std::pair{a.length, a.code} < std::pair{b.length, b.code};
+    });
   }
 
   Huffman copy(Budget &budget) const {
@@ -85,14 +92,16 @@ public:
     std::uint32_t code{};
     for (unsigned length = 1; length <= 32; ++length) {
       code = (code << 1) | bits.read(1);
-      bits.charge(rows_.size());
-      for (const auto &row : rows_) {
-        if (row.length == length && row.code == code) {
-          if (row.kind == 2)
-            return {};
-          const auto delta = bits.read(row.extra);
-          return row.kind == 1 ? row.first - delta : row.first + delta;
-        }
+      const auto target = std::pair{length, code};
+      const auto found = std::lower_bound(rows_.begin(), rows_.end(), target, [&](const auto &row, const auto key) {
+        bits.charge(1);
+        return std::pair{row.length, row.code} < key;
+      });
+      if (found != rows_.end() && found->length == length && found->code == code) {
+        if (found->kind == 2)
+          return {};
+        const auto delta = bits.read(found->extra);
+        return found->kind == 1 ? found->first - delta : found->first + delta;
       }
     }
     fail(ErrorCode::INVALID, "Unknown JBIG2 Huffman code");
