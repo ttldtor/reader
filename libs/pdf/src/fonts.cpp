@@ -1124,7 +1124,7 @@ Font makeFont(FontSpec spec, const Charge &charge) {
   if (!spec.cff.empty()) {
     charge(1, spec.cff.size() + sizeof(cff::Program) * 2);
     auto font = std::make_shared<const cff::Program>(std::move(spec.cff), spec.identity, std::move(spec.glyphNames),
-                                                     charge, spec.pdfEncoding, spec.winAnsi);
+                                                     charge, spec.pdfEncoding, spec.winAnsi, spec.basicProfile);
 
     return [font = std::move(font)](std::uint32_t code, const Charge &glyphCharge) {
       return font->glyph(code, glyphCharge);
