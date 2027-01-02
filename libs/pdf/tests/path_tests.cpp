@@ -68,6 +68,37 @@ unsigned value(const Image &image, unsigned x, unsigned y, unsigned component = 
   return image.pixels[(y * image.width + x) * 3 + component];
 }
 
+void tiledSpanCoverage() {
+  const Color color{13, 69, 173};
+
+  for (const auto start : {0.0, 0.25, 0.75, 15.0, 15.25, 15.75, 16.0, 16.25}) {
+    for (const auto length : {0.125, 0.5, 1.0, 1.5, 15.0, 16.0, 16.5, 31.0, 48.25}) {
+      const auto end = start + length;
+      Shape shape;
+      shape.color = color;
+      shape.clip = {0, 0, 80, 4};
+      shape.contours = {{{start, 0.25}, {end, 0.25}, {end, 1.75}, {start, 1.75}}};
+      Image image{80, 4, std::vector<std::uint8_t>(80 * 4 * 3, 255)};
+
+      paintShape(image, shape, Matrix{}, {});
+
+      for (std::size_t y = 0; y < image.height; ++y) {
+        for (std::size_t x = 0; x < image.width; ++x) {
+          const auto horizontal = std::max(0.0, std::min(end, double(x) + 1) - std::max(start, double(x)));
+          const auto alpha = (y < 2 ? 0.75 : 0.0) * horizontal;
+
+          for (std::size_t c = 0; c < color.size(); ++c) {
+            const auto expected = std::lround(255 + (double(color[c]) - 255) * alpha);
+
+            check(image.pixels[(y * image.width + x) * 3 + c] == expected,
+                  "A span endpoint or full tile changed fractional coverage");
+          }
+        }
+      }
+    }
+  }
+}
+
 void textCoverageReuse() {
   auto rectangle = std::make_shared<const Glyph>(
     Glyph{1, {{{0, 0}, {2, 0}, {2, 1.5}, {0, 1.5}}}});
@@ -589,6 +620,7 @@ void errorsAndCancellation() {
 
 int main() {
   try {
+    tiledSpanCoverage();
     textCoverageReuse();
     coverageAndCompositing();
     fillsAndTransforms();

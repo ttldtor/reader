@@ -331,15 +331,16 @@ public:
 
     account(charge, to - from);
 
+    auto found = tiles_.lower_bound(from / TILE_WIDTH);
+
     while (from < to) {
       const auto index = from / TILE_WIDTH;
-      auto found = tiles_.find(index);
 
-      if (found == tiles_.end()) {
+      if (found == tiles_.end() || found->first != index) {
         // Include the map node and amortized growth of the active pointer list.
         account(charge, 1,
                 sizeof(Tile) + sizeof(std::size_t) + 4 * sizeof(void *) + 2 * sizeof(decltype(active_)::value_type));
-        found = tiles_.try_emplace(index).first;
+        found = tiles_.try_emplace(found, index);
       }
 
       auto &tile = found->second;
@@ -354,10 +355,25 @@ public:
       const auto offset = index * TILE_WIDTH;
       const auto limit = std::min(to, offset + TILE_WIDTH);
 
-      for (; from < limit; ++from) {
-        tile.samples[from - offset] +=
-          weight * (std::min(end, static_cast<double>(from) + 1) - std::max(begin, static_cast<double>(from)));
+      // Only the two span endpoints can have fractional coverage. Interior
+      // columns add the same scanline weight and need no per-pixel clipping.
+      if (begin > static_cast<double>(from)) {
+        tile.samples[from - offset] += weight * (std::min(end, static_cast<double>(from) + 1) - begin);
+        ++from;
       }
+
+      const auto full = limit - (end < static_cast<double>(limit) ? 1u : 0u);
+
+      for (; from < full; ++from) {
+        tile.samples[from - offset] += weight;
+      }
+
+      if (from < limit) {
+        tile.samples[from - offset] += weight * (end - static_cast<double>(from));
+        ++from;
+      }
+
+      ++found;
     }
   }
 
