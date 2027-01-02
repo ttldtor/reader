@@ -417,7 +417,9 @@ public:
     }
 
     // Avoid a full definitions pass and line-table copies for ordinary text.
-    mayHaveDefinitions = input.find('[') != std::string_view::npos;
+    // Both reference and footnote definitions require the literal closing
+    // delimiter. Inline links and task checkboxes alone need no discovery pass.
+    mayHaveDefinitions = input.find("]:") != std::string_view::npos;
 
     if (mayHaveDefinitions) {
       scratch.chargeProduct(lines.size(), sizeof(Line));
@@ -967,9 +969,40 @@ private:
     Line line;
   };
 
+  static bool plainText(std::string_view input) {
+    for (const char ch : input) {
+      switch (ch) {
+      case '\0':
+      case '\n':
+      case '\\':
+      case '&':
+      case '<':
+      case '[':
+      case '*':
+      case '_':
+      case BACKTICK:
+        return false;
+      }
+    }
+
+    return true;
+  }
+
   void emitInline(std::string_view value, Line source, unsigned depth,
                   const std::vector<SourceSlice> *slices = nullptr) {
     if (collecting) {
+      return;
+    }
+
+    // No delimiters means one normal text event. Keep the same work charge
+    // and source callback without constructing an inline parser per cell.
+    if (!value.empty() && plainText(value)) {
+      work.charge(value.size());
+      const auto &first = slices && !slices->empty() ? slices->front().line : source;
+
+      sink->sourceOffset(first.offset);
+      sink->textPart(TextKind::NORMAL, value);
+
       return;
     }
 
@@ -1443,6 +1476,16 @@ private:
       }
 
       const auto first = index;
+      if (index + 1 == lines.size() || blank(lines[index + 1])) {
+        // A single line already has a stable owner and a complete offset map.
+        const auto line = stripColumns(lines[index], indentation(lines[index].text));
+
+        inlineBlock(BlockKind::PARAGRAPH, line.text, line, depth);
+        ++index;
+
+        continue;
+      }
+
       std::string paragraph;
       std::vector<SourceSlice> slices;
       unsigned setext{};
