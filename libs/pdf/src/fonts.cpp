@@ -912,6 +912,7 @@ struct StandardDesign {
 };
 
 struct StandardFont {
+  bool extended{};
   bool mono{}, serif{}, bold{}, italic{};
 
   double advance(std::uint32_t code) const {
@@ -929,6 +930,68 @@ struct StandardFont {
 
   Glyph glyph(std::uint32_t code, const Charge &charge) const {
     charge(1, 0);
+
+    if (extended && (code == 0x2013 || code == 0x2014)) {
+      auto result = glyph('-', charge);
+      const auto width = code == 0x2014 ? 1.0 : .5;
+      for (auto &contour : result.contours) {
+        charge(contour.size(), 0);
+        for (auto &point : contour) {
+          point.x *= width / result.advance;
+        }
+      }
+
+      result.advance = width;
+      return result;
+    }
+
+    if (extended && code == 0x2022) {
+      constexpr unsigned POINTS = 24;
+      charge(POINTS, sizeof(Glyph) + 2 * sizeof(Contour) + (POINTS + 1) * 2 * sizeof(Point));
+      Glyph result;
+      result.advance = .6;
+      Contour ring;
+      for (unsigned n = 0; n <= POINTS; ++n) {
+        const auto angle = 2 * std::numbers::pi * n / POINTS;
+        ring.push_back({.3 + .11 * std::cos(angle), .28 + .11 * std::sin(angle)});
+      }
+
+      result.contours.push_back(std::move(ring));
+      return result;
+    }
+
+    if (extended && code == 0xb0) {
+      auto result = glyph('o', charge);
+      for (auto &contour : result.contours) {
+        charge(contour.size(), 0);
+        for (auto &point : contour) {
+          point.x *= .55;
+          point.y = .55 * point.y + .46;
+        }
+      }
+
+      result.advance *= .55;
+      return result;
+    }
+
+    if (extended && (code == 0xab || code == 0xbb)) {
+      auto first = glyph(code == 0xab ? '<' : '>', charge);
+      auto second = glyph(code == 0xab ? '<' : '>', charge);
+      for (auto *part : {&first, &second}) {
+        for (auto &contour : part->contours) {
+          charge(contour.size(), 0);
+          for (auto &point : contour) {
+            point.x = point.x * .6 + (part == &first ? 0 : .24);
+          }
+        }
+      }
+
+      charge(1, second.contours.size() * sizeof(Contour));
+      first.contours.insert(first.contours.end(), std::make_move_iterator(second.contours.begin()),
+                            std::make_move_iterator(second.contours.end()));
+      first.advance = first.advance * .6 + .24;
+      return first;
+    }
 
     if (code < 32 || code > 126) {
       unsupported("Standard font supports printable ASCII Latin only");
@@ -1034,6 +1097,7 @@ Font makeFont(FontSpec spec, const Charge &charge) {
   }
 
   StandardFont font;
+  font.extended = !spec.basicProfile;
   const auto separator = base.find('-');
   const auto family = base.substr(0, separator);
   const auto variant = separator == base.npos ? std::string_view{} : base.substr(separator + 1);

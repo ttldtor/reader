@@ -73,6 +73,11 @@ void embeddedCff() {
   const auto accent = loadFace(resources, latin)("\xe9");
   check(accent.utf8 == "\xc3\xa9" && accent.glyph->advance == .8 && !accent.glyph->contours.empty());
 
+  const auto implicitDifference = parse("<< /Subtype /TrueType /BaseFont /Test /Encoding "
+                                        "<< /Differences [65 /B] >> /FontDescriptor << /FontFile2 3 0 R >> >>").dictionary;
+  const auto changed = loadFace(resources, implicitDifference)("A");
+  check(changed.utf8 == "B" && changed.glyph->advance == .8);
+
   const auto mac = parse("<< /Subtype /TrueType /BaseFont /Test /Encoding /MacRomanEncoding "
                          "/FontDescriptor << /FontFile2 3 0 R >> /FirstChar 142 /Widths [810] >>")
                      .dictionary;
@@ -86,6 +91,13 @@ void embeddedCff() {
                                    "/FontDescriptor << /FontFile2 3 0 R >> >>")
                                .dictionary;
   check(loadFace(resources, macDifference)(std::string(1, char(142))).utf8 == "A");
+
+  const auto noUnicode = parse("<< /Subtype /Type0 /BaseFont /Test /Encoding /Identity-H "
+                               "/DescendantFonts [<< /Subtype /CIDFontType2 /BaseFont /Test /CIDToGIDMap /Identity "
+                               "/FontDescriptor << /FontFile2 3 0 R >> >>] >>")
+                           .dictionary;
+  const auto unmapped = loadFace(resources, noUnicode)(std::string("\x00\x01", 2));
+  check(unmapped.consumed == 2 && unmapped.utf8 == "\xef\xbf\xbd" && !unmapped.glyph->contours.empty());
 
   source.assign(source.size(), '\0');
   check(face("A").glyph == letter.glyph);
@@ -119,6 +131,14 @@ void embeddedCff() {
   check(face(std::string(1, char(12))).utf8 == "\xef\xbf\xbd" &&
         face(std::string(1, char(12))).glyph->contours.size() == 2);
   check(face(std::string(1, char(141))).utf8 == "\xef\xbf\xbd");
+
+  for (const auto *alias : {"Century-Light", "AB260+Century-Light", "FranklinGothic-DemiCndItal",
+                            "NewCenturySchlbk-Roman", "Calibri,Bold", "Times New Roman,Italic"}) {
+    auto aliased = dictionary;
+    aliased["Subtype"] = namedValue("Type1");
+    aliased["BaseFont"] = namedValue(alias);
+    check(!loadFace(resources, aliased)("A").glyph->contours.empty());
+  }
 
   auto limited = resources.budget.limits;
   resources.budget.limits.basicStructureOnly = true;

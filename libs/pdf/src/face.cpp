@@ -326,6 +326,21 @@ std::string_view substituteFamily(std::string_view base) {
     base.remove_prefix(7);
   }
 
+  const auto tag = base.find('+');
+  if (tag != base.npos && tag >= 5 && tag <= 6 && std::all_of(base.begin(), base.begin() + tag, [](char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+      })) {
+    base.remove_prefix(tag + 1);
+  }
+
+  const auto family = base.substr(0, base.find_first_of(",-"));
+  if (family == "Century" || family == "NewCenturySchlbk" || family == "Times New Roman") {
+    return "Times-Roman";
+  }
+  if (family == "FranklinGothic" || family == "Calibri") {
+    return "Helvetica";
+  }
+
   if (base == "Arial" || base == "ArialMT" || base == "Arial,Bold" || base == "Arial,Italic" ||
       base == "Arial,BoldItalic" || base == "Arial-BoldMT" || base == "Arial-ItalicMT" ||
       base == "Arial-BoldItalicMT") {
@@ -378,8 +393,8 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
   spec.base = name(resources, required(font, "BaseFont"));
   spec.identity = identity;
   spec.basicProfile = budget.limits.basicStructureOnly;
-  spec.bold = spec.base.find("Bold") != std::string::npos;
-  spec.italic = spec.base.find("Italic") != std::string::npos || spec.base.find("Oblique") != std::string::npos;
+  spec.bold = spec.base.find("Bold") != std::string::npos || spec.base.find("Demi") != std::string::npos;
+  spec.italic = spec.base.find("Ital") != std::string::npos || spec.base.find("Oblique") != std::string::npos;
   auto encoding = identity ? Encoding{} : readEncoding(resources, optional(font, "Encoding"));
   spec.winAnsi = encoding.winAnsi;
   spec.pdfEncoding = !encoding.builtin;
@@ -465,12 +480,15 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
     for (const auto &v : values)
       widths[first++] = number(resources, v) / 1000;
   }
-  if (identity && !optional(font, "ToUnicode"))
+  if (identity && !optional(font, "ToUnicode") && budget.limits.basicStructureOnly)
     fail(ErrorCode::UNSUPPORTED, "Identity-H requires ToUnicode");
   const auto *toUnicode = optional(font, "ToUnicode");
   auto mapping = toUnicode ? cmap(resources, *toUnicode, identity) : std::map<unsigned, std::string>{};
   const bool encoded = !spec.cff.empty() || !type1.empty();
-  const bool builtinTrueType = !spec.truetype.empty() && encoding.builtin;
+  const bool builtinTrueType = !spec.truetype.empty() && encoding.builtin && encoding.names.empty();
+  if (!spec.truetype.empty() && !encoding.names.empty()) {
+    spec.pdfEncoding = true;
+  }
   const bool standard = !encoded && spec.truetype.empty();
   if (encoded) {
     for (const auto &[code, glyphName] : encoding.names) {
@@ -564,6 +582,18 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
       charge(1, sizeof(Glyph) + 160);
       auto glyph = engine(identity || encoded || builtinTrueType ? c : scalar, charge);
       if (const auto found = widths.find(c); found != widths.end()) {
+        if (substituted && glyph.advance > 0) {
+          const auto scale = found->second / glyph.advance;
+          for (auto &contour : glyph.contours) {
+            charge(contour.size(), 0);
+            for (auto &point : contour) {
+              point.x *= scale;
+              if (!std::isfinite(point.x)) {
+                fail(ErrorCode::LIMIT, "Substitute glyph width is unrepresentable");
+              }
+            }
+          }
+        }
         glyph.advance = found->second;
       } else if (identity) {
         glyph.advance = defaultWidth;
