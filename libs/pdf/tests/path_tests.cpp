@@ -1,0 +1,362 @@
+// Copyright (c) 2027 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
+#include "content.hpp"
+
+#include <iostream>
+#include <limits>
+
+using namespace reader_pdf;
+using namespace reader_pdf::detail;
+
+namespace {
+void check(bool value, const char *message) {
+  if (!value) {
+    throw std::runtime_error(message);
+  }
+}
+
+struct Fixture {
+  Path path;
+  Style style;
+  Scene scene;
+  std::size_t work{}, bytes{};
+  Charge charge = [&](std::size_t w, std::size_t b) {
+    work += w;
+    bytes += b;
+
+    if (work > 2000000 || bytes > 4000000) {
+      throw Error(ErrorCode::LIMIT, "test budget");
+    }
+  };
+
+  Fixture() {
+    style.clip = {0, 0, 20, 20};
+  }
+
+  bool op(std::string_view name, std::initializer_list<double> args = {}) {
+    return pathOperator(name, args, path, style, scene, charge);
+  }
+
+  Image render(Matrix matrix = {1, 0, 0, -1, 0, 20}) {
+    Image image{20, 20, std::vector<std::uint8_t>(20 * 20 * 3, 255)};
+
+    for (const auto &item : scene) {
+      paintShape(image, std::get<Shape>(item), matrix, charge);
+    }
+
+    return image;
+  }
+};
+
+bool black(const Image &image, unsigned x, unsigned y) {
+  return image.pixels[(y * image.width + x) * 3] == 0;
+}
+
+template <class F> void rejects(ErrorCode code, F call) {
+  try {
+    call();
+  } catch (const Error &error) {
+    check(error.code() == code, "Wrong path failure category");
+    return;
+  }
+
+  throw std::runtime_error("Expected a path failure");
+}
+
+void fillsAndTransforms() {
+  Fixture f;
+
+  check(!f.op("q"), "Unknown operators must be delegated");
+  f.op("re", {2, 3, 4, 5});
+  f.op("f");
+
+  const auto image = f.render();
+
+  check(black(image, 3, 13) && !black(image, 3, 3), "PDF y axis or fill rectangle mismatch");
+  check(f.path.contours.empty() && f.scene.size() == 1, "Painting must consume the path");
+
+  Fixture rotated;
+
+  rotated.op("cm", {1, 0, 0, 1, 2, 3});
+  rotated.op("re", {0, 0, 4, 5});
+  rotated.op("F");
+
+  const auto rotatedImage = rotated.render({0, 1, 1, 0, 0, 0});
+
+  check(black(rotatedImage, 4, 3) && !black(rotatedImage, 2, 3), "Rotation or CTM translation mismatch");
+
+  for (const auto op : {"f", "f*"}) {
+    Fixture hole;
+
+    hole.op("re", {1, 1, 18, 18});
+    hole.op("re", {5, 5, 10, 10});
+    hole.op(op);
+
+    const auto raster = hole.render();
+
+    check(black(raster, 2, 2), "Outer contour is missing");
+    check(black(raster, 10, 10) == (std::string_view(op) == "f"), "Winding/even-odd mismatch");
+  }
+
+  Fixture reverse;
+
+  reverse.op("re", {1, 1, 18, 18});
+  reverse.op("re", {5, 15, 10, -10});
+  reverse.op("f");
+  check(!black(reverse.render(), 10, 10), "Nonzero winding must respect opposite contours");
+
+  Fixture glyph;
+  Shape shape;
+
+  shape.contours = {{{2, 2}, {18, 2}, {10, 18}}, {{8, 6}, {10, 10}, {12, 6}}};
+  shape.clip = glyph.style.clip;
+  glyph.scene.emplace_back(shape);
+  check(black(glyph.render(), 10, 16), "Glyph-style contour fill must use paintShape");
+}
+
+void curvesAndClipping() {
+  Fixture f;
+
+  f.op("m", {2, 2});
+  f.op("c", {2, 18, 18, 18, 18, 2});
+  f.op("v", {17, 1, 16, 2});
+  f.op("y", {14, 3, 12, 2});
+  f.op("h");
+  f.op("f");
+  check(black(f.render(), 10, 10), "Cubic contour was not filled");
+
+  for (const auto clipping : {"W", "W*"}) {
+    Fixture clip;
+
+    clip.op("re", {5, 5, 5, 5});
+    clip.op(clipping);
+    clip.op("n");
+    clip.op("re", {-1000000, -1000000, 2000000, 2000000});
+    clip.op("f");
+
+    const auto image = clip.render();
+
+    check(black(image, 7, 12) && !black(image, 4, 12) && !black(image, 7, 9), "Rectangular clip mismatch");
+    check(clip.work < 1000, "Off-page fill traversal must be bounded by raster");
+  }
+
+  Fixture delayed;
+
+  delayed.op("re", {5, 5, 5, 5});
+  delayed.op("W");
+  delayed.op("S");
+  check(std::get<Shape>(delayed.scene.front()).clip.left == 0 && delayed.style.clip.left == 5,
+        "Clip must be applied after the current painting operation");
+
+  Fixture unsupportedClip;
+
+  unsupportedClip.op("m", {1, 1});
+  unsupportedClip.op("l", {4, 2});
+  unsupportedClip.op("l", {2, 4});
+  rejects(ErrorCode::UNSUPPORTED, [&] {
+    unsupportedClip.op("W");
+  });
+}
+
+void strokesAndColors() {
+  for (unsigned cap = 0; cap <= 2; ++cap) {
+    Fixture f;
+
+    f.op("w", {4});
+    f.op("J", {static_cast<double>(cap)});
+    f.op("m", {5, 10});
+    f.op("l", {15, 10});
+    f.op("S");
+
+    const auto image = f.render();
+
+    check(black(image, 10, 10), "Stroke body missing");
+    check(black(image, 3, 10) == (cap != 0), "Line cap mismatch");
+    check(!black(image, 10, 6), "Stroke width mismatch");
+  }
+
+  for (unsigned join = 0; join <= 2; ++join) {
+    Fixture f;
+
+    f.op("w", {4});
+    f.op("j", {static_cast<double>(join)});
+    f.op("M", {2});
+    f.op("m", {4, 4});
+    f.op("l", {10, 4});
+    f.op("l", {10, 16});
+    f.op("s");
+    check(black(f.render(), 8, 16), "Closed stroke join is missing");
+  }
+
+  for (const auto limit : {1.0, 10.0}) {
+    Fixture miter;
+
+    miter.op("w", {4});
+    miter.op("M", {limit});
+    miter.op("m", {4, 4});
+    miter.op("l", {10, 4});
+    miter.op("l", {10, 16});
+    miter.op("S");
+    check(black(miter.render(), 11, 17) == (limit > 1), "Miter limit must fall back to bevel");
+  }
+
+  Fixture implicitClose, duplicateClose;
+
+  for (auto *closed : {&implicitClose, &duplicateClose}) {
+    closed->op("w", {4});
+    closed->op("m", {4, 4});
+    closed->op("l", {14, 4});
+
+    if (closed == &duplicateClose) {
+      closed->op("l", {14, 4});
+    }
+
+    closed->op("l", {14, 14});
+    closed->op("l", {4, 14});
+
+    if (closed == &duplicateClose) {
+      closed->op("l", {4, 4});
+    }
+
+    closed->op("h");
+    closed->op("S");
+  }
+
+  check(implicitClose.render().pixels == duplicateClose.render().pixels,
+        "Duplicate vertices must preserve closed stroke joins");
+
+  Fixture degenerate;
+
+  degenerate.op("w", {4});
+  degenerate.op("J", {1});
+  degenerate.op("m", {10, 10});
+  degenerate.op("l", {10, 10});
+  degenerate.op("S");
+  check(black(degenerate.render(), 10, 10), "Zero-length round cap must paint a disk");
+
+  for (const auto op : {"B", "B*", "b", "b*"}) {
+    Fixture f;
+
+    f.op("re", {4, 4, 10, 10});
+    f.op(op);
+    check(f.scene.size() == 2 && !std::get<Shape>(f.scene[0]).stroke && std::get<Shape>(f.scene[1]).stroke,
+          "Combined paint must emit fill before stroke");
+  }
+
+  Fixture f;
+
+  f.op("rg", {1, 0.5, 0});
+  check(f.style.fill == Color{255, 128, 0}, "RGB mismatch");
+  f.op("RG", {0, 1, 0});
+  check(f.style.stroke == Color{0, 255, 0}, "Stroke RGB mismatch");
+  f.op("g", {0.5});
+  check(f.style.fill == Color{128, 128, 128}, "Gray mismatch");
+  f.op("G", {0});
+  f.op("k", {0, 1, 1, 0});
+  check(f.style.fill == Color{255, 0, 0}, "CMYK mismatch");
+  f.op("K", {0, 0, 0, 1});
+  check(f.style.stroke == Color{0, 0, 0}, "Stroke CMYK mismatch");
+
+  Fixture afterClose;
+
+  afterClose.op("re", {4, 4, 4, 4});
+  afterClose.op("l", {16, 16});
+  check(afterClose.path.contours.size() == 2 && afterClose.path.closed[0] && !afterClose.path.closed[1],
+        "A segment after closepath must preserve the previous closed subpath");
+  afterClose.op("S");
+  check(black(afterClose.render(), 12, 7), "Segment after closepath must start at the initial point");
+
+  Fixture hairline;
+
+  hairline.op("w", {0});
+  hairline.op("m", {10, 2});
+  hairline.op("l", {10, 18});
+  hairline.op("S");
+
+  const auto hairlineImage = hairline.render({0.1, 0, 0, -1, 0, 20});
+
+  check(black(hairlineImage, 0, 10) && !black(hairlineImage, 1, 10),
+        "Hairline must retain one device-pixel width with unequal raster scales");
+
+  Fixture tinyNonuniform;
+
+  tinyNonuniform.op("cm", {0.000000001, 0, 0, 0.0000000001, 0, 0});
+  tinyNonuniform.op("w", {1000000000});
+  tinyNonuniform.op("m", {0, 0});
+  tinyNonuniform.op("l", {1000000000, 0});
+  rejects(ErrorCode::UNSUPPORTED, [&] {
+    tinyNonuniform.op("S");
+  });
+
+  Fixture shear;
+
+  shear.op("cm", {1, 0, 1, 1, 0, 0});
+  shear.op("re", {1, 1, 3, 3});
+  rejects(ErrorCode::UNSUPPORTED, [&] {
+    shear.op("S");
+  });
+}
+
+void errorsAndCancellation() {
+  Fixture f;
+
+  rejects(ErrorCode::INVALID, [&] {
+    f.op("l", {1, 2});
+  });
+  rejects(ErrorCode::INVALID, [&] {
+    f.op("re", {1});
+  });
+  rejects(ErrorCode::INVALID, [&] {
+    f.op("w", {-1});
+  });
+  rejects(ErrorCode::INVALID, [&] {
+    f.op("j", {0.5});
+  });
+  rejects(ErrorCode::INVALID, [&] {
+    f.op("m", {std::numeric_limits<double>::infinity(), 0});
+  });
+  rejects(ErrorCode::LIMIT, [&] {
+    f.op("m", {1e100, 0});
+  });
+
+  const Charge cancel = [](std::size_t, std::size_t) {
+    throw Error(ErrorCode::CANCELLED, "test cancellation");
+  };
+
+  rejects(ErrorCode::CANCELLED, [&] {
+    pathOperator("m", std::array{1.0, 1.0}, f.path, f.style, f.scene, cancel);
+  });
+  f.op("re", {0, 0, 20, 20});
+  f.op("f");
+
+  Image image{20, 20, std::vector<std::uint8_t>(1200, 255)};
+  std::size_t calls{};
+  const Charge midway = [&](std::size_t, std::size_t) {
+    if (++calls == 30) {
+      throw Error(ErrorCode::CANCELLED, "mid-raster cancellation");
+    }
+  };
+
+  rejects(ErrorCode::CANCELLED, [&] {
+    paintShape(image, std::get<Shape>(f.scene[0]), {1, 0, 0, -1, 0, 20}, midway);
+  });
+  check(calls == 30, "Raster cancellation was not checked cooperatively");
+  check(f.work > 0 && f.bytes > 0, "Work and owned path storage must be charged");
+}
+} // namespace
+
+int main() {
+  try {
+    fillsAndTransforms();
+    curvesAndClipping();
+    strokesAndColors();
+    errorsAndCancellation();
+    std::cout << "Passed PDF path, paint, clipping, limits and cancellation contracts.\n";
+  } catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+
+  return 0;
+}

@@ -87,7 +87,7 @@ Use `--no-images` for text-only reading. Format inspection does not enter the in
 | `--cache-mib N` | Paged-source RGB budget, 16–1024 MiB; default 128. Includes retained pixel owners, not total process memory. |
 | `--page-mib N` | Encoded comic page limit, 1–128 MiB; default 32. |
 | `--no-images` | Hide illustrations and complete PDF/comic page images; navigation remains available. |
-| `--pdf-engine MODE` | `pdfium` (default), `prefer-native` for scans with compatibility fallback, or `native` for strict scan-only reading. |
+| `--pdf-engine MODE` | `pdfium` (default), `prefer-native` for compatibility fallback at open, or `native` to require the C++ engine. |
 | `--pdf-dpi N` | PDF source raster resolution, 36–300 DPI; default 144. Independent of view zoom. |
 | `--djvu-subsample N` | DjVu source pixel reduction: `auto` or 1–16; default `auto`, which fits output to the decoded-pixel limit when possible (otherwise reports an error). Independent of view zoom. |
 | `--state-dir DIR` | Store positions, recent books and the global theme preference in the selected directory. |
@@ -221,10 +221,12 @@ See [format details and inference bounds](formats.md#code-presentation).
 
 ## PDF pages
 
-The experimental C++ engine handles [simple scans](../libs/pdf/README.md)
-in this process. Try `reader --pdf-engine native scan.pdf` to require this path.
+The [experimental C++ engine](../libs/pdf/README.md) handles scans and some
+mixed pages with text, embedded TrueType fonts, paths and local outlines in
+this process. Standard font shapes are approximate. Try
+`reader --pdf-engine native samples/format-original.pdf` to require this path.
 Use `--pdf-engine prefer-native` to let PDFium open unsupported documents, including
-files over the 32 MiB scan profile. Errors during rendering, malformed input and
+files over the 32 MiB input profile. Errors during rendering, malformed input and
 resource failures do not trigger a retry. The PDFium runtime is still required.
 
 By default, Reader uses PDFium to render fixed pages through the same SIXEL viewport as

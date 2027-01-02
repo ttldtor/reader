@@ -1486,6 +1486,21 @@
         "commit": "094612ee33a8dce960cd075537266fdb4788d059"
       },
       "parent": "reader_boost"
+    },
+    {
+      "id": "pdf-core-metrics",
+      "name": "PDF standard font advance metrics",
+      "version": "81d405f87606faa810220dc0917f46213a65e9cd",
+      "source": "https://github.com/matplotlib/matplotlib/tree/81d405f87606faa810220dc0917f46213a65e9cd/lib/matplotlib/mpl-data/fonts/pdfcorefonts",
+      "evidence": [
+        "libs/pdf/src/fonts_metrics.hpp",
+        "libs/pdf/NOTICE.md"
+      ],
+      "role": "adapted static font measurements only, no Matplotlib code",
+      "type": "data",
+      "query": {
+        "commit": "81d405f87606faa810220dc0917f46213a65e9cd"
+      }
     }
   ],
   "metadata": {
@@ -1503,7 +1518,9 @@
     "tools/security/bundled-sources.json": "17438b80edeb3d92d7b7c47cfc0faedce19fe9dc84634f40dbeec7d514355626",
     "src/formats/markdown_unicode.hpp": "242e6d7a93b5b665a25ddc3e1e12b4ecd4257992257e7ba3b39d36bff60659c5",
     "licenses/Unicode-LICENSE.txt": "03a3b92269da0ea598414e4bd3a1684731ab824ee00c25069f1229c8df07210d",
-    "licenses/Boost-LICENSE.txt": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566"
+    "licenses/Boost-LICENSE.txt": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+    "libs/pdf/src/fonts_metrics.hpp": "b7a7cce5b248d4c7ff0b25414ed8ca88eef5707ef98ea39f543f7d399d0745c2",
+    "libs/pdf/NOTICE.md": "0f4be8a2a284337d5f5751516cb6cc3c42ee3d0cf510939e0525d341f3b17a0b"
   },
   "cmake_roots": [
     "CMakeLists.txt",

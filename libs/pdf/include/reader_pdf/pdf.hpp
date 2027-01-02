@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 /** @file
- * @brief Bounded, independent PDF scan parsing and RGB24 page rendering.
+ * @brief Bounded, independent PDF content parsing and RGB24 page rendering.
  */
 #pragma once
 #include <cstddef>
@@ -44,13 +44,27 @@ struct Limits {
   std::size_t maxDepth{64};                      ///< Object syntax and page-tree depth, 1..256.
   std::size_t maxSyntaxBytes{16 * 1024 * 1024};  ///< Conservative cumulative syntax charges.
   std::size_t maxWorkUnits{64 * 1024 * 1024};    ///< Lexer or raster loop work.
-  std::size_t maxDecodedBytes{64 * 1024 * 1024}; ///< A decoded image or returned RGB raster.
+  std::size_t maxDecodedBytes{64 * 1024 * 1024}; ///< Decoded samples per render or RGB raster.
+  std::size_t maxOutlineEntries{100000}; ///< All visited outline nodes, including entries without a destination.
 };
+
+/** @brief Local outline destination in document order. */
+struct Bookmark {
+  std::string title;  ///< Owning UTF-8 title.
+  std::size_t page{}; ///< Zero-based page index.
+  unsigned depth{};   ///< Zero for top-level items.
+};
+
+/** @brief Optional synchronous zlib stream expansion for PDF content, fonts and object data.
+ * Input and stop token are borrowed for this call. The byte limit must be
+ * enforced during expansion. Return the complete owned data or throw.
+ */
+using Inflate = std::function<std::vector<std::uint8_t>(std::span<const std::uint8_t>, std::size_t, std::stop_token)>;
 
 /** @brief Immutable page geometry in PDF points before clockwise rotation. */
 struct PageInfo {
-  double widthPoints{};  ///< Positive MediaBox width, 72 points per inch.
-  double heightPoints{}; ///< Positive MediaBox height.
+  double widthPoints{};  ///< Positive visible width, 72 points per inch.
+  double heightPoints{}; ///< Positive visible height.
   unsigned rotation{};   ///< Clockwise quarter-turn rotation, 0, 90, 180 or 270.
 };
 
@@ -83,7 +97,7 @@ using DecodeImage = std::function<std::vector<std::uint8_t>(std::span<const std:
  */
 using AdmitPixels = std::function<void(std::size_t)>;
 
-/** @brief Immutable accepted PDF scan document with owning source bytes.
+/** @brief Immutable accepted PDF document with owning source bytes.
  * Concurrent const calls use independent decoder and raster state. The callback
  * supplied to each render must itself be safe for that calling context.
  */
@@ -100,6 +114,21 @@ public:
    * render-time decoder is reported before pixel admission.
    */
   static Document open(std::vector<std::uint8_t> bytes, Limits limits = {}, std::stop_token stop = {});
+  /** @brief Open a document with optional Flate support for non-image streams.
+   * @param bytes Owning PDF source moved into the document.
+   * @param limits Positive resource caps as for open().
+   * @param stop Cooperative cancellation between bounded parser steps.
+   * @param inflate Synchronous callback, never retained. Exceptions propagate.
+   * @return Immutable document. Unsupported streams require a compatible engine.
+   */
+  static Document open(std::vector<std::uint8_t> bytes, Limits limits, std::stop_token stop, const Inflate &inflate);
+  /** @return Local outline entries borrowed for the lifetime of the document. */
+  std::span<const Bookmark> outline() const noexcept;
+  /** @param index Checked zero-based page index.
+   * @return Borrowed UTF-8 in content order. No OCR or layout reconstruction is performed.
+   * Throws Error for an invalid index.
+   */
+  const std::string &pageText(std::size_t index) const;
   /** @return Geometry borrowed while this document or one of its copies lives. */
   std::span<const PageInfo> pages() const noexcept;
   /** @return Decoded PDF Title with collapsed control whitespace, or empty text, borrowed as pages(). */

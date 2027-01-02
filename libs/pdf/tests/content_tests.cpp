@@ -1,0 +1,156 @@
+// Copyright (c) 2027 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
+#include "content_fixtures.hpp"
+#include "reader_pdf/pdf.hpp"
+#include "test_font_fixture.hpp"
+#include <algorithm>
+#include <iostream>
+
+namespace {
+using namespace reader_pdf;
+using namespace reader_pdf::test;
+
+void check(bool ok, const char *message) {
+  if (!ok)
+    throw std::runtime_error(message);
+}
+
+Document open(const std::string &pdf, Limits limits = {}) {
+  return Document::open({pdf.begin(), pdf.end()}, limits);
+}
+
+std::string withFont(const std::string &font, const std::string &commands, const std::string &mapping = {}) {
+  const auto bytes = makeTrueTypeFixture();
+  return classic({"<< /Type /Catalog /Pages 2 0 R >>",
+                  "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 160 60] >>",
+                  "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+                  streamBytes(commands), font, "<< /Type /FontDescriptor /FontName /Test /FontFile2 7 0 R >>",
+                  streamBytes(std::string(bytes.begin(), bytes.end()), "/Length1 " + std::to_string(bytes.size())),
+                  streamBytes(mapping),
+                  "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Test /FontDescriptor 6 0 R /CIDToGIDMap /Identity "
+                  "/DW 700 /W [1 [720 820]] >>"});
+}
+
+void text() {
+  const auto latin = open(withFont("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                                   "BT /F1 18 Tf 5 35 Td [(Reader) -300 (PDF)] TJ 0 -25 Td (Chapter 1) Tj ET"));
+  check(latin.pageText(0) == "Reader PDF\nChapter 1", "Text array, spacing or line movement changed");
+  const auto image = latin.renderPage(0, 320, 120);
+  check(std::count(image.pixels.begin(), image.pixels.end(), 0) > 200, "No text ink");
+  const auto ttf = open(withFont("<< /Type /Font /Subtype /TrueType /BaseFont /Test /Encoding /WinAnsiEncoding "
+                                 "/FirstChar 65 /LastChar 66 /Widths [700 800] /FontDescriptor 6 0 R >>",
+                                 "BT /F1 40 Tf 10 10 Td (AB) Tj ET"));
+  check(ttf.pageText(0) == "AB", "TrueType text");
+  const auto glyphs = ttf.renderPage(0, 320, 120);
+  check(std::count(glyphs.pixels.begin(), glyphs.pixels.end(), 0) > 100, "Embedded outline not rendered");
+  const auto composite = open(withFont(
+    "<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding /Identity-H /DescendantFonts [9 0 R] /ToUnicode 8 0 R >>",
+    "BT /F1 40 Tf 10 10 Td <00010002> Tj ET",
+    "begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0001> <0416> endbfchar 1 "
+    "beginbfrange <0002> <0002> [<D83DDE42>] endbfrange endcmap"));
+  check(composite.pageText(0) == "\xd0\x96\xf0\x9f\x99\x82", "ToUnicode map or surrogate pair");
+  const auto cid = composite.renderPage(0, 320, 120);
+  check(std::count(cid.pixels.begin(), cid.pixels.end(), 0) > 100, "CID glyphs not rendered");
+}
+
+void sharedFontPages() {
+  constexpr int PAGE_COUNT = 20;
+  std::string source = "BT /F 10 Tf 12 TL 10 980 Td ";
+  for (int n = 0; n < 40; ++n) {
+    source += "(A regular paragraph filled with words on a page of editable text.) Tj T* ";
+  }
+  source += " ET";
+  std::vector<std::string> objects{"<< /Type /Catalog /Pages 2 0 R >>", "", streamBytes(source),
+                                   "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"};
+  std::string kids;
+  for (int n = 0; n < PAGE_COUNT; ++n) {
+    kids += std::to_string(n + 5) + " 0 R ";
+    objects.push_back(
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 450 1000] /Resources << /Font << /F 4 0 R >> >> /Contents 3 0 R >>");
+  }
+  objects[1] = "<< /Type /Pages /Kids [ " + kids + "] /Count " + std::to_string(PAGE_COUNT) + " >>";
+  auto document = open(classic(objects));
+  check(document.pages().size() == PAGE_COUNT && document.pageText(0).size() == 2639 &&
+          document.pageText(0) == document.pageText(PAGE_COUNT - 1),
+        "Repeated font lost page content");
+  auto image = document.renderPage(PAGE_COUNT - 1, 450, 1000, {}, [&](std::size_t) {
+    document = open(mixed());
+  });
+  check(std::count(image.pixels.begin(), image.pixels.end(), 0) > 5000, "Cached glyphs lost after reentrant admission");
+}
+
+void outlineBudget() {
+  const auto input = classic({"<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+                              "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 50 50] >>",
+                              "<< /Type /Page /Parent 2 0 R /Resources << >> >>",
+                              "<< /Type /Outlines /First 5 0 R /Last 6 0 R /Count 2 >>",
+                              "<< /Title (Group) /Parent 4 0 R /Next 6 0 R >>",
+                              "<< /Title (Last) /Parent 4 0 R /Prev 5 0 R /Dest [3 0 R /Fit] >>"});
+  check(open(input).outline().size() == 1, "Expected only the local destination");
+  Limits limits;
+  limits.maxOutlineEntries = 1;
+  try {
+    (void)open(input, limits);
+    check(false, "Invisible outline item bypassed limit");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::LIMIT, "Outline limit category");
+  }
+}
+
+void content() {
+  outlineBudget();
+  sharedFontPages();
+  const auto packedPage = open(packed(
+    [](const std::string &s) {
+      return s;
+    },
+    false));
+  const auto green = packedPage.renderPage(0, 50, 40);
+  check(green.pixels.at(0) == 0 && green.pixels.at(1) == 255 && green.pixels.at(2) == 0, "Packed page content missing");
+  const auto page = open(mixed());
+  const auto image = page.renderPage(0, 120, 90);
+  const auto pixel = [&](unsigned x, unsigned y) {
+    const auto offset = ((89 - y) * 120 + x) * 3;
+    return image.pixels.at(offset) * 65536 + image.pixels.at(offset + 1) * 256 + image.pixels.at(offset + 2);
+  };
+  check(pixel(8, 10) == 255 && pixel(12, 10) == 0xff0000 && pixel(51, 10) == 255, "Form clipping or transform");
+  check(pixel(60, 12) == 0x00ff00 && pixel(70, 18) == 0xffff00, "Image and path drawing order");
+  check(page.pageText(0).empty(), "Image-only page acquired text");
+  try {
+    (void)page.pageText(1);
+    check(false, "Invalid page index accepted");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::INVALID, "Invalid text index category");
+  }
+  try {
+    auto input = mixed();
+    input.replace(input.find("/Block Do"), 9, "/Block sh");
+    (void)open(input);
+    check(false, "Unknown operator published a partial page");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::UNSUPPORTED, "Unsupported operator category");
+  }
+  try {
+    (void)open(packed(
+      [](const std::string &s) {
+        return s;
+      },
+      true));
+    check(false, "Missing inflater silently ignored");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::UNSUPPORTED, "Inflater error category");
+  }
+}
+} // namespace
+
+int main() {
+  try {
+    content();
+    text();
+    return 0;
+  } catch (const std::exception &error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}

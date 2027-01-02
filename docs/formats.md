@@ -523,8 +523,10 @@ rasterized by the page worker. PDFium may parse additional source structures whi
 indexing or rendering; lazy pixels do not imply that all parser work is deferred.
 
 The default `--pdf-engine pdfium` keeps the full fixed-page behavior.
-The experimental [scan engine](../libs/pdf/README.md) accepts classic xref,
-one full-page RGB or grayscale image per page and raw, JPEG or Flate samples.
+The experimental [C++ engine](../libs/pdf/README.md) accepts classic xref
+tables and a subset of xref and object streams. It paints raw, JPEG and Flate
+images, paths, Form XObjects and text, including embedded TrueType outlines.
+Standard font shapes are approximate. Text stays part of the fixed page in Reader.
 It owns up to 32 MiB of input, indexes at most 10,000 pages and caps decoded
 samples and each RGB raster separately at 64 MiB. Reader's configured limits
 still apply. Nearest-neighbor sampling can differ from PDFium at image edges.

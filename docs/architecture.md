@@ -301,8 +301,12 @@ container kind; the adapter probes/decodes their owned encoded bytes through
 ImageStore without an extra image serialization roundtrip.
 
 Both PDF engines share the Reader page index, DPI rounding, source stamp,
-page IDs and fingerprint calculation. The optional [scan library](../libs/pdf/README.md)
+page IDs and fingerprint calculation. The optional [C++ PDF library](../libs/pdf/README.md)
 owns its input and validates the whole page tree before publishing the document.
+Content streams and nested forms produce ordered image placements, paths and
+glyph runs. Glyphs share immutable font outlines across pages. Each render
+owns its scratch storage. The library exposes UTF-8 text in content order,
+while Reader continues to present fixed pages and local outline entries.
 Reader supplies synchronous JPEG and Flate decoders through the existing image
 and miniz libraries. Decoded samples and codec scratch are separate from the RGB
 output admission. Only unsupported profiles at open can select PDFium in
