@@ -22,7 +22,7 @@ endif()
 option(READER_PDF_BUILD_TESTS "Build standalone PDF core tests" ${PROJECT_IS_TOP_LEVEL})
 if(READER_PDF_BUILD_TESTS)
   enable_testing()
-  foreach(suite IN ITEMS core path font text face content indexed jbig2)
+  foreach(suite IN ITEMS core path font text face content indexed fax jbig2)
     set(test_target reader_pdf_${suite}_tests)
     add_executable(${test_target} tests/${suite}_tests.cpp)
     target_link_libraries(${test_target} PRIVATE reader_pdf::core)
@@ -36,7 +36,7 @@ if(READER_PDF_BUILD_TESTS)
   find_package(Threads REQUIRED)
   target_link_libraries(reader_pdf_indexed_tests PRIVATE Threads::Threads)
   add_custom_target(reader_pdf_all_tests DEPENDS reader_pdf_core_tests reader_pdf_path_tests reader_pdf_indexed_tests
-    reader_pdf_font_tests reader_pdf_text_tests reader_pdf_face_tests reader_pdf_content_tests reader_pdf_jbig2_tests)
+    reader_pdf_font_tests reader_pdf_text_tests reader_pdf_face_tests reader_pdf_content_tests reader_pdf_fax_tests reader_pdf_jbig2_tests)
 endif()
 install(TARGETS reader_pdf_core EXPORT ReaderPdfCoreTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(FILES NOTICE.md DESTINATION ${CMAKE_INSTALL_DATADIR}/ReaderPdfCore)
@@ -60,5 +60,3 @@ if(READER_PDF_BUILD_DOCS)
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     VERBATIM)
 endif()
-
-
