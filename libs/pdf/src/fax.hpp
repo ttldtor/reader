@@ -12,6 +12,7 @@ struct Code {
 };
 
 // ITU-T T.4 tables 2, 3a and 3b. Entries are indexed by run length.
+// https://www.itu.int/rec/T-REC-T.4-199904-S/en
 constexpr std::string_view WHITE_TERMINATING[] = {
   "00110101", "000111",   "0111",     "1000",     "1011",     "1100",     "1110",     "1111",
   "10011",    "10100",    "00111",    "01000",    "001000",   "000011",   "110100",   "110101",
