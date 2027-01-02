@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     check(help_result.returncode == 0, "help exit")
     help_text = help_result.stdout.decode("utf-8")
     for text in ("Usage:", "--inspect", "--library", "--library-root", "--cell-size", "--columns", "--alignment", "--theme",
-                 "--pdf-dpi", "--djvu-subsample", "--no-images", "--state-dir", "--no-state", "--keymap", "--keymap-file", "--memory-mib", "--cache-mib", "--page-mib",
+                 "--pdf-dpi", "--pdf-engine", "--djvu-subsample", "--no-images", "--state-dir", "--no-state", "--keymap", "--keymap-file", "--memory-mib", "--cache-mib", "--page-mib",
                  "--comic-wheel-lines", "--syntax", "--code-language", "--list-code-languages", "--encoding", "--list-encodings", "--text-mode", "Exit codes:"):
         check(text in help_text, f"help missing {text}")
     check(not state.exists(), "help created state")
@@ -88,6 +88,7 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
                  ("--text-mode",), ("--text-mode", "unknown", "book.txt"),
                  ("--djvu-subsample",), ("--djvu-subsample", "0", "book.djvu"),
                  ("--djvu-subsample", "17", "book.djvu"), ("--djvu-subsample", "wrong", "book.djvu"),
+                 ("--pdf-engine",), ("--pdf-engine", "unknown", "book.pdf"),
                  ("--pdf-dpi",), ("--pdf-dpi", "35", "book.pdf"),
                  ("--pdf-dpi", "301", "book.pdf"), ("--pdf-dpi", "abc", "book.pdf"),
                  ("--memory-mib",), ("--memory-mib", "63", "book.fb2"),
@@ -121,6 +122,11 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     disguised = root / "pdf-as-text.txt"
     shutil.copyfile(samples / "format-original.pdf", disguised)
     check(b"Format: PDF" in run("--inspect", "--pdf-dpi", "73", disguised).stdout, "PDF signature must beat suffix")
+    for engine in ("pdfium", "prefer-native"):
+        check(b"Contents: 3" in run("--inspect", "--pdf-engine", engine, disguised).stdout,
+              f"PDF outline lost with {engine}")
+    check(run("--inspect", "--pdf-engine", "native", disguised).returncode == 3,
+          "Strict scan profile must reject the vector sample")
     misleading = root / "epub-as-pdf.pdf"
     shutil.copyfile(samples / "format-original.epub", misleading)
     check(b"Format: EPUB" in run("--inspect", misleading).stdout, "EPUB signature must beat PDF suffix")

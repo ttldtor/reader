@@ -300,7 +300,15 @@ before publication. Existing ComicSource implementations keep `readPage()` and
 container kind; the adapter probes/decodes their owned encoded bytes through
 ImageStore without an extra image serialization roundtrip.
 
-The native PDF source supplies already indexed page descriptors, title, geometry
+Both PDF engines share the Reader page index, DPI rounding, source stamp,
+page IDs and fingerprint calculation. The optional [scan library](../libs/pdf/README.md)
+owns its input and validates the whole page tree before publishing the document.
+Reader supplies synchronous JPEG and Flate decoders through the existing image
+and miniz libraries. Decoded samples and codec scratch are separate from the RGB
+output admission. Only unsupported profiles at open can select PDFium in
+`prefer-native` mode. No page is silently retried by another engine.
+
+The default PDF source supplies already indexed page descriptors, title, geometry
 and optional authored outline. At rendering, PDFium borrows an RGB-owner's buffer
 as BGR storage; conversion to RGB24 happens in that same owning buffer after the
 native render session has closed. No parser pointer or bitmap view is published

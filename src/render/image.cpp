@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include <reader/image.hpp>
+#include "scan_jpeg.hpp"
 
 #include <algorithm>
 #include <array>
@@ -149,6 +150,44 @@ private:
 #include <stb_image.h>
 
 namespace reader {
+std::vector<std::uint8_t> decodeScanJpeg(std::span<const std::uint8_t> data, std::size_t width, std::size_t height,
+                                         unsigned components, std::stop_token stop) {
+  constexpr std::size_t MAX_SAMPLES = 64 * 1024 * 1024;
+
+  if ((components != 1 && components != 3) || !width || !height || width > MAX_SAMPLES / components / height ||
+      data.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) || data.size() < 3 ||
+      data[0] != 0xff || data[1] != 0xd8 || data[2] != 0xff) {
+    throw ReaderError(ErrorCode::INVALID_IMAGE, "Invalid PDF JPEG dimensions or header");
+  }
+
+  const auto length = static_cast<int>(data.size());
+  int x{}, y{}, channels{};
+  const auto matches = [&] {
+    return x == static_cast<int>(width) && y == static_cast<int>(height) && channels == static_cast<int>(components);
+  };
+  DecoderBudgetScope scope({});
+  const auto check = [&](bool success) {
+    if (scope.allocationFailed()) {
+      throw std::bad_alloc();
+    }
+
+    if (stop.stop_requested()) {
+      throw ReaderError(ErrorCode::IO_ERROR, "PDF JPEG decoding cancelled");
+    }
+
+    if (!success || !matches()) {
+      throw ReaderError(ErrorCode::INVALID_IMAGE, "PDF JPEG does not match its image dictionary");
+    }
+  };
+
+  check(stbi_info_from_memory(data.data(), length, &x, &y, &channels) != 0);
+  std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
+    stbi_load_from_memory(data.data(), length, &x, &y, &channels, static_cast<int>(components)), stbi_image_free);
+  check(pixels != nullptr);
+
+  return {pixels.get(), pixels.get() + width * height * components};
+}
+
 namespace {
 constexpr std::size_t MAX_CACHE_BYTES = 64 * 1024 * 1024;
 constexpr std::size_t MAX_CROP_PIXELS = 16 * 1024 * 1024;

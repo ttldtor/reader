@@ -70,7 +70,7 @@ jobs:
           if [[ "$FULL_SUITE" == true ]]; then
             cmake --build "$BUILD_DIR" --parallel 2 2>&1 | tee "$RUNNER_TEMP/sanitizer-build.log"
           else
-            cmake --build "$BUILD_DIR" --parallel 2 --target reader_local_document_tests reader_markdown_tests reader_markdown_inline_tests reader_markdown_compatibility_tests reader_parse_budget_tests reader_http_tests reader_opds_tests reader_text_file_tests reader_csv_file_tests reader_library_service_tests reader_portals_document_tests reader_search_source_tests 2>&1 | tee "$RUNNER_TEMP/sanitizer-build.log"
+            cmake --build "$BUILD_DIR" --parallel 2 --target reader_local_document_tests reader_markdown_tests reader_markdown_inline_tests reader_markdown_compatibility_tests reader_pdf_core_tests reader_parse_budget_tests reader_http_tests reader_opds_tests reader_text_file_tests reader_csv_file_tests reader_library_service_tests reader_portals_document_tests reader_search_source_tests 2>&1 | tee "$RUNNER_TEMP/sanitizer-build.log"
           fi
       - name: Run CTest with sanitizer failures fatal
         shell: python
@@ -80,7 +80,7 @@ jobs:
           build = Path(os.environ['BUILD_DIR'])
           command = ['ctest', '--test-dir', str(build), '--output-on-failure', '--no-tests=error', '--parallel', '2', '--timeout', '120', '--output-junit', str(build / 'sanitizer-tests.xml')]
           if os.environ['FULL_SUITE'] != 'true':
-              expected = ['reader.local_documents', 'reader.markdown', 'reader.markdown_inline', 'reader.markdown_compatibility', 'reader.parse_budget', 'reader.http', 'reader.opds', 'reader.text_file', 'reader.csv_file', 'reader.library_service', 'reader.portals_document', 'reader.search_source']
+              expected = ['reader.local_documents', 'reader.markdown', 'reader.markdown_inline', 'reader.markdown_compatibility', 'reader.pdf_core', 'reader.parse_budget', 'reader.http', 'reader.opds', 'reader.text_file', 'reader.csv_file', 'reader.library_service', 'reader.portals_document', 'reader.search_source']
               pattern = '^(' + '|'.join(re.escape(name) for name in expected) + ')$'
               inventory = json.loads(subprocess.check_output(['ctest', '--test-dir', str(build), '-R', pattern, '--show-only=json-v1'], text=True))
               actual = {test['name'] for test in inventory['tests']}
