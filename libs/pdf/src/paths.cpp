@@ -228,18 +228,31 @@ void emit(const Path &path, const Style &style, Scene &scene, bool stroke, bool 
   }
 
   double scale = 1;
+  double penAspect = 1;
 
   if (stroke) {
     const auto &m = style.ctm;
     const auto x = std::hypot(m.a, m.b), y = std::hypot(m.c, m.d);
     constexpr double RELATIVE_TRANSFORM_TOLERANCE = 1e-8;
 
-    if (x == 0 || y == 0 || std::abs(x - y) > RELATIVE_TRANSFORM_TOLERANCE * std::max(x, y) ||
+    if (x == 0 || y == 0 ||
         std::abs((m.a / x) * (m.c / y) + (m.b / x) * (m.d / y)) > RELATIVE_TRANSFORM_TOLERANCE) {
-      unsupported("Nonuniform PDF stroke transformations are not supported");
+      unsupported("Degenerate or sheared PDF stroke");
     }
 
     scale = x;
+    if (std::abs(x - y) > RELATIVE_TRANSFORM_TOLERANCE * std::max(x, y)) {
+      constexpr double MIN_STROKE_SCALE = 1e-8;
+      if (style.basicStructureOnly || std::min(x, y) < MIN_STROKE_SCALE ||
+          !((m.b == 0 && m.c == 0) || (m.a == 0 && m.d == 0))) {
+        unsupported("Unsupported nonuniform PDF stroke transform");
+      }
+
+      // Normalize the pen to a circle before dashing and constructing
+      // joins. The path is already in page coordinates, including reflections.
+      scale = m.a == 0 ? x : y;
+      penAspect = (m.a == 0 ? y : x) / scale;
+    }
   }
 
   account(charge, 1, 2 * sizeof(Item));
@@ -256,6 +269,19 @@ void emit(const Path &path, const Style &style, Scene &scene, bool stroke, bool 
   shape.closed = path.closed;
   shape.color = stroke ? style.stroke : style.fill;
   shape.clip = style.clip;
+  if (penAspect != 1) {
+    shape.penAspect = penAspect;
+    shape.clip.left /= penAspect;
+    shape.clip.right /= penAspect;
+    for (auto &contour : shape.contours) {
+      account(charge, contour.size());
+      for (auto &point : contour) {
+        point.x /= penAspect;
+        checked(point);
+      }
+    }
+  }
+
   shape.effects = style.effects;
   shape.effects.alpha = stroke ? style.strokeAlpha : style.effects.alpha;
   shape.dash = style.dash;
@@ -1156,7 +1182,10 @@ void paintShape(Image &image, const Shape &shape, const Matrix &toPixels, const 
   validateRaster(image);
 
   if (shape.stroke) {
-    stroke(image, shape, toPixels, charge, context);
+    auto penToPixels = toPixels;
+    penToPixels.a *= shape.penAspect;
+    penToPixels.b *= shape.penAspect;
+    stroke(image, shape, penToPixels, charge, context);
   } else {
     FillBuffers buffers(charge);
     fill(image, shape.contours, shape.color, shape.clip, shape.evenOdd, toPixels, charge, buffers, nullptr, context);

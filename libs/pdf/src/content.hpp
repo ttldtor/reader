@@ -110,6 +110,7 @@ struct Style {
   Matrix ctm;
   Color fill{}, stroke{};
   double width{1};
+  bool basicStructureOnly{};
   unsigned cap{}, join{};
   double miterLimit{10};
   Box clip;
@@ -126,6 +127,7 @@ struct Shape {
   bool evenOdd{};
   bool stroke{};
   double lineWidth{1};
+  double penAspect{1};
   unsigned cap{}, join{};
   double miterLimit{10};
   std::vector<bool> closed;

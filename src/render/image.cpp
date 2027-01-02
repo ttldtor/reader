@@ -150,11 +150,93 @@ private:
 #include <stb_image.h>
 
 namespace reader {
+namespace {
+// stb's public conversion to four output channels produces RGBA. PDF
+// instead needs the original black plane and applies Decode before RGB
+// conversion. Keep the four-plane adapter next to the pinned implementation.
+std::vector<std::uint8_t> jpegInks(std::span<const std::uint8_t> data, std::size_t width, std::size_t height,
+                                   std::stop_token stop, const DecoderBudgetScope &scope) {
+  stbi__context input{};
+  const auto start = [&] {
+    stbi__start_mem(&input, data.data(), static_cast<int>(data.size()));
+    auto decoder = std::make_unique<stbi__jpeg>();
+    decoder->s = &input;
+    stbi__setup_jpeg(decoder.get());
+
+    return decoder;
+  };
+  const auto check = [&](bool ok) {
+    if (scope.allocationFailed()) {
+      throw std::bad_alloc();
+    }
+    if (stop.stop_requested()) {
+      throw ReaderError(ErrorCode::IO_ERROR, "PDF JPEG decoding cancelled");
+    }
+    if (!ok || input.img_x != width || input.img_y != height || input.img_n != 4) {
+      throw ReaderError(ErrorCode::INVALID_IMAGE, "Invalid four-component PDF JPEG");
+    }
+  };
+
+  // Header-only parsing performs no plane allocation. Validate the actual
+  // component count before decoding, as the public info call reports RGB.
+  {
+    auto header = start();
+    check(stbi__decode_jpeg_header(header.get(), STBI__SCAN_header) != 0);
+  }
+
+  auto decoder = start();
+  input.img_n = 0;
+  struct Planes {
+    stbi__jpeg *decoder;
+    ~Planes() {
+      stbi__cleanup_jpeg(decoder);
+    }
+  } planes{decoder.get()};
+
+  check(stbi__decode_jpeg_image(decoder.get()) != 0);
+  const bool ycck = decoder->app14_color_transform == 2;
+  if (!ycck && decoder->app14_color_transform > 0) {
+    throw ReaderError(ErrorCode::UNSUPPORTED_FORMAT, "Unknown four-channel JPEG transform");
+  }
+
+  std::vector<std::uint8_t> result(width * height * 4);
+  std::array<std::vector<std::uint8_t>, 4> rows;
+  for (auto &row : rows) {
+    row.resize(width);
+  }
+  for (std::size_t y = 0; y < height; ++y) {
+    check(true);
+    for (unsigned c = 0; c < 4; ++c) {
+      const auto &plane = decoder->img_comp[c];
+      const auto sx = static_cast<std::size_t>(decoder->img_h_max / plane.h);
+      const auto sy = static_cast<std::size_t>(decoder->img_v_max / plane.v);
+      const auto *line = plane.data + (y / sy) * plane.w2;
+      for (std::size_t x = 0; x < width; ++x) {
+        rows[c][x] = line[x / sx];
+      }
+    }
+
+    auto *row = result.data() + y * width * 4;
+    if (ycck) {
+      decoder->YCbCr_to_RGB_kernel(row, rows[0].data(), rows[1].data(), rows[2].data(), static_cast<int>(width), 4);
+    }
+    for (std::size_t x = 0; x < width; ++x) {
+      for (unsigned c = 0; c < 3; ++c) {
+        row[x * 4 + c] = ycck ? static_cast<std::uint8_t>(255 - row[x * 4 + c]) : rows[c][x];
+      }
+      row[x * 4 + 3] = rows[3][x];
+    }
+  }
+
+  return result;
+}
+} // namespace
+
 std::vector<std::uint8_t> decodeScanJpeg(std::span<const std::uint8_t> data, std::size_t width, std::size_t height,
                                          unsigned components, std::stop_token stop) {
   constexpr std::size_t MAX_SAMPLES = 64 * 1024 * 1024;
 
-  if ((components != 1 && components != 3) || !width || !height || width > MAX_SAMPLES / components / height ||
+  if ((components != 1 && components != 3 && components != 4) || !width || !height || width > MAX_SAMPLES / components / height ||
       data.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) || data.size() < 3 ||
       data[0] != 0xff || data[1] != 0xd8 || data[2] != 0xff) {
     throw ReaderError(ErrorCode::INVALID_IMAGE, "Invalid PDF JPEG dimensions or header");
@@ -166,6 +248,10 @@ std::vector<std::uint8_t> decodeScanJpeg(std::span<const std::uint8_t> data, std
     return x == static_cast<int>(width) && y == static_cast<int>(height) && channels == static_cast<int>(components);
   };
   DecoderBudgetScope scope({});
+  if (components == 4) {
+    return jpegInks(data, width, height, stop, scope);
+  }
+
   const auto check = [&](bool success) {
     if (scope.allocationFailed()) {
       throw std::bad_alloc();

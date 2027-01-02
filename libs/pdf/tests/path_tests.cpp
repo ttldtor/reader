@@ -551,6 +551,15 @@ void strokesAndColors() {
   check(value(hairlineImage, 0, 10) == 128 && value(hairlineImage, 1, 10) == 128,
         "Hairline must retain one device-pixel of coverage with unequal raster scales");
 
+  Fixture scaledPen;
+  scaledPen.op("cm", {2, 0, 0, 1, 0, 0});
+  scaledPen.op("w", {2});
+  scaledPen.op("re", {3, 5, 4, 10});
+  scaledPen.op("S");
+  const auto scaled = scaledPen.render();
+  check(value(scaled, 4, 10) == 0 && value(scaled, 3, 10) == 255 && value(scaled, 10, 4) == 0 &&
+          value(scaled, 10, 3) == 255, "Nonuniform pen must retain both axis widths");
+
   Fixture tinyNonuniform;
 
   tinyNonuniform.op("cm", {0.000000001, 0, 0, 0.0000000001, 0, 0});

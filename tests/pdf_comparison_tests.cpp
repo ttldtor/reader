@@ -3,6 +3,7 @@
 
 #include "../libs/pdf/tests/content_fixtures.hpp"
 #include "../libs/pdf/tests/linearized_fixture.hpp"
+#include "../src/render/scan_jpeg.hpp"
 #include "../src/render/scan_jpx.hpp"
 #include "pdf_fixtures.hpp"
 #include "pdf_scan_fixtures.hpp"
@@ -325,6 +326,22 @@ void jpeg2000(Fixtures &files) {
 
 void jpegColorTransforms(Fixtures &files) {
   using namespace reader::test_pdf;
+  // One 1x1 baseline MCU with four constant blocks, unit quantizers and
+  // one-bit zero-DC and end-of-block codes. APP14 selects YCCK or CMYK.
+  ScanPage inks{1, 1, false, true, scanBytes(
+      "ffd8ffee000e41646f626500640000000002ffdb00430001010101010101010101010101010101010101010101010101"
+      "010101010101010101010101010101010101010101010101010101010101010101010101010101ffc400260001000000"
+      "00000000000000000000000000100100000000000000000000000000000000ffc0001408000100010401110002110003"
+      "1100041100ffda000e040100020003000400003f0000ffd9")};
+  inks.cmyk = true;
+  const std::span data(reinterpret_cast<const std::uint8_t *>(inks.samples.data()), inks.samples.size());
+  require(decodeScanJpeg(data, 1, 1, 4, {}) == std::vector<std::uint8_t>{127, 127, 127, 128}, "YCCK planes");
+  rejects([&] { decodeScanJpeg(data, 2, 1, 4, {}); }, ErrorCode::INVALID_IMAGE, "CMYK width not checked");
+  compare(files.write("ycck.pdf", scanPdf({inks})), PdfEngine::NATIVE_ONLY, 144, Comparison::UNIFORM);
+  inks.samples.at(17) = 0;
+  require(decodeScanJpeg(data, 1, 1, 4, {}) == std::vector<std::uint8_t>{128, 128, 128, 128}, "CMYK planes");
+  compare(files.write("cmyk.pdf", scanPdf({inks})), PdfEngine::NATIVE_ONLY, 144, Comparison::UNIFORM);
+
   ScanPage ycbcr{4, 4, false, true, scanJpeg()};
   ycbcr.decodeParameters = " /DecodeParms << /ColorTransform 1 >>";
   compare(files.write("ycbcr.pdf", scanPdf({ycbcr})), PdfEngine::NATIVE_ONLY, 144, Comparison::UNIFORM);

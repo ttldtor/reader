@@ -241,6 +241,9 @@ Scan imageSource(const Resources &r, const Object &image) {
     scan.components = 1;
   } else {
     auto color = colorSpace(r, required(values, "ColorSpace"));
+    if (color.process[0]) {
+      fail(ErrorCode::UNSUPPORTED, "DeviceN image samples require a process mapping");
+    }
     scan.components = color.components;
     scan.palette = std::move(color.palette);
     scan.indexed = color.indexed;

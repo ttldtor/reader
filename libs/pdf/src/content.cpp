@@ -41,6 +41,8 @@ struct State {
   Style graphics;
   TextStyle text;
   ColorSpace fillSpace, strokeSpace;
+  bool patternSpace{};
+  const Object *pattern{}; // Borrowed from the current parser during compilation.
 };
 
 TextOperand operand(Value value, Budget &budget) {
@@ -148,6 +150,7 @@ public:
       }
     }
     Frame f;
+    state.graphics.basicStructureOnly = r.budget.limits.basicStructureOnly;
     f.state = std::move(state);
     Lexer lexer(commands, r.budget);
     std::vector<TextOperand> args;
@@ -468,6 +471,86 @@ private:
     style.dashPhase = args[1].number;
   }
 
+  void tileFill(Frame &frame, std::string_view op, std::size_t depth) {
+    const auto *tile = frame.state.pattern;
+    if (!tile || frame.path.clipping || depth != 0) {
+      fail(ErrorCode::UNSUPPORTED, "Unsupported nested or clipping PDF pattern fill");
+    }
+
+    const auto &fields = tile->value.dictionary;
+    keys(fields, {"Type", "PatternType", "PaintType", "TilingType", "BBox", "XStep", "YStep",
+                  "Resources", "Matrix", "Length", "Filter"});
+    if (positive(r.resolve(required(fields, "PatternType"))) != 1 ||
+        positive(r.resolve(required(fields, "PaintType"))) != 1 ||
+        positive(r.resolve(required(fields, "TilingType"))) > 3) {
+      fail(ErrorCode::UNSUPPORTED, "Expected a colored PDF tiling pattern");
+    }
+
+    Matrix grid;
+    if (const auto *matrix = optional(fields, "Matrix")) {
+      const auto m = numbers<6>(r, *matrix);
+      grid = {m[0], m[1], m[2], m[3], m[4], m[5]};
+    }
+
+    const auto box = numbers<4>(r, required(fields, "BBox"));
+    const auto dx = std::abs(scalar(r, required(fields, "XStep"))) * grid.a;
+    const auto dy = std::abs(scalar(r, required(fields, "YStep"))) * grid.d;
+    if (grid.b != 0 || grid.c != 0 || !(dx > 0 && dy > 0) || !std::isfinite(dx) || !std::isfinite(dy) ||
+        box[0] >= box[2] || box[1] >= box[3]) {
+      fail(ErrorCode::UNSUPPORTED, "Unsupported PDF tile geometry");
+    }
+
+    State cell;
+    cell.graphics.clip = frame.state.graphics.clip;
+    cell.graphics.effects = frame.state.graphics.effects;
+    pathOperator(op == "f*" ? "W*" : "W", {}, frame.path, cell.graphics, page.scene, charge);
+    pathOperator("n", {}, frame.path, cell.graphics, page.scene, charge);
+    const auto clip = cell.graphics.clip;
+    if (clip.left >= clip.right || clip.bottom >= clip.top) {
+      return;
+    }
+
+    // The pattern matrix is relative to the default page coordinate system.
+    // Select only cells whose transformed bounding box can touch the fill.
+    const auto low = grid.map({box[0], box[1]}), high = grid.map({box[2], box[3]});
+    const auto index = [](double value) {
+      constexpr double MAX_TILE_INDEX = 1e9;
+      if (!std::isfinite(value) || std::abs(value) > MAX_TILE_INDEX) {
+        fail(ErrorCode::LIMIT, "PDF pattern index out of range");
+      }
+
+      return static_cast<std::int64_t>(value);
+    };
+    const auto firstX = index(std::floor((clip.left - high.x) / dx)) + 1;
+    const auto firstY = index(std::floor((clip.bottom - high.y) / dy)) + 1;
+    const auto endX = index(std::ceil((clip.right - low.x) / dx));
+    const auto endY = index(std::ceil((clip.top - low.y) / dy));
+    const auto &resources = r.dictionary(required(fields, "Resources"));
+    const auto bytes = r.read(*tile);
+    if (firstX >= endX || firstY >= endY || bytes.empty()) {
+      return;
+    }
+
+    const std::string_view commands(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+    const auto columns = static_cast<std::size_t>(endX - firstX);
+    const auto rows = static_cast<std::size_t>(endY - firstY);
+    if (columns > r.budget.limits.maxWorkUnits / rows) {
+      fail(ErrorCode::LIMIT, "Too many PDF pattern cells");
+    }
+    r.budget.charge(columns * rows);
+    for (auto y = firstY; y < endY; ++y) {
+      for (auto x = firstX; x < endX; ++x) {
+        auto &transform = cell.graphics.ctm;
+        transform = grid;
+        transform.e += double(x) * dx;
+        transform.f += double(y) * dy;
+        checkMatrix(transform);
+        cell.graphics.clip = formClip(transform, box, clip);
+        run(resources, cell, commands, depth + 1);
+      }
+    }
+  }
+
   void execute(std::string_view op, std::span<const TextOperand> args, const Dictionary &local, Frame &f,
                std::size_t depth) {
     auto &state = f.state;
@@ -513,13 +596,22 @@ private:
       } else if (op == "sh") {
         shading(local, args[0].text, graphics);
       } else {
+        if (op == "cs") {
+          state.pattern = nullptr;
+          state.patternSpace = args[0].text == "Pattern" && !r.budget.limits.basicStructureOnly;
+          if (state.patternSpace) {
+            return;
+          }
+        }
         Value direct;
         direct.kind = Kind::NAME;
         direct.text = args[0].text;
         const auto &v = direct.text.starts_with("Device") ? direct : resource(r, local, "ColorSpace", direct.text);
         auto selected = colorSpace(r, v);
         std::array<double, 4> initial{};
-        if (selected.palette && !selected.indexed) {
+        if (selected.process[0]) {
+          initial.fill(1);
+        } else if (selected.palette && !selected.indexed) {
           // Separation and single-colorant DeviceN start at full tint.
           initial[0] = 1;
         } else if (selected.components == 4) {
@@ -531,6 +623,27 @@ private:
       }
 
       return;
+    }
+    if (state.patternSpace) {
+      if (op == "scn") {
+        if (args.size() != 1 || args.front().kind != TextOperand::Kind::NAME) {
+          fail(ErrorCode::UNSUPPORTED, "Expected a colored PDF pattern name");
+        }
+        state.pattern = &r.stream(resource(r, local, "Pattern", args.front().text));
+        return;
+      }
+      if ((op == "f" || op == "F" || op == "f*") && args.empty() && !f.text.active) {
+        tileFill(f, op, depth);
+        return;
+      }
+      if (op == "sc" || op == "B" || op == "b" || op == "B*" || op == "b*" || op == "Do" ||
+          op == "Tj" || op == "TJ" || op == "'" || op == "\"" || op == "f" || op == "F" || op == "f*") {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported PDF pattern operation");
+      }
+      if (op == "rg" || op == "g" || op == "k") {
+        state.patternSpace = false;
+        state.pattern = nullptr;
+      }
     }
     if (op == "sc" || op == "SC" || op == "scn" || op == "SCN") {
       std::array<double, 4> components{};
@@ -591,7 +704,8 @@ private:
     };
     if (textOperator(op, args, f.text, state.text, graphics, find, page.scene, page.text, charge))
       return;
-    if (f.text.active && op != "rg" && op != "RG" && op != "g" && op != "G" && op != "k" && op != "K" && op != "w") {
+    const bool lineStyle = !r.budget.limits.basicStructureOnly && (op == "M" || op == "J" || op == "j");
+    if (f.text.active && !lineStyle && op != "rg" && op != "RG" && op != "g" && op != "G" && op != "k" && op != "K" && op != "w") {
       fail(ErrorCode::UNSUPPORTED, "Unsupported PDF text object command");
     }
     std::array<double, 6> values{};

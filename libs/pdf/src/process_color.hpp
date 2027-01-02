@@ -74,4 +74,16 @@ inline Color processColor(std::span<const double> inks) {
 
   return color;
 }
+// One-based indices of authored process inks in the native CMYK model.
+// Zero denotes a regular device color space with no remapping.
+using InkOrder = std::array<unsigned char, 4>;
+
+inline Color processChannels(const InkOrder &order, std::span<const double> inputs) {
+  std::array<double, 4> inks{};
+  for (std::size_t n = 0; n < inputs.size(); ++n) {
+    inks[order[n] - 1] = inputs[n];
+  }
+
+  return processColor(inks);
+}
 } // namespace reader_pdf::detail

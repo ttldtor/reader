@@ -468,6 +468,23 @@ void graphicsPrograms() {
     check(pixelColor(fullTint.renderPage(0, 20, 20), 5, 5) == Color{0, 0, 0}, "Spot color must start at full tint");
   }
 
+  const auto process = open(graphicsPdf("/CS cs 1 0 scn 0 0 20 20 re f",
+      "/ColorSpace << /CS [/DeviceN [/Cyan /Black] /DeviceCMYK 5 0 R] >>",
+      {streamBytes("{0 0 3 -1 roll}", "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]")}));
+  check(pixelColor(process.renderPage(0, 20, 20), 5, 5) == Color{0, 174, 239}, "DeviceN process ink order");
+  try {
+    (void)open(graphicsPdf("/CS cs 1 0 scn 0 0 20 20 re f",
+      "/ColorSpace << /CS [/DeviceN [/Varnish /Black] /DeviceCMYK 5 0 R] >>"));
+    check(false, "Unsupported spot mapped to process color");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::UNSUPPORTED, "Unknown ink classification");
+  }
+
+  const auto calibrated = open(graphicsPdf("/CS cs 1 0 0 scn 0 0 20 20 re f",
+      "/ColorSpace << /CS [/CalRGB << /WhitePoint [.9505 1 1.089] /Gamma [2.2 2.2 2.2] "
+      "/Matrix [.4124 .2126 .0193 .3576 .7152 .1192 .1805 .0722 .9505] >>] >>"));
+  check(pixelColor(calibrated.renderPage(0, 20, 20), 5, 5) == Color{255, 0, 0}, "Calibrated RGB primary");
+
   auto spot =
     open(graphicsPdf("/CS cs 1 scn 0 0 20 20 re f", "/ColorSpace << /CS [/Separation /Ink /DeviceCMYK 5 0 R] >>",
                      {streamBytes("{0 0 0 4 -1 roll}", "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]")}));
@@ -489,6 +506,47 @@ void graphicsPrograms() {
                                                                    "/BitsPerComponent 8 /ColorSpace /DeviceCMYK")}));
   image = cmyk.renderPage(0, 20, 20);
   check(pixelColor(image, 2, 2) == Color{0, 174, 239}, "Four-channel image conversion");
+}
+
+void tilingPatterns() {
+  const auto pattern = streamBytes("1 0 0 rg 0 0 2 4 re f",
+      "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 4 4] "
+      "/XStep 4 /YStep 4 /Matrix [1 0 0 1 1 0] /Resources << >>");
+  const auto input = graphicsPdf("q 1 0 0 1 2 0 cm /Pattern cs /Tile scn 0 0 11 20 re f Q "
+                                 "0 0 1 rg 15 0 5 20 re f", "/Pattern << /Tile 5 0 R >>", {pattern});
+  const auto image = open(input).renderPage(0, 20, 20);
+
+  for (unsigned y = 0; y < 20; ++y) {
+    for (unsigned x = 0; x < 20; ++x) {
+      Color expected{255, 255, 255};
+      if (x >= 2 && x < 13 && (x + 3) % 4 < 2) {
+        expected = {255, 0, 0};
+      }
+      if (x >= 15) {
+        expected = {0, 0, 255};
+      }
+      check(pixelColor(image, x, y) == expected, "Tile origin, repeated cell, clip or graphics restore");
+    }
+  }
+
+  Limits basic;
+  basic.basicStructureOnly = true;
+  try {
+    (void)open(input, basic);
+    check(false, "Pattern escaped the extended profile");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::UNSUPPORTED, "Basic pattern classification");
+  }
+  const auto tiny = streamBytes("0 0 1 1 re f", "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
+                                                  "/BBox [0 0 1 1] /XStep 0.00001 /YStep 0.00001 /Resources << >>");
+  try {
+    (void)open(graphicsPdf("/Pattern cs /T scn 0 0 20 20 re f", "/Pattern << /T 5 0 R >>", {tiny}));
+    check(false, "Tile count limit bypassed");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::LIMIT, "Pattern cell budget");
+  }
+  check(!open(graphicsPdf("BT 4 M 1 j 2 J ET 0 0 3 3 re f", "")).renderPage(0, 20, 20).pixels.empty(),
+        "General line parameters in a text object");
 }
 
 void identityTransfer() {
@@ -646,6 +704,7 @@ void content() {
 
 int main() {
   try {
+    tilingPatterns();
     identityTransfer();
     alignedScans();
     content();
