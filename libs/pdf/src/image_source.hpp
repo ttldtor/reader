@@ -7,6 +7,62 @@
 
 namespace reader_pdf::detail {
 namespace {
+void faxParameters(const Resources &r, const Dictionary &values, Scan &scan, unsigned bits) {
+  if (r.budget.limits.basicStructureOnly) {
+    fail(ErrorCode::UNSUPPORTED, "CCITT Fax requires the extended PDF image profile");
+  }
+  if (bits != 1 || scan.components != 1 || scan.palette) {
+    fail(ErrorCode::UNSUPPORTED, "CCITT Fax requires one-bit grayscale samples");
+  }
+
+  auto &options = scan.faxOptions;
+  options.k = 0;
+  std::size_t columns = 1728;
+  std::size_t rows{};
+  if (const auto *parameters = optional(values, "DecodeParms")) {
+    const auto &p = r.resolve(*parameters);
+    const auto &entry = p.kind == Kind::ARRAY && p.array.size() == 1 ? r.resolve(p.array[0]) : p;
+    if (entry.kind != Kind::NULL_VALUE) {
+      const auto &fields = r.dictionary(entry);
+      keys(fields, {"K", "EndOfLine", "EncodedByteAlign", "Columns", "Rows", "EndOfBlock", "BlackIs1",
+                    "DamagedRowsBeforeError"});
+      if (const auto *v = optional(fields, "K")) {
+        const auto n = scalar(r, *v);
+        if (n != std::trunc(n) || n < -2147483647 || n > 2147483647) {
+          fail(ErrorCode::INVALID, "Invalid CCITT Fax dimensional coding mode");
+        }
+        options.k = static_cast<int>(n);
+      }
+      const auto boolean = [&](std::string_view key, bool &result) {
+        if (const auto *v = optional(fields, key)) {
+          const auto &flag = r.resolve(*v);
+          if (flag.kind != Kind::BOOLEAN) {
+            fail(ErrorCode::INVALID, "Invalid CCITT Fax flag");
+          }
+          result = flag.number != 0;
+        }
+      };
+      boolean("EndOfLine", options.endOfLine);
+      boolean("EncodedByteAlign", options.byteAlign);
+      boolean("EndOfBlock", options.endOfBlock);
+      boolean("BlackIs1", options.blackIs1);
+      if (const auto *v = optional(fields, "Columns")) {
+        columns = positive(r.resolve(*v));
+      }
+      if (const auto *v = optional(fields, "Rows")) {
+        rows = boundedInteger(r, *v, static_cast<unsigned>(scan.height));
+      }
+      if (const auto *v = optional(fields, "DamagedRowsBeforeError"); v && boundedInteger(r, *v, 2147483647) != 0) {
+        fail(ErrorCode::UNSUPPORTED, "Damaged CCITT Fax row recovery is unsupported");
+      }
+    }
+  }
+
+  if (columns != scan.width || (rows && rows != scan.height)) {
+    fail(ErrorCode::INVALID, "CCITT Fax geometry differs from the PDF image");
+  }
+}
+
 bool imageFilter(const Resources &r, const Dictionary &values, Scan &scan) {
   bool outerFlate{};
   if (const auto *filter = optional(values, "Filter")) {
@@ -20,6 +76,8 @@ bool imageFilter(const Resources &r, const Dictionary &values, Scan &scan) {
       scan.encoding = ImageEncoding::JPEG;
     } else if (named(name, "FlateDecode")) {
       scan.encoding = ImageEncoding::FLATE;
+    } else if (named(name, "CCITTFaxDecode")) {
+      scan.fax = true;
     } else if (named(name, "JPXDecode")) {
       scan.encoding = ImageEncoding::JPX;
     } else {
@@ -272,6 +330,10 @@ Scan imageSource(const Resources &r, const Object &image) {
 
   const auto count = byteCount(scan.width, scan.height, scan.components, r.budget.limits.maxDecodedBytes);
   const auto outerFlate = imageFilter(r, values, scan);
+  if (scan.fax) {
+    faxParameters(r, values, scan, static_cast<unsigned>(bits));
+    return scan;
+  }
   const auto predictor = imagePredictor(r, values, scan, static_cast<unsigned>(bits), outerFlate);
 
   if (outerFlate) {

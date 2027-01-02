@@ -3,6 +3,7 @@
 
 #include "process_color.hpp"
 #include "syntax.hpp"
+#include "fax.hpp"
 
 namespace reader_pdf::detail {
 namespace {
@@ -210,7 +211,14 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
   std::vector<std::uint8_t> decoded;
   const auto count = byteCount(scan.width, scan.height, scan.components, budget.limits.maxDecodedBytes);
   std::vector<std::uint8_t> expanded;
-  if (scan.encoding) {
+  if (scan.fax) {
+    if (count > remainingSamples) {
+      fail(ErrorCode::LIMIT, "PDF decoded Fax image budget exceeded");
+    }
+    remainingSamples -= count;
+    decoded = decodeFax(samples, scan.width, scan.height, scan.faxOptions, budget);
+    samples = decoded;
+  } else if (scan.encoding) {
     const auto sampleWidth = scan.packedFlate ? (scan.width + 7) / 8 : scan.width;
     const auto packedCount = byteCount(sampleWidth, scan.height, scan.components, budget.limits.maxDecodedBytes);
     if (count > remainingSamples || (scan.packedFlate && packedCount > remainingSamples - count)) {

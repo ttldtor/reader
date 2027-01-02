@@ -491,6 +491,14 @@ struct Object {
   bool stream{};
 };
 
+struct FaxOptions {
+  int k{-1};
+  bool endOfLine{};
+  bool byteAlign{};
+  bool endOfBlock{true};
+  bool blackIs1{};
+};
+
 struct Scan {
   std::size_t width{};
   std::size_t height{};
@@ -503,6 +511,8 @@ struct Scan {
   bool interpolate{};
   bool stencil{};
   bool packedFlate{};
+  bool fax{};
+  FaxOptions faxOptions;
   std::shared_ptr<const std::vector<std::uint8_t>> samples;
   std::shared_ptr<const std::vector<std::uint8_t>> encoded;
   std::array<double, 8> decode{0, 1, 0, 1, 0, 1, 0, 1};
