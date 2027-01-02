@@ -16,7 +16,7 @@ Original Reader code is Copyright (c) 2026 ttldtor and licensed under BSL-1.0; t
 | Unicode Character Database | [17.0.0](https://www.unicode.org/Public/17.0.0/ucd/) case folding and character categories for Markdown | [Unicode-3.0](https://www.unicode.org/license.txt) | `licenses/Unicode-LICENSE.txt` |
 | libarchive | `v3.8.11` | BSD-2-Clause, retained BSD-3-Clause/public-domain portions; BLAKE2 uses its CC0 alternative. [COPYING](https://github.com/libarchive/libarchive/blob/v3.8.11/COPYING) | `licenses/libarchive-COPYING.txt`, `licenses/libarchive-NOTICES.txt` |
 | liblzma | `v5.8.4` | BSD Zero Clause (0BSD), [COPYING](https://github.com/tukaani-project/xz/blob/v5.8.4/COPYING) | `licenses/liblzma-COPYING.txt`, `licenses/liblzma-COPYING.0BSD.txt` |
-| OpenJPEG (native PDF image codec) | [2.5.4](https://github.com/uclouvain/openjpeg/releases/tag/v2.5.4) | [BSD-2-Clause](licenses/OpenJPEG-LICENSE.txt) | `licenses/OpenJPEG-LICENSE.txt` |
+| OpenJPEG (native PDF image codec) | [2.5.4 + 8314119](https://github.com/uclouvain/openjpeg/tree/8314119b067c0fc77834731168daaebd379fdb12) | [BSD-2-Clause](licenses/OpenJPEG-LICENSE.txt) | `licenses/OpenJPEG-LICENSE.txt` |
 | miniz | `3.1.2` | MIT, [LICENSE](https://github.com/richgel999/miniz/blob/3.1.2/LICENSE) | `licenses/miniz-LICENSE` |
 | stb_image | `6b5799bae8a1fe3792691ef4b72ae26434c3e799` | MIT or public-domain alternative; Reader uses the MIT option. [LICENSE](https://github.com/nothings/stb/blob/6b5799bae8a1fe3792691ef4b72ae26434c3e799/LICENSE) | `licenses/stb-LICENSE` |
 

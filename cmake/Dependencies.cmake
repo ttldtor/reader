@@ -280,8 +280,8 @@ FetchContent_MakeAvailable(pugixml lexbor miniz stb)
 # Keep JPEG 2000 decoding at the Reader boundary, outside the PDF parser.
 # Do not configure tools, viewers, network services or a codec worker pool.
 FetchContent_Declare(reader_openjpeg
-  URL https://codeload.github.com/uclouvain/openjpeg/tar.gz/refs/tags/v2.5.4
-  URL_HASH SHA256=a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a
+  URL https://codeload.github.com/uclouvain/openjpeg/tar.gz/8314119b067c0fc77834731168daaebd379fdb12
+  URL_HASH SHA256=e723e8babb2188e8743308842bb1bfc9809f0375cd964cfeac2fb17285094321
   SOURCE_SUBDIR reader-no-cmake-subdirectory)
 FetchContent_MakeAvailable(reader_openjpeg)
 block()
