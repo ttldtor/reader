@@ -10,6 +10,13 @@ inline constexpr int MIN_PDF_DPI = 36;      ///< Minimum fixed-page raster resol
 inline constexpr int MAX_PDF_DPI = 300;     ///< Maximum fixed-page raster resolution.
 inline constexpr int DEFAULT_PDF_DPI = 144; ///< Default pixels per PDF inch.
 
+/** @brief PDF compatibility policy chosen before opening a document. */
+enum class PdfEngine {
+  PDFIUM,        ///< Use the existing full Reader PDF implementation.
+  PREFER_NATIVE, ///< Try the scan profile and use PDFium only for unsupported features at open.
+  NATIVE_ONLY    ///< Reject other profiles without opening a PDFium document.
+};
+
 /** @brief Independent admission limits for native PDF metadata and page rendering. */
 struct PdfOptions {
   int dpi{DEFAULT_PDF_DPI};                      ///< Fixed source resolution, 36..300 DPI; view zoom is separate.
@@ -17,12 +24,15 @@ struct PdfOptions {
   std::size_t maxPages{100000};                  ///< Maximum indexed logical pages.
   std::size_t maxMetadataBytes{8 * 1024 * 1024}; ///< Logical owning/temporary metadata admission, not process RSS.
   std::size_t maxOutlineEntries{100000};         ///< Maximum visited PDF outline items, including invalid targets.
+  PdfEngine engine{PdfEngine::PDFIUM};           ///< Scan rendering is opt-in.
 };
 
 /** @brief Open an immutable native PDF page source without rasterizing its pages.
  * @param path Existing ordinary local PDF file; canonicalized and retained as owning metadata.
  * @param options Positive source/index bounds and source raster resolution.
  * @return Owning metadata, authored outline where present, and worker-side RGB rendering.
+ * The scan profile owns at most 32 MiB of source and accepts one image per page.
+ * It never retries a failed render, cancellation, invalid input or resource rejection with another engine.
  * PDFium calls are serialized process-wide. File callback state and the document outlive
  * every native call; metadata getters perform no I/O. Each page result owns its pixels.
  * Encrypted PDFs, including empty-password protection, are unsupported. No JavaScript,

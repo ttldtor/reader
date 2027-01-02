@@ -8,7 +8,10 @@
 #endif
 
 #include "reader/pdf.hpp"
+#include "../render/scan_jpeg.hpp"
 #include "reader/image.hpp"
+#include <miniz.h>
+#include <reader_pdf/pdf.hpp>
 
 #include <algorithm>
 #include <array>
@@ -335,16 +338,132 @@ private:
   std::shared_ptr<PdfiumLibrary> runtime_;
 };
 
-class PdfSource final : public PageSource {
+class IndexedPdfSource : public PageSource {
 public:
-  PdfSource(fs::path path, PdfOptions options)
-      : runtime_(library()), path_(std::move(path)), options_(options), sourceStamp_(stamp(path_)) {
+  const fs::path &sourcePath() const noexcept override {
+    return path_;
+  }
+
+  const std::string &title() const noexcept override {
+    return title_;
+  }
+
+  BookFormat format() const noexcept override {
+    return BookFormat::PDF;
+  }
+
+  std::span<const PageInfo> pages() const noexcept override {
+    return pages_;
+  }
+
+  std::uint64_t fingerprint() const noexcept override {
+    return fingerprint_;
+  }
+
+  std::span<const PageOutline> outline() const noexcept override {
+    return outline_;
+  }
+
+protected:
+  IndexedPdfSource(fs::path path, PdfOptions options)
+      : path_(std::move(path)), options_(options), sourceStamp_(stamp(path_)) {
     if (sourceStamp_.bytes == 0 || sourceStamp_.bytes > options_.maxFileBytes ||
         sourceStamp_.bytes > std::numeric_limits<unsigned long>::max() ||
         sourceStamp_.bytes > static_cast<std::uintmax_t>(std::numeric_limits<std::streamoff>::max())) {
       fail(ErrorCode::LIMIT_EXCEEDED, "PDF source exceeds the configured file limit or native offset range");
     }
+  }
 
+  void checkStamp() const {
+    if (stamp(path_) != sourceStamp_) {
+      fail(ErrorCode::IO_ERROR, "PDF source changed since indexing");
+    }
+  }
+
+  PixelSize checkedDimensions(std::size_t index, const Limits &limits, const PagePixelAdmission &admit,
+                              std::stop_token stop) const {
+    if (index >= pages_.size()) {
+      fail(ErrorCode::INVALID_DOCUMENT, "PDF page index is out of range");
+    }
+
+    stopped(stop);
+    checkStamp();
+
+    const auto dimensions = dimensions_[index];
+    if (!admit || static_cast<std::size_t>(dimensions.width) >
+                    limits.maxImagePixels / static_cast<std::size_t>(dimensions.height)) {
+      fail(ErrorCode::LIMIT_EXCEEDED, "PDF page exceeds the configured pixel limit");
+    }
+
+    const auto pixels = static_cast<std::size_t>(dimensions.width) * dimensions.height;
+
+    if (pixels > std::numeric_limits<std::size_t>::max() / 3) {
+      fail(ErrorCode::LIMIT_EXCEEDED, "PDF page exceeds the configured pixel limit");
+    }
+
+    return dimensions;
+  }
+
+  template <typename Geometry> void indexGeometry(int count, MetadataBudget &budget, Geometry getPoints) {
+    if (count <= 0) {
+      fail(ErrorCode::INVALID_DOCUMENT, "PDF contains no readable pages");
+    }
+
+    if (static_cast<std::size_t>(count) > options_.maxPages) {
+      fail(ErrorCode::LIMIT_EXCEEDED, "PDF exceeds the configured page count");
+    }
+
+    if (static_cast<std::size_t>(count) > options_.maxMetadataBytes / (sizeof(PageInfo) + sizeof(PixelSize))) {
+      fail(ErrorCode::LIMIT_EXCEEDED, "PDF page index exceeds the configured metadata limit");
+    }
+
+    budget.take(static_cast<std::size_t>(count) * (sizeof(PageInfo) + sizeof(PixelSize)));
+    pages_.reserve(static_cast<std::size_t>(count));
+    dimensions_.reserve(static_cast<std::size_t>(count));
+    hash(fingerprint_, sourceStamp_.bytes);
+    hash(fingerprint_, static_cast<std::uint64_t>(sourceStamp_.modified.time_since_epoch().count()));
+    hash(fingerprint_, static_cast<std::uint64_t>(count));
+
+    for (int index = 0; index < count; ++index) {
+      const auto points = getPoints(index);
+      const auto width = std::ceil(static_cast<double>(points.width) * options_.dpi / PDF_POINTS_PER_INCH);
+      const auto height = std::ceil(static_cast<double>(points.height) * options_.dpi / PDF_POINTS_PER_INCH);
+
+      if (!std::isfinite(width) || !std::isfinite(height) || width <= 0 || height <= 0 ||
+          width > std::numeric_limits<int>::max() / 3 || height > std::numeric_limits<int>::max()) {
+        fail(ErrorCode::LIMIT_EXCEEDED, "PDF page dimensions are invalid or unrepresentable");
+      }
+
+      const auto id = "page-" + std::to_string(index + 1);
+
+      budget.take(id.size());
+      pages_.push_back({id, 0});
+      dimensions_.push_back({static_cast<int>(width), static_cast<int>(height)});
+      hash(fingerprint_, std::bit_cast<std::uint32_t>(points.width));
+      hash(fingerprint_, std::bit_cast<std::uint32_t>(points.height));
+    }
+  }
+
+  void defaultTitle(MetadataBudget &budget) {
+    if (title_.empty()) {
+      title_ = utf8(path_.stem());
+      budget.take(title_.size());
+    }
+  }
+
+  fs::path path_;
+  PdfOptions options_;
+  Stamp sourceStamp_;
+  std::string title_;
+  std::vector<PageInfo> pages_;
+  std::vector<PixelSize> dimensions_;
+  std::vector<PageOutline> outline_;
+  std::uint64_t fingerprint_{FNV_OFFSET};
+};
+
+class PdfSource final : public IndexedPdfSource {
+public:
+  PdfSource(fs::path path, PdfOptions options) : IndexedPdfSource(std::move(path), options), runtime_(library()) {
     io_.stream.open(path_, std::ios::binary);
     io_.bytes = sourceStamp_.bytes;
 
@@ -393,51 +512,10 @@ public:
     }
   }
 
-  const fs::path &sourcePath() const noexcept override {
-    return path_;
-  }
-
-  const std::string &title() const noexcept override {
-    return title_;
-  }
-
-  BookFormat format() const noexcept override {
-    return BookFormat::PDF;
-  }
-
-  std::span<const PageInfo> pages() const noexcept override {
-    return pages_;
-  }
-
-  std::uint64_t fingerprint() const noexcept override {
-    return fingerprint_;
-  }
-
-  std::span<const PageOutline> outline() const noexcept override {
-    return outline_;
-  }
-
   std::shared_ptr<const RgbImage> renderPage(std::size_t index, const Limits &limits, const PagePixelAdmission &admit,
                                              std::stop_token stop) const override {
-    if (index >= pages_.size()) {
-      fail(ErrorCode::INVALID_DOCUMENT, "PDF page index is out of range");
-    }
-
-    stopped(stop);
-    checkStamp();
-
-    const auto dimensions = dimensions_[index];
-    if (!admit || static_cast<std::size_t>(dimensions.width) >
-                    limits.maxImagePixels / static_cast<std::size_t>(dimensions.height)) {
-      fail(ErrorCode::LIMIT_EXCEEDED, "PDF page exceeds the configured pixel limit");
-    }
-
+    const auto dimensions = checkedDimensions(index, limits, admit, stop);
     const auto pixels = static_cast<std::size_t>(dimensions.width) * dimensions.height;
-
-    if (pixels > std::numeric_limits<std::size_t>::max() / 3) {
-      fail(ErrorCode::LIMIT_EXCEEDED, "PDF page exceeds the configured pixel limit");
-    }
-
     const auto bytes = pixels * 3;
 
     // Admission is deliberately outside the PDFium lock: application callbacks
@@ -515,37 +593,11 @@ public:
   }
 
 private:
-  void checkStamp() const {
-    if (stamp(path_) != sourceStamp_) {
-      fail(ErrorCode::IO_ERROR, "PDF source changed since indexing");
-    }
-  }
-
   void index() {
     const auto count = FPDF_GetPageCount(document_);
 
-    if (count <= 0) {
-      fail(ErrorCode::INVALID_DOCUMENT, "PDF contains no readable pages");
-    }
-
-    if (static_cast<std::size_t>(count) > options_.maxPages) {
-      fail(ErrorCode::LIMIT_EXCEEDED, "PDF exceeds the configured page count");
-    }
-
     MetadataBudget budget(options_.maxMetadataBytes);
-
-    if (static_cast<std::size_t>(count) > options_.maxMetadataBytes / (sizeof(PageInfo) + sizeof(PixelSize))) {
-      fail(ErrorCode::LIMIT_EXCEEDED, "PDF page index exceeds the configured metadata limit");
-    }
-
-    budget.take(static_cast<std::size_t>(count) * (sizeof(PageInfo) + sizeof(PixelSize)));
-    pages_.reserve(static_cast<std::size_t>(count));
-    dimensions_.reserve(static_cast<std::size_t>(count));
-    hash(fingerprint_, sourceStamp_.bytes);
-    hash(fingerprint_, static_cast<std::uint64_t>(sourceStamp_.modified.time_since_epoch().count()));
-    hash(fingerprint_, static_cast<std::uint64_t>(count));
-
-    for (int index = 0; index < count; ++index) {
+    indexGeometry(count, budget, [&](int index) {
       FS_SIZEF points{};
 
       if (!FPDF_GetPageSizeByIndexF(document_, index, &points)) {
@@ -555,23 +607,8 @@ private:
 
       io_.check();
 
-      const auto width = std::ceil(static_cast<double>(points.width) * options_.dpi / PDF_POINTS_PER_INCH);
-      const auto height = std::ceil(static_cast<double>(points.height) * options_.dpi / PDF_POINTS_PER_INCH);
-
-      if (!std::isfinite(width) || !std::isfinite(height) || width <= 0 || height <= 0 ||
-          width > std::numeric_limits<int>::max() / 3 || height > std::numeric_limits<int>::max()) {
-        fail(ErrorCode::LIMIT_EXCEEDED, "PDF page dimensions are invalid or unrepresentable");
-      }
-
-      const auto id = "page-" + std::to_string(index + 1);
-
-      budget.take(id.size());
-      pages_.push_back({id, 0});
-      dimensions_.push_back({static_cast<int>(width), static_cast<int>(height)});
-      hash(fingerprint_, std::bit_cast<std::uint32_t>(points.width));
-      hash(fingerprint_, std::bit_cast<std::uint32_t>(points.height));
-    }
-
+      return points;
+    });
     title_ = readText(
       [&](void *buffer, unsigned long bytes) {
         return FPDF_GetMetaText(document_, "Title", buffer, bytes);
@@ -579,11 +616,7 @@ private:
       budget);
     io_.check();
 
-    if (title_.empty()) {
-      title_ = utf8(path_.stem());
-      budget.take(title_.size());
-    }
-
+    defaultTitle(budget);
     indexOutline(budget);
   }
 
@@ -651,16 +684,130 @@ private:
   }
 
   std::shared_ptr<PdfiumLibrary> runtime_;
-  fs::path path_;
-  PdfOptions options_;
-  Stamp sourceStamp_;
   mutable FileAccess io_;
   FPDF_DOCUMENT document_{};
-  std::string title_;
-  std::vector<PageInfo> pages_;
-  std::vector<PixelSize> dimensions_;
-  std::vector<PageOutline> outline_;
-  std::uint64_t fingerprint_{FNV_OFFSET};
+};
+
+[[noreturn]] void scanFailure(const reader_pdf::Error &error) {
+  switch (error.code()) {
+  case reader_pdf::ErrorCode::LIMIT:
+    fail(ErrorCode::LIMIT_EXCEEDED, error.what());
+  case reader_pdf::ErrorCode::UNSUPPORTED:
+    fail(ErrorCode::UNSUPPORTED_FORMAT, error.what());
+  case reader_pdf::ErrorCode::CANCELLED:
+    fail(ErrorCode::IO_ERROR, error.what());
+  case reader_pdf::ErrorCode::INVALID:
+    fail(ErrorCode::INVALID_DOCUMENT, error.what());
+  }
+
+  fail(ErrorCode::INVALID_DOCUMENT, "Unknown PDF scan failure");
+}
+
+std::vector<std::uint8_t> decodeScan(std::span<const std::uint8_t> data, reader_pdf::ImageEncoding encoding,
+                                     std::size_t width, std::size_t height, unsigned components, std::stop_token stop) {
+  stopped(stop);
+  // The core checks and caps both products before invoking this callback.
+  const auto count = width * height * components;
+
+  if (encoding == reader_pdf::ImageEncoding::FLATE) {
+    std::vector<std::uint8_t> output(count);
+    auto bytes = static_cast<mz_ulong>(count);
+    auto input = static_cast<mz_ulong>(data.size());
+
+    if (mz_uncompress2(output.data(), &bytes, data.data(), &input) != MZ_OK || bytes != count || input != data.size()) {
+      fail(ErrorCode::INVALID_IMAGE, "Invalid PDF Flate stream or sample count");
+    }
+
+    stopped(stop);
+
+    return output;
+  }
+
+  return decodeScanJpeg(data, width, height, components, stop);
+}
+
+reader_pdf::Document loadScan(const fs::path &path, Stamp source, const PdfOptions &options) {
+  reader_pdf::Limits limits;
+  limits.maxPages = std::min(limits.maxPages, options.maxPages);
+
+  if (source.bytes > limits.maxFileBytes) {
+    throw reader_pdf::Error(reader_pdf::ErrorCode::UNSUPPORTED, "PDF exceeds the native scan file profile");
+  }
+
+  std::ifstream input(path, std::ios::binary);
+  std::vector<std::uint8_t> bytes(static_cast<std::size_t>(source.bytes));
+
+  if (!input.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) {
+    fail(ErrorCode::IO_ERROR, "Cannot read PDF scan source");
+  }
+
+  return reader_pdf::Document::open(std::move(bytes), limits);
+}
+
+class ScanPdfSource final : public IndexedPdfSource {
+public:
+  ScanPdfSource(fs::path path, PdfOptions options)
+      : IndexedPdfSource(std::move(path), options), document_(loadScan(path_, sourceStamp_, options_)) {
+    MetadataBudget budget(options_.maxMetadataBytes);
+    const auto pages = document_.pages();
+
+    indexGeometry(static_cast<int>(pages.size()), budget, [&](int index) {
+      const auto &page = pages[static_cast<std::size_t>(index)];
+
+      if (page.widthPoints > std::numeric_limits<float>::max() ||
+          page.heightPoints > std::numeric_limits<float>::max()) {
+        fail(ErrorCode::LIMIT_EXCEEDED, "PDF scan dimensions are unrepresentable");
+      }
+
+      FS_SIZEF points{static_cast<float>(page.widthPoints), static_cast<float>(page.heightPoints)};
+
+      if (page.rotation == 90 || page.rotation == 270) {
+        std::swap(points.width, points.height);
+      }
+
+      return points;
+    });
+    budget.take(document_.title().size());
+    title_ = document_.title();
+    defaultTitle(budget);
+    checkStamp();
+  }
+
+  std::shared_ptr<const RgbImage> renderPage(std::size_t index, const Limits &limits, const PagePixelAdmission &admit,
+                                             std::stop_token stop) const override {
+    const auto dimensions = checkedDimensions(index, limits, admit, stop);
+
+    // The caller can itself use the core and throw its Error. Translate only
+    // exceptions from this document and preserve the caller's original type.
+    bool inAdmission{};
+    const auto admission = [&](std::size_t bytes) {
+      inAdmission = true;
+      admit(bytes);
+      inAdmission = false;
+    };
+
+    try {
+      auto rendered = document_.renderPage(index, static_cast<std::size_t>(dimensions.width),
+                                           static_cast<std::size_t>(dimensions.height), decodeScan, admission, stop);
+      checkStamp();
+      stopped(stop);
+      auto image = std::make_shared<RgbImage>();
+
+      image->size = dimensions;
+      image->pixels = std::move(rendered.pixels);
+
+      return image;
+    } catch (const reader_pdf::Error &error) {
+      if (inAdmission) {
+        throw;
+      }
+
+      scanFailure(error);
+    }
+  }
+
+private:
+  reader_pdf::Document document_;
 };
 } // namespace
 
@@ -691,6 +838,16 @@ std::shared_ptr<const PageSource> openPdf(const fs::path &path, PdfOptions optio
 #endif
 
     const auto canonical = fs::canonical(path);
+
+    if (options.engine != PdfEngine::PDFIUM) {
+      try {
+        return std::make_shared<ScanPdfSource>(canonical, options);
+      } catch (const reader_pdf::Error &error) {
+        if (options.engine != PdfEngine::PREFER_NATIVE || error.code() != reader_pdf::ErrorCode::UNSUPPORTED) {
+          scanFailure(error);
+        }
+      }
+    }
 
     return std::make_shared<PdfSource>(canonical, options);
   } catch (const fs::filesystem_error &) {

@@ -714,7 +714,16 @@ private:
 
       const auto start = offset;
 
-      while (offset < value.size() && !asciiSpace(static_cast<unsigned char>(value[offset]))) {
+      // Keep ordinary single spaces in the same run. Only whitespace that
+      // needs collapsing or touches a span boundary requires separate handling.
+      while (offset < value.size()) {
+        const auto ch = static_cast<unsigned char>(value[offset]);
+
+        if (asciiSpace(ch) && !(ch == ' ' && offset + 1 < value.size() &&
+                                !asciiSpace(static_cast<unsigned char>(value[offset + 1])))) {
+          break;
+        }
+
         ++offset;
       }
 

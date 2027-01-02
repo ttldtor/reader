@@ -417,7 +417,9 @@ public:
     }
 
     // Avoid a full definitions pass and line-table copies for ordinary text.
-    mayHaveDefinitions = input.find('[') != std::string_view::npos;
+    // Both reference and footnote definitions require the literal closing
+    // delimiter. Inline links and task checkboxes alone need no discovery pass.
+    mayHaveDefinitions = input.find("]:") != std::string_view::npos;
 
     if (mayHaveDefinitions) {
       scratch.chargeProduct(lines.size(), sizeof(Line));
@@ -809,6 +811,27 @@ private:
     return result;
   }
 
+  bool continuesNote(const std::vector<Line> &lines, std::size_t index) {
+    const auto line = lines[index];
+    const auto text = trim(line.text);
+
+    if (text.empty() || startsBlock(line) || setextHeading(line.text) != 0) {
+      return false;
+    }
+
+    if (!text.starts_with('[')) {
+      return true;
+    }
+
+    if (text.starts_with("[^")) {
+      const auto closing = text.find_first_of("[]", 2);
+
+      return closing == std::string_view::npos || closing == 2 || !text.substr(closing).starts_with("]:");
+    }
+
+    return !readReference(lines, index).has_value();
+  }
+
   // Definitions are collected before the current container is rendered, allowing
   // forward references without retaining any borrowed slice in the final model.
   std::vector<Line> definitions(const std::vector<Line> &lines) {
@@ -887,6 +910,11 @@ private:
           } else if (blank(next) && index + 2 < lines.size() && indentation(lines[index + 2].text) >= 4) {
             appendScratch(note.lines, next);
             ++index;
+          } else if (continuesNote(lines, index + 1)) {
+            // Lazy continuation belongs to the note even when the definition
+            // line has no text. Preserve its own source location for navigation.
+            appendScratch(note.lines, next);
+            ++index;
           } else {
             break;
           }
@@ -952,9 +980,40 @@ private:
     Line line;
   };
 
+  static bool plainText(std::string_view input) {
+    for (const char ch : input) {
+      switch (ch) {
+      case '\0':
+      case '\n':
+      case '\\':
+      case '&':
+      case '<':
+      case '[':
+      case '*':
+      case '_':
+      case BACKTICK:
+        return false;
+      }
+    }
+
+    return true;
+  }
+
   void emitInline(std::string_view value, Line source, unsigned depth,
                   const std::vector<SourceSlice> *slices = nullptr) {
     if (collecting) {
+      return;
+    }
+
+    // No delimiters means one normal text event. Keep the same work charge
+    // and source callback without constructing an inline parser per cell.
+    if (!value.empty() && plainText(value)) {
+      work.charge(value.size());
+      const auto &first = slices && !slices->empty() ? slices->front().line : source;
+
+      sink->sourceOffset(first.offset);
+      sink->textPart(TextKind::NORMAL, value);
+
       return;
     }
 
@@ -1411,7 +1470,9 @@ private:
 
       auto alignment = index + 1 < lines.size() ? tableAlignment(lines[index + 1].text) : std::pmr::vector<Alignment>{};
 
-      if (!alignment.empty()) {
+      // A delimiter cannot discard fields from a mismatched header. The
+      // header must also start a block, never interrupt an existing paragraph.
+      if (!alignment.empty() && cells(lines[index].text).size() == alignment.size()) {
         sink->enterBlock(BlockKind::TABLE);
         tableRow(lines[index], alignment, true, depth);
         index += 2;
@@ -1426,6 +1487,16 @@ private:
       }
 
       const auto first = index;
+      if (index + 1 == lines.size() || blank(lines[index + 1])) {
+        // A single line already has a stable owner and a complete offset map.
+        const auto line = stripColumns(lines[index], indentation(lines[index].text));
+
+        inlineBlock(BlockKind::PARAGRAPH, line.text, line, depth);
+        ++index;
+
+        continue;
+      }
+
       std::string paragraph;
       std::vector<SourceSlice> slices;
       unsigned setext{};
@@ -1441,10 +1512,6 @@ private:
           }
 
           if (startsBlock(lines[index], true)) {
-            break;
-          }
-
-          if (index + 1 < lines.size() && !tableAlignment(lines[index + 1].text).empty()) {
             break;
           }
 

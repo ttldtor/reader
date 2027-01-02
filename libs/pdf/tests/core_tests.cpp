@@ -1,0 +1,422 @@
+// Copyright (c) 2027 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
+#include "reader_pdf/pdf.hpp"
+#include <algorithm>
+#include <array>
+#include <future>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <utility>
+
+namespace {
+using namespace reader_pdf;
+
+void check(bool value, const char *message) {
+  if (!value) {
+    throw std::runtime_error(message);
+  }
+}
+
+template <class Call> void rejects(Call call, ErrorCode code) {
+  try {
+    call();
+  } catch (const Error &error) {
+    check(error.code() == code, error.what());
+
+    return;
+  }
+
+  throw std::runtime_error("Expected a PDF error");
+}
+
+std::string stream(std::string dictionary, const std::string &bytes) {
+  return "<< /Length " + std::to_string(bytes.size()) + " " + dictionary + " >>\nstream\n" + bytes + "\nendstream";
+}
+
+std::vector<std::uint8_t> pdf(std::string pageExtra = {}, std::string imageExtra = {}, bool gray = false,
+                              bool two = false, std::string commands = {}, std::string catalogExtra = {},
+                              std::string title = "(Scan)") {
+  if (commands.empty()) {
+    commands = "q\n72 0 0 72 0 0 cm\n/Im0 Do\nQ\n";
+  }
+
+  std::string samples;
+  const std::array<std::uint8_t, 12> rgb{255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255};
+  const std::array<std::uint8_t, 4> mono{0, 85, 170, 255};
+
+  if (gray) {
+    samples.assign(reinterpret_cast<const char *>(mono.data()), mono.size());
+  } else {
+    samples.assign(reinterpret_cast<const char *>(rgb.data()), rgb.size());
+  }
+
+  std::vector<std::string> objects{
+    "<< /Type /Catalog /Pages 2 0 R " + catalogExtra + " >>",
+    "<< /Type /Pages /Kids [3 0 R " + std::string(two ? "7 0 R " : "") + "] /Count " + (two ? "2" : "1") +
+      " /MediaBox [0 0 72 72] >>",
+    "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R " + pageExtra + " >>",
+    stream("", commands),
+    stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /" +
+             std::string(gray ? "DeviceGray" : "DeviceRGB") + " " + imageExtra,
+           samples),
+    "<< /Title " + title + " /Producer (Original tests) >>"};
+
+  if (two) {
+    objects.push_back("<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>");
+  }
+
+  std::ostringstream text;
+  text << "%PDF-1.7\n";
+  std::vector<std::size_t> offsets{0};
+
+  for (std::size_t index = 0; index < objects.size(); ++index) {
+    offsets.push_back(static_cast<std::size_t>(text.tellp()));
+    text << index + 1 << " 0 obj\n" << objects[index] << "\nendobj\n";
+  }
+
+  const auto xref = static_cast<std::size_t>(text.tellp());
+  text << "xref\n0 " << offsets.size() << "\n0000000000 65535 f \n";
+
+  for (std::size_t index = 1; index < offsets.size(); ++index) {
+    text << std::setfill('0') << std::setw(10) << offsets[index] << " 00000 n \n";
+  }
+
+  text << "trailer\n<< /Size " << offsets.size() << " /Root 1 0 R /Info 6 0 R >>\nstartxref\n" << xref << "\n%%EOF\n";
+  const auto out = text.str();
+
+  return {out.begin(), out.end()};
+}
+
+void pixel(const Image &image, std::size_t x, std::size_t y, std::array<unsigned, 3> expected) {
+  const auto offset = (y * image.width + x) * 3;
+
+  for (unsigned channel = 0; channel < 3; ++channel) {
+    check(image.pixels.at(offset + channel) == expected[channel], "Incorrect RGB sample or orientation");
+  }
+}
+
+void ordinary() {
+  const auto doc = Document::open(pdf({}, {}, false, true));
+  check(doc.pages().size() == 2 && doc.title() == "Scan" && doc.pages()[0].widthPoints == 72 &&
+          doc.pages()[0].heightPoints == 72,
+        "PDF metadata mismatch");
+  unsigned admissions{};
+
+  auto image = doc.renderPage(0, 8, 6, {}, [&](std::size_t bytes) {
+    ++admissions;
+    check(bytes == 144, "RGB byte admission mismatch");
+  });
+  check(admissions == 1 && image.pixels.size() == 144, "PDF output ownership mismatch");
+  pixel(image, 0, 0, {255, 0, 0});
+  pixel(image, 7, 0, {0, 255, 0});
+  pixel(image, 0, 5, {0, 0, 255});
+  pixel(image, 7, 5, {255, 255, 255});
+
+  const auto uneven = doc.renderPage(0, 3, 3);
+  pixel(uneven, 0, 0, {255, 0, 0});
+  pixel(uneven, 1, 0, {0, 255, 0});
+  pixel(uneven, 0, 1, {0, 0, 255});
+  pixel(uneven, 1, 1, {255, 255, 255});
+
+  const auto gray = Document::open(pdf({}, {}, true)).renderPage(0, 2, 2);
+  pixel(gray, 0, 0, {0, 0, 0});
+  pixel(gray, 1, 0, {85, 85, 85});
+  pixel(gray, 0, 1, {170, 170, 170});
+
+  const auto fractional =
+    Document::open(pdf("/MediaBox [0 0 612.5 792.25]", {}, false, false, "q 612.5 0 0 792.25 0 0 cm /Im0 Do Q"));
+  check(fractional.pages()[0].widthPoints == 612.5 && fractional.pages()[0].heightPoints == 792.25,
+        "An adjacent real coordinate must not be read as a reference generation");
+
+  const auto unicode = Document::open(pdf({}, {}, false, false, {}, {}, "<FEFF03A9D83DDE42>"));
+  check(unicode.title() == "\xce\xa9\xf0\x9f\x99\x82", "Unicode Title mismatch");
+
+  const auto controls = Document::open(pdf({}, {}, false, false, {}, {}, "<FEFF000A0041000900420085004300000044>"));
+  check(controls.title() == "A B C", "Metadata controls must collapse and NUL must terminate");
+  const auto ascii = Document::open(pdf({}, {}, false, false, {}, {}, "( A\\n\\tB )"));
+  check(ascii.title() == "A B", "ASCII metadata whitespace must collapse");
+
+  const auto compact = Document::open(pdf({}, {}, false, false, "q % retained comment\n72 0 0 72 0 0 cm /Im#30 Do Q"));
+  pixel(compact.renderPage(0, 2, 2), 1, 0, {0, 255, 0});
+}
+
+void rotations() {
+  for (const auto angle : {0, 90, 180, 270, -90}) {
+    const auto doc = Document::open(pdf("/Rotate " + std::to_string(angle)));
+    const auto image = doc.renderPage(0, 2, 2);
+    const auto normalized = (angle + 360) % 360;
+
+    switch (normalized) {
+    case 0:
+      pixel(image, 0, 0, {255, 0, 0});
+      break;
+    case 90:
+      pixel(image, 0, 0, {0, 0, 255});
+      break;
+    case 180:
+      pixel(image, 0, 0, {255, 255, 255});
+      break;
+    case 270:
+      pixel(image, 0, 0, {0, 255, 0});
+      break;
+    }
+  }
+
+  check(Document::open(pdf("/CropBox [0 0 72 72]")).pages().size() == 1, "Equal CropBox should be admitted");
+}
+
+void profile() {
+  for (const auto &extra :
+       {"/Annots []", "/Group << /S /Transparency >>", "/UserUnit 2", "/CropBox [0 0 36 36]", "/Dur 5"}) {
+    rejects(
+      [&] {
+        Document::open(pdf(extra));
+      },
+      ErrorCode::UNSUPPORTED);
+  }
+
+  for (const auto &extra :
+       {"/SMask 4 0 R", "/Mask [0 0]", "/Decode [1 0]", "/Interpolate true", "/Filter /JPXDecode", "/OC 4 0 R"}) {
+    rejects(
+      [&] {
+        Document::open(pdf({}, extra));
+      },
+      ErrorCode::UNSUPPORTED);
+  }
+
+  rejects(
+    [] {
+      Document::open(pdf({}, {}, false, false, "q 72 0 0 72 0 0 cm /Im0 Do Q 0 0 m"));
+    },
+    ErrorCode::UNSUPPORTED);
+  rejects(
+    [] {
+      Document::open(pdf({}, {}, false, false, "q 36 0 0 72 0 0 cm /Im0 Do Q"));
+    },
+    ErrorCode::UNSUPPORTED);
+  rejects(
+    [] {
+      Document::open(pdf({}, {}, false, false, {}, "/Outlines 3 0 R"));
+    },
+    ErrorCode::UNSUPPORTED);
+
+  rejects(
+    [] {
+      Document::open(pdf({}, {}, false, false, "q BT /F1 12 Tf (Hello) Tj ET Q"));
+    },
+    ErrorCode::UNSUPPORTED);
+  rejects(
+    [] {
+      Document::open(pdf({}, {}, false, false, "q 72 0 0 72 0 0 cm 0 0 m Q"));
+    },
+    ErrorCode::UNSUPPORTED);
+
+  auto bad = pdf();
+  const std::string from = "/Width 2", to = "/Width 3";
+  const auto start = std::search(bad.begin(), bad.end(), from.begin(), from.end());
+  std::copy(to.begin(), to.end(), start);
+  rejects(
+    [&] {
+      Document::open(bad);
+    },
+    ErrorCode::INVALID);
+}
+
+void limitsAndCallbacks() {
+  auto limits = Limits{};
+  limits.maxFileBytes = 1;
+  rejects(
+    [&] {
+      Document::open(pdf(), limits);
+    },
+    ErrorCode::LIMIT);
+  limits = {};
+  limits.maxPages = 1;
+  rejects(
+    [&] {
+      Document::open(pdf({}, {}, false, true), limits);
+    },
+    ErrorCode::LIMIT);
+  limits = {};
+  limits.maxSyntaxBytes = 32;
+  rejects(
+    [&] {
+      Document::open(pdf(), limits);
+    },
+    ErrorCode::LIMIT);
+  limits = {};
+  limits.maxSyntaxBytes = 64 * 1024;
+  check(Document::open(pdf(), limits).title() == "Scan", "Short title should fit the syntax budget");
+  for (const auto &title : {"(" + std::string(20000, 'A') + ")", "<" + std::string(40000, '4') + ">"}) {
+    rejects(
+      [&] {
+        Document::open(pdf({}, {}, false, false, {}, {}, title), limits);
+      },
+      ErrorCode::LIMIT);
+  }
+
+  limits = {};
+  limits.maxDepth = 1;
+  rejects(
+    [&] {
+      Document::open(pdf(), limits);
+    },
+    ErrorCode::LIMIT);
+  limits = {};
+  limits.maxDecodedBytes = 11;
+  rejects(
+    [&] {
+      Document::open(pdf(), limits);
+    },
+    ErrorCode::LIMIT);
+
+  std::stop_source stop;
+  stop.request_stop();
+  rejects(
+    [&] {
+      Document::open(pdf(), {}, stop.get_token());
+    },
+    ErrorCode::CANCELLED);
+  const auto doc = Document::open(pdf());
+  rejects(
+    [&] {
+      doc.renderPage(0, 2, 2, {}, {}, stop.get_token());
+    },
+    ErrorCode::CANCELLED);
+  rejects(
+    [&] {
+      doc.renderPage(9, 2, 2);
+    },
+    ErrorCode::INVALID);
+  rejects(
+    [&] {
+      doc.renderPage(0, 0, 2);
+    },
+    ErrorCode::LIMIT);
+  rejects(
+    [&] {
+      doc.renderPage(0, std::numeric_limits<std::size_t>::max(), 2);
+    },
+    ErrorCode::LIMIT);
+  limits = {};
+  limits.maxDepth = 257;
+  rejects(
+    [&] {
+      Document::open(pdf(), limits);
+    },
+    ErrorCode::LIMIT);
+
+  bool propagated = false;
+  try {
+    doc.renderPage(0, 2, 2, {}, [](std::size_t) {
+      throw std::logic_error("admission");
+    });
+  } catch (const std::logic_error &) {
+    propagated = true;
+  }
+  check(propagated, "Pixel admission exception must propagate");
+  std::stop_source afterAdmission;
+  rejects(
+    [&] {
+      doc.renderPage(
+        0, 2, 2, {},
+        [&](std::size_t) {
+          afterAdmission.request_stop();
+        },
+        afterAdmission.get_token());
+    },
+    ErrorCode::CANCELLED);
+
+  auto mutableDoc = Document::open(pdf());
+  auto output = mutableDoc.renderPage(0, 2, 2, {}, [&](std::size_t) {
+    mutableDoc = Document::open(pdf({}, {}, true));
+  });
+  pixel(output, 0, 0, {255, 0, 0});
+  pixel(mutableDoc.renderPage(0, 2, 2), 0, 0, {0, 0, 0});
+}
+
+void decodersAndConcurrency() {
+  for (const auto &[filter, encoding] :
+       {std::pair{"/DCTDecode", ImageEncoding::JPEG}, std::pair{"/FlateDecode", ImageEncoding::FLATE}}) {
+    const auto doc = Document::open(pdf({}, "/Filter " + std::string(filter)));
+    unsigned admitted{};
+    rejects(
+      [&] {
+        doc.renderPage(0, 2, 2, {}, [&](std::size_t) {
+          ++admitted;
+        });
+      },
+      ErrorCode::UNSUPPORTED);
+    check(admitted == 0, "Missing decoder must precede pixel admission");
+    DecodeImage decode = [&](auto input, ImageEncoding got, std::size_t w, std::size_t h, unsigned c, std::stop_token) {
+      check(got == encoding && input.size() == 12 && w == 2 && h == 2 && c == 3, "Decoder call contract mismatch");
+
+      return std::vector<std::uint8_t>(input.begin(), input.end());
+    };
+    bool decoded{};
+    DecodeImage forbidden = [&](auto, auto, auto, auto, auto, auto) {
+      decoded = true;
+      return std::vector<std::uint8_t>{};
+    };
+    bool thrown{};
+    try {
+      doc.renderPage(0, 2, 2, forbidden, [](std::size_t) {
+        throw std::logic_error("denied");
+      });
+    } catch (const std::logic_error &) {
+      thrown = true;
+    }
+    check(thrown && !decoded, "Rejected admission must precede decoding");
+    pixel(doc.renderPage(0, 2, 2, decode), 0, 0, {255, 0, 0});
+    DecodeImage wrong = [](auto, auto, auto, auto, auto, auto) {
+      return std::vector<std::uint8_t>{};
+    };
+    rejects(
+      [&] {
+        doc.renderPage(0, 2, 2, wrong, [&](std::size_t) {
+          ++admitted;
+        });
+      },
+      ErrorCode::INVALID);
+    check(admitted == 1, "Decoder failure must follow one successful pixel admission");
+  }
+
+  const auto doc = Document::open(pdf());
+  auto left = std::async(std::launch::async, [&] {
+    return doc.renderPage(0, 31, 17);
+  });
+  auto right = std::async(std::launch::async, [&] {
+    return doc.renderPage(0, 31, 17);
+  });
+  check(left.get().pixels == right.get().pixels, "Independent concurrent rendering differs");
+  Image escaped;
+
+  {
+    auto owner = Document::open(pdf());
+    escaped = owner.renderPage(0, 2, 2);
+  }
+
+  pixel(escaped, 0, 1, {0, 0, 255});
+}
+} // namespace
+
+int main() {
+  try {
+    ordinary();
+    rotations();
+    profile();
+    limitsAndCallbacks();
+    decodersAndConcurrency();
+    std::cout << "Passed standalone PDF core contracts.\n";
+  } catch (const std::exception &error) {
+    std::cerr << error.what() << "\n";
+
+    return 1;
+  }
+
+  return 0;
+}

@@ -223,6 +223,53 @@ void footnotes() {
   check(links == 4, "Two references and two backlinks");
 }
 
+void footnoteContinuation() {
+  for (const auto *indent : {"", "  ", "    ", "\t"}) {
+    const auto source = std::string("Text[^n] again[^n].\n\n[^n]: First.\n") + indent + "Second.\n";
+    const auto note = parse(source);
+
+    check(note.blocks.size() == 2 && text(note, 1) == "[1] First. Second. [back 1] [back 2]" &&
+            paragraph(note, 1).sourceByteOffset == source.find("First."),
+          "A continued footnote retains the whole paragraph and both return links");
+  }
+
+  const std::string source = "Text[^1].\n\n[^1]:\nContinuation.\n";
+  const auto emptyFirst = parse(source);
+
+  check(emptyFirst.blocks.size() == 2 && text(emptyFirst, 1) == "[1] Continuation. [back 1]" &&
+          paragraph(emptyFirst, 1).sourceByteOffset == source.find("Continuation."),
+        "An empty first line must not separate the text from its note");
+
+  const auto following = parse("A[^a] B[^b] [target]\n\n[^a]: One\ncontinued\n[^b]: Two\n[target]: #end\n# end\n");
+  check(following.blocks.size() == 4 && text(following, 0) == "A[1] B[2] target" && text(following, 1) == "end" &&
+          text(following, 2) == "[1] One continued [back 1]" && text(following, 3) == "[2] Two [back 1]",
+        "Adjacent definitions and headings stop lazy continuation");
+
+  const auto inlineLink = parse("Text[^n]\n\n[^n]: First\n[link](url \"x]:y\") rest\n");
+  check(inlineLink.blocks.size() == 2 && text(inlineLink, 1) == "[1] First link rest [back 1]",
+        "A colon inside a link title does not introduce a new definition");
+
+  const auto paragraphBreak = parse("Text[^a]\n\n[^a]: First\n\n    Second\n\nBody\n");
+  check(paragraphBreak.blocks.size() == 4 && text(paragraphBreak, 1) == "Body" &&
+          text(paragraphBreak, 2) == "[1] First" && text(paragraphBreak, 3) == "Second [back 1]",
+        "Blank lines keep indented note paragraphs and separate following prose");
+}
+
+void tableAdmission() {
+  const auto mismatch = parse("Name | Price | Term\n--- | ---\nA | B | C\n");
+  check(mismatch.blocks.size() == 1 && text(mismatch, 0) == "Name | Price | Term --- | --- A | B | C" &&
+          paragraph(mismatch, 0).tableCells.empty(),
+        "A mismatched header must not lose canonical text or searchable columns");
+  const auto lead = parse("Intro\nName | Price\n--- | ---\nA | B | C\n");
+  check(lead.blocks.size() == 1 && text(lead, 0) == "Intro Name | Price --- | --- A | B | C" &&
+          paragraph(lead, 0).sourceByteOffset == 0,
+        "An apparent table inside a paragraph keeps the text and original source start");
+  const auto valid = parse("Intro\n\nA \\| B | [link](x \"a|b\")\n-- | --\nC | D\n");
+  check(valid.blocks.size() == 3 && paragraph(valid, 1).tableCells.size() == 2 &&
+          text(valid, 1) == "A | B | link" && text(valid, 2) == "C | D" && paragraph(valid, 1).sourceByteOffset == 7,
+        "A real table handles escaped pipes, link titles and source offsets");
+}
+
 void tablesAndBreaks() {
   std::string wideHeader;
   std::string separator;
@@ -738,6 +785,8 @@ int main() {
     headingsAndLinks();
     imagesAndOwnership();
     footnotes();
+    footnoteContinuation();
+    tableAdmission();
     tablesAndBreaks();
     tableSpacing();
     tableAndImageBoundaries();

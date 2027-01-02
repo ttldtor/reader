@@ -97,6 +97,7 @@ void printHelp() {
        "  --state-dir DIR    Store positions, recent books and preferences in DIR (default: per-user).\n"
        "  --no-state         Disable state I/O and implicit keymap.xml loading.\n"
        "  --djvu-subsample N  DjVu source reduction: auto or 1-16 (default: auto).\n"
+       "  --pdf-engine MODE  pdfium (default), prefer-native (fallback), native (scans only).\n"
        "  --pdf-dpi N        PDF source raster DPI, 36-300 (default: 144).\n"
        "  --                 End options; allows a BOOK name beginning with '-'.\n\n"
        "BOOK is a local TXT/TEXT, Markdown, HTML/XHTML, DOC/DOCX/CHM, ODT, RTF, FB2, FB2.ZIP, EPUB, "
@@ -286,6 +287,7 @@ int run(int argc, NativeChar **argv) {
                 arg == "--memory-mib" || arg == "--cache-mib" || arg == "--page-mib" || arg == "--syntax" ||
                 arg == "--code-language" || arg == "--encoding" || arg == "--text-mode" || arg == "--theme" ||
                 arg == "--keymap" || arg == "--keymap-file" || arg == "--comic-wheel-lines" || arg == "--pdf-dpi" ||
+                arg == "--pdf-engine" ||
                 arg == "--djvu-subsample" || arg == "--library-root" || arg == "--opds" || arg == "--download-dir")) {
       if (++index >= argc)
         throw std::invalid_argument("Option requires a value: " + arg);
@@ -355,7 +357,17 @@ int run(int argc, NativeChar **argv) {
                                    : parseInteger(utf8(value), reader::MIN_DJVU_SUBSAMPLE, reader::MAX_DJVU_SUBSAMPLE);
       else if (arg == "--pdf-dpi")
         options.pdf.dpi = parseInteger(utf8(value), reader::MIN_PDF_DPI, reader::MAX_PDF_DPI);
-      else if (arg == "--comic-wheel-lines")
+      else if (arg == "--pdf-engine") {
+        const auto mode = utf8(value);
+        if (mode == "pdfium")
+          options.pdf.engine = reader::PdfEngine::PDFIUM;
+        else if (mode == "prefer-native")
+          options.pdf.engine = reader::PdfEngine::PREFER_NATIVE;
+        else if (mode == "native")
+          options.pdf.engine = reader::PdfEngine::NATIVE_ONLY;
+        else
+          throw std::invalid_argument("Invalid PDF engine");
+      } else if (arg == "--comic-wheel-lines")
         options.comicWheelLines = parseInteger(utf8(value), 1, reader::MAX_COMIC_WHEEL_LINES);
       else
         options.alignment = parseAlignment(utf8(value));

@@ -39,7 +39,21 @@ typed cause. No limits are raised by enabling structured tables.
 
 ## Verification
 
+A table starts at a block boundary. Its header and delimiter must have
+the same number of cells. Other text stays in the paragraph, including
+extra fields in a mismatched header. Short table rows are padded. Text on
+the next nonblank line of a footnote continues the note unless a new
+block or definition starts. Use four spaces for an additional paragraph.
+
 `reader.markdown` checks parser structure, canonical cell ranges and limits.
+`reader.markdown_compatibility` compares 652 [CommonMark 0.31.2](https://spec.commonmark.org/0.31.2/)
+examples with the Reader model from revision `19c330b`. This offline suite
+also checks tables inside containers, multilingual footnotes and task lists.
+The snapshots cover text runs, styles, links, images, list markers, headings,
+spacing, anchors and contents. They check Reader compatibility, including its
+literal HTML policy. They do not measure HTML conformance. See the attribution
+and adaptation notes in [the test data](../tests/fixtures/commonmark_0_31_2.inc).
+Review any expected changes individually before updating these snapshots.
 `reader.portals_document` checks the native adapter's metadata and source ranges.
 `python tests/markdown_layout_smoke.py --help` describes the focused transport
 checks for narrow/wide windows, light/dark themes, two-page reading, overflowing

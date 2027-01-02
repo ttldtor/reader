@@ -200,6 +200,7 @@ Keep local test evidence and machine-specific helper scripts outside user-facing
 | Portals `tools/generate_syntax_catalog.py --help` | The SDK producer owns the shared language, keyword, alias and numeric-style data. Reader consumes the installed metadata API; it no longer keeps a generated copy. Regeneration is performed in the matching Portals checkout. |
 | `python3 tests/posix_smoke.py --help` | Linux-only PTY checks. Run with `--exe build/linux-release/reader --evidence-dir NEW_DIRECTORY`; records private fixtures, VT captures and JSON, returns 0 for pass/help, 1 for a runtime/assertion failure and 2 for argument errors. The evidence directory must not exist. Only owned child process groups are closed; no GUI is opened. |
 | `python tests/comic_smoke.py --help` | Windows ConPTY / Linux PTY comic interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional Windows `--conpty-dll FILE` selects an existing modern runtime. Creates private state/VT/text/JSON evidence and only owned hidden child processes; no GUI. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Checks navigation, zoom, pan, previous-page bottom landing, queued scrolling during page preparation, configurable wheel distance, contents/history, tiny resize, EPUB switching, folder reading and bookmark restoration; does not judge physical pixels. |
+| `reader_pdf_comparison_tests --help` | [Compare PDF engines](pdf-comparison.md) on generated scans or one local `--file FILE`. No argument runs the local corpus. Exit 0 on success or help, 1 on error, 2 on usage. Temporary fixtures are removed on exit. Сравнение PDF в одном процессе на тестовых сканах или файле `--file FILE`. Справка доступна на двух языках. |
 | `python tests/pdf_smoke.py --help` | Windows ConPTY / Linux PTY PDF interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional Windows `--conpty-dll FILE` selects an existing runtime. Help requires no executable and writes no evidence. Creates original private PDF/state/VT/JSON fixtures and only owned hidden child processes; no GUI or user state. Checks fixed-page navigation, outline/page contents, fit/zoom/pan, format replacement, resize, hidden images, positions and orderly exit. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Protocol captures do not judge physical terminal pixels. |
 | `python tests/text_smoke.py --help` | Windows ConPTY / Linux PTY plain-text checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`, optional `--conpty-dll FILE`. Creates only original private text/state/VT/JSON fixtures and owned hidden children. Checks reflow/literal indentation, Unicode/legacy decoding, automatic and ambiguous choices, modal keyboard/wheel navigation, search and separate bookmark policies. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error; no GUI or user state. |
 | `python tests/search_smoke.py --help` | Windows ConPTY / Linux PTY literal-search interaction checks. Use `--exe BUILD/reader[.exe] --evidence-dir NEW_DIRECTORY`; optional `--conpty-dll FILE` selects an existing Windows runtime. Creates original EPUBs and private VT/text/JSON, never reading state or GUI windows. Exit 0 pass/help, 1 runtime/assertion failure, 2 usage error. Checks next/previous, Unicode, no-match, commit/cancel, compact resize, source replacement and orderly exit. |
@@ -321,6 +322,13 @@ failure. `python tests/navigation_smoke.py --help` describes owned ConPTY/PTY
 checks for full-row selection colors, inactive focus, F2, compact layouts,
 recent-open/restart/missing-file recovery and `--no-state`. It creates only its
 private evidence/state directory and child processes, with no desktop windows.
+
+## Native scan library
+
+[Reader PDF core](../libs/pdf/README.md) builds independently with C++23.
+In Reader, run `ctest --test-dir BUILD -R reader.pdf --output-on-failure`
+to check the core, Reader adapter, comparison tool and default engine.
+The full application still links the PDFium runtime.
 
 ## PDFium runtime
 

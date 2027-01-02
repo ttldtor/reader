@@ -522,6 +522,16 @@ page count, geometry, title and usable outline destinations. Requested pages are
 rasterized by the page worker. PDFium may parse additional source structures while
 indexing or rendering; lazy pixels do not imply that all parser work is deferred.
 
+The default `--pdf-engine pdfium` keeps the full fixed-page behavior.
+The experimental [scan engine](../libs/pdf/README.md) accepts classic xref,
+one full-page RGB or grayscale image per page and raw, JPEG or Flate samples.
+It owns up to 32 MiB of input, indexes at most 10,000 pages and caps decoded
+samples and each RGB raster separately at 64 MiB. Reader's configured limits
+still apply. Nearest-neighbor sampling can differ from PDFium at image edges.
+Use `native` to require this subset or `prefer-native` for fallback at open
+when the document falls outside the supported profile. See the
+[comparison corpus and tolerances](pdf-comparison.md).
+
 The fixed source raster uses `--pdf-dpi N` (36–300, default 144). View fit, zoom
 and pan reuse those pixels. Increasing view zoom does not change source DPI.
 The existing source-RGB cache, viewport cropping and SIXEL output bounds apply.
