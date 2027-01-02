@@ -50,7 +50,7 @@ void faxParameters(const Resources &r, const Dictionary &values, Scan &scan, uns
         columns = positive(r.resolve(*v));
       }
       if (const auto *v = optional(fields, "Rows")) {
-        rows = boundedInteger(r, *v, scan.height);
+        rows = boundedInteger(r, *v, static_cast<unsigned>(scan.height));
       }
       if (const auto *v = optional(fields, "DamagedRowsBeforeError"); v && boundedInteger(r, *v, 2147483647) != 0) {
         fail(ErrorCode::UNSUPPORTED, "Damaged CCITT Fax row recovery is unsupported");
