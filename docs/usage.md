@@ -222,12 +222,18 @@ See [format details and inference bounds](formats.md#code-presentation).
 ## PDF pages
 
 The [experimental C++ engine](../libs/pdf/README.md) handles scans and some
-mixed pages with text, embedded TrueType fonts, paths and local outlines in
+mixed pages with text, embedded TrueType and CFF fonts, paths and local outlines in
 this process. Standard font shapes are approximate. Try
 `reader --pdf-engine native samples/format-original.pdf` to require this path.
-Use `--pdf-engine prefer-native` to let PDFium open unsupported documents, including
-files over the 32 MiB input profile. Errors during rendering, malformed input and
-resource failures do not trigger a retry. The PDFium runtime is still required.
+In `native` mode, files above 32 MiB and up to 128 MiB use a page index.
+Reader can open the book before it knows whether every page can be drawn.
+An unsupported page will report an error. Reopen with `--pdf-engine pdfium`
+for the widest compatibility.
+
+Use `--pdf-engine prefer-native` for compatibility selection at open. It keeps
+PDFium for files above 32 MiB, multiple cross-reference sections, page labels
+and annotations. Errors during rendering, malformed input and resource failures
+do not trigger a retry. The PDFium runtime is still required.
 
 By default, Reader uses PDFium to render fixed pages through the same SIXEL viewport as
 comics. Text, fonts, diagrams and embedded images remain part of each rendered

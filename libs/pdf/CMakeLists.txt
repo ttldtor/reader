@@ -1,7 +1,7 @@
 # Copyright (c) 2027 ttldtor.
 # SPDX-License-Identifier: BSL-1.0
 cmake_minimum_required(VERSION 3.25)
-project(ReaderPdfCore VERSION 0.2.0 LANGUAGES CXX)
+project(ReaderPdfCore VERSION 0.3.0 LANGUAGES CXX)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 

@@ -3,7 +3,7 @@
 `reader.pdf_comparison` compares PDFium with the experimental C++ PDF reader in
 one process. The CTest target uses generated, self-contained files with classic
 cross-reference tables or compressed cross-reference and object streams. The corpus contains an RGB scan, a two-page RGB and
-monochrome scan, JPEG and Flate scans, a four-color orientation scan, a striped grayscale pattern at all four quarter turns, and the original
+monochrome scan, JPEG, JPEG 2000 and Flate scans, a four-color orientation scan, a striped grayscale pattern at all four quarter turns, and the original
 Reader vector fixture. Mixed examples add forms, images, multiple content
 streams and the three-page sample from `samples/format-original.pdf`.
 
@@ -22,6 +22,9 @@ fallback and local outlines in `PREFER_NATIVE`. A generated linearized
 fixture checks that a confirmed forward cross-reference layout selects
 the compatible renderer and that its raster matches the default engine. The tests also check pre-cancellation and source and pixel
 limits, changes to the opened file, admission exceptions and decoded size mismatches.
+A file with an unused 32 MiB stream checks indexed rendering and selection at the
+eager profile boundary. The JPEG 2000 case checks raw and wrapped codestreams,
+sample dimensions, cancellation and a complete PDF render.
 
 The executable is also a local diagnostic. Its `--help` describes the command,
 inputs, outputs, exit codes, and side effects in English and Russian. To compare
@@ -36,7 +39,7 @@ private temporary directory and removed on exit. A process killed externally may
 leave its temporary directory behind.
 
 The corpus covers selected inputs. It cannot establish typographic fidelity,
-transparency, arbitrary transforms, JPEG 2000, JBIG2 or general PDF parity. A future broader corpus should compare representative inputs and report
+transparency, arbitrary transforms, general JPEG 2000 support, JBIG2 or PDF parity. A future broader corpus should compare representative inputs and report
 whole-page and local discrepancies. Do not silently downgrade an unsupported
 page to a partial result. The [Ghent PDF Output Suite](https://gwg.org/resources/ghent-pdf-output-suite/)
 is a potential external graphics corpus and has separate distribution terms.

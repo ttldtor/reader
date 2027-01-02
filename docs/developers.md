@@ -328,7 +328,11 @@ private evidence/state directory and child processes, with no desktop windows.
 [Reader PDF core](../libs/pdf/README.md) builds independently with C++23.
 In Reader, run `ctest --test-dir BUILD -R reader.pdf --output-on-failure`
 to check the core, Reader adapter, comparison tool and default engine.
-The full application still links the PDFium runtime.
+The full application still links the PDFium runtime. The Reader adapter builds
+a pinned static OpenJPEG codec for explicitly declared 8-bit JPEG 2000 samples.
+The standalone library accepts synchronous callbacks for inflation and image
+decoding. See the [dependency assessment](security-dependencies.md) and
+[engine limits](formats.md#pdf-fixed-pages).
 
 ## PDFium runtime
 
