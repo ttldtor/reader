@@ -277,6 +277,31 @@ if(READER_PORTALS_PROVIDER STREQUAL "SOURCE")
 endif()
 FetchContent_MakeAvailable(pugixml lexbor miniz stb)
 
+# Keep JPEG 2000 decoding at the Reader boundary, outside the PDF parser.
+# Do not configure tools, viewers, network services or a codec worker pool.
+FetchContent_Declare(reader_openjpeg
+  URL https://codeload.github.com/uclouvain/openjpeg/tar.gz/refs/tags/v2.5.4
+  URL_HASH SHA256=a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a
+  SOURCE_SUBDIR reader-no-cmake-subdirectory)
+FetchContent_MakeAvailable(reader_openjpeg)
+block()
+  set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+  foreach(flag IN ITEMS BUILD_TESTING BUILD_CODEC BUILD_DOC BUILD_JPIP BUILD_JAVA BUILD_VIEWER OPJ_USE_THREAD)
+    set(${flag} OFF)
+  endforeach()
+  # Upstream sets two legacy cache paths for the entire parent build.
+  # Preserve explicit parent output paths and CMake's per-target defaults.
+  foreach(path IN ITEMS EXECUTABLE_OUTPUT_PATH LIBRARY_OUTPUT_PATH)
+    if(NOT DEFINED CACHE{${path}})
+      set(${path} "" CACHE PATH "Optional parent build output directory")
+    endif()
+  endforeach()
+  add_subdirectory("${reader_openjpeg_SOURCE_DIR}" "${reader_openjpeg_BINARY_DIR}" EXCLUDE_FROM_ALL)
+  target_include_directories(openjp2 SYSTEM INTERFACE
+    "$<BUILD_INTERFACE:${reader_openjpeg_SOURCE_DIR}/src/lib/openjp2>"
+    "$<BUILD_INTERFACE:${reader_openjpeg_BINARY_DIR}/src/lib/openjp2>")
+endblock()
+
 # Only the public-domain C amalgamation is built, without shell/build-system scripts.
 FetchContent_Declare(reader_sqlite_source
   URL https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip

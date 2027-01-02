@@ -309,9 +309,9 @@ reader_options(reader_comics)
 target_link_libraries(reader_comics PRIVATE miniz reader_probe archive_static reader_images)
 set(READER_PDF_BUILD_TESTS ${READER_BUILD_TESTS})
 add_subdirectory(libs/pdf EXCLUDE_FROM_ALL)
-add_library(reader_pdf STATIC src/formats/pdf.cpp)
+add_library(reader_pdf STATIC src/formats/pdf.cpp src/render/scan_jpx.cpp)
 reader_options(reader_pdf)
-target_link_libraries(reader_pdf PRIVATE reader_images reader_pdfium reader_pdf::core miniz Threads::Threads)
+target_link_libraries(reader_pdf PRIVATE reader_images reader_pdfium reader_pdf::core miniz openjp2 Threads::Threads)
 add_library(reader_djvu_codec STATIC src/formats/djvu/zp.cpp src/formats/djvu/bzz.cpp
   src/formats/djvu/jb2.cpp src/formats/djvu/iw44.cpp)
 reader_options(reader_djvu_codec)
@@ -744,6 +744,7 @@ if(READER_BUILD_DOCS)
       "${PROJECT_SOURCE_DIR}/licenses/liblzma-COPYING.0BSD.txt"
       "${PROJECT_SOURCE_DIR}/licenses/Unicode-LICENSE.txt"
       "${PROJECT_SOURCE_DIR}/licenses/Boost-LICENSE.txt"
+      "${PROJECT_SOURCE_DIR}/licenses/OpenJPEG-LICENSE.txt"
       "${PROJECT_SOURCE_DIR}/licenses/mbedtls-APACHE-2.0.txt"
       "${PROJECT_SOURCE_DIR}/licenses/lexilla-LICENSE.txt"
       "${PROJECT_SOURCE_DIR}/licenses/scintilla-LICENSE.txt"

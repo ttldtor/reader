@@ -3,6 +3,7 @@
 
 #include "../libs/pdf/tests/content_fixtures.hpp"
 #include "../libs/pdf/tests/linearized_fixture.hpp"
+#include "../src/render/scan_jpx.hpp"
 #include "pdf_fixtures.hpp"
 #include "pdf_scan_fixtures.hpp"
 #include "reader/image.hpp"
@@ -290,9 +291,36 @@ std::string deflateStream(const std::string &text) {
   return result;
 }
 
+void jpeg2000() {
+  using namespace reader::test_pdf;
+  const auto jp2 = scanJpx();
+  const std::span data(reinterpret_cast<const std::uint8_t *>(jp2.data()), jp2.size());
+  const auto samples = decodeScanJpx(data, 4, 4, 3, {});
+  require(samples.size() == 48, "Unexpected JPEG 2000 sample size");
+
+  for (std::size_t i = 0; i < samples.size(); i += 3) {
+    require(samples[i] == 50 && samples[i + 1] == 120 && samples[i + 2] == 190, "JPEG 2000 planes changed");
+  }
+
+  const auto start = jp2.find("jp2c");
+  require(start != std::string::npos && decodeScanJpx(data.subspan(start + 4), 4, 4, 3, {}) == samples,
+          "Raw JPEG 2000 differs from its container");
+
+  rejects([&] { decodeScanJpx(data, 4, 5, 3, {}); }, ErrorCode::INVALID_IMAGE, "JPX dimensions not checked");
+  rejects([&] { decodeScanJpx(data, 4, 4, 1, {}); }, ErrorCode::INVALID_IMAGE, "JPX components not checked");
+  rejects([&] { decodeScanJpx(data.first(data.size() - 1), 4, 4, 3, {}); }, ErrorCode::INVALID_IMAGE,
+          "Truncated JP2 box accepted");
+  rejects([&] { decodeScanJpx(data, 32768, 32768, 4, {}); }, ErrorCode::LIMIT_EXCEEDED, "JPX limit not checked");
+
+  std::stop_source stop;
+  stop.request_stop();
+  rejects([&] { decodeScanJpx(data, 4, 4, 3, stop.get_token()); }, ErrorCode::IO_ERROR, "JPX cancellation lost");
+}
+
 void fixtures() {
   using namespace reader::test_pdf;
   Fixtures files;
+  jpeg2000();
   const auto rgb = std::string("\x32\x78\xbe", 3);
   const auto gray = std::string("\x80", 1);
   const auto single = files.write("rgb.pdf", scanPdf({{1, 1, false, false, rgb}}));

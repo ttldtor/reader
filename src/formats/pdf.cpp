@@ -9,6 +9,7 @@
 
 #include "reader/pdf.hpp"
 #include "../render/scan_jpeg.hpp"
+#include "../render/scan_jpx.hpp"
 #include "reader/image.hpp"
 #include <miniz.h>
 #include <reader_pdf/pdf.hpp>
@@ -721,6 +722,10 @@ std::vector<std::uint8_t> decodeScan(std::span<const std::uint8_t> data, reader_
     stopped(stop);
 
     return output;
+  }
+
+  if (encoding == reader_pdf::ImageEncoding::JPX) {
+    return decodeScanJpx(data, width, height, components, stop);
   }
 
   return decodeScanJpeg(data, width, height, components, stop);

@@ -84,7 +84,7 @@ HYPHENATION_NOTICES = (
 )
 PROJECT_NOTICES = (
     "LICENSE.txt", "THIRD_PARTY_NOTICES.md", "licenses/CHMate-LICENSE.txt",
-    "licenses/NotoSerif-OFL.txt",
+    "licenses/NotoSerif-OFL.txt", "licenses/OpenJPEG-LICENSE.txt",
     "licenses/compact-enc-det-LICENSE.txt", "licenses/Boost-LICENSE.txt", "licenses/djvu-rs-LICENSE.txt",
     "licenses/lexilla-LICENSE.txt", "licenses/libarchive-COPYING.txt", "licenses/libarchive-NOTICES.txt",
     "licenses/liblzma-COPYING.0BSD.txt", "licenses/liblzma-COPYING.txt", "licenses/mbedtls-APACHE-2.0.txt",

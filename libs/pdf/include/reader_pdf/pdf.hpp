@@ -78,12 +78,13 @@ struct Image {
 /** @brief Accepted optional image stream encoding. */
 enum class ImageEncoding {
   JPEG,
-  FLATE
+  FLATE,
+  JPX ///< JPEG 2000 codestream or container with a declared PDF color space.
 };
 
 /** @brief Synchronous optional stream decoder.
  * Arguments are encoded bytes, encoding, authored image width, height, components
- * (one for DeviceGray, three for DeviceRGB) and cooperative cancellation.
+ * (one for gray or a sample index, three for RGB, four for CMYK) and cooperative cancellation.
  * Return exactly width * height * components top-down samples. The callable and
  * byte view are borrowed only during renderPage. Exceptions propagate unchanged.
  * The callback must enforce the supplied dimensions before allocating its output.
