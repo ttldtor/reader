@@ -331,7 +331,8 @@ public:
     }
   }
 
-  void paint(Image &image, Color color, const Charge &charge, const PaintContext &context) const {
+  template <bool Plain>
+  void paintPixels(Image &image, Color color, const Charge &charge, const PaintContext &context) const {
     for (const auto &[index, tile] : active_) {
       account(charge, TILE_WIDTH);
 
@@ -347,8 +348,27 @@ public:
 
         const auto offset = (row_ * image.width + first + x) * 3;
 
-        compositePixel(image, offset, color, alpha, context);
+        if constexpr (Plain) {
+          if (alpha == 1) {
+            std::copy(color.begin(), color.end(), image.pixels.begin() + offset);
+          } else {
+            for (unsigned c = 0; c < 3; ++c) {
+              const auto old = image.pixels[offset + c];
+              image.pixels[offset + c] = static_cast<std::uint8_t>(std::lround(old + (double(color[c]) - old) * alpha));
+            }
+          }
+        } else {
+          compositePixel(image, offset, color, alpha, context);
+        }
       }
+    }
+  }
+
+  void paint(Image &image, Color color, const Charge &charge, const PaintContext &context) const {
+    if (context.alpha == 1 && context.mask.empty() && !context.multiply && context.accumulatedAlpha.empty()) {
+      paintPixels<true>(image, color, charge, context);
+    } else {
+      paintPixels<false>(image, color, charge, context);
     }
   }
 };
@@ -676,7 +696,7 @@ Shape dashedShape(const Shape &shape, const Charge &charge) {
     }
     std::size_t slot{};
     auto phase = std::fmod(std::max(0.0, shape.dashPhase), period);
-    while (phase >= pattern[slot] && pattern[slot] != 0) {
+    while (phase > 0 && phase >= pattern[slot]) {
       phase -= pattern[slot];
       slot = (slot + 1) % pattern.size();
     }

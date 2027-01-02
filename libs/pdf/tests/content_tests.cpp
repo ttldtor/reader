@@ -242,6 +242,9 @@ void boundedClipMasks() {
           pixelColor(repeated, 15, 5) == Color{255, 255, 255},
         "Clip mask reuse region or clearing");
 
+  auto offsetDots = open(graphicsPdf("2 w 1 J [0 2.983] 0.001 d 0 10 m 20 10 l S", ""));
+  check(!offsetDots.renderPage(0, 80, 80).pixels.empty(), "Dash phase at a zero-length starting dash");
+
   auto tinyRemainder = open(graphicsPdf("[2.376 1.584] 0 d 0.1 0.1 m 19.9 10.1 l 19.9 19.9 l 0.1 10.1 l S", ""));
   check(!tinyRemainder.renderPage(0, 80, 80).pixels.empty(), "Dash boundary remainder rejected");
 }
