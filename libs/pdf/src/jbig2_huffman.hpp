@@ -72,6 +72,10 @@ public:
     }
   }
 
+  Huffman copy(Budget &budget) const {
+    return Huffman(rows_, budget);
+  }
+
   std::optional<std::int64_t> decode(Bits &bits) const {
     std::uint32_t code{};
     for (unsigned length = 1; length <= 32; ++length) {

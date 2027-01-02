@@ -212,6 +212,8 @@ Segment segment(Input &input, DecodeBudget &budget) {
     // The high five count bits were already consumed.
     refCount = ((refHeader & 31) << 24) | input.integer(3);
     refCount &= 0x1fffffff;
+    if (refCount > budget.limits.maxObjects)
+      fail(ErrorCode::LIMIT, "JBIG2 reference count exceeds limit");
     input.take((std::size_t(refCount) + 8) / 8);
   } else if (refCount > 4) {
     fail(ErrorCode::INVALID, "Invalid JBIG2 reference count");
@@ -294,7 +296,7 @@ struct Imports {
     if (choice == 3) {
       if (next >= tables.size())
         fail(ErrorCode::INVALID, "Missing JBIG2 custom table");
-      return *tables[next++];
+      return tables[next++]->copy(budget);
     }
     if (choice >= builtins.size() || builtins[choice] == 0)
       fail(ErrorCode::INVALID, "Invalid JBIG2 Huffman selection");
@@ -309,8 +311,13 @@ Bitmap mmr(std::span<const std::uint8_t> bytes, std::size_t width, std::size_t h
   options.blackIs1 = true;
   Bitmap result(width, height, budget, false);
   result.pixels = decodeFax(bytes, width, height, options, budget);
-  for (auto &pixel : result.pixels)
-    pixel = pixel ? 1 : 0;
+  for (std::size_t y = 0; y < height; ++y) {
+    budget.charge(width);
+    for (std::size_t x = 0; x < width; ++x) {
+      auto &pixel = result.pixels[y * width + x];
+      pixel = pixel ? 1 : 0;
+    }
+  }
   return result;
 }
 
@@ -508,6 +515,9 @@ Bitmap text(Input &data, std::size_t width, std::size_t height, const Segment &i
 
 void segments(Input &input, Bitmap &image, bool globals, Resources &resources, DecodeBudget &budget) {
   bool pageSeen{};
+  unsigned defaultOperator{};
+  bool overrideOperator{};
+  std::uint32_t pageNumber{};
   while (!input.empty()) {
     const auto item = segment(input, budget);
     if (resources.contains(item.number))
@@ -526,12 +536,17 @@ void segments(Input &input, Bitmap &image, bool globals, Resources &resources, D
         fail(ErrorCode::INVALID, "Repeated JBIG2 page information");
       }
       pageSeen = true;
+      pageNumber = item.page;
+      if (!pageNumber)
+        fail(ErrorCode::INVALID, "JBIG2 page association is zero");
       const auto w = data.integer(4), h = data.integer(4);
       if (w != image.width || h != image.height) {
         fail(ErrorCode::INVALID, "JBIG2 image dimensions differ from PDF");
       }
       data.take(8);
       const auto flags = data.integer(1);
+      defaultOperator = (flags >> 3) & 3;
+      overrideOperator = (flags & 64) != 0;
       data.take(2);
       if (flags & 4) {
         std::fill(image.pixels.begin(), image.pixels.end(), std::uint8_t{1});
@@ -542,21 +557,24 @@ void segments(Input &input, Bitmap &image, bool globals, Resources &resources, D
     case 7:
     case 38:
     case 39: {
-      if (globals || !pageSeen) {
+      if (globals || !pageSeen || item.page != pageNumber) {
         fail(ErrorCode::UNSUPPORTED, "Unsupported JBIG2 generic region references");
       }
       const auto w = data.integer(4), h = data.integer(4), x = data.integer(4), y = data.integer(4),
                  flags = data.integer(1);
       auto region =
         (item.type == 6 || item.type == 7) ? text(data, w, h, item, resources, budget) : generic(data, w, h, budget);
-      combine(image, region, x, y, flags & 7, budget);
+      combine(image, region, x, y, overrideOperator ? (flags & 7) : defaultOperator, budget);
       break;
     }
     case 49:
     case 50:
     case 51:
     case 52:
+      break;
     case 62:
+      if (data.integer(4) & 0x80000000u)
+        fail(ErrorCode::UNSUPPORTED, "Required JBIG2 extension is unsupported");
       break;
     default:
       fail(ErrorCode::UNSUPPORTED, "Unsupported JBIG2 segment type");
@@ -570,6 +588,7 @@ void segments(Input &input, Bitmap &image, bool globals, Resources &resources, D
 
 std::vector<std::uint8_t> decodeJbig2(std::span<const std::uint8_t> bytes, std::span<const std::uint8_t> globals,
                                       std::size_t width, std::size_t height, Budget &parent) {
+  cancelled(parent.stop);
   jbig2::DecodeBudget budget(parent);
   jbig2::Bitmap image(width, height, budget);
   jbig2::Input globalInput(globals), input(bytes);
