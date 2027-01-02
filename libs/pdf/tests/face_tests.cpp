@@ -165,6 +165,16 @@ void embeddedCff() {
   const auto square = loadFace(resources, dictionary)(std::string(1, char(1)));
   check(square.utf8 == "\xe2\x96\xa0" && square.glyph->contours.size() == 1 && square.glyph->advance == .761);
 
+  dictionary = parse("<< /Subtype /Type1 /BaseFont /Symbol "
+                     "/Encoding << /Differences [1 /Ifraktur /approxequal] >> >>")
+                 .dictionary;
+  const auto math = loadFace(resources, dictionary);
+  check(math(std::string(1, char(1))).utf8 == "\xe2\x84\x91" && !math(std::string(1, char(1))).glyph->contours.empty());
+  check(math(std::string(1, char(2))).utf8 == "\xe2\x89\x88" && !math(std::string(1, char(2))).glyph->contours.empty());
+
+  dictionary = parse("<< /Subtype /Type1 /BaseFont /Symbol >>").dictionary;
+  check(!loadFace(resources, dictionary)(std::string(1, char(211))).glyph->contours.empty());
+
   auto invalid = parse("<< /Subtype /Type1 /BaseFont /Helvetica "
                        "/Encoding << /Differences [/A] >> >>")
                    .dictionary;

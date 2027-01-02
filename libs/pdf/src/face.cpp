@@ -229,6 +229,8 @@ std::uint32_t glyphScalar(std::string_view glyph) {
     return 0xfb03;
   if (glyph == "ffl")
     return 0xfb04;
+  if (glyph == "Ifraktur")
+    return 0x2111;
   if (glyph == "figuredash")
     return 0x2012;
   if (glyph == "minute")
@@ -269,6 +271,53 @@ std::uint32_t glyphScalar(std::string_view glyph) {
   }
 
   return 0;
+}
+
+Glyph symbolGlyph(std::uint32_t scalar, const Charge &charge) {
+  FontSpec spec;
+  spec.base = "Times-Roman";
+  spec.italic = scalar == 0x2111;
+  const auto font = makeFont(std::move(spec), charge);
+  if (scalar == 0xb0) {
+    return font(0xb0, charge);
+  }
+  if (scalar == 0xa9) {
+    auto outer = font('O', charge);
+    auto inner = font('C', charge);
+    for (auto &contour : inner.contours) {
+      charge(contour.size(), 0);
+      for (auto &point : contour) {
+        point.x = point.x * .58 + .14;
+        point.y = point.y * .58 + .13;
+      }
+    }
+    charge(1, inner.contours.size() * sizeof(Contour));
+    outer.contours.insert(outer.contours.end(), std::make_move_iterator(inner.contours.begin()),
+                          std::make_move_iterator(inner.contours.end()));
+    return outer;
+  }
+
+  if (scalar == 0x2111) {
+    // Use the same original serif outline as the fallback face for this
+    // mathematical letter. Its Unicode identity is retained separately.
+    return font('I', charge);
+  }
+
+  auto upper = font('~', charge);
+  auto lower = font('~', charge);
+  for (auto *part : {&upper, &lower}) {
+    for (auto &contour : part->contours) {
+      charge(contour.size(), 0);
+      for (auto &point : contour) {
+        point.y += part == &upper ? .13 : -.13;
+      }
+    }
+  }
+
+  charge(1, lower.contours.size() * sizeof(Contour));
+  upper.contours.insert(upper.contours.end(), std::make_move_iterator(lower.contours.begin()),
+                        std::make_move_iterator(lower.contours.end()));
+  return upper;
 }
 
 Glyph substituteGlyph(const Font &font, std::uint32_t scalar, const Charge &charge) {
@@ -315,6 +364,7 @@ Glyph substituteGlyph(const Font &font, std::uint32_t scalar, const Charge &char
 }
 
 std::string_view substituteFamily(std::string_view base) {
+  const auto original = base;
   if (base.size() > 7 && base[6] == '+' && std::all_of(base.begin(), base.begin() + 6, [](char c) {
         return c >= 'A' && c <= 'Z';
       })) {
@@ -328,11 +378,15 @@ std::string_view substituteFamily(std::string_view base) {
     base.remove_prefix(tag + 1);
   }
 
+  if (base == "Symbol" || base == "ZapfDingbats") {
+    return base != original ? base : std::string_view{};
+  }
+
   const auto family = base.substr(0, base.find_first_of(",-"));
   if (family == "Century" || family == "NewCenturySchlbk" || family == "Times New Roman") {
     return "Times-Roman";
   }
-  if (family == "FranklinGothic" || family == "Calibri") {
+  if (family == "FranklinGothic" || family == "Calibri" || family == "Optima") {
     return "Helvetica";
   }
 
@@ -496,6 +550,10 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
         return glyph;
       }
 
+      if (symbol && extended && (scalar == 0x2111 || scalar == 0x2248 || scalar == 0xb0 || scalar == 0xa9)) {
+        return symbolGlyph(scalar, glyphCharge);
+      }
+
       if (dingbats && extended && scalar == 0x25a0) {
         glyphCharge(1, sizeof(Contour) + 5 * sizeof(Point));
         glyph.advance = .761;
@@ -522,9 +580,9 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
       };
     }
   }
-  return [substituted = !substitute.empty(), builtinTrueType, basicProfile = budget.limits.basicStructureOnly, identity,
-          cff, standard, encoding = std::move(encoding), widths = std::move(widths), defaultWidth,
-          mapping = std::move(mapping), engine = std::move(engine), charge,
+  return [substituted = !substitute.empty(), builtinTrueType, builtinSymbol = symbol && encoding.builtin,
+          basicProfile = budget.limits.basicStructureOnly, identity, cff, standard, encoding = std::move(encoding),
+          widths = std::move(widths), defaultWidth, mapping = std::move(mapping), engine = std::move(engine), charge,
           cache = std::map<unsigned, std::shared_ptr<const Glyph>>{}](std::string_view bytes) mutable -> Letter {
     if (bytes.empty() || (identity && bytes.size() < 2))
       fail(ErrorCode::INVALID, "Truncated PDF character code");
@@ -543,6 +601,8 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
     if (!identity) {
       if (auto named = encoding.names.find(c); named != encoding.names.end()) {
         scalar = glyphScalar(named->second);
+      } else if (builtinSymbol && c == 211 && !basicProfile) {
+        scalar = 0xa9;
       } else if (encoding.macRoman && c >= 128) {
         scalar = MAC_ROMAN[c - 128];
       } else if (encoding.winAnsi) {

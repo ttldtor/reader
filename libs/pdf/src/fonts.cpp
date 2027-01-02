@@ -931,6 +931,59 @@ struct StandardFont {
   Glyph glyph(std::uint32_t code, const Charge &charge) const {
     charge(1, 0);
 
+    if (extended &&
+        (code == 0x2018 || code == 0x2019 || code == 0x201a || code == 0x201c || code == 0x201d || code == 0x201e)) {
+      auto result = glyph(code >= 0x201c ? '"' : '\'', charge);
+      const bool left = code == 0x2018 || code == 0x201c;
+      const bool lower = code == 0x201a || code == 0x201e;
+      for (auto &contour : result.contours) {
+        charge(contour.size(), 0);
+        for (auto &point : contour) {
+          if (left) {
+            point.x = result.advance - point.x;
+          }
+          if (lower) {
+            point.y -= .6;
+          }
+        }
+        if (left) {
+          std::reverse(contour.begin(), contour.end());
+        }
+      }
+
+      return result;
+    }
+
+    if (extended && (code == 0xc5 || code == 0xe7 || code == 0xe9)) {
+      auto result = glyph(code == 0xc5 ? 'A' : code == 0xe7 ? 'c' : 'e', charge);
+      auto accent = glyph(code == 0xc5 ? 'o' : code == 0xe7 ? ',' : '\'', charge);
+      const auto width = code == 0xc5 ? .22 : .16;
+      for (auto &contour : accent.contours) {
+        charge(contour.size(), 0);
+        for (auto &point : contour) {
+          point.x = point.x * width / accent.advance + (result.advance - width) / 2;
+          point.y = code == 0xc5 ? point.y * .28 + .74 : code == 0xe7 ? point.y - .06 : point.y * .45 + .46;
+        }
+      }
+
+      charge(1, accent.contours.size() * sizeof(Contour));
+      result.contours.insert(result.contours.end(), std::make_move_iterator(accent.contours.begin()),
+                             std::make_move_iterator(accent.contours.end()));
+      return result;
+    }
+
+    if (extended && (code == 0x2020 || code == 0x2021)) {
+      charge(1, sizeof(Glyph) + 3 * sizeof(Contour) + 15 * sizeof(Point));
+      Glyph result;
+      result.advance = .5;
+      result.contours = {{{.225, -.1}, {.275, -.1}, {.275, .8}, {.225, .8}, {.225, -.1}},
+                         {{.04, .5}, {.46, .5}, {.46, .55}, {.04, .55}, {.04, .5}}};
+      if (code == 0x2021) {
+        result.contours.push_back({{.04, .15}, {.46, .15}, {.46, .2}, {.04, .2}, {.04, .15}});
+      }
+      return result;
+    }
+
     if (extended && (code == 0x2013 || code == 0x2014)) {
       auto result = glyph('-', charge);
       const auto width = code == 0x2014 ? 1.0 : .5;

@@ -445,7 +445,8 @@ void runTests() {
   FontSpec punct;
   punct.base = "Helvetica";
   const auto punctuation = makeFont(punct, charge);
-  for (const auto code : {0x2013u, 0x2014u, 0x2022u, 0xb0u, 0xabu, 0xbbu}) {
+  for (const auto code : {0x2013u, 0x2014u, 0x2022u, 0xb0u, 0xabu, 0xbbu, 0x2018u, 0x2019u, 0x201cu, 0x201du, 0x2020u,
+                          0x2021u, 0xc5u, 0xe7u, 0xe9u}) {
     checkOutline(punctuation(code, charge));
   }
   punct.basicProfile = true;
