@@ -498,6 +498,8 @@ void identityTransfer() {
   const auto out =
     open(state("/TR /Identity /TR2 /Default /HT /Default /BG2 /Default /UCR2 /Default")).renderPage(0, 5, 5);
   check(pixelColor(out, 2, 2) == Color{255, 0, 0}, "Identity transfer modified the fill");
+  const auto screen = state("/HT << /Type /Halftone /HalftoneType 1 /Frequency 80 /Angle 45 /SpotFunction /Round >>");
+  check(open(screen).renderPage(0, 5, 5).pixels == out.pixels, "Print screen modified RGB output");
   try {
     (void)open(state("/TR /Other"));
     check(false, "Unsupported transfer ignored");

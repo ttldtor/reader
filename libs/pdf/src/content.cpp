@@ -284,6 +284,16 @@ private:
         const bool nameOnly = key == "Name" && v.kind == Kind::NAME;
         const bool identity = (key == "TR" || key == "TR2") && named(v, "Identity");
         const bool deviceDefault = key != "Name" && key != "TR" && named(v, "Default");
+        // Print screens have no rasterization step on continuous-tone RGB.
+        // Leave spot functions and per-ink screens entirely unevaluated.
+        if (key == "HT" && v.kind == Kind::DICTIONARY) {
+          const auto &fields = v.dictionary;
+          const auto &type = r.resolve(required(fields, "HalftoneType"));
+          if (type.kind == Kind::NUMBER && (type.number == 1 || type.number == 5) &&
+              !optional(fields, "TransferFunction")) {
+            continue;
+          }
+        }
         if (!nameOnly && !identity && !deviceDefault) {
           fail(ErrorCode::UNSUPPORTED, "Unsupported PDF transfer, halftone or color separation");
         }
