@@ -635,59 +635,59 @@ private:
   }
 };
 
-// These geometric skeletons were authored for this renderer; no installed font,
-// external outline or metric data is embedded. They intentionally approximate the
+// These geometric skeletons were authored for this renderer. They approximate the
 // standard PDF families: proportions/serifs/slant are synthetic. Standard ASCII
 // advances come from Adobe AFM measurements; these are not copied font outlines.
-// Coordinates use a 4 by 6 design grid; '-' lifts the pen. ASCII only is supported.
+// Coordinates use a 4 by 6 grid. Y values a and b are one and two steps below
+// the baseline for descenders. A dash lifts the pen between separate strokes.
 std::string_view skeleton(char code) {
   switch (code) {
   case 'A':
-    return "001646-1343";
+    return "002640-1232";
   case 'B':
-    return "000636463433031343403000";
+    return "00063645443303-334241301000";
   case 'C':
-    return "463606000040";
+    return "4536160501103041";
   case 'D':
-    return "00062646402000";
+    return "00062645413000";
   case 'E':
     return "46060040-0333";
   case 'F':
     return "000646-0333";
   case 'G':
-    return "463606000040434323";
+    return "45361605011030414323";
   case 'H':
     return "0006-4046-0343";
   case 'I':
     return "062646-2620-002040";
   case 'J':
-    return "06464640002001";
+    return "064641301001";
   case 'K':
     return "0006-460340";
   case 'L':
     return "060040";
   case 'M':
-    return "0006264640";
+    return "0006224640";
   case 'N':
     return "00064046";
   case 'O':
-    return "0030404646060000";
+    return "103041453616050110";
   case 'P':
-    return "00063646343303";
+    return "00063645443303";
   case 'Q':
-    return "0030404646060000-2330";
+    return "103041453616050110-2240";
   case 'R':
-    return "00063646343303-2340";
+    return "00063645443303-2340";
   case 'S':
-    return "463606030343403000";
+    return "453616050413334241301001";
   case 'T':
     return "0646-2620";
   case 'U':
-    return "060010304046";
+    return "060110304146";
   case 'V':
     return "062046";
   case 'W':
-    return "0600224046";
+    return "0610233046";
   case 'X':
     return "0640-0046";
   case 'Y':
@@ -695,47 +695,47 @@ std::string_view skeleton(char code) {
   case 'Z':
     return "06460040";
   case 'a':
-    return "0333434000303303";
+    return "0314344340-421201103041";
   case 'b':
-    return "0600-00304044340400";
+    return "0600-0314344341301001";
   case 'c':
-    return "443404000040";
+    return "4334140301103041";
   case 'd':
-    return "4640-403000043444";
+    return "4640-4334140301103041";
   case 'e':
-    return "0343443404000040";
+    return "02424334140301103041";
   case 'f':
-    return "10363646-0434";
+    return "10152646-0434";
   case 'g':
-    return "44340400004044-4041";
+    return "444a3b1b0a-4334140301103041";
   case 'h':
-    return "0600-03334440";
+    return "0600-0314344340";
   case 'i':
     return "2024-2625";
   case 'j':
-    return "24200100-2625";
+    return "242a1b0b-2625";
   case 'k':
     return "0600-440240";
   case 'l':
-    return "16202030";
+    return "16262030";
   case 'm':
-    return "0004142420-2424344440";
+    return "0004-03142320-23344340";
   case 'n':
-    return "0004-04344440";
+    return "0004-0314344340";
   case 'o':
-    return "0030404434040000";
+    return "103041433414030110";
   case 'p':
-    return "0004-043444413101";
+    return "0b04-0314344341301001";
   case 'q':
-    return "4440-443404013141";
+    return "444b-4334140301103041";
   case 'r':
-    return "0004-043444";
+    return "0004-02133444";
   case 's':
-    return "443404023242403000";
+    return "44341403123241301000";
   case 't':
-    return "26203040-0434";
+    return "16112040-0434";
   case 'u':
-    return "040010304044-4440";
+    return "0401103041-4440";
   case 'v':
     return "042044";
   case 'w':
@@ -743,29 +743,29 @@ std::string_view skeleton(char code) {
   case 'x':
     return "0440-0044";
   case 'y':
-    return "042244-22200100";
+    return "042044-201a0b";
   case 'z':
     return "04440040";
   case '0':
-    return "0030404646060000-0046";
+    return "103041453616050110-0145";
   case '1':
-    return "042620-1040";
+    return "052620-1040";
   case '2':
-    return "053646430040";
+    return "05163645430040";
   case '3':
-    return "063646433323-3343403000";
+    return "06163645443323-334241301001";
   case '4':
-    return "460343-4640";
+    return "3036-360242";
   case '5':
-    return "4606033343403000";
+    return "460603334241301001";
   case '6':
-    return "463606000040433303";
+    return "453616050110304142331303";
   case '7':
     return "064620";
   case '8':
-    return "03334346360603000030404333";
+    return "133344453616050413-1302011030414233";
   case '9':
-    return "433303063646400020";
+    return "011030414536160504133343";
   case '!':
     return "2622-2021";
   case '"':
@@ -789,7 +789,7 @@ std::string_view skeleton(char code) {
   case '+':
     return "0343-2125";
   case ',':
-    return "212010";
+    return "21201a";
   case '-':
     return "0343";
   case '.':
@@ -799,7 +799,7 @@ std::string_view skeleton(char code) {
   case ':':
     return "2425-2021";
   case ';':
-    return "2425-212010";
+    return "2425-21201a";
   case '<':
     return "440240";
   case '=':
@@ -811,7 +811,7 @@ std::string_view skeleton(char code) {
   case '@':
     return "403000064646413121243444";
   case '[':
-    return "36061030";
+    return "36161030";
   case '\\':
     return "0640";
   case ']':
@@ -872,12 +872,13 @@ struct StandardFont {
       unsupported("Standard font glyph is absent");
     }
 
-    const auto thickness = bold ? .085 : .055;
-    const auto width = widthAdvance - .13;
+    const auto thickness = bold ? .105 : .075;
+    const auto width = widthAdvance - .16;
     const auto map = [&](char x, char y) {
-      const auto height = double(y - '0') * .115;
+      const int row = y == 'a' ? -1 : y == 'b' ? -2 : y - '0';
+      const auto height = row * .115;
 
-      return Point{.065 + double(x - '0') * width / 4 + (italic ? height * .2 : 0), height};
+      return Point{.08 + double(x - '0') * width / 4 + (italic ? height * .2 : 0), height};
     };
     std::optional<Point> previous;
 
@@ -900,11 +901,14 @@ struct StandardFont {
           const auto nx = -dy / length * thickness / 2;
           const auto ny = dx / length * thickness / 2;
           charge(1, sizeof(Contour) * 2 + sizeof(Point) * 10);
-          result.contours.push_back({{previous->x + nx, previous->y + ny},
-                                     {previous->x - nx, previous->y - ny},
-                                     {point.x - nx, point.y - ny},
-                                     {point.x + nx, point.y + ny},
-                                     {previous->x + nx, previous->y + ny}});
+          // Overlap segment ends so joined strokes stay connected at small sizes.
+          const Point start{previous->x - ny / 2, previous->y + nx / 2};
+          const Point finish{point.x + ny / 2, point.y - nx / 2};
+          result.contours.push_back({{start.x + nx, start.y + ny},
+                                     {start.x - nx, start.y - ny},
+                                     {finish.x - nx, finish.y - ny},
+                                     {finish.x + nx, finish.y + ny},
+                                     {start.x + nx, start.y + ny}});
 
           if (serif && std::abs(dy) > .15 && std::abs(dx) < .02) {
             // Small horizontal terminals distinguish the original serif variant.

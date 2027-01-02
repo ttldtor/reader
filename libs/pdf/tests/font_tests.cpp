@@ -83,6 +83,17 @@ void runTests() {
       checkOutline(font(code, charge));
     }
 
+    for (char code : std::string_view{"gjpqy"}) {
+      const auto glyph = font(code, charge);
+      bool descends = false;
+      for (const auto &contour : glyph.contours) {
+        for (auto point : contour) {
+          descends |= point.y < -.15;
+        }
+      }
+      require(descends, "Missing lowercase descender");
+    }
+
     require(font(32, charge).contours.empty(), "Space is visible");
     error(
       [&] {
