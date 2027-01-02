@@ -219,6 +219,20 @@ public:
       fail(ErrorCode::INVALID, "Missing PDF catalog type");
     }
 
+    if (const auto *form = optional(root, "AcroForm")) {
+      const auto &fields = dictionary(*form);
+      if (optional(fields, "XFA")) {
+        fail(ErrorCode::UNSUPPORTED, "PDF XFA forms require a compatible engine");
+      }
+
+      if (const auto *widgets = optional(fields, "Fields")) {
+        const auto &values = resolve(*widgets);
+        if (values.kind != Kind::ARRAY || !values.array.empty()) {
+          fail(ErrorCode::UNSUPPORTED, "PDF form fields require a compatible engine");
+        }
+      }
+    }
+
     if (const auto *info = optional(trailer.dictionary, "Info")) {
       const auto &values = dictionary(*info);
       if (const auto *title = optional(values, "Title")) {
@@ -355,6 +369,7 @@ private:
         fail(ErrorCode::LIMIT, "PDF revision depth exceeded");
       }
 
+      budget.allocate(128);
       if (!offsets.insert(xrefOffset).second) {
         fail(ErrorCode::INVALID, "Cyclic PDF xref chain");
       }
@@ -365,15 +380,22 @@ private:
       xref.skip();
 
       if (first && xref.position != lastStart) {
-        if (classic || !leadingLinearization(firstIndex)) {
+        if (classic) {
           fail(ErrorCode::UNSUPPORTED, "Additional PDF revision data requires a compatible engine");
+        }
+
+        if (!leadingLinearization(firstIndex)) {
+          fail(ErrorCode::INVALID, "Invalid PDF first-page cross-reference layout");
         }
 
         linearizedStreams = true;
       }
 
+      const auto *previous = optional(trailer.dictionary, "Prev");
+      const auto previousOffset = previous ? std::optional(positive(*previous)) : std::nullopt;
+
       if (first) {
-        newest = trailer;
+        newest = std::move(trailer);
         first = false;
       } else {
         for (const auto key : {"Root", "Info", "Encrypt"}) {
@@ -386,12 +408,11 @@ private:
         }
       }
 
-      const auto *previous = optional(trailer.dictionary, "Prev");
-      if (!previous) {
+      if (!previousOffset) {
         break;
       }
 
-      const auto offset = positive(*previous);
+      const auto offset = *previousOffset;
       if (!offset || offset >= source.size() || (offset >= xrefOffset && !linearizedStreams)) {
         fail(ErrorCode::INVALID, "Invalid PDF previous xref offset");
       }
@@ -537,10 +558,9 @@ private:
     }
 
     if (forwardOffsets) {
-      auto active = std::move(entries);
-      entries = section;
+      entries.swap(section);
       const auto recognized = linearizedIndex(trailer);
-      entries = std::move(active);
+      entries.swap(section);
       if (recognized) {
         fail(ErrorCode::UNSUPPORTED, "Linearized PDF requires a compatible engine");
       }
@@ -549,9 +569,8 @@ private:
     }
 
     keys(trailer.dictionary, {"Size", "Root", "Info", "ID", "Prev", "Encrypt"});
-    for (auto &[id, entry] : section) {
-      entries.try_emplace(id, entry);
-    }
+    // Transfer map nodes, retaining the already selected newer revisions.
+    entries.merge(section);
 
     return trailer;
   }
@@ -582,13 +601,11 @@ private:
     // references to it cannot be interpreted as a second catalog dictionary.
     Object marker;
     marker.stream = true;
-    const auto [selected, inserted] = entries.try_emplace(id, self->second);
-    if (inserted || (!selected->second.packed && selected->second.offset == xrefOffset)) {
+    const auto selected = entries.find(id);
+    if (selected == entries.end() || (!selected->second.packed && selected->second.offset == xrefOffset)) {
       objects.emplace(id, std::move(marker));
     }
-    for (auto &[number, entry] : section) {
-      entries.try_emplace(number, entry);
-    }
+    entries.merge(section);
     budget.allocate(2 * sizeof(std::pair<std::size_t, std::size_t>));
     ranges.emplace_back(xrefOffset, xref.position);
     return std::move(object.value);
@@ -889,6 +906,27 @@ private:
         if (!named(required(fields, "Subtype"), "Link") || optional(fields, "AP")) {
           fail(ErrorCode::UNSUPPORTED, "PDF annotation appearance requires a compatible engine");
         }
+
+        // Links with no visible border are inert in the fixed-page raster.
+        // Keep visible annotations outside the supported profile.
+        if (const auto *style = optional(fields, "BS")) {
+          const auto &width = resolve(required(dictionary(*style), "W"));
+          if (width.kind != Kind::NUMBER || width.number != 0) {
+            fail(ErrorCode::UNSUPPORTED, "Visible PDF link borders require a compatible engine");
+          }
+        } else if (const auto *border = optional(fields, "Border")) {
+          const auto &values = resolve(*border);
+          if (values.kind != Kind::ARRAY || values.array.size() < 3 || values.array.size() > 4) {
+            fail(ErrorCode::INVALID, "Invalid PDF annotation border");
+          }
+
+          const auto &width = resolve(values.array[2]);
+          if (width.kind != Kind::NUMBER || width.number != 0) {
+            fail(ErrorCode::UNSUPPORTED, "Visible PDF link borders require a compatible engine");
+          }
+        } else {
+          fail(ErrorCode::UNSUPPORTED, "Default PDF link borders require a compatible engine");
+        }
       }
     }
 
@@ -946,8 +984,11 @@ private:
       fail(ErrorCode::LIMIT, "PDF destination tree limit exceeded");
     }
 
-    if (node.kind == Kind::REFERENCE && !destinationVisited.insert(node.ref).second) {
-      fail(ErrorCode::INVALID, "Cyclic PDF destination tree");
+    if (node.kind == Kind::REFERENCE) {
+      budget.allocate(128);
+      if (!destinationVisited.insert(node.ref).second) {
+        fail(ErrorCode::INVALID, "Cyclic PDF destination tree");
+      }
     }
 
     const auto &fields = dictionary(node);
