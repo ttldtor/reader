@@ -261,10 +261,11 @@ std::uint32_t glyphScalar(std::string_view glyph) {
     }
   }
 
-  constexpr std::uint32_t EXTRA[] = {0x131,  0x141,  0x142,  0x152,  0x153,  0x160,  0x161,  0x178,  0x17d,  0x17e,
-                                     0x192,  0x2c6,  0x2c7,  0x2d8,  0x2d9,  0x2da,  0x2db,  0x2dc,  0x2dd,  0x2013,
-                                     0x2014, 0x2018, 0x2019, 0x201a, 0x201c, 0x201d, 0x201e, 0x2020, 0x2021, 0x2022,
-                                     0x2026, 0x2030, 0x2039, 0x203a, 0x2044, 0x20ac, 0x2122, 0x2212};
+  constexpr std::uint32_t EXTRA[] = {
+    0x131,  0x141,  0x142,  0x152,  0x153,  0x160,  0x161,  0x178,  0x17d,  0x17e,  0x3a9,  0x2202, 0x2206,
+    0x220f, 0x2211, 0x221a, 0x221e, 0x222b, 0x2248, 0x2260, 0x2264, 0x2265, 0x25ca, 0xf8ff, 0x192,  0x2c6,
+    0x2c7,  0x2d8,  0x2d9,  0x2da,  0x2db,  0x2dc,  0x2dd,  0x2013, 0x2014, 0x2018, 0x2019, 0x201a, 0x201c,
+    0x201d, 0x201e, 0x2020, 0x2021, 0x2022, 0x2026, 0x2030, 0x2039, 0x203a, 0x2044, 0x20ac, 0x2122, 0x2212};
   for (auto code : EXTRA) {
     if (unicodeGlyphName(code) == glyph) {
       return code;
@@ -373,6 +374,7 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
   FontSpec spec;
   spec.base = name(resources, required(font, "BaseFont"));
   spec.identity = identity;
+  spec.basicProfile = budget.limits.basicStructureOnly;
   spec.bold = spec.base.find("Bold") != std::string::npos;
   spec.italic = spec.base.find("Italic") != std::string::npos || spec.base.find("Oblique") != std::string::npos;
   auto encoding = identity ? Encoding{} : readEncoding(resources, optional(font, "Encoding"));
@@ -457,6 +459,7 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
   const auto *toUnicode = optional(font, "ToUnicode");
   auto mapping = toUnicode ? cmap(resources, *toUnicode, identity) : std::map<unsigned, std::string>{};
   const bool cff = !spec.cff.empty();
+  const bool builtinTrueType = !spec.truetype.empty() && encoding.builtin;
   const bool standard = !cff && spec.truetype.empty();
   if (cff) {
     for (const auto &[code, glyphName] : encoding.names) {
@@ -497,7 +500,7 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
       };
     }
   }
-  return [substituted = !substitute.empty(), identity, cff, standard, encoding = std::move(encoding),
+  return [substituted = !substitute.empty(), builtinTrueType, identity, cff, standard, encoding = std::move(encoding),
           widths = std::move(widths), defaultWidth, mapping = std::move(mapping), engine = std::move(engine), charge,
           cache = std::map<unsigned, std::shared_ptr<const Glyph>>{}](std::string_view bytes) mutable -> Letter {
     if (bytes.empty() || (identity && bytes.size() < 2))
@@ -535,7 +538,7 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
         charge(1, 4);
         utf8(text, scalar ? scalar : 0xfffd);
       }
-      if (!cff && !scalar) {
+      if (!cff && !builtinTrueType && !scalar) {
         fail(ErrorCode::UNSUPPORTED, "Missing Unicode glyph mapping");
       }
     } else if (text.empty()) {
@@ -545,7 +548,7 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
     auto entry = cache.find(c);
     if (entry == cache.end()) {
       charge(1, sizeof(Glyph) + 160);
-      auto glyph = engine(identity || cff ? c : scalar, charge);
+      auto glyph = engine(identity || cff || builtinTrueType ? c : scalar, charge);
       if (const auto found = widths.find(c); found != widths.end()) {
         glyph.advance = found->second;
       } else if (identity) {

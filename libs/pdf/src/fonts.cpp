@@ -4,6 +4,7 @@
 #include "cff.hpp"
 #include "content.hpp"
 #include "fonts_metrics.hpp"
+#include "mac_roman.hpp"
 #include "standard_glyphs.hpp"
 #include <numbers>
 
@@ -176,8 +177,9 @@ Glyph flatten(const RawGlyph &raw, double units, double advance, double origin, 
 
 class TrueType {
 public:
-  explicit TrueType(std::vector<std::uint8_t> bytes, bool identity, const Charge &charge)
-      : storage_(std::move(bytes)), identity_(identity) {
+  explicit TrueType(std::vector<std::uint8_t> bytes, bool identity, const Charge &charge, bool pdfEncoding,
+                    bool basicProfile)
+      : storage_(std::move(bytes)), identity_(identity), pdfEncoding_(pdfEncoding), basicProfile_(basicProfile) {
     const Bytes source{storage_};
     const auto version = source.u32(0);
 
@@ -279,7 +281,7 @@ public:
 
 private:
   std::vector<std::uint8_t> storage_;
-  bool identity_{};
+  bool identity_{}, pdfEncoding_{}, basicProfile_{}, macCmap_{};
   unsigned units_{}, glyphs_{}, metrics_{};
   bool longLoca_{};
   Bytes hmtx_, loca_, glyf_, cmap_;
@@ -297,11 +299,25 @@ private:
     const auto entries = cmap.u16(2);
     cmap.slice(4, std::size_t(entries) * 8);
 
+    Bytes mac;
+    unsigned macFormat{};
     for (unsigned index = 0; index < entries; ++index) {
       charge(1, 0);
       const auto entry = 4 + std::size_t(index) * 8;
       const auto platform = cmap.u16(entry);
       const auto encoding = cmap.u16(entry + 2);
+
+      if (!basicProfile_ && platform == 1 && encoding == 0) {
+        const auto offset = cmap.u32(entry + 4);
+        const auto format = cmap.u16(offset);
+        if (format == 0 || format == 6) {
+          const auto candidate = cmap.slice(offset, cmap.u16(std::size_t(offset) + 2));
+          if (mac.data.empty() || format > macFormat) {
+            mac = candidate;
+            macFormat = format;
+          }
+        }
+      }
 
       if (platform != 0 && !(platform == 3 && (encoding == 1 || encoding == 10))) {
         continue;
@@ -324,7 +340,25 @@ private:
     }
 
     if (!cmapFormat_) {
-      unsupported("Unicode cmap format 4 or 12 is required");
+      if (mac.data.empty()) {
+        unsupported("Unicode cmap format 4 or 12 is required");
+      }
+
+      cmap_ = mac;
+      cmapFormat_ = macFormat;
+      macCmap_ = true;
+      if (macFormat == 0) {
+        cmap_.slice(0, 262);
+      } else {
+        const auto first = cmap_.u16(6), count = cmap_.u16(8);
+        if (first > 255 || count > 256 - first) {
+          unsupported("Macintosh Roman cmap exceeds one-byte codes");
+        }
+
+        cmap_.slice(10, std::size_t(count) * 2);
+      }
+
+      return;
     }
 
     if (cmapFormat_ == 12) {
@@ -382,6 +416,29 @@ private:
   unsigned lookup(std::uint32_t code, const Charge &charge) const {
     if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
       unsupported("Invalid Unicode scalar");
+    }
+
+    if (macCmap_) {
+      auto encoded = code;
+      if (pdfEncoding_ && code >= 128) {
+        const auto found = std::find(MAC_ROMAN.begin(), MAC_ROMAN.end(), code);
+        if (found == MAC_ROMAN.end()) {
+          return 0;
+        }
+
+        encoded = static_cast<std::uint32_t>(found - MAC_ROMAN.begin()) + 128;
+      }
+
+      if (encoded > 255) {
+        return 0;
+      }
+
+      if (cmapFormat_ == 0) {
+        return cmap_.data[6 + encoded];
+      }
+
+      const auto first = cmap_.u16(6), count = cmap_.u16(8);
+      return encoded >= first && encoded - first < count ? cmap_.u16(10 + (encoded - first) * 2) : 0;
     }
 
     if (cmapFormat_ == 12) {
@@ -960,7 +1017,8 @@ Font makeFont(FontSpec spec, const Charge &charge) {
 
   if (!spec.truetype.empty()) {
     charge(1, spec.truetype.size() + sizeof(TrueType) * 2);
-    auto font = std::make_shared<const TrueType>(std::move(spec.truetype), spec.identity, charge);
+    auto font = std::make_shared<const TrueType>(std::move(spec.truetype), spec.identity, charge, spec.pdfEncoding,
+                                                 spec.basicProfile);
 
     return [font = std::move(font)](std::uint32_t code, const Charge &glyphCharge) {
       return font->glyph(code, glyphCharge);

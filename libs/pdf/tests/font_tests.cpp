@@ -224,6 +224,67 @@ void cffFonts(const Charge &charge) {
   require(retained('A', charge).contours[0].size() == b.contours[0].size(), "CFF name mapping/ownership changed");
 }
 
+Data macFont(unsigned format) {
+  auto data = reader_pdf::test::makeTrueTypeFixture();
+  const auto count = unsigned(data.at(4)) * 256 + data.at(5);
+  for (unsigned index = 0; index < count; ++index) {
+    const auto entry = 12 + std::size_t(index) * 16;
+    if (get32(data, entry) != 0x636d6170) {
+      continue;
+    }
+
+    const auto length = format == 0 ? 262u : 10u + 256u * 2u;
+    const auto offset = data.size();
+    data.resize(offset + 12 + length);
+    reader_pdf::test::put32(data, entry + 8, static_cast<std::uint32_t>(offset));
+    reader_pdf::test::put32(data, entry + 12, 12 + length);
+    reader_pdf::test::put16(data, offset + 2, 1);
+    reader_pdf::test::put16(data, offset + 4, 1);
+    reader_pdf::test::put32(data, offset + 8, 12);
+    reader_pdf::test::put16(data, offset + 12, format);
+    reader_pdf::test::put16(data, offset + 14, length);
+    if (format == 0) {
+      data.at(offset + 18 + 'A') = 1;
+      data.at(offset + 18 + 142) = 2;
+    } else {
+      reader_pdf::test::put16(data, offset + 20, 256);
+      reader_pdf::test::put16(data, offset + 22 + 'A' * 2, 1);
+      reader_pdf::test::put16(data, offset + 22 + 142 * 2, 2);
+    }
+
+    return data;
+  }
+
+  throw std::runtime_error("Missing cmap fixture");
+}
+
+void macCmap(const Charge &charge) {
+  for (auto format : {0u, 6u}) {
+    FontSpec spec;
+    spec.truetype = macFont(format);
+    spec.pdfEncoding = true;
+    const auto mapped = makeFont(spec, charge);
+    checkOutline(mapped('A', charge));
+    checkOutline(mapped(0xe9, charge));
+    error(
+      [&] {
+        mapped(0x410, charge);
+      },
+      ErrorCode::UNSUPPORTED);
+
+    spec.pdfEncoding = false;
+    const auto builtin = makeFont(spec, charge);
+    checkOutline(builtin(142, charge));
+
+    spec.basicProfile = true;
+    error(
+      [&] {
+        makeFont(spec, charge);
+      },
+      ErrorCode::UNSUPPORTED);
+  }
+}
+
 void runTests() {
   std::size_t work = 0, bytes = 0;
   const Charge charge = [&](std::size_t w, std::size_t b) {
@@ -378,6 +439,8 @@ void runTests() {
       checkOutline(font(0x1f600, charge));
     }
   }
+
+  macCmap(charge);
 
   FontSpec identity;
   identity.identity = true;
