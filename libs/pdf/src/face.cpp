@@ -292,8 +292,8 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
     const auto &dict = resources.dictionary(*descriptor);
     if (const auto *file = optional(dict, "FontFile2"))
       spec.truetype = resources.read(resources.stream(*file));
-    else if (const auto *file = optional(dict, "FontFile3")) {
-      const auto &program = resources.stream(*file);
+    else if (const auto *cffFile = optional(dict, "FontFile3")) {
+      const auto &program = resources.stream(*cffFile);
       const auto &format = required(program.value.dictionary, "Subtype");
       if (!named(format, identity ? "CIDFontType0C" : "Type1C")) {
         fail(ErrorCode::UNSUPPORTED, "Unsupported embedded FontFile3 format");
@@ -305,9 +305,10 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
   }
   if (identity && spec.truetype.empty() && spec.cff.empty())
     fail(ErrorCode::UNSUPPORTED, "CIDFont requires embedded outlines");
-  if (subtype == "TrueType" && spec.truetype.empty())
-    fail(ErrorCode::UNSUPPORTED, "TrueType font is not embedded");
-  if (spec.truetype.empty() && spec.cff.empty()) {
+  const bool missingTrueType = subtype == "TrueType" && spec.truetype.empty() && spec.cff.empty();
+  const bool symbol = spec.base == "Symbol";
+  const bool dingbats = spec.base == "ZapfDingbats";
+  if (spec.truetype.empty() && spec.cff.empty() && !missingTrueType && !symbol && !dingbats) {
     const auto base = spec.base;
     if (!(base == "Helvetica" || base == "Helvetica-Bold" || base == "Helvetica-Oblique" ||
           base == "Helvetica-BoldOblique" || base == "Courier" || base == "Courier-Bold" || base == "Courier-Oblique" ||
@@ -358,11 +359,37 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
   const auto *toUnicode = optional(font, "ToUnicode");
   auto mapping = toUnicode ? cmap(resources, *toUnicode, identity) : std::map<unsigned, std::string>{};
   const bool cff = !spec.cff.empty();
+  const bool standard = !cff && spec.truetype.empty();
   if (cff) {
     spec.glyphNames = encoding.names;
   }
-  auto engine = makeFont(std::move(spec), charge);
-  return [identity, cff, encoding = std::move(encoding), widths = std::move(widths), defaultWidth,
+  Font engine;
+  if (missingTrueType || ((symbol || dingbats) && standard)) {
+    // Whitespace has no outline. A PDF may select an unembedded font solely
+    // to insert a measured space between two embedded font runs.
+    engine = [symbol](std::uint32_t scalar, const Charge &glyphCharge) {
+      glyphCharge(1, sizeof(Glyph));
+      Glyph glyph;
+      if (scalar == 32) {
+        glyph.advance = .25;
+        return glyph;
+      }
+
+      if (symbol && scalar == 0x2212) {
+        // Original geometric minus for the standard Symbol face. PDF Widths
+        // still controls its advance when one is present.
+        glyphCharge(1, 2 * sizeof(Contour) + 10 * sizeof(Point));
+        glyph.advance = .549;
+        glyph.contours.push_back({{.055, .25}, {.494, .25}, {.494, .30}, {.055, .30}, {.055, .25}});
+        return glyph;
+      }
+
+      fail(ErrorCode::UNSUPPORTED, "Visible outline requires an embedded font program");
+    };
+  } else {
+    engine = makeFont(std::move(spec), charge);
+  }
+  return [identity, cff, standard, encoding = std::move(encoding), widths = std::move(widths), defaultWidth,
           mapping = std::move(mapping), engine = std::move(engine), charge,
           cache = std::map<unsigned, std::shared_ptr<const Glyph>>{}](std::string_view bytes) mutable -> Letter {
     if (bytes.empty() || (identity && bytes.size() < 2))
@@ -385,8 +412,8 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
       } else if (encoding.winAnsi && c >= 128 && c < 160) {
         scalar = CP1252[c - 128];
       } else if (!encoding.builtin && !encoding.winAnsi) {
-        scalar = glyphScalar(standardEncodingName(c));
-      } else if (c < 32 || c > 126) {
+        scalar = standard && c >= 32 && c <= 126 ? c : glyphScalar(standardEncodingName(c));
+      } else if (c < 32 || (!encoding.winAnsi && c > 126)) {
         scalar = 0;
       }
       if (text.empty()) {
