@@ -250,7 +250,81 @@ private:
   std::vector<std::pair<std::size_t, std::size_t>> ranges;
   std::set<Ref> visited;
 
+  bool linearizedIndex(const Value &trailer) {
+    const auto *previous = optional(trailer.dictionary, "Prev");
+
+    if (!previous) {
+      return false;
+    }
+
+    const auto previousOffset = positive(*previous);
+
+    if (previousOffset <= xrefOffset || previousOffset >= source.size()) {
+      return false;
+    }
+
+    Lexer mainIndex(source, budget, previousOffset);
+
+    if (!mainIndex.take("xref")) {
+      return false;
+    }
+
+    // Only inspect the leading dictionary after encountering forward xref rows.
+    // Normal documents keep their existing single-pass object classification.
+    // Use the ordinary lexer/budget so depth, storage, work and cancellation
+    // retain the same error categories during this bounded recognition.
+    Lexer first(source.substr(0, xrefOffset), budget);
+    const auto object = first.integer();
+    const auto generation = first.integer();
+
+    if (!object || generation || !first.take("obj")) {
+      return false;
+    }
+
+    const auto parameters = first.parse();
+
+    if (parameters.kind != Kind::DICTIONARY || !first.take("endobj")) {
+      return false;
+    }
+
+    first.skip();
+
+    if (first.position != xrefOffset) {
+      return false;
+    }
+
+    const auto *version = optional(parameters.dictionary, "Linearized");
+    const auto *length = optional(parameters.dictionary, "L");
+
+    if (!version || version->kind != Kind::NUMBER || std::floor(version->number) != 1 || !length ||
+        positive(*length) != source.size()) {
+      return false;
+    }
+
+    // A recognized profile must not hide a corrupt forward object locator.
+    // Validate only object headers here; never expand streams or publish objects.
+    for (const auto &[id, entry] : entries) {
+      if (!entry.active || entry.offset < xrefOffset) {
+        continue;
+      }
+
+      if (entry.offset >= previousOffset) {
+        fail(ErrorCode::INVALID, "Invalid PDF xref offset or generation");
+      }
+
+      Lexer objectHeader(source.substr(0, previousOffset), budget, entry.offset);
+
+      if (objectHeader.integer() != id || objectHeader.integer() != entry.generation || !objectHeader.take("obj")) {
+        fail(ErrorCode::INVALID, "Invalid PDF xref object locator");
+      }
+    }
+
+    return true;
+  }
+
   Value classicIndex(Lexer &xref) {
+    bool forwardOffsets{};
+
     while (!xref.take("trailer")) {
       const auto first = xref.integer();
       const auto count = xref.integer();
@@ -268,9 +342,11 @@ private:
           fail(ErrorCode::INVALID, "Invalid PDF xref entry");
         }
 
-        if (generation > 65535 || (state == "n" && (offset == 0 || offset >= xrefOffset))) {
+        if (generation > 65535 || (state == "n" && (offset == 0 || offset >= source.size()))) {
           fail(ErrorCode::INVALID, "Invalid PDF xref offset or generation");
         }
+
+        forwardOffsets |= state == "n" && offset >= xrefOffset;
 
         budget.allocate(sizeof(Entry) + 128);
 
@@ -284,6 +360,14 @@ private:
 
     if (trailer.kind != Kind::DICTIONARY) {
       fail(ErrorCode::INVALID, "Missing PDF trailer dictionary");
+    }
+
+    if (forwardOffsets) {
+      if (linearizedIndex(trailer)) {
+        fail(ErrorCode::UNSUPPORTED, "Linearized PDF requires a compatible engine");
+      }
+
+      fail(ErrorCode::INVALID, "Invalid PDF xref offset or generation");
     }
 
     keys(trailer.dictionary, {"Size", "Root", "Info", "ID"});
