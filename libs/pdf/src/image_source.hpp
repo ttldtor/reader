@@ -34,6 +34,63 @@ bool imageFilter(const Resources &r, const Dictionary &values, Scan &scan) {
   return outerFlate;
 }
 
+// The adapter's JPEG decoder chooses RGB from component identifiers or an
+// Adobe transform-zero marker without JFIF. Honor an explicit PDF transform
+// only when it agrees with that concrete decoder path.
+bool jpegRgb(const Resources &r, const Scan &scan) {
+  const auto bytes = r.bytes.subspan(scan.offset, scan.length);
+  if (bytes.size() < 4 || bytes[0] != 255 || bytes[1] != 216) {
+    fail(ErrorCode::INVALID, "Invalid PDF JPEG header");
+  }
+
+  bool jfif{}, rgb{};
+  int adobe = -1;
+  std::size_t position = 2;
+  while (position < bytes.size()) {
+    r.budget.charge();
+    if (bytes[position++] != 255) {
+      fail(ErrorCode::INVALID, "Invalid PDF JPEG marker");
+    }
+    while (position < bytes.size() && bytes[position] == 255) {
+      ++position;
+    }
+    if (position == bytes.size()) {
+      fail(ErrorCode::INVALID, "Truncated PDF JPEG marker");
+    }
+
+    const auto marker = bytes[position++];
+    if (marker == 218 || marker == 217) {
+      break;
+    }
+    if (marker == 1 || (marker >= 208 && marker <= 215)) {
+      continue;
+    }
+    if (bytes.size() - position < 2) {
+      fail(ErrorCode::INVALID, "Truncated PDF JPEG segment");
+    }
+
+    const auto length = (std::size_t(bytes[position]) << 8) | bytes[position + 1];
+    if (length < 2 || length > bytes.size() - position) {
+      fail(ErrorCode::INVALID, "Invalid PDF JPEG segment length");
+    }
+
+    const auto segment = bytes.subspan(position + 2, length - 2);
+    if (marker == 224 && segment.size() >= 5 && std::equal(segment.begin(), segment.begin() + 5, "JFIF")) {
+      jfif = true;
+    }
+    if (marker == 238 && segment.size() >= 12 && std::equal(segment.begin(), segment.begin() + 6, "Adobe")) {
+      adobe = segment[11];
+    }
+    if ((marker == 192 || marker == 193 || marker == 194) && segment.size() >= 15 && segment[5] == 3) {
+      rgb = segment[6] == 'R' && segment[9] == 'G' && segment[12] == 'B';
+    }
+
+    position += length;
+  }
+
+  return rgb || (adobe == 0 && !jfif);
+}
+
 unsigned imagePredictor(const Resources &r, const Dictionary &values, const Scan &scan, unsigned bits,
                         bool outerFlate) {
   unsigned predictor = 1;
@@ -60,6 +117,34 @@ unsigned imagePredictor(const Resources &r, const Dictionary &values, const Scan
 
     if (!outerFlate && params.kind != Kind::NULL_VALUE) {
       const auto &fields = r.dictionary(params);
+      if (scan.encoding == ImageEncoding::JPEG) {
+        keys(fields, {"ColorTransform", "Columns", "Rows", "Colors", "QFactor"});
+        for (const auto &[key, expected] : {std::pair<std::string_view, std::size_t>{"Columns", scan.width},
+                                            {"Rows", scan.height},
+                                            {"Colors", scan.components}}) {
+          if (const auto *v = optional(fields, key); v && positive(r.resolve(*v)) != expected) {
+            fail(ErrorCode::INVALID, "JPEG parameter geometry differs from the PDF image");
+          }
+        }
+        if (const auto *q = optional(fields, "QFactor")) {
+          const auto quality = scalar(r, *q);
+          if (quality <= 0 || quality > 1) {
+            fail(ErrorCode::INVALID, "Invalid JPEG quality metadata");
+          }
+        }
+        if (const auto *v = optional(fields, "ColorTransform")) {
+          const auto transform = boundedInteger(r, *v, 1);
+          if (scan.components != 1 && scan.components != 3) {
+            fail(ErrorCode::UNSUPPORTED, "JPEG transform requires gray or three-component samples");
+          }
+          if (scan.components == 3 && jpegRgb(r, scan) != (transform == 0)) {
+            fail(ErrorCode::UNSUPPORTED, "PDF JPEG transform differs from the decoder profile");
+          }
+        }
+
+        return 1;
+      }
+
       keys(fields, {"Predictor", "Colors", "BitsPerComponent", "Columns"});
       if (!fields.empty() && scan.encoding != ImageEncoding::FLATE) {
         fail(ErrorCode::UNSUPPORTED, "PDF image predictor requires Flate encoding");
@@ -111,8 +196,8 @@ void unwrapImageJpeg(const Resources &r, const Object &image, Scan &scan, unsign
 Scan imageSource(const Resources &r, const Object &image) {
   const auto &values = image.value.dictionary;
   keys(values, {"Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "Length", "Filter",
-                "Interpolate", "Name", "Intent", "Decode", "DecodeParms", "SMaskInData", "ImageMask"});
-  if (r.budget.limits.basicStructureOnly && optional(values, "ImageMask")) {
+                "Interpolate", "Name", "Intent", "Decode", "DecodeParms", "SMaskInData", "ImageMask", "Metadata"});
+  if (r.budget.limits.basicStructureOnly && (optional(values, "ImageMask") || optional(values, "Metadata"))) {
     fail(ErrorCode::UNSUPPORTED, "Image masks require the extended PDF image profile");
   }
 
@@ -190,7 +275,11 @@ Scan imageSource(const Resources &r, const Object &image) {
     unwrapImageJpeg(r, image, scan, static_cast<unsigned>(bits));
   }
 
-  if (bits != 8 || predictor != 1 || scan.stencil) {
+  if (bits == 1 && scan.components == 1 && predictor == 1 && scan.encoding == ImageEncoding::FLATE) {
+    // Keep scanned books as compressed source. The decoder receives byte-wide
+    // packed rows only when the caller has admitted an output raster.
+    scan.packedFlate = true;
+  } else if (bits != 8 || predictor != 1 || scan.stencil) {
     if (scan.encoding && scan.encoding != ImageEncoding::FLATE) {
       fail(ErrorCode::UNSUPPORTED, "Packed image samples require raw or Flate encoding");
     }

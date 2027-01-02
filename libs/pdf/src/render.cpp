@@ -157,17 +157,40 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
                                 : source.subspan(scan.offset, scan.length);
   std::vector<std::uint8_t> decoded;
   const auto count = byteCount(scan.width, scan.height, scan.components, budget.limits.maxDecodedBytes);
+  std::vector<std::uint8_t> expanded;
   if (scan.encoding) {
-    if (count > remainingSamples) {
+    const auto sampleWidth = scan.packedFlate ? (scan.width + 7) / 8 : scan.width;
+    const auto packedCount = byteCount(sampleWidth, scan.height, scan.components, budget.limits.maxDecodedBytes);
+    if (count > remainingSamples || (scan.packedFlate && packedCount > remainingSamples - count)) {
       fail(ErrorCode::LIMIT, "PDF decoded image budget exceeded");
     }
+
     remainingSamples -= count;
-    decoded = decode(samples, *scan.encoding, scan.width, scan.height, scan.components, budget.stop);
+    if (scan.packedFlate) {
+      remainingSamples -= packedCount;
+    }
+
+    decoded = decode(samples, *scan.encoding, sampleWidth, scan.height, scan.components, budget.stop);
     cancelled(budget.stop);
-    if (decoded.size() != count) {
+    if (decoded.size() != packedCount) {
       fail(ErrorCode::INVALID, "PDF decoder returned an unexpected sample count");
     }
-    samples = decoded;
+
+    if (scan.packedFlate) {
+      budget.allocate(count);
+      expanded.resize(count);
+      for (std::size_t y = 0; y < scan.height; ++y) {
+        budget.charge(scan.width);
+        for (std::size_t x = 0; x < scan.width; ++x) {
+          const auto byte = decoded[y * sampleWidth + x / 8];
+          expanded[y * scan.width + x] = ((byte >> (7 - x % 8)) & 1) ? 255 : 0;
+        }
+      }
+
+      samples = expanded;
+    } else {
+      samples = decoded;
+    }
   }
   const auto samplesPerPixel = scan.interpolate ? 4u : 1u;
   for (auto y = area.bottom; y < area.top; ++y) {

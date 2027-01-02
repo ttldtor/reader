@@ -30,7 +30,18 @@ individual pages on request. Each render returns an independent RGB24 image.
   supersampling buffer. Image interpolation is unchanged.
 - 8-bit scans use nearest-neighbor sampling at output pixel centers by
   default. Interpolate requests use bilinear filtering of mapped colors. Encoded images require a matching JPEG, JPEG 2000 or Flate decoder.
-  JPEG 2000 requires an explicit color space and matching sample planes. Missing decoders are reported before pixel admission.
+  JPEG 2000 requires an explicit color space and matching sample planes.
+  Raw/Flate samples support 1, 2, 4, 8 and 16 bits with row padding and selected
+  PNG or TIFF predictors. One-bit Flate gray scans and stencils stay compressed
+  until render admission. For those images the decoder receives packed byte
+  width ceil(image width / 8), authored height and one component. The core
+  checks the returned packed size and expands rows with separate work and
+  decoded-sample charges. Other extended packed/predictor profiles use the
+  Inflate callback during page compilation and own normalized samples.
+  Stencils paint zero samples in the current fill color, honoring Decode
+  inversion. ICCBased spaces use their authored Alternate or corresponding
+  default device space, requiring matching component counts and unit ranges.
+  This fallback does not implement ICC color management. Missing decoders are reported before pixel admission.
 - Text matrices, spacing, leading, rise, horizontal scaling, string and array
   operators and rendering modes 0 through 3. The twelve Helvetica, Times
   and Courier variants use [standard advances](NOTICE.md) and original

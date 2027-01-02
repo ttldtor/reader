@@ -158,6 +158,27 @@ void expandedImages() {
           pixelColor(image, 2, 0) == Color{255, 255, 255} && pixelColor(image, 0, 1) == Color{0, 0, 0} &&
           pixelColor(image, 1, 1) == Color{255, 255, 255} && pixelColor(image, 2, 1) == Color{0, 0, 0},
         "Packed gray row padding changed pixels");
+  const auto packedFlate = imagePdf(3, 2, 1, "/DeviceGray", "packed", "/Filter /FlateDecode");
+  const auto delayed = open(packedFlate);
+  bool admission{};
+  unsigned decoderCalls{};
+  const DecodeImage packedDecode = [&](auto bytes, auto encoding, auto width, auto height, auto channels, auto) {
+    check(admission && encoding == ImageEncoding::FLATE && width == 1 && height == 2 && channels == 1 &&
+            bytes.size() == 6, "One-bit Flate geometry or admission order changed");
+    ++decoderCalls;
+
+    return std::vector<std::uint8_t>{0xa0, 0x40};
+  };
+  auto delayedImage = delayed.renderPage(0, 3, 2, packedDecode, [&](auto) { admission = true; });
+  check(delayedImage.pixels == image.pixels && decoderCalls == 1, "Deferred packed sample expansion changed pixels");
+  struct Refused {};
+  bool refused{};
+  try {
+    delayed.renderPage(0, 3, 2, packedDecode, [](auto) { throw Refused{}; });
+  } catch (const Refused &) {
+    refused = true;
+  }
+  check(refused && decoderCalls == 1, "Rejected output decoded a packed scan");
   image = open(imagePdf(3, 1, 2, "/DeviceGray", std::string(1, char(0x1c)))).renderPage(0, 3, 1);
   check(pixelColor(image, 0, 0) == Color{0, 0, 0} && pixelColor(image, 1, 0) == Color{85, 85, 85} &&
           pixelColor(image, 2, 0) == Color{255, 255, 255},
@@ -214,6 +235,25 @@ void expandedImages() {
   check(pixelColor(image, 0, 0) == Color{255, 255, 255} && pixelColor(image, 1, 0) == Color{0, 0, 0} &&
           pixelColor(image, 2, 0) == Color{255, 255, 255}, "Packed TIFF differencing");
 
+  // These small marker-only streams test profile classification. Full JPEG
+  // validation remains the render-time decoder's responsibility.
+  std::string jpegMarkers{char(255), char(216), char(255), char(192), 0, 17,
+                          8, 0, 4, 0, 4, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, char(255), char(218)};
+  const auto jpegProfile = [&](const std::string &markers, unsigned transform) {
+    return imagePdf(4, 4, 8, "/DeviceRGB", markers,
+                    "/Filter /DCTDecode /Metadata 999 0 R /DecodeParms << /Columns 4 /Rows 4 /Colors 3 "
+                    "/QFactor 0.125 /ColorTransform " + std::to_string(transform) + " >>");
+  };
+  check(open(jpegProfile(jpegMarkers, 1)).pages().size() == 1, "Default JPEG transform rejected");
+  bad(jpegProfile(jpegMarkers, 0), ErrorCode::UNSUPPORTED);
+  jpegMarkers[12] = 'R';
+  jpegMarkers[15] = 'G';
+  jpegMarkers[18] = 'B';
+  check(open(jpegProfile(jpegMarkers, 0)).pages().size() == 1, "Explicit RGB JPEG transform rejected");
+  bad(jpegProfile(jpegMarkers, 1), ErrorCode::UNSUPPORTED);
+  check(open(imagePdf(1, 1, 8, "/DeviceRGB", std::string{40, 100, char(200)}, "/Metadata 999 0 R")).pages().size() == 1,
+        "Inert image metadata was resolved");
+
   const auto chained = imagePdf(1, 1, 8, "/DeviceRGB", "outer",
                                 "/Filter [/FlateDecode /DCTDecode] /DecodeParms [null <<>>]");
   bool admitted{};
@@ -237,9 +277,31 @@ void expandedImages() {
   const auto color = imagePdf(1, 1, 8, "[/ICCBased 6 0 R]", std::string{char(40), char(100), char(200)}, "", false,
                               {streamBytes("Original profile placeholder", "/N 3 /Alternate /DeviceRGB /Range [0 1 0 1 0 1]")});
   check(pixelColor(open(color).renderPage(0, 1, 1), 0, 0) == Color{40, 100, 200}, "ICCBased alternate components");
+  std::vector<std::string> book{"<< /Type /Catalog /Pages 2 0 R >>", ""};
+  std::string kids;
+  for (unsigned i = 0; i < 74; ++i) {
+    kids += std::to_string(i + 3) + " 0 R ";
+    book.push_back("<< /Type /Page /Parent 2 0 R /Contents 77 0 R /Resources << /XObject << /I 78 0 R >> >> >>");
+  }
+  book[1] = "<< /Type /Pages /Count 74 /Kids [" + kids + "] /MediaBox [0 0 20 20] >>";
+  book.push_back(streamBytes("1 0 0 rg q 20 0 0 20 0 0 cm /I Do Q"));
+  book.push_back(streamBytes("packed", "/Type /XObject /Subtype /Image /Width 1748 /Height 2480 "
+                                      "/BitsPerComponent 1 /ImageMask true /Filter [/FlateDecode]"));
+  Limits small;
+  small.maxSyntaxBytes = 8 * 1024 * 1024;
+  const auto scanBook = open(classic(book), small);
+  check(scanBook.pages().size() == 74, "Packed scans accumulated decoded pages during open");
+  const auto stencilImage = scanBook.renderPage(73, 1, 1, [](auto, auto type, auto width, auto height, auto components, auto) {
+    check(type == ImageEncoding::FLATE && width == 219 && height == 2480 && components == 1,
+          "Large stencil decoder received expanded sample geometry");
+
+    return std::vector<std::uint8_t>(width * height);
+  });
+  check(pixelColor(stencilImage, 0, 0) == Color{255, 0, 0}, "Deferred large stencil lost its paint color");
+
   Limits basic;
   basic.basicStructureOnly = true;
-  for (const auto &source : {gray1, color, chained,
+  for (const auto &source : {gray1, color, chained, jpegProfile(jpegMarkers, 0),
                             imagePdf(1, 1, 8, "/DeviceGray", std::string(1, char(0)),
                                      "/DecodeParms <<>>")}) {
     try {
