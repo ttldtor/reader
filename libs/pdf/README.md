@@ -28,8 +28,8 @@ individual pages on request. Each render returns an independent RGB24 image.
   luminosity masks and axial and radial shading. Text and path edges use fractional pixel
   coverage. Sampling is local to the spans of each path, with no full-page
   supersampling buffer. Image interpolation is unchanged.
-- Noninterpolated 8-bit scans use nearest-neighbor sampling at output pixel
-  centers. Encoded images require a matching JPEG, JPEG 2000 or Flate decoder.
+- 8-bit scans use nearest-neighbor sampling at output pixel centers by
+  default. Interpolate requests use bilinear filtering of mapped colors. Encoded images require a matching JPEG, JPEG 2000 or Flate decoder.
   JPEG 2000 requires an explicit color space and matching sample planes. Missing decoders are reported before pixel admission.
 - Text matrices, spacing, leading, rise, horizontal scaling, string and array
   operators and rendering modes 0 through 3. The twelve Helvetica, Times
@@ -51,7 +51,7 @@ individual pages on request. Each render returns an independent RGB24 image.
   using either borrowed result. IndexedDocument::pageText returns an owning string.
 
 Unsupported features include encryption, visible annotation appearances,
-interactive form fields, isolated or knockout groups, image interpolation,
+interactive form fields, isolated or knockout groups,
 CFF2, vertical text and general font substitution. The core does not execute
 PDF actions.
 Use a compatible renderer when a document is outside this profile.

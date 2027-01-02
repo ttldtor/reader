@@ -500,6 +500,7 @@ struct Scan {
   std::optional<ImageEncoding> encoding;
   std::shared_ptr<const std::vector<Color>> palette;
   bool indexed{};
+  bool interpolate{};
   std::array<double, 8> decode{0, 1, 0, 1, 0, 1, 0, 1};
 };
 

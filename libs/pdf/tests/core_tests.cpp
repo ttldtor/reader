@@ -181,7 +181,15 @@ void profile() {
       ErrorCode::UNSUPPORTED);
   }
 
-  for (const auto &extra : {"/SMask 4 0 R", "/Mask [0 0]", "/Interpolate true", "/OC 4 0 R"}) {
+  const auto smooth = Document::open(pdf({}, "/Interpolate true")).renderPage(0, 3, 3);
+  pixel(smooth, 0, 0, {255, 0, 0});
+  pixel(smooth, 1, 0, {128, 128, 0});
+  pixel(smooth, 1, 1, {128, 128, 128});
+  pixel(smooth, 2, 2, {255, 255, 255});
+  pixel(Document::open(pdf({}, "/Interpolate false")).renderPage(0, 3, 3), 1, 1, {255, 255, 255});
+  rejects([] { Document::open(pdf({}, "/Interpolate 1")); }, ErrorCode::INVALID);
+
+  for (const auto &extra : {"/SMask 4 0 R", "/Mask [0 0]", "/OC 4 0 R"}) {
     rejects(
       [&] {
         Document::open(pdf({}, extra));

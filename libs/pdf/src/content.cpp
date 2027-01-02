@@ -112,15 +112,15 @@ Scan imageSource(const Resources &r, const Object &image) {
   const auto &values = image.value.dictionary;
   keys(values, {"Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "Length", "Filter",
                 "Interpolate", "Name", "Intent", "Decode", "DecodeParms", "SMaskInData"});
+  Scan scan;
   if (const auto *interpolate = optional(values, "Interpolate")) {
-    if (interpolate->kind != Kind::BOOLEAN) {
+    const auto &flag = r.resolve(*interpolate);
+    if (flag.kind != Kind::BOOLEAN) {
       fail(ErrorCode::INVALID, "Invalid PDF interpolation flag");
     }
-    if (interpolate->number != 0) {
-      fail(ErrorCode::UNSUPPORTED, "Interpolated PDF images are unsupported");
-    }
+
+    scan.interpolate = flag.number != 0;
   }
-  Scan scan;
   scan.width = positive(r.resolve(required(values, "Width")));
   scan.height = positive(r.resolve(required(values, "Height")));
   scan.offset = image.streamOffset;

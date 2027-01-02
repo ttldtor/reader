@@ -97,6 +97,34 @@ Color imageColor(const Scan &scan, std::span<const std::uint8_t> samples, std::s
           channel(components[scan.components == 1 ? 0 : 2])};
 }
 
+// Interpolate colors after mapping the samples. In particular palette indices
+// are labels, so averaging two indices can select an unrelated third color.
+Color sampleImage(const Scan &scan, std::span<const std::uint8_t> samples, Point uv) {
+  const auto read = [&](std::size_t x, std::size_t y) {
+    return imageColor(scan, samples, (y * scan.width + x) * scan.components);
+  };
+  if (!scan.interpolate) {
+    return read(sample(uv.x, scan.width), sample(1 - uv.y, scan.height));
+  }
+
+  const auto center = [](double position, std::size_t size) {
+    return std::clamp(position * size - 0.5, 0.0, static_cast<double>(size - 1));
+  };
+  const auto x = center(uv.x, scan.width);
+  const auto y = center(1 - uv.y, scan.height);
+  const auto left = static_cast<std::size_t>(x), top = static_cast<std::size_t>(y);
+  const auto right = std::min(left + 1, scan.width - 1), bottom = std::min(top + 1, scan.height - 1);
+  const auto a = read(left, top), b = read(right, top), c = read(left, bottom), d = read(right, bottom);
+  Color result;
+  for (std::size_t channel = 0; channel < result.size(); ++channel) {
+    const auto upper = a[channel] + (x - left) * (b[channel] - a[channel]);
+    const auto lower = c[channel] + (x - left) * (d[channel] - c[channel]);
+    result[channel] = static_cast<std::uint8_t>(upper + (y - top) * (lower - upper) + 0.5);
+  }
+
+  return result;
+}
+
 void paintImage(Image &out, const Placement &placement, const Scan &scan, const Matrix &device,
                 std::span<const std::uint8_t> source, const DecodeImage &decode, Budget &budget,
                 std::size_t &remainingSamples, const PaintContext &context) {
@@ -129,8 +157,11 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
     }
     samples = decoded;
   }
+  const auto samplesPerPixel = scan.interpolate ? 4u : 1u;
   for (auto y = area.bottom; y < area.top; ++y) {
-    budget.charge(area.right - area.left);
+    for (unsigned tap = 0; tap < samplesPerPixel; ++tap) {
+      budget.charge(area.right - area.left);
+    }
     for (auto x = area.left; x < area.right; ++x) {
       const Point center{double(x) + 0.5, double(y) + 0.5};
       const auto p = toPage.map(center);
@@ -141,9 +172,7 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
       if (!(uv.x >= 0 && uv.x < 1 && uv.y >= 0 && uv.y < 1)) {
         continue;
       }
-      const auto sx = sample(uv.x, scan.width), sy = sample(1 - uv.y, scan.height);
-      const auto offset = (sy * scan.width + sx) * scan.components;
-      compositePixel(out, (y * out.width + x) * 3, imageColor(scan, samples, offset), 1, context);
+      compositePixel(out, (y * out.width + x) * 3, sampleImage(scan, samples, uv), 1, context);
     }
   }
 }
