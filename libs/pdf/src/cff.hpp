@@ -305,9 +305,9 @@ private:
 class Program {
 public:
   Program(std::vector<std::uint8_t> storage, bool identity, std::map<unsigned, std::string> names, const Charge &charge,
-          bool pdfEncoding = false, bool winAnsi = false)
+          bool pdfEncoding = false, bool winAnsi = false, bool basicProfile = false)
       : storage_(std::move(storage)), identity_(identity), names_(std::move(names)), pdfEncoding_(pdfEncoding),
-        winAnsi_(winAnsi) {
+        winAnsi_(winAnsi), basicProfile_(basicProfile) {
     Cursor cursor{storage_};
     if (cursor.byte() != 1 || cursor.byte() != 0) {
       unsupported("Unsupported CFF version");
@@ -407,6 +407,10 @@ public:
           unsupported("CFF character code is outside its encoding");
         }
 
+        if (expertEncoding_) {
+          unsupported("CFF expert encoding is unsupported");
+        }
+
         id = encoding_[code];
       }
     }
@@ -428,7 +432,7 @@ private:
   std::vector<std::uint8_t> storage_;
   bool identity_{}, cid_{};
   std::map<unsigned, std::string> names_;
-  bool pdfEncoding_{}, winAnsi_{};
+  bool pdfEncoding_{}, winAnsi_{}, basicProfile_{}, expertEncoding_{};
   Index strings_, globals_, chars_;
   std::vector<unsigned> charset_;
   std::vector<Private> privates_;
@@ -560,7 +564,14 @@ private:
     }
 
     if (location == 1) {
-      unsupported("CFF expert encoding is unsupported");
+      if (basicProfile_) {
+        unsupported("CFF expert encoding is unsupported");
+      }
+
+      // PDF encodings and Differences take precedence over this built-in
+      // table. Defer the unsupported profile until a code actually needs it.
+      expertEncoding_ = true;
+      return;
     }
 
     Cursor cursor{storage_, location};

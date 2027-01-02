@@ -1,6 +1,7 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "../src/cff.hpp"
 #include "../src/cff_names.hpp"
 #include "../src/content.hpp"
 #include "../src/win_ansi.hpp"
@@ -473,6 +474,36 @@ void runTests() {
     checkOutline(cffBullet(code, charge));
   }
   require(winAnsiScalar(12) == 0, "WinAnsi control slot must remain undefined");
+
+  FontSpec expert;
+  expert.cff = reader_pdf::test::makeCff();
+  cff::Cursor cursor{expert.cff, 4};
+  (void)cff::index(cursor, charge);
+  const auto tops = cff::index(cursor, charge);
+  require(tops.size() == 1 && tops[0].size() >= 12 && tops[0][6] == 29 && tops[0][11] == 16,
+          "Expected fixed-width CFF Encoding operand");
+  const auto encoding = static_cast<std::size_t>(tops[0].data() - expert.cff.data()) + 7;
+  reader_pdf::test::put32(expert.cff, encoding, 1);
+  expert.pdfEncoding = true;
+  const auto overridden = makeFont(expert, charge);
+  checkOutline(overridden('A', charge));
+  require(overridden('A', charge).contours[0].size() == 5, "PDF encoding selected the wrong CFF glyph");
+  expert.pdfEncoding = false;
+  expert.glyphNames.emplace(1, "B");
+  const auto difference = makeFont(expert, charge);
+  checkOutline(difference(1, charge));
+  require(difference(1, charge).contours[0].size() > 10, "Differences did not select the curved CFF glyph");
+  error(
+    [&] {
+      difference('A', charge);
+    },
+    ErrorCode::UNSUPPORTED);
+  expert.basicProfile = true;
+  error(
+    [&] {
+      makeFont(expert, charge);
+    },
+    ErrorCode::UNSUPPORTED);
 
   macCmap(charge);
 
