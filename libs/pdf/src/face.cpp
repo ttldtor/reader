@@ -361,6 +361,11 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
   const bool cff = !spec.cff.empty();
   const bool standard = !cff && spec.truetype.empty();
   if (cff) {
+    for (const auto &[code, glyphName] : encoding.names) {
+      (void)code;
+      charge(1, sizeof(std::pair<const unsigned, std::string>) + 64 + glyphName.size());
+    }
+
     spec.glyphNames = encoding.names;
   }
   Font engine;
