@@ -328,7 +328,14 @@ private:
   void form(const Object &object, const Dictionary &local, const State &parent, std::size_t depth) {
     const auto &fields = object.value.dictionary;
     keys(fields, {"Type", "Subtype", "FormType", "BBox", "Matrix", "Resources", "Length", "Filter", "Name", "Group",
-                  "StructParents", "Metadata"});
+                  "StructParents", "Metadata", "OPI"});
+    if (const auto *opi = optional(fields, "OPI")) {
+      // Render the embedded form. Never open external prepress artwork.
+      if (r.budget.limits.basicStructureOnly || object.streamLength == 0) {
+        fail(ErrorCode::UNSUPPORTED, "OPI requires an embedded form preview");
+      }
+      keys(r.dictionary(*opi), {"1.3", "2.0"});
+    }
     if (const auto *group = optional(fields, "Group")) {
       const auto &g = r.dictionary(*group);
       keys(g, {"S", "CS", "I", "K", "Type"});
@@ -384,7 +391,17 @@ private:
   void graphicsState(const Dictionary &local, const std::string &name, Frame &f, std::size_t depth) {
     const auto &dict = r.dictionary(resource(r, local, "ExtGState", name));
     keys(dict, {"Type", "LW", "LC", "LJ", "ML", "D",     "RI",   "OP", "op",  "OPM", "SA",   "SM",
-                "AIS",  "TK", "BM", "CA", "ca", "SMask", "Name", "TR", "TR2", "BG2", "UCR2", "HT"});
+                "AIS",  "TK", "BM", "CA", "ca", "SMask", "Name", "TR", "TR2", "BG2", "UCR2", "HT", "BG", "UCR"});
+    // Black generation and undercolor removal are used for conversion
+    // to printing inks. This renderer outputs RGB and does no such conversion.
+    for (const auto key : {"BG", "UCR"}) {
+      if (const auto *entry = optional(dict, key)) {
+        if (r.budget.limits.basicStructureOnly ||
+            !optional(functionDictionary(r, *entry), "FunctionType")) {
+          fail(ErrorCode::UNSUPPORTED, "Unsupported prepress separation function");
+        }
+      }
+    }
     // A resource name is descriptive. Only identity transfer or the default
     // device transfer is meaningful on our uncalibrated RGB output.
     constexpr std::string_view defaults[] = {"Name", "TR", "TR2", "BG2", "UCR2", "HT"};

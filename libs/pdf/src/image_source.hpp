@@ -280,7 +280,7 @@ Scan imageSource(const Resources &r, const Object &image, bool maskImage = false
   const auto &values = image.value.dictionary;
   keys(values,
        {"Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "Length", "Filter", "Interpolate",
-        "Name", "Intent", "Decode", "DecodeParms", "SMaskInData", "ImageMask", "Metadata", "SMask"});
+        "Name", "Intent", "Decode", "DecodeParms", "SMaskInData", "ImageMask", "Metadata", "SMask", "CVJPX"});
   if (r.budget.limits.basicStructureOnly &&
       (optional(values, "ImageMask") || optional(values, "Metadata") || optional(values, "SMask"))) {
     fail(ErrorCode::UNSUPPORTED, "Image masks require the extended PDF image profile");
@@ -361,6 +361,11 @@ Scan imageSource(const Resources &r, const Object &image, bool maskImage = false
 
   const auto count = byteCount(scan.width, scan.height, scan.components, r.budget.limits.maxDecodedBytes);
   const auto outerFlate = imageFilter(r, values, scan);
+  if (const auto *tag = optional(values, "CVJPX");
+      tag && (r.budget.limits.basicStructureOnly || scan.encoding != ImageEncoding::JPX ||
+              r.resolve(*tag).kind != Kind::BOOLEAN)) {
+    fail(ErrorCode::UNSUPPORTED, "Unsupported JPEG 2000 metadata");
+  }
   if (const auto *mask = optional(values, "SMaskInData"); mask && scalar(r, *mask) != 0) {
     fail(ErrorCode::UNSUPPORTED, "Embedded JPEG 2000 alpha is unsupported");
   }

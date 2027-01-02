@@ -319,6 +319,7 @@ void jpeg2000(Fixtures &files) {
 
   ScanPage page{4, 4, false, false, jp2};
   page.jpx = true;
+  page.decodeParameters = " /CVJPX true";
   const auto path = files.write("solid-jp2.pdf", scanPdf({page}));
   compare(path, PdfEngine::NATIVE_ONLY, 144, Comparison::UNIFORM);
   cancellationAndLimits(path);

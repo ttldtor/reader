@@ -428,6 +428,61 @@ bool needsDecoder(const Page &page, Budget &budget, std::size_t depth = 0) {
   return false;
 }
 
+// A mark reads its clip mask only where it can paint. In particular,
+// many small strokes can share a page-sized compound clipping path.
+RasterBox maskBounds(const Image &image, const Matrix &device, const Item &item, Budget &budget) {
+  const auto clip = std::visit([](const auto &mark) { return mark.clip; }, item);
+  auto area = bounds(image, device, clip);
+  const auto intersect = [&](RasterBox box) {
+    return RasterBox{std::max(area.left, box.left), std::max(area.bottom, box.bottom),
+                     std::min(area.right, box.right), std::min(area.top, box.top)};
+  };
+  if (const auto *placement = std::get_if<Placement>(&item)) {
+    return intersect(bounds(image, device * placement->transform, {0, 0, 1, 1}));
+  }
+  Box extent{double(image.width), double(image.height), 0, 0};
+  const auto include = [&](const auto &contours, const Matrix &transform) {
+    for (const auto &contour : contours) {
+      budget.charge(1 + contour.size());
+      for (const auto point : contour) {
+        const auto p = transform.map(point);
+        extent.left = std::min(extent.left, p.x);
+        extent.right = std::max(extent.right, p.x);
+        extent.bottom = std::min(extent.bottom, p.y);
+        extent.top = std::max(extent.top, p.y);
+      }
+    }
+  };
+  const auto expand = [&](double width, double miter, const Matrix &pen) {
+    // Include square caps, joins, and the one-device-pixel hairline.
+    const auto radius = std::max(2.0, miter) * 0.5;
+    const auto dx = width ? radius * width * std::hypot(pen.a, pen.c) : radius;
+    const auto dy = width ? radius * width * std::hypot(pen.b, pen.d) : radius;
+    extent.left -= dx;
+    extent.right += dx;
+    extent.bottom -= dy;
+    extent.top += dy;
+  };
+  if (const auto *shape = std::get_if<Shape>(&item)) {
+    const auto pen = device * shape->pen;
+    include(shape->contours, pen);
+    if (shape->stroke) {
+      expand(shape->lineWidth, shape->miterLimit, pen);
+    }
+  } else if (const auto *run = std::get_if<GlyphRun>(&item)) {
+    for (const auto &letter : run->letters) {
+      include(letter.outline->contours, device * letter.transform);
+    }
+    if (run->mode == 1 || run->mode == 2) {
+      expand(run->lineWidth, run->miterLimit, device);
+    }
+  } else {
+    return area;
+  }
+  // Round outward by one more pixel for composed matrix rounding.
+  return intersect(bounds(image, Matrix{}, {extent.left - 1, extent.bottom - 1, extent.right + 1, extent.top + 1}));
+}
+
 void paintPage(Image &output, const Page &page, const Matrix &device, std::span<const std::uint8_t> source,
                const DecodeImage &decode, Budget &budget, std::size_t &remainingSamples, std::size_t depth,
                std::span<std::uint8_t> outputAlpha = {}) {
@@ -451,12 +506,7 @@ void paintPage(Image &output, const Page &page, const Matrix &device, std::span<
     cancelled(budget.stop);
     const auto effects = itemEffects(page, item);
     if (effects.path || effects.mask) {
-      const auto itemClip = std::visit(
-        [](const auto &value) {
-          return value.clip;
-        },
-        item);
-      const auto area = bounds(output, device, itemClip);
+      const auto area = maskBounds(output, device, item, budget);
       const auto eachPixel = [&](const auto &action) {
         for (auto y = area.bottom; y < area.top; ++y) {
           budget.charge(area.right >= area.left ? area.right - area.left : 0);

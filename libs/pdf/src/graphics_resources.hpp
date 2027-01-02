@@ -347,6 +347,99 @@ FunctionProgram compileFunction(const Resources &r, const Value &reference, std:
   return result;
 }
 
+// The fast DeviceN path is valid only for a projection onto CMYK.
+// Prove that the supplied tint transform is that projection. An arbitrary
+// tint transform can produce different colors even for standard ink names.
+void checkProcessTint(const Resources &r, const Value &ref, std::span<const unsigned char> order) {
+  const auto &stream = r.stream(ref);
+  const auto &fields = stream.value.dictionary;
+  const auto type = boundedInteger(r, required(fields, "FunctionType"), 4);
+  const auto unit = [&](std::string_view key, std::size_t count) {
+    const auto values = numberArray(r, required(fields, key), 8);
+    if (values.size() != count * 2) {
+      return false;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+      if (values[2 * i] != 0 || values[2 * i + 1] != 1) {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (!unit("Domain", order.size()) || !unit("Range", 4)) {
+    fail(ErrorCode::UNSUPPORTED, "Unsupported PDF process tint ranges");
+  }
+  const auto bytes = r.read(stream);
+  if (type == 4) {
+    // Accept only literal zero insertions and fixed rotations. The stack
+    // contains symbolic one-based output channels, zero for an absent ink.
+    std::array<unsigned char, 4> channels{};
+    std::copy(order.begin(), order.end(), channels.begin());
+    Lexer lexer({reinterpret_cast<const char *>(bytes.data()), bytes.size()}, r.budget);
+    lexer.skip();
+    if (lexer.position == bytes.size() || bytes[lexer.position++] != '{') {
+      fail(ErrorCode::INVALID, "Invalid process tint procedure");
+    }
+    for (std::size_t n = order.size(); n < channels.size(); ++n) {
+      if (!lexer.take("0")) {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported process tint operation");
+      }
+      const auto count = lexer.integer();
+      if (!count || count > n + 1 || !lexer.take("1") || !lexer.take("roll")) {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported process tint rotation");
+      }
+      std::rotate(channels.begin() + n + 1 - count, channels.begin() + n, channels.begin() + n + 1);
+    }
+    if (!lexer.take("}")) {
+      fail(ErrorCode::UNSUPPORTED, "Unsupported process tint expression");
+    }
+    lexer.skip();
+    if (lexer.position != bytes.size()) {
+      fail(ErrorCode::INVALID, "Trailing process tint instructions");
+    }
+    for (std::size_t c = 0; c < channels.size(); ++c) {
+      if (channels[c] && channels[c] != c + 1) {
+        fail(ErrorCode::UNSUPPORTED, "Process tint reorders ink channels");
+      }
+    }
+    return;
+  }
+  if (type != 0 || scalar(r, required(fields, "BitsPerSample")) != 8 || optional(fields, "Encode") ||
+      optional(fields, "Decode") || optional(fields, "Order")) {
+    fail(ErrorCode::UNSUPPORTED, "Unsupported process tint function");
+  }
+  const auto size = numberArray(r, required(fields, "Size"), 4);
+  if (size.size() != order.size()) {
+    fail(ErrorCode::INVALID, "Inconsistent process tint dimensions");
+  }
+  std::size_t total = 4;
+  for (auto dimension : size) {
+    if (dimension < 2 || dimension > 65536 || std::floor(dimension) != dimension ||
+        total > bytes.size() / static_cast<std::size_t>(dimension)) {
+      fail(ErrorCode::INVALID, "Invalid process tint grid");
+    }
+    total *= static_cast<std::size_t>(dimension);
+  }
+  if (total != bytes.size()) {
+    fail(ErrorCode::INVALID, "Unexpected process tint sample count");
+  }
+  for (std::size_t i = 0; i < total; i += 4) {
+    r.budget.charge(4);
+    std::array<double, 4> expected{};
+    auto index = i / 4;
+    for (std::size_t axis = 0; axis < size.size(); ++axis) {
+      const auto samples = static_cast<std::size_t>(size[axis]);
+      expected[order[axis] - 1] = 255.0 * (index % samples) / (samples - 1);
+      index /= samples;
+    }
+    for (std::size_t c = 0; c < 4; ++c) {
+      if (std::abs(bytes[i + c] - expected[c]) > 1) {
+        fail(ErrorCode::UNSUPPORTED, "Nonlinear process tint grid");
+      }
+    }
+  }
+}
+
 struct ColorSpace {
   unsigned components{1};
   bool indexed{};
@@ -493,6 +586,7 @@ ColorSpace colorSpace(const Resources &r, const Value &reference, std::size_t de
           }
           result.process[i] = channel;
         }
+        checkProcessTint(r, a[3], std::span(result.process).first(names.array.size()));
         return result;
       }
     }

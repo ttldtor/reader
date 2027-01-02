@@ -431,6 +431,14 @@ void graphicsPrograms() {
   check(edge[0] == 255 && std::abs(int(edge[1]) - 128) <= 1 && edge[1] == edge[2],
         "A rectangular clip reduced fractional coverage twice");
 
+  Limits maskLimits;
+  maskLimits.maxWorkUnits = 200000;
+  const auto bounded = open(graphicsPdf(
+      "0 0 m 20 0 l 0 20 l h W n 1 0 0 rg 1 1 1 1 re f 15 15 1 1 re f 0 0 1 rg 7 7 1 1 re f", ""), maskLimits);
+  const auto smallMarks = bounded.renderPage(0, 400, 400);
+  check(pixelColor(smallMarks, 30, 370) == Color{255, 0, 0} && pixelColor(smallMarks, 310, 90) == Color{255, 255, 255} &&
+        pixelColor(smallMarks, 150, 250) == Color{0, 0, 255}, "Clip work or coverage escaped the mark bounds");
+
   auto reset = open(graphicsPdf("1 0 0 rg /DeviceGray cs 0 0 20 20 re f", ""));
   check(pixelColor(reset.renderPage(0, 20, 20), 5, 5) == Color{0, 0, 0}, "Color space selection initial color");
 
@@ -496,7 +504,7 @@ void graphicsPrograms() {
 
   const auto process = open(graphicsPdf("/CS cs 1 0 scn 0 0 20 20 re f",
       "/ColorSpace << /CS [/DeviceN [/Cyan /Black] /DeviceCMYK 5 0 R] >>",
-      {streamBytes("{0 0 3 -1 roll}", "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]")}));
+      {streamBytes("{0 2 1 roll 0 3 1 roll}", "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]")}));
   check(pixelColor(process.renderPage(0, 20, 20), 5, 5) == Color{0, 174, 239}, "DeviceN process ink order");
   try {
     (void)open(graphicsPdf("/CS cs 1 0 scn 0 0 20 20 re f",
@@ -505,6 +513,21 @@ void graphicsPrograms() {
   } catch (const Error &error) {
     check(error.code() == ErrorCode::UNSUPPORTED, "Unknown ink classification");
   }
+
+  try {
+    (void)open(graphicsPdf("/CS cs 1 0 scn 0 0 20 20 re f",
+      "/ColorSpace << /CS [/DeviceN [/Cyan /Black] /DeviceCMYK 5 0 R] >>",
+      {streamBytes("{pop pop 0 0 0 0}", "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]")}));
+    check(false, "Non-projecting DeviceN tint function ignored");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::UNSUPPORTED, "DeviceN tint classification");
+  }
+
+  const auto sampled = open(graphicsPdf("/CS cs 1 0 scn 0 0 20 20 re f",
+      "/ColorSpace << /CS [/DeviceN [/Cyan /Black] /DeviceCMYK 5 0 R] >>",
+      {streamBytes(std::string{0, 0, 0, 0, char(255), 0, 0, 0, 0, 0, 0, char(255), char(255), 0, 0, char(255)},
+                   "/FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] /Size [2 2] /BitsPerSample 8")}));
+  check(pixelColor(sampled.renderPage(0, 20, 20), 5, 5) == Color{0, 174, 239}, "DeviceN projection grid");
 
   const auto calibrated = open(graphicsPdf("/CS cs 1 0 0 scn 0 0 20 20 re f",
       "/ColorSpace << /CS [/CalRGB << /WhitePoint [.9505 1 1.089] /Gamma [2.2 2.2 2.2] "
@@ -709,6 +732,12 @@ void identityTransfer() {
   const auto out =
     open(state("/TR /Identity /TR2 /Default /HT /Default /BG2 /Default /UCR2 /Default")).renderPage(0, 5, 5);
   check(pixelColor(out, 2, 2) == Color{255, 0, 0}, "Identity transfer modified the fill");
+  check(open(state("/BG << /FunctionType 2 >> /UCR << /FunctionType 2 >>")).renderPage(0, 5, 5).pixels == out.pixels,
+        "Print-only ink functions changed RGB output");
+  const auto preview = graphicsPdf("/F Do", "/XObject << /F 5 0 R >>",
+      {streamBytes("1 0 0 rg 0 0 20 20 re f", "/Type /XObject /Subtype /Form /BBox [0 0 20 20] "
+                                             "/OPI << /2.0 << /F (external-preview) >> >>")});
+  check(open(preview).renderPage(0, 5, 5).pixels == out.pixels, "Embedded form preview not painted");
   const auto screen = state("/HT << /Type /Halftone /HalftoneType 1 /Frequency 80 /Angle 45 /SpotFunction /Round >>");
   check(open(screen).renderPage(0, 5, 5).pixels == out.pixels, "Print screen modified RGB output");
   try {
