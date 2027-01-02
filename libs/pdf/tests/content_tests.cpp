@@ -586,6 +586,14 @@ void tilingPatterns() {
   } catch (const Error &error) {
     check(error.code() == ErrorCode::UNSUPPORTED, "Basic pattern classification");
   }
+  const auto form = streamBytes("/Named cs /Tile scn 0 0 20 20 re f",
+      "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << /ColorSpace << /Named [/Pattern] >> "
+      "/Pattern << /Tile 6 0 R >> >>");
+  const auto nested = open(graphicsPdf("/F Do", "/XObject << /F 5 0 R >>", {form, pattern}));
+  const auto cells = nested.renderPage(0, 20, 20);
+  check(pixelColor(cells, 1, 3) == Color{255, 0, 0} && pixelColor(cells, 3, 3) == Color{255, 255, 255},
+        "Named pattern in a page-aligned form");
+
   const auto tiny = streamBytes("0 0 1 1 re f", "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 "
                                                   "/BBox [0 0 1 1] /XStep 0.00001 /YStep 0.00001 /Resources << >>");
   try {
@@ -596,6 +604,31 @@ void tilingPatterns() {
   }
   check(!open(graphicsPdf("BT 4 M 1 j 2 J ET 0 0 3 3 re f", "")).renderPage(0, 20, 20).pixels.empty(),
         "General line parameters in a text object");
+}
+
+void extendedClipping() {
+  const auto resources = "/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>";
+  const auto painted = open(graphicsPdf("1 0 0 rg BT /F 10 Tf 2 4 Td (A) Tj (B) Tj ET", resources));
+  const auto clipped = open(graphicsPdf("BT /F 10 Tf 7 Tr 2 4 Td (A) Tj (B) Tj ET 1 0 0 rg 0 0 20 20 re f", resources));
+  const auto direct = painted.renderPage(0, 80, 80);
+  const auto mask = clipped.renderPage(0, 80, 80);
+  int maximum{};
+  std::size_t total{};
+  for (std::size_t n = 0; n < direct.pixels.size(); ++n) {
+    const auto delta = std::abs(int(direct.pixels[n]) - int(mask.pixels[n]));
+    maximum = std::max(maximum, delta);
+    total += static_cast<unsigned>(delta);
+  }
+  // The combined clip splits scanlines at vertices from both letters.
+  // Direct text samples each glyph separately, so curved edges can differ.
+  check(maximum <= 8 && total < direct.pixels.size() / 8,
+        "Text clip must combine glyphs until ET without painting the text twice");
+
+  const auto form = streamBytes("1 0 0 rg -20 -20 40 40 re f",
+      "/Type /XObject /Subtype /Form /Matrix [1 1 -1 1 10 0] /BBox [0 0 10 10]");
+  const auto rotated = open(graphicsPdf("/F Do", "/XObject << /F 5 0 R >>", {form})).renderPage(0, 20, 20);
+  check(pixelColor(rotated, 10, 10) == Color{255, 0, 0} && pixelColor(rotated, 2, 2) == Color{255, 255, 255},
+        "Transformed form must clip to its quadrilateral");
 }
 
 void imageSoftMasks() {
@@ -888,6 +921,7 @@ int main() {
   try {
     imageSoftMasks();
     tilingPatterns();
+    extendedClipping();
     identityTransfer();
     alignedScans();
     content();

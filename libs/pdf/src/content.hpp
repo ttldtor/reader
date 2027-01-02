@@ -238,6 +238,7 @@ struct TextStyle {
 struct TextState {
   bool active{};
   Matrix line, matrix;
+  std::shared_ptr<Clip> pendingClip;
 };
 
 bool textOperator(std::string_view op, std::span<const TextOperand> args, TextState &state, TextStyle &text,

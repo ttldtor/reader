@@ -92,16 +92,29 @@ void show(std::string_view bytes, TextState &state, const TextStyle &text, const
       state.matrix *
       translate((letter.glyph->advance * text.size + text.spacing + (word ? text.wordSpacing : 0)) * text.scale, 0);
     finite(nextMatrix);
+    if (text.mode == 7 && !state.pendingClip) {
+      charge(1, sizeof(Clip) + 64);
+      state.pendingClip = std::make_shared<Clip>();
+    }
     if (text.mode != 3 && !letter.glyph->contours.empty()) {
       for (const auto &contour : letter.glyph->contours) {
         charge(contour.size(), 0);
+        if (state.pendingClip) {
+          charge(1, 2 * sizeof(Contour) + contour.size() * sizeof(Point));
+          state.pendingClip->contours.emplace_back().reserve(contour.size());
+        }
         for (const auto point : contour) {
           const auto mapped = glyphMatrix.map(point);
           require(std::isfinite(mapped.x) && std::isfinite(mapped.y));
+          if (state.pendingClip) {
+            state.pendingClip->contours.back().push_back(mapped);
+          }
         }
       }
-      charge(1, 2 * sizeof(PositionedGlyph));
-      run.letters.push_back({std::move(letter.glyph), glyphMatrix});
+      if (!state.pendingClip) {
+        charge(1, 2 * sizeof(PositionedGlyph));
+        run.letters.push_back({std::move(letter.glyph), glyphMatrix});
+      }
     }
     charge(letter.utf8.size(), letter.utf8.size());
     output += letter.utf8;
@@ -150,7 +163,7 @@ bool textOperator(std::string_view op, std::span<const TextOperand> args, TextSt
       text.rise = value;
     else {
       require(value >= 0 && value <= 7 && std::floor(value) == value);
-      if (value >= 4)
+      if ((value >= 4 && (value != 7 || style.basicStructureOnly)) || (state.pendingClip && value != 7))
         throw Error(ErrorCode::UNSUPPORTED, "PDF text clipping is unsupported");
       text.mode = static_cast<unsigned>(value);
     }

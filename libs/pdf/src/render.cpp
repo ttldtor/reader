@@ -502,11 +502,40 @@ void paintPage(Image &output, const Page &page, const Matrix &device, std::span<
   const SoftMask *lastMask{};
   bool initialized{};
   RasterBox lastArea;
-  for (const auto &item : page.scene) {
+  std::size_t sharedEnd{};
+  bool individualBounds{};
+  RasterBox sharedArea;
+  for (std::size_t i = 0; i < page.scene.size(); ++i) {
     cancelled(budget.stop);
+    const auto &item = page.scene[i];
     const auto effects = itemEffects(page, item);
     if (effects.path || effects.mask) {
-      const auto area = maskBounds(output, device, item, budget);
+      // Retain a common mask for consecutive marks in the same graphics
+      // state. Per-mark bounds would repeatedly rasterize the entire path.
+      if (i >= sharedEnd) {
+        sharedEnd = i + 1;
+        const auto clipArea = [&](const Item &mark) {
+          return bounds(output, device, std::visit([](const auto &v) { return v.clip; }, mark));
+        };
+        sharedArea = clipArea(item);
+        while (sharedEnd < page.scene.size()) {
+          budget.charge();
+          const auto &next = page.scene[sharedEnd];
+          const auto other = itemEffects(page, next);
+          if (other.path != effects.path || other.mask != effects.mask || clipArea(next) != sharedArea) {
+            break;
+          }
+          ++sharedEnd;
+        }
+        // A path mask requires at least initialization, clearing and
+        // composition. A full-area pass may already exceed the remaining
+        // work even though the individual marks are small.
+        constexpr std::size_t MIN_MASK_PASSES = 3;
+        const auto pixels = (sharedArea.right - sharedArea.left) * (sharedArea.top - sharedArea.bottom);
+        const auto remaining = budget.limits.maxWorkUnits - budget.work;
+        individualBounds = !effects.mask && (sharedEnd == i + 1 || pixels > remaining / MIN_MASK_PASSES);
+      }
+      const auto area = individualBounds ? maskBounds(output, device, item, budget) : sharedArea;
       const auto eachPixel = [&](const auto &action) {
         for (auto y = area.bottom; y < area.top; ++y) {
           budget.charge(area.right >= area.left ? area.right - area.left : 0);

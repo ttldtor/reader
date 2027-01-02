@@ -118,6 +118,7 @@ struct Frame {
   TextState text;
   std::vector<State> stack;
   std::size_t markedDepth{}, compatibilityDepth{};
+  bool pageCoordinates{};
 };
 
 const Value &resource(const Resources &r, const Dictionary &local, std::string_view kind, std::string_view name) {
@@ -150,6 +151,9 @@ public:
       }
     }
     Frame f;
+    const auto &initial = state.graphics.ctm;
+    f.pageCoordinates = initial.a == 1 && initial.d == 1 && initial.b == 0 && initial.c == 0 &&
+                        initial.e == 0 && initial.f == 0;
     state.graphics.basicStructureOnly = r.budget.limits.basicStructureOnly;
     f.state = std::move(state);
     Lexer lexer(commands, r.budget);
@@ -325,6 +329,19 @@ private:
     form(object, local, parent, depth);
   }
 
+  void clipBox(Style &style, const std::array<double, 4> &box) {
+    const auto &m = style.ctm;
+    if ((m.a == 0 && m.d == 0) || (m.b == 0 && m.c == 0) || r.budget.limits.basicStructureOnly) {
+      style.clip = formClip(m, box, style.clip);
+    } else {
+      Path boundary;
+      const std::array rect{box[0], box[1], box[2] - box[0], box[3] - box[1]};
+      pathOperator("re", rect, boundary, style, page.scene, charge);
+      pathOperator("W", {}, boundary, style, page.scene, charge);
+      pathOperator("n", {}, boundary, style, page.scene, charge);
+    }
+  }
+
   void form(const Object &object, const Dictionary &local, const State &parent, std::size_t depth) {
     const auto &fields = object.value.dictionary;
     keys(fields, {"Type", "Subtype", "FormType", "BBox", "Matrix", "Resources", "Length", "Filter", "Name", "Group",
@@ -360,7 +377,7 @@ private:
       style.ctm = style.ctm * Matrix{m[0], m[1], m[2], m[3], m[4], m[5]};
     }
     checkMatrix(style.ctm);
-    style.clip = formClip(style.ctm, numbers<4>(r, required(fields, "BBox")), style.clip);
+    clipBox(style, numbers<4>(r, required(fields, "BBox")));
     const auto *resources = optional(fields, "Resources");
     auto content = r.read(object);
     if (optional(fields, "Group")) {
@@ -553,7 +570,13 @@ private:
       fail(ErrorCode::INVALID, "Invalid PDF shading domain");
     }
     if (const auto *bbox = optional(fields, "BBox")) {
-      result.clip = formClip(style.ctm, numbers<4>(r, *bbox), result.clip);
+      Style clipped;
+      clipped.ctm = style.ctm;
+      clipped.clip = style.clip;
+      clipped.effects = style.effects;
+      clipBox(clipped, numbers<4>(r, *bbox));
+      result.clip = clipped.clip;
+      result.effects = std::move(clipped.effects);
     }
     const auto color = colorSpace(r, required(fields, "ColorSpace"));
     if (const auto *background = optional(fields, "Background")) {
@@ -600,7 +623,7 @@ private:
 
   void tileFill(Frame &frame, std::string_view op, std::size_t depth) {
     const auto *tile = frame.state.pattern;
-    if (!tile || frame.path.clipping || depth != 0) {
+    if (!tile || frame.path.clipping || !frame.pageCoordinates || forms->contains(tile)) {
       fail(ErrorCode::UNSUPPORTED, "Unsupported nested or clipping PDF pattern fill");
     }
 
@@ -665,6 +688,7 @@ private:
       fail(ErrorCode::LIMIT, "Too many PDF pattern cells");
     }
     r.budget.charge(columns * rows);
+    forms->insert(tile);
     for (auto y = firstY; y < endY; ++y) {
       for (auto x = firstX; x < endX; ++x) {
         auto &transform = cell.graphics.ctm;
@@ -676,6 +700,7 @@ private:
         run(resources, cell, commands, depth + 1);
       }
     }
+    forms->erase(tile);
   }
 
   void execute(std::string_view op, std::span<const TextOperand> args, const Dictionary &local, Frame &f,
@@ -733,6 +758,13 @@ private:
         Value direct;
         direct.kind = Kind::NAME;
         direct.text = args[0].text;
+        if (op == "cs" && !r.budget.limits.basicStructureOnly && !direct.text.starts_with("Device")) {
+          const auto &space = r.resolve(resource(r, local, "ColorSpace", direct.text));
+          if (space.kind == Kind::ARRAY && space.array.size() == 1 && named(r.resolve(space.array[0]), "Pattern")) {
+            state.patternSpace = true;
+            return;
+          }
+        }
         auto selected = direct.text.starts_with("Device") ? colorSpace(r, direct) : namedColorSpace(local, direct.text);
         std::array<double, 4> initial{};
         if (selected.process[0]) {
@@ -828,8 +860,15 @@ private:
     const Lookup find = [&](std::string_view name, std::string_view bytes) {
       return lookup(local, name, bytes);
     };
-    if (textOperator(op, args, f.text, state.text, graphics, find, page.scene, page.text, charge))
+    if (textOperator(op, args, f.text, state.text, graphics, find, page.scene, page.text, charge)) {
+      // Text clipping accumulates glyphs for the entire text object and
+      // intersects the current graphics state only at ET.
+      if (op == "ET" && f.text.pendingClip) {
+        f.text.pendingClip->previous = graphics.effects.path;
+        graphics.effects.path = std::move(f.text.pendingClip);
+      }
       return;
+    }
     const bool lineStyle = !r.budget.limits.basicStructureOnly && (op == "M" || op == "J" || op == "j");
     if (f.text.active && !lineStyle && op != "rg" && op != "RG" && op != "g" && op != "G" && op != "k" && op != "K" && op != "w") {
       fail(ErrorCode::UNSUPPORTED, "Unsupported PDF text object command");

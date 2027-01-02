@@ -69,7 +69,9 @@ individual pages on request. Each render returns an independent RGB24 image.
   default device space, requiring matching component counts and unit ranges.
   This fallback does not implement ICC color management. Missing decoders are reported before pixel admission.
 - Text matrices, spacing, leading, rise, horizontal scaling, string and array
-  operators and rendering modes 0 through 3. The twelve Helvetica, Times
+  operators and rendering modes 0 through 3. Clip-only text (mode 7)
+  accumulates glyph contours until the end of the text object. Modes
+  combining clipping and painting are unsupported. The twelve Helvetica, Times
   and Courier variants use [standard advances](NOTICE.md) and original
   approximate curved outlines for printable ASCII and selected punctuation
   and accented letters. Stroke weight, slant and
@@ -83,6 +85,8 @@ individual pages on request. Each render returns an independent RGB24 image.
   outlines, local subroutines, seac and flex without a PostScript interpreter.
   Embedded Type1C and CIDFontType0C programs with Type 2 outlines support
   local and global subroutines, Differences and bounded curve subdivision.
+  Explicit PDF mappings may override CFF ExpertEncoding. Glyphs that still
+  require the built-in ExpertEncoding table remain unsupported.
   Hint instructions do not move outlines. PDF widths control advances.
   For selected missing faces such as Arial and Calibri, the extended
   profile substitutes approximate shapes using the supplied advances.
