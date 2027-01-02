@@ -195,9 +195,11 @@ void unwrapImageJpeg(const Resources &r, const Object &image, Scan &scan, unsign
 
 Scan imageSource(const Resources &r, const Object &image, bool maskImage = false) {
   const auto &values = image.value.dictionary;
-  keys(values, {"Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "Length", "Filter",
-                "Interpolate", "Name", "Intent", "Decode", "DecodeParms", "SMaskInData", "ImageMask", "Metadata", "SMask"});
-  if (r.budget.limits.basicStructureOnly && (optional(values, "ImageMask") || optional(values, "Metadata") || optional(values, "SMask"))) {
+  keys(values,
+       {"Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "Length", "Filter", "Interpolate",
+        "Name", "Intent", "Decode", "DecodeParms", "SMaskInData", "ImageMask", "Metadata", "SMask"});
+  if (r.budget.limits.basicStructureOnly &&
+      (optional(values, "ImageMask") || optional(values, "Metadata") || optional(values, "SMask"))) {
     fail(ErrorCode::UNSUPPORTED, "Image masks require the extended PDF image profile");
   }
 

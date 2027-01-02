@@ -552,12 +552,12 @@ void tilingPatterns() {
 void imageSoftMasks() {
   const auto masked = [](const std::string &pixels, unsigned width, const std::string &extra = {},
                          const std::string &state = {}, const std::string &commands = {}) {
-    return graphicsPdf("0 0 1 rg 0 0 20 20 re f " + commands + " 20 0 0 20 0 0 cm /I Do",
-      "/XObject << /I 5 0 R >> " + state,
+    return graphicsPdf(
+      "0 0 1 rg 0 0 20 20 re f " + commands + " 20 0 0 20 0 0 cm /I Do", "/XObject << /I 5 0 R >> " + state,
       {streamBytes(std::string{char(255), 0, 0}, "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
-        "/BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 6 0 R"),
+                                                 "/BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 6 0 R"),
        streamBytes(pixels, "/Type /XObject /Subtype /Image /Width " + std::to_string(width) +
-         " /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray " + extra)});
+                             " /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray " + extra)});
   };
   auto doc = open(masked(std::string{0, char(128)}, 2));
   auto image = doc.renderPage(0, 8, 4);
@@ -571,17 +571,19 @@ void imageSoftMasks() {
   for (unsigned x = 0; x < 8; ++x) {
     check(pixelColor(smooth, x, 0)[0] == expected[x], "Soft mask interpolation");
   }
-  const auto alpha = open(masked(std::string(1, char(128)), 1, {},
-                                 "/ExtGState << /G << /ca 0.5 >> >>", "/G gs")).renderPage(0, 8, 4);
+  const auto alpha =
+    open(masked(std::string(1, char(128)), 1, {}, "/ExtGState << /G << /ca 0.5 >> >>", "/G gs")).renderPage(0, 8, 4);
   check(pixelColor(alpha, 0, 0) == Color{64, 0, 191}, "Image opacity with constant alpha");
 
-  const auto external = graphicsPdf("0 0 1 rg 0 0 20 20 re f /G gs 0 0 10 20 re W n 20 0 0 20 0 0 cm /I Do",
-      "/XObject << /I 5 0 R >> /ExtGState << /G << /SMask << /S /Luminosity /G 7 0 R /BC [0] >> >> >>",
-      {streamBytes(std::string{char(255), 0, 0}, "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
-         "/BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 6 0 R"),
-       streamBytes(std::string(1, char(255)), "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
-         "/BitsPerComponent 8 /ColorSpace /DeviceGray"),
-       streamBytes("0 g 0 0 20 20 re f", "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Group << /S /Transparency >>")});
+  const auto external =
+    graphicsPdf("0 0 1 rg 0 0 20 20 re f /G gs 0 0 10 20 re W n 20 0 0 20 0 0 cm /I Do",
+                "/XObject << /I 5 0 R >> /ExtGState << /G << /SMask << /S /Luminosity /G 7 0 R /BC [0] >> >> >>",
+                {streamBytes(std::string{char(255), 0, 0}, "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
+                                                           "/BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 6 0 R"),
+                 streamBytes(std::string(1, char(255)), "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
+                                                        "/BitsPerComponent 8 /ColorSpace /DeviceGray"),
+                 streamBytes("0 g 0 0 20 20 re f",
+                             "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Group << /S /Transparency >>")});
   const auto overrideMask = open(external).renderPage(0, 8, 4);
   check(pixelColor(overrideMask, 1, 0) == Color{255, 0, 0} && pixelColor(overrideMask, 6, 0) == Color{0, 0, 255},
         "Image mask overrides graphics-state mask while preserving path clipping");
@@ -589,12 +591,15 @@ void imageSoftMasks() {
   auto compressed = open(masked("fake", 2, "/Filter /FlateDecode"));
   unsigned admitted{}, calls{};
   try {
-    (void)compressed.renderPage(0, 8, 4, {}, [&](std::size_t) { ++admitted; });
+    (void)compressed.renderPage(0, 8, 4, {}, [&](std::size_t) {
+      ++admitted;
+    });
     check(false, "Missing soft-mask decoder accepted");
   } catch (const Error &error) {
     check(error.code() == ErrorCode::UNSUPPORTED && admitted == 0, "Mask decoder preflight or admission ordering");
   }
-  const auto decode = [&](auto, ImageEncoding encoding, std::size_t width, std::size_t height, unsigned components, auto) {
+  const auto decode = [&](auto, ImageEncoding encoding, std::size_t width, std::size_t height, unsigned components,
+                          auto) {
     check(admitted == 1 && encoding == ImageEncoding::FLATE && width == 2 && height == 1 && components == 1,
           "Mask decoded before admission or with different geometry");
     ++calls;
@@ -605,6 +610,53 @@ void imageSoftMasks() {
     ++admitted;
   });
   check(calls == 1 && decoded.pixels == image.pixels, "Deferred image soft-mask result");
+
+  struct Rejected {};
+
+  calls = 0;
+  try {
+    (void)compressed.renderPage(0, 8, 4, decode, [](std::size_t) {
+      throw Rejected{};
+    });
+    check(false, "Masked image admission exception lost");
+  } catch (const Rejected &) {
+  }
+  check(calls == 0, "Mask decoded after rejected admission");
+  try {
+    (void)compressed.renderPage(0, 8, 4, [](auto, auto, auto, auto, auto, auto) {
+      return std::vector<std::uint8_t>(1);
+    });
+    check(false, "Wrong mask decoder sample count accepted");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::INVALID, "Mask sample mismatch category");
+  }
+
+  auto replacement = open(graphicsPdf("0 1 0 rg 0 0 20 20 re f", ""));
+  const auto reentrant = compressed.renderPage(0, 8, 4, [&](auto, auto, auto, auto, auto, auto) {
+    compressed = replacement;
+    return std::vector<std::uint8_t>{0, 128};
+  });
+  check(reentrant.pixels == image.pixels, "Mask source lifetime during reentrant decoder");
+
+  const auto large =
+    graphicsPdf("20 0 0 20 0 0 cm /I Do", "/XObject << /I 5 0 R >>",
+                {streamBytes("parent", "/Type /XObject /Subtype /Image /Width 4 /Height 4 "
+                                       "/BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /FlateDecode /SMask 6 0 R"),
+                 streamBytes("mask", "/Type /XObject /Subtype /Image /Width 8 /Height 4 "
+                                     "/BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode")});
+  Limits bounded;
+  bounded.maxDecodedBytes = 64;
+  auto limited = open(large, bounded);
+  calls = 0;
+  try {
+    (void)limited.renderPage(0, 1, 1, [&](auto, auto, auto width, auto height, auto components, auto) {
+      ++calls;
+      return std::vector<std::uint8_t>(width * height * components, 255);
+    });
+    check(false, "Combined primary/mask sample limit ignored");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::LIMIT && calls == 1, "Mask sample admission did not include primary image");
+  }
 
   Limits basic;
   basic.basicStructureOnly = true;
