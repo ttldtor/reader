@@ -219,7 +219,7 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
     }
     samples = decoded;
   }
-  if (!scan.interpolate && toUnit.b == 0 && toUnit.c == 0 && toPage.b == 0 && toPage.c == 0) {
+  if (!scan.stencil && !scan.interpolate && toUnit.b == 0 && toUnit.c == 0 && toPage.b == 0 && toPage.c == 0) {
     paintAligned(out, scan, samples, area, clip, toPage, toUnit, budget, context);
     return;
   }
