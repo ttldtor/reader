@@ -270,8 +270,25 @@ private:
 
   void graphicsState(const Dictionary &local, const std::string &name, Frame &f, std::size_t depth) {
     const auto &dict = r.dictionary(resource(r, local, "ExtGState", name));
-    keys(dict, {"Type", "LW", "LC", "LJ", "ML", "D", "RI", "OP", "op", "OPM", "SA", "SM", "AIS", "TK", "BM", "CA", "ca",
-                "SMask"});
+    keys(dict, {"Type", "LW", "LC", "LJ", "ML", "D",     "RI",   "OP", "op",  "OPM", "SA",   "SM",
+                "AIS",  "TK", "BM", "CA", "ca", "SMask", "Name", "TR", "TR2", "BG2", "UCR2", "HT"});
+    // A resource name is descriptive. Only identity transfer or the default
+    // device transfer is meaningful on our uncalibrated RGB output.
+    constexpr std::string_view defaults[] = {"Name", "TR", "TR2", "BG2", "UCR2", "HT"};
+    for (const auto key : defaults) {
+      if (const auto *entry = optional(dict, key)) {
+        if (r.budget.limits.basicStructureOnly) {
+          fail(ErrorCode::UNSUPPORTED, "Extended graphics state requires the native profile");
+        }
+        const auto &v = r.resolve(*entry);
+        const bool nameOnly = key == "Name" && v.kind == Kind::NAME;
+        const bool identity = (key == "TR" || key == "TR2") && named(v, "Identity");
+        const bool deviceDefault = key != "Name" && key != "TR" && named(v, "Default");
+        if (!nameOnly && !identity && !deviceDefault) {
+          fail(ErrorCode::UNSUPPORTED, "Unsupported PDF transfer, halftone or color separation");
+        }
+      }
+    }
     auto &g = f.state.graphics;
     if (const auto *v = optional(dict, "D")) {
       const auto &array = r.resolve(*v);

@@ -405,6 +405,21 @@ void fixtures() {
   compare(fs::path(READER_PDF_SAMPLE), PdfEngine::NATIVE_ONLY, 144, Comparison::TEXT);
   PdfOptions native;
   native.engine = PdfEngine::NATIVE_ONLY;
+  const auto padded = [&](std::string suffix) {
+    return reader_pdf::test::packed(
+      [&](const std::string &text) {
+        return deflateStream(text) + suffix;
+      },
+      true);
+  };
+  compare(files.write("included-eol.pdf", padded("\n")), PdfEngine::NATIVE_ONLY, 144, Comparison::EXACT);
+  compare(files.write("included-crlf.pdf", padded("\r\n")), PdfEngine::NATIVE_ONLY, 144, Comparison::EXACT);
+  const auto trailing = files.write("flate-tail.pdf", padded("\nX"));
+  rejects(
+    [&] {
+      openPdf(trailing, native);
+    },
+    ErrorCode::INVALID_DOCUMENT, "Non-EOL Flate suffix accepted");
   rejects(
     [&] {
       openPdf(unsupported, native);

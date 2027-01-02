@@ -429,6 +429,21 @@ void graphicsPrograms() {
   check(pixelColor(image, 2, 2) == Color{0, 174, 239}, "Four-channel image conversion");
 }
 
+void identityTransfer() {
+  const auto state = [](const std::string &parameters) {
+    return graphicsPdf("/G gs 1 0 0 rg 0 0 20 20 re f", "/ExtGState << /G << /Name /G " + parameters + " >> >>");
+  };
+  const auto out =
+    open(state("/TR /Identity /TR2 /Default /HT /Default /BG2 /Default /UCR2 /Default")).renderPage(0, 5, 5);
+  check(pixelColor(out, 2, 2) == Color{255, 0, 0}, "Identity transfer modified the fill");
+  try {
+    (void)open(state("/TR /Other"));
+    check(false, "Unsupported transfer ignored");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::UNSUPPORTED, "Unsupported transfer category");
+  }
+}
+
 void alignedScans() {
   const std::string pixels{char(255), 0, 0, 0, char(255), 0, 0, 0, char(255), char(255), char(255), 0};
   const auto image = streamBytes(pixels, "/Type /XObject /Subtype /Image /Width 2 /Height 2 "
@@ -567,6 +582,7 @@ void content() {
 
 int main() {
   try {
+    identityTransfer();
     alignedScans();
     content();
     text();

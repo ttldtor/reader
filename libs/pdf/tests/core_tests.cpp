@@ -182,6 +182,24 @@ void profile() {
       ErrorCode::UNSUPPORTED);
   }
 
+  const auto isolated = pdf("/Group << /S /Transparency /I true /CS /DeviceRGB >>");
+  pixel(Document::open(isolated).renderPage(0, 2, 2), 1, 0, {0, 255, 0});
+  Limits basic;
+  basic.basicStructureOnly = true;
+  rejects(
+    [&] {
+      Document::open(isolated, basic);
+    },
+    ErrorCode::UNSUPPORTED);
+  for (const auto *group :
+       {"/Group << /S /Transparency /K true >>", "/Group << /S /Transparency /I true /CS /DeviceCMYK >>"}) {
+    rejects(
+      [&] {
+        Document::open(pdf(group));
+      },
+      ErrorCode::UNSUPPORTED);
+  }
+
   const auto smooth = Document::open(pdf({}, "/Interpolate true")).renderPage(0, 3, 3);
   pixel(smooth, 0, 0, {255, 0, 0});
   pixel(smooth, 1, 0, {128, 128, 0});

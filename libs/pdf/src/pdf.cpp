@@ -992,9 +992,17 @@ private:
         fail(ErrorCode::UNSUPPORTED, "Unsupported PDF page group");
       }
 
-      for (const auto key : {"I", "K"}) {
-        if (const auto *flag = optional(fields, key); flag && (flag->kind != Kind::BOOLEAN || flag->number != 0)) {
-          fail(ErrorCode::UNSUPPORTED, "Isolated or knockout PDF page group requires a compatible engine");
+      if (const auto *flag = optional(fields, "K"); flag && (flag->kind != Kind::BOOLEAN || flag->number != 0)) {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported PDF page knockout group");
+      }
+      // A top-level page has no previous page as its backdrop. The renderer
+      // already starts a fresh RGB surface for each page. This is not true
+      // of a nested Form XObject, which has its own isolation rules.
+      if (const auto *flag = optional(fields, "I")) {
+        const auto *space = optional(fields, "CS");
+        if (flag->kind != Kind::BOOLEAN ||
+            (flag->number != 0 && (data.limits.basicStructureOnly || !space || !named(resolve(*space), "DeviceRGB")))) {
+          fail(ErrorCode::UNSUPPORTED, "Unsupported PDF page isolation or blending color space");
         }
       }
     }
