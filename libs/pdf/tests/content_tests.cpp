@@ -142,6 +142,12 @@ void graphicsPrograms() {
   check(pixelColor(image, 15, 5) == Color{255, 255, 255}, "General clipping painted its exterior");
   check(pixelColor(image, 19, 0) == Color{0, 0, 255}, "Restoring graphics state did not restore clipping");
 
+  auto fractional = open(graphicsPdf("q 0 0 m 20 0 l 0 20 l h W n 0.5 0 19.5 20 re W n "
+                                     "1 0 0 rg 0 0 20 20 re f Q", ""));
+  const auto edge = pixelColor(fractional.renderPage(0, 20, 20), 0, 19);
+  check(edge[0] == 255 && std::abs(int(edge[1]) - 128) <= 1 && edge[1] == edge[2],
+        "A rectangular clip reduced fractional coverage twice");
+
   auto reset = open(graphicsPdf("1 0 0 rg /DeviceGray cs 0 0 20 20 re f", ""));
   check(pixelColor(reset.renderPage(0, 20, 20), 5, 5) == Color{0, 0, 0}, "Color space selection initial color");
 
@@ -152,6 +158,14 @@ void graphicsPrograms() {
   image = grouped.renderPage(0, 20, 20);
   check(pixelColor(image, 2, 2) == Color{255, 128, 128} && pixelColor(image, 10, 2) == Color{255, 128, 128},
         "Transparency group alpha applied more than once");
+
+  const auto groupText = open(graphicsPdf(
+    "BT /T 10 Tf (Before) Tj ET /F Do BT /T 10 Tf (After) Tj ET",
+    "/XObject << /F 5 0 R >> /Font << /T 6 0 R >>",
+    {streamBytes("BT /T 10 Tf (Grouped) Tj ET",
+                 "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Group << /S /Transparency >>"),
+     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"}));
+  check(groupText.pageText(0) == "Before\nGrouped\nAfter", "Transparency group lost text or changed reading order");
 
   auto stateDash = open(graphicsPdf("/A gs 0 10 m 20 10 l S", "/ExtGState << /A << /LW 2 /D [[4 2] 0] >> >>"));
   image = stateDash.renderPage(0, 20, 20);
@@ -190,6 +204,12 @@ void graphicsPrograms() {
   image = dashed.renderPage(0, 20, 20);
   check(pixelColor(image, 1, 10)[0] == 0 && pixelColor(image, 4, 10)[0] == 255 && pixelColor(image, 7, 10)[0] == 0,
         "Dashed stroke pattern");
+
+  for (const std::string kind : {"Separation /Ink", "DeviceN [/Ink]"}) {
+    const auto fullTint = open(graphicsPdf("/CS cs 0 0 20 20 re f", "/ColorSpace << /CS [/" + kind +
+      " /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>] >>"));
+    check(pixelColor(fullTint.renderPage(0, 20, 20), 5, 5) == Color{0, 0, 0}, "Spot color must start at full tint");
+  }
 
   auto spot =
     open(graphicsPdf("/CS cs 1 scn 0 0 20 20 re f", "/ColorSpace << /CS [/Separation /Ink /DeviceCMYK 5 0 R] >>",

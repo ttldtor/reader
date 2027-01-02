@@ -358,7 +358,13 @@ void paintPage(Image &output, const Page &page, const Matrix &device, std::span<
             scratch.pixels[n * 3 + 2] = 0;
           });
           Shape clip;
-          clip.clip = itemClip;
+          // The target applies the exact rectangular clip. Limit the path mask
+          // to whole pixels here so a fractional edge is not multiplied twice.
+          // The device transform contains only scaling and quarter turns.
+          const auto toPage = inverse(device);
+          const auto p = toPage.map({double(area.left), double(area.bottom)});
+          const auto q = toPage.map({double(area.right), double(area.top)});
+          clip.clip = {std::min(p.x, q.x), std::min(p.y, q.y), std::max(p.x, q.x), std::max(p.y, q.y)};
           budget.allocate(path->contours.size() * sizeof(Contour));
           for (const auto &contour : path->contours) {
             budget.allocate(contour.size() * sizeof(Point));

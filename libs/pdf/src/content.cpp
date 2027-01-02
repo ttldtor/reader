@@ -312,9 +312,13 @@ private:
       const auto clip = state.graphics.clip;
       state.graphics.effects = {};
       state.graphics.strokeAlpha = 1;
+      // A group has a separate paint surface but its text still belongs to
+      // the surrounding page. Preserve line boundaries across nested forms.
+      nestedPage->text.swap(page.text);
       Compiler nested(r, *nestedPage, fonts, forms);
       nested.run(resources ? r.dictionary(*resources) : local, std::move(state),
                  {reinterpret_cast<const char *>(content.data()), content.size()}, depth + 1);
+      nestedPage->text.swap(page.text);
       page.scene.emplace_back(Group{std::move(nestedPage), clip, effects});
     } else {
       run(resources ? r.dictionary(*resources) : local, std::move(state),
@@ -547,7 +551,10 @@ private:
         const auto &v = direct.text.starts_with("Device") ? direct : resource(r, local, "ColorSpace", direct.text);
         auto selected = colorSpace(r, v);
         std::array<double, 4> initial{};
-        if (!selected.palette && selected.components == 4) {
+        if (selected.palette && !selected.indexed) {
+          // Separation and single-colorant DeviceN start at full tint.
+          initial[0] = 1;
+        } else if (selected.components == 4) {
           initial[3] = 1;
         }
         (op == "CS" ? graphics.stroke : graphics.fill) =
