@@ -412,11 +412,7 @@ void fixtures() {
     ErrorCode::UNSUPPORTED_FORMAT, "Native-only mode must reject an external action instead of silently falling back");
   compare(unsupported, PdfEngine::PREFER_NATIVE, DEFAULT_PDF_DPI, Comparison::EXACT);
   const auto linearized = files.write("linearized.pdf", reader_pdf::test::linearizedPdf());
-  rejects(
-    [&] {
-      openPdf(linearized, native);
-    },
-    ErrorCode::UNSUPPORTED_FORMAT, "Linearized documents must require a compatible engine");
+  compare(linearized, PdfEngine::NATIVE_ONLY, DEFAULT_PDF_DPI, Comparison::EXACT);
   compare(linearized, PdfEngine::PREFER_NATIVE, DEFAULT_PDF_DPI, Comparison::EXACT);
   std::cout << "PDF comparison corpus passed.\n";
 }

@@ -270,7 +270,29 @@ void linearizedClassification() {
     return source;
   };
   const auto linearized = reader_pdf::test::linearizedPdf();
-  reject(linearized, ErrorCode::UNSUPPORTED);
+  const auto document = open(linearized);
+  check(document.pages().size() == 1, "Classic linearized page count changed");
+  pixel(document.renderPage(0, 2, 2), 0, 0, {255, 0, 0});
+  pixel(open(reader_pdf::test::linearizedPdf(true)).renderPage(0, 2, 2), 0, 0, {255, 0, 0});
+
+  // A later incremental revision retains the earlier linearization length and
+  // reaches the first-page section through its ordinary backward Prev pointer.
+  const auto previous = std::stoull(linearized.substr(linearized.rfind("startxref\n") + 10));
+  auto revised = linearized;
+  const auto updated = revised.size();
+  revised += "8 0 obj\n<< /Title (Updated linearized) >>\nendobj\n";
+  const auto nextIndex = revised.size();
+  std::ostringstream revision;
+  revision << "xref\n8 1\n" << std::setfill('0') << std::setw(10) << updated << " 00000 n \n"
+           << "trailer\n<< /Size 9 /Info 8 0 R /Prev " << previous << " >>\nstartxref\n"
+           << nextIndex << "\n%%EOF\n";
+  revised += revision.str();
+  check(open(revised).title() == "Updated linearized", "Incremental linearized metadata lost");
+  pixel(open(revised).renderPage(0, 2, 2), 0, 0, {255, 0, 0});
+
+  Limits conservative;
+  conservative.basicStructureOnly = true;
+  rejects([&] { open(linearized, conservative); }, ErrorCode::UNSUPPORTED);
   reject(replace(linearized, "/Linearized 1", "/Linearized 2"), ErrorCode::INVALID);
   reject(replace(linearized, "/Linearized 1", "/Disguised  1"), ErrorCode::INVALID);
   const auto lengthAt = linearized.find("/L ") + 3;
