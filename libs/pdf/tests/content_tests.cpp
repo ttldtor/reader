@@ -132,6 +132,29 @@ Color pixelColor(const Image &image, unsigned x, unsigned y) {
   return {image.pixels.at(p), image.pixels.at(p + 1), image.pixels.at(p + 2)};
 }
 
+void indexedPaletteSize() {
+  const auto indexed = [](const std::string &table) {
+    return open(graphicsPdf(
+      "q 20 0 0 20 0 0 cm /I Do Q", "/XObject << /I 5 0 R >>",
+      {streamBytes(std::string(1, char(255)), "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
+                                              "/BitsPerComponent 8 /ColorSpace [/Indexed /DeviceCMYK 255 6 0 R]"),
+       streamBytes(table)}));
+  };
+
+  std::string table(256 * 4, char(0));
+  table.back() = char(255);
+  const auto image = indexed(table).renderPage(0, 20, 20);
+  check(pixelColor(image, 2, 2) == Color{35, 31, 32}, "Last four-component palette entry lost");
+
+  table.pop_back();
+  try {
+    indexed(table);
+    throw std::runtime_error("Incomplete four-component palette accepted");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::INVALID, "Wrong failure for incomplete indexed palette");
+  }
+}
+
 void graphicsPrograms() {
   const auto clip =
     open(graphicsPdf("/Span << /MCID 0 >> BDC q 1 1 m 19 1 l 1 19 l h W n 1 0 0 rg 0 0 20 20 re f Q EMC "
@@ -291,6 +314,7 @@ void content() {
   outlineBudget();
   sharedFontPages();
   denseText();
+  indexedPaletteSize();
   graphicsPrograms();
   boundedClipMasks();
   const auto packedPage = open(packed(

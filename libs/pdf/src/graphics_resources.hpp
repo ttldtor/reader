@@ -420,8 +420,9 @@ ColorSpace colorSpace(const Resources &r, const Value &reference, std::size_t de
       fail(ErrorCode::INVALID, "Invalid indexed PDF color space");
     }
     const auto base = colorSpace(r, a[1], depth + 1);
-    const auto high = boundedInteger(r, a[2], 255);
-    if (high > 255 || base.indexed) {
+    const std::size_t high = boundedInteger(r, a[2], 255);
+    const auto entries = high + 1;
+    if (base.indexed) {
       fail(ErrorCode::UNSUPPORTED, "Unsupported indexed PDF color table");
     }
     std::vector<std::uint8_t> bytes;
@@ -431,12 +432,13 @@ ColorSpace colorSpace(const Resources &r, const Value &reference, std::size_t de
     } else {
       bytes = r.read(r.stream(a[3]));
     }
-    if (bytes.size() < (high + 1) * base.components) {
+    if (bytes.size() < entries * base.components) {
       fail(ErrorCode::INVALID, "Short indexed PDF color table");
     }
-    r.budget.allocate((high + 1) * sizeof(Color));
+    r.budget.allocate(entries * sizeof(Color));
     auto palette = std::make_shared<std::vector<Color>>();
-    for (std::size_t i = 0; i <= high; ++i) {
+    palette->reserve(entries);
+    for (std::size_t i = 0; i < entries; ++i) {
       std::array<double, 4> components{};
       for (unsigned c = 0; c < base.components; ++c) {
         components[c] = bytes[i * base.components + c] / 255.0;
