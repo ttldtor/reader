@@ -155,4 +155,56 @@ private:
   explicit Document(std::shared_ptr<const Impl> impl);
   std::shared_ptr<const Impl> impl_;
 };
+
+/** @brief Immutable PDF index for explicit on-demand rendering.
+ * Opening verifies the page tree and local destinations. Content and embedded
+ * fonts are compiled per request. A later page may be unsupported. Use
+ * Document::open when selecting an engine requires eager page classification.
+ * Concurrent calls own their scratch state and never update this index.
+ */
+class IndexedDocument {
+public:
+  /** @brief Build an index without retaining page drawing programs.
+   * @param bytes Owning PDF source moved into the index.
+   * @param limits Source, page and index limits. Compilation and rendering each
+   * receive fresh work and syntax budgets for the requested page.
+   * @param stop Cooperative cancellation between bounded parser steps.
+   * @param inflate Synchronous expansion for the index only. Never retained.
+   * @return Immutable document or an Error for unsupported, invalid, cancelled
+   * or over-limit input. Allocation and callback exceptions propagate.
+   */
+  static IndexedDocument open(std::vector<std::uint8_t> bytes, Limits limits = {}, std::stop_token stop = {},
+                              const Inflate &inflate = {});
+  /** @return Indexed geometry borrowed for the lifetime of an owning document copy. */
+  std::span<const PageInfo> pages() const noexcept;
+  /** @return Local outline entries with the same lifetime as pages(). */
+  std::span<const Bookmark> outline() const noexcept;
+  /** @return Decoded PDF Title with the same lifetime as pages(). */
+  const std::string &title() const noexcept;
+  /** @brief Extract text without retaining a page or its fonts.
+   * @param index Checked zero-based page index.
+   * @param inflate Borrowed expansion callback for this page only.
+   * @param stop Cooperative cancellation during compilation.
+   * @return Owning UTF-8 in content order. Page or callback errors propagate.
+   */
+  std::string pageText(std::size_t index, const Inflate &inflate = {}, std::stop_token stop = {}) const;
+  /** @brief Compile and render one page, releasing temporary data on return.
+   * @param index Checked zero-based page index.
+   * @param width Output width after rotation, in pixels.
+   * @param height Output height after rotation, in pixels.
+   * @param inflate Borrowed expansion callback for the page program and fonts.
+   * @param decode Borrowed image decoder, called only after admission.
+   * @param admit Optional output-byte admission before raster allocation.
+   * @param stop Cooperative cancellation during compilation and rendering.
+   * @return Owning RGB24 raster. No callback is retained. Page errors and
+   * callback exceptions propagate without publishing a partial image.
+   */
+  Image renderPage(std::size_t index, std::size_t width, std::size_t height, const Inflate &inflate = {},
+                   const DecodeImage &decode = {}, const AdmitPixels &admit = {}, std::stop_token stop = {}) const;
+
+private:
+  struct Impl;
+  explicit IndexedDocument(std::shared_ptr<const Impl> impl);
+  std::shared_ptr<const Impl> impl_;
+};
 } // namespace reader_pdf

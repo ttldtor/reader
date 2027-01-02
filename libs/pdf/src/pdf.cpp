@@ -7,6 +7,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -124,6 +125,22 @@ struct Parsed {
   std::string title;
 };
 
+// Values borrowed by recipes live in stable map nodes. A completed directory
+// never changes. Each page request has its own parser and expansion cache.
+struct PageDirectory {
+  struct Recipe {
+    const Value *contents{};
+    const Dictionary *local{};
+    Box crop;
+  };
+
+  std::map<std::size_t, Entry> entries;
+  std::map<std::size_t, Object> objects;
+  std::map<std::size_t, PackedStream> packedStreams;
+  std::vector<std::pair<std::size_t, std::size_t>> ranges;
+  std::vector<Recipe> recipes;
+};
+
 class Parser {
 public:
   Parser(std::vector<std::uint8_t> bytes, Limits limits, std::stop_token stop, const Inflate &inflate)
@@ -131,7 +148,28 @@ public:
         source(reinterpret_cast<const char *>(data.bytes.data()), data.bytes.size()) {
   }
 
-  Parsed run() {
+  Parser(const Parsed &index, const PageDirectory &directory, std::stop_token stop, const Inflate &inflate)
+      : data{index.limits, {}, {}, {}, {}, {}}, budget{index.limits, stop}, inflate(inflate),
+        source(reinterpret_cast<const char *>(index.bytes.data()), index.bytes.size()), base(&directory) {
+  }
+
+  Page compile(std::size_t index) {
+    cancelled(budget.stop);
+
+    if (!base || index >= base->recipes.size()) {
+      fail(ErrorCode::INVALID, "PDF page index is outside the document");
+    }
+
+    const auto &recipe = base->recipes[index];
+    const Dictionary empty;
+    auto page = compilePage(resources(), recipe.contents, recipe.local ? *recipe.local : empty, recipe.crop, fonts);
+    checkRanges();
+
+    return page;
+  }
+
+  Parsed run(PageDirectory *directory = nullptr) {
+    building = directory;
     const bool versionOne = source.size() >= 9 && source.starts_with("%PDF-1.") && source[7] >= '0' && source[7] <= '7';
     const bool versionTwo = source.size() >= 9 && source.starts_with("%PDF-2.0");
 
@@ -221,11 +259,13 @@ public:
       }
     }
 
-    std::sort(ranges.begin(), ranges.end());
-    for (std::size_t index = 1; index < ranges.size(); ++index) {
-      if (ranges[index].first < ranges[index - 1].second) {
-        fail(ErrorCode::INVALID, "Overlapping PDF object byte ranges");
-      }
+    checkRanges();
+
+    if (building) {
+      building->entries.swap(entries);
+      building->objects.swap(objects);
+      building->packedStreams.swap(packedStreams);
+      building->ranges.swap(ranges);
     }
 
     return std::move(data);
@@ -254,6 +294,29 @@ private:
   std::map<std::size_t, PackedStream> packedStreams;
   std::vector<std::pair<std::size_t, std::size_t>> ranges;
   std::set<Ref> visited;
+  PageDirectory *building{};
+  const PageDirectory *base{};
+
+  void checkRanges() {
+    std::sort(ranges.begin(), ranges.end());
+
+    for (std::size_t i = 0; i < ranges.size(); ++i) {
+      budget.charge();
+      const auto &range = ranges[i];
+
+      if (i && range.first < ranges[i - 1].second) {
+        fail(ErrorCode::INVALID, "Overlapping PDF object byte ranges");
+      }
+
+      if (base) {
+        const auto next = std::lower_bound(base->ranges.begin(), base->ranges.end(), range);
+        if ((next != base->ranges.end() && next->first < range.second) ||
+            (next != base->ranges.begin() && std::prev(next)->second > range.first)) {
+          fail(ErrorCode::INVALID, "PDF page object overlaps the document index");
+        }
+      }
+    }
+  }
 
   bool linearizedStreams{};
 
@@ -577,12 +640,37 @@ private:
 
   std::set<Ref> reading;
 
+  const PackedStream &packedStream(std::size_t container, std::size_t generation) {
+    if (base) {
+      if (const auto known = base->packedStreams.find(container); known != base->packedStreams.end()) {
+        return known->second;
+      }
+    }
+
+    if (const auto found = packedStreams.find(container); found != packedStreams.end()) {
+      return found->second;
+    }
+
+    const auto &streamObject = object(Ref{container, generation});
+    auto decoded = readPackedStream(resources(), streamObject);
+    budget.allocate(sizeof(PackedStream) + 128);
+
+    return packedStreams.emplace(container, std::move(decoded)).first->second;
+  }
+
   const Object &object(Ref reference) {
     budget.charge();
-    const auto found = entries.find(reference.object);
+    const auto &directory = base ? base->entries : entries;
+    const auto found = directory.find(reference.object);
 
-    if (found == entries.end() || !found->second.active || found->second.generation != reference.generation) {
+    if (found == directory.end() || !found->second.active || found->second.generation != reference.generation) {
       fail(ErrorCode::INVALID, "Missing PDF indirect object");
+    }
+
+    if (base) {
+      if (const auto known = base->objects.find(reference.object); known != base->objects.end()) {
+        return known->second;
+      }
     }
 
     if (const auto parsed = objects.find(reference.object); parsed != objects.end()) {
@@ -591,18 +679,12 @@ private:
 
     if (found->second.packed) {
       const auto container = found->second.offset;
-      const auto streamEntry = entries.find(container);
-      if (streamEntry == entries.end() || !streamEntry->second.active || streamEntry->second.packed) {
+      const auto streamEntry = directory.find(container);
+      if (streamEntry == directory.end() || !streamEntry->second.active || streamEntry->second.packed) {
         fail(ErrorCode::INVALID, "Missing PDF object stream");
       }
-      auto cached = packedStreams.find(container);
-      if (cached == packedStreams.end()) {
-        const auto &streamObject = object(Ref{container, streamEntry->second.generation});
-        auto decoded = readPackedStream(resources(), streamObject);
-        budget.allocate(sizeof(PackedStream) + 128);
-        cached = packedStreams.emplace(container, std::move(decoded)).first;
-      }
-      unpackObjectStream(resources(), container, entries, objects, cached->second, reference.object);
+      const auto &packed = packedStream(container, streamEntry->second.generation);
+      unpackObjectStream(resources(), container, directory, objects, packed, reference.object);
       const auto unpacked = objects.find(reference.object);
       if (unpacked == objects.end()) {
         fail(ErrorCode::INVALID, "Unresolved packed PDF object");
@@ -837,12 +919,19 @@ private:
     if (contents && contents->kind == Kind::REFERENCE && !object(contents->ref).stream) {
       contents = &resolve(*contents);
     }
-    data.programs.push_back(
-      compilePage(resources(), contents, inherited.resources ? dictionary(*inherited.resources) : empty, crop, fonts));
+    const auto *local = inherited.resources ? &dictionary(*inherited.resources) : nullptr;
+    if (building) {
+      budget.allocate(2 * sizeof(PageDirectory::Recipe));
+      building->recipes.push_back({contents, local, crop});
+    } else {
+      data.programs.push_back(compilePage(resources(), contents, local ? *local : empty, crop, fonts));
+    }
   }
 
   Resources resources() {
-    return {budget, inflate, data.bytes,
+    const std::span bytes(reinterpret_cast<const std::uint8_t *>(source.data()), source.size());
+
+    return {budget, inflate, bytes,
             [this](const Value &v) -> const Value & {
               return resolve(v);
             },
@@ -947,6 +1036,26 @@ private:
     }
   }
 };
+
+void validateSource(std::size_t size, const Limits &limits, std::stop_token stop) {
+  cancelled(stop);
+
+  if (limits.maxFileBytes == 0 || limits.maxObjects == 0 || limits.maxPages == 0 || limits.maxDepth == 0 ||
+      limits.maxSyntaxBytes == 0 || limits.maxWorkUnits == 0 || limits.maxDecodedBytes == 0 ||
+      limits.maxOutlineEntries == 0) {
+    fail(ErrorCode::LIMIT, "PDF limits must be positive");
+  }
+
+  constexpr std::size_t MAX_SUPPORTED_DEPTH = 256;
+
+  if (limits.maxDepth > MAX_SUPPORTED_DEPTH) {
+    fail(ErrorCode::LIMIT, "PDF syntax depth exceeds the implementation ceiling");
+  }
+
+  if (size > limits.maxFileBytes) {
+    fail(ErrorCode::LIMIT, "PDF source exceeds its byte limit");
+  }
+}
 } // namespace
 
 struct Document::Impl : Parsed {
@@ -969,23 +1078,7 @@ Document Document::open(std::vector<std::uint8_t> bytes, Limits limits, std::sto
 }
 
 Document Document::open(std::vector<std::uint8_t> bytes, Limits limits, std::stop_token stop, const Inflate &inflate) {
-  cancelled(stop);
-
-  if (limits.maxFileBytes == 0 || limits.maxObjects == 0 || limits.maxPages == 0 || limits.maxDepth == 0 ||
-      limits.maxSyntaxBytes == 0 || limits.maxWorkUnits == 0 || limits.maxDecodedBytes == 0 ||
-      limits.maxOutlineEntries == 0) {
-    fail(ErrorCode::LIMIT, "PDF limits must be positive");
-  }
-
-  constexpr std::size_t MAX_SUPPORTED_DEPTH = 256;
-
-  if (limits.maxDepth > MAX_SUPPORTED_DEPTH) {
-    fail(ErrorCode::LIMIT, "PDF syntax depth exceeds the implementation ceiling");
-  }
-
-  if (bytes.size() > limits.maxFileBytes) {
-    fail(ErrorCode::LIMIT, "PDF source exceeds its byte limit");
-  }
+  validateSource(bytes.size(), limits, stop);
 
   return Document(std::make_shared<const Impl>(Parser(std::move(bytes), limits, stop, inflate).run()));
 }
@@ -1021,5 +1114,51 @@ const std::string &Document::pageText(std::size_t index) const {
     fail(ErrorCode::INVALID, "PDF page index is outside the document");
   }
   return impl_->programs[index].text;
+}
+
+struct IndexedDocument::Impl {
+  PageDirectory directory;
+  Parsed data;
+
+  Impl(std::vector<std::uint8_t> bytes, Limits limits, std::stop_token stop, const Inflate &inflate)
+      : data(Parser(std::move(bytes), limits, stop, inflate).run(&directory)) {
+  }
+};
+
+IndexedDocument::IndexedDocument(std::shared_ptr<const Impl> impl) : impl_(std::move(impl)) {
+}
+
+IndexedDocument IndexedDocument::open(std::vector<std::uint8_t> bytes, Limits limits, std::stop_token stop,
+                                      const Inflate &inflate) {
+  validateSource(bytes.size(), limits, stop);
+
+  return IndexedDocument(std::make_shared<const Impl>(std::move(bytes), limits, stop, inflate));
+}
+
+std::span<const PageInfo> IndexedDocument::pages() const noexcept {
+  return impl_->data.pages;
+}
+
+std::span<const Bookmark> IndexedDocument::outline() const noexcept {
+  return impl_->data.bookmarks;
+}
+
+const std::string &IndexedDocument::title() const noexcept {
+  return impl_->data.title;
+}
+
+std::string IndexedDocument::pageText(std::size_t index, const Inflate &inflate, std::stop_token stop) const {
+  const auto owner = impl_;
+
+  return Parser(owner->data, owner->directory, stop, inflate).compile(index).text;
+}
+
+Image IndexedDocument::renderPage(std::size_t index, std::size_t width, std::size_t height, const Inflate &inflate,
+                                  const DecodeImage &decode, const AdmitPixels &admit, std::stop_token stop) const {
+  const auto owner = impl_;
+  const auto &data = owner->data;
+  const auto page = Parser(data, owner->directory, stop, inflate).compile(index);
+
+  return render(page, data.pages[index].rotation, data.bytes, width, height, data.limits, decode, admit, stop);
 }
 } // namespace reader_pdf

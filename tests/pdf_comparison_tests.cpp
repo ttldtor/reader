@@ -325,6 +325,14 @@ void fixtures() {
   const auto gray = std::string("\x80", 1);
   const auto single = files.write("rgb.pdf", scanPdf({{1, 1, false, false, rgb}}));
   const auto multiple = files.write("multipage.pdf", scanPdf({{1, 1, false, false, rgb}, {1, 1, true, false, gray}}));
+  const auto large = files.write("indexed.pdf", scanPdf({{1, 1, false, false, rgb}}, reader_pdf::Limits{}.maxFileBytes));
+  compare(large, PdfEngine::NATIVE_ONLY, DEFAULT_PDF_DPI, Comparison::UNIFORM);
+  compare(large, PdfEngine::PREFER_NATIVE, DEFAULT_PDF_DPI, Comparison::EXACT);
+  PdfOptions limited;
+  limited.engine = PdfEngine::NATIVE_ONLY;
+  limited.maxIndexedBytes = fs::file_size(large) - 1;
+  rejects([&] { openPdf(large, limited); }, ErrorCode::UNSUPPORTED_FORMAT, "Native index cap was ignored");
+
   const auto jpeg = files.write("jpeg.pdf", scanPdf({{4, 4, false, true, scanJpeg()}}));
   // zlib-compressed single RGB pixel, identical to rgb.pdf.
   const std::string compressed("\x78\x9c\x33\xaa\xd8\x07\x00\x02\x47\x01\x69", 11);

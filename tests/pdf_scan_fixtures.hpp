@@ -61,9 +61,10 @@ struct ScanPage {
 
 /** @brief Construct an unencrypted PDF with original image streams and classic xref.
  * @param pages Full-page images with 8-bit RGB or grayscale samples, or one JPEG stream.
+ * @param extraBytes Optional unreferenced stream size to exercise file admission.
  * @return Owning PDF bytes. Callers must provide valid dimensions and stream samples.
  */
-inline std::string scanPdf(const std::vector<ScanPage> &pages) {
+inline std::string scanPdf(const std::vector<ScanPage> &pages, std::size_t extraBytes = 0) {
   std::vector<std::string> objects;
   objects.push_back("<< /Type /Catalog /Pages 2 0 R >>");
   std::string kids;
@@ -89,6 +90,11 @@ inline std::string scanPdf(const std::vector<ScanPage> &pages) {
                       "\nendstream");
     const std::string commands = "q " + page.widthPoints + " 0 0 " + page.heightPoints + " 0 0 cm /Im0 Do Q\n";
     objects.push_back("<< /Length " + std::to_string(commands.size()) + " >>\nstream\n" + commands + "endstream");
+  }
+
+  if (extraBytes) {
+    objects.push_back("<< /Length " + std::to_string(extraBytes) + " >>\nstream\n" + std::string(extraBytes, 'x') +
+                      "\nendstream");
   }
 
   std::string result = "%PDF-1.7\n%Original Reader scan fixture\n";
