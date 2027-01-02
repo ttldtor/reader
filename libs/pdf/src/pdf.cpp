@@ -87,21 +87,27 @@ std::string titleText(const Value &value, Budget &budget) {
     return result;
   }
 
-  if (std::any_of(text.begin(), text.end(), [](unsigned char ch) {
-        return ch >= 128;
-      })) {
-    fail(ErrorCode::UNSUPPORTED, "Non-ASCII PDFDocEncoding Title requires a compatible PDF engine");
-  }
-
+  // PDFDocEncoding agrees with Latin-1 above 0xa0 except for undefined soft
+  // hyphen. The 0x80 range contains typographic symbols, not C1 controls.
+  constexpr std::array<std::uint32_t, 32> SPECIAL{0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x0192, 0x2044,
+                                                  0x2039, 0x203a, 0x2212, 0x2030, 0x201e, 0x201c, 0x201d, 0x2018,
+                                                  0x2019, 0x201a, 0x2122, 0xfb01, 0xfb02, 0x0141, 0x0152, 0x0160,
+                                                  0x0178, 0x017d, 0x0131, 0x0142, 0x0153, 0x0161, 0x017e, 0xfffd};
+  constexpr std::array<std::uint32_t, 8> DIACRITICS{0x02d8, 0x02c7, 0x02c6, 0x02d9, 0x02dd, 0x02db, 0x02da, 0x02dc};
   std::string result;
   bool pendingSpace{};
 
-  for (const auto ch : text) {
+  for (const unsigned char ch : text) {
     if (ch == 0) {
       break;
     }
 
-    metadataScalar(result, static_cast<unsigned char>(ch), pendingSpace);
+    const auto scalar = ch >= 0x80 && ch <= 0x9f   ? SPECIAL[ch - 0x80]
+                        : ch >= 0x18 && ch <= 0x1f ? DIACRITICS[ch - 0x18]
+                        : ch == 0xa0               ? 0x20acu
+                        : ch == 0x7f || ch == 0xad ? 0xfffdu
+                                                   : std::uint32_t(ch);
+    metadataScalar(result, scalar, pendingSpace);
   }
 
   return result;
@@ -157,9 +163,7 @@ public:
       fail(ErrorCode::INVALID, "Invalid PDF xref locator");
     }
 
-    Lexer xref(source, budget, xrefOffset);
-
-    auto trailer = xref.take("xref") ? classicIndex(xref) : streamIndex(xref, start);
+    auto trailer = readIndices(start);
     const auto count = positive(required(trailer.dictionary, "Size"));
 
     if (count > data.limits.maxObjects || entries.empty() || entries.rbegin()->first >= count || !entries.contains(0) ||
@@ -167,30 +171,11 @@ public:
       fail(ErrorCode::INVALID, "Inconsistent PDF xref size");
     }
 
-    xref.skip();
-
-    if (xref.position != start) {
-      fail(ErrorCode::UNSUPPORTED, "Additional PDF revision data requires a compatible engine");
-    }
-
-    for (const auto &[index, entry] : entries) {
-      if (entry.active && !entry.packed) {
-        object(Ref{index, entry.generation});
-      }
-    }
-
-    unpackObjects(resources(), entries, objects);
-    std::sort(ranges.begin(), ranges.end());
-
-    for (std::size_t index = 1; index < ranges.size(); ++index) {
-      if (ranges[index].first < ranges[index - 1].second) {
-        fail(ErrorCode::INVALID, "Overlapping PDF object byte ranges");
-      }
-    }
-
+    // Only reachable objects are materialized. Tagged documents can contain a
+    // large structure tree that is irrelevant to fixed-page rendering.
     const auto &root = dictionary(required(trailer.dictionary, "Root"));
-    keys(root,
-         {"Type", "Pages", "Version", "Outlines", "PageMode", "PageLayout", "Lang", "Metadata", "ViewerPreferences"});
+    keys(root, {"Type", "Pages", "Version", "Outlines", "PageMode", "PageLayout", "Lang", "Metadata",
+                "ViewerPreferences", "MarkInfo", "PageLabels", "Names", "Extensions", "AcroForm", "Dests"});
 
     if (!named(required(root, "Type"), "Catalog")) {
       fail(ErrorCode::INVALID, "Missing PDF catalog type");
@@ -198,9 +183,6 @@ public:
 
     if (const auto *info = optional(trailer.dictionary, "Info")) {
       const auto &values = dictionary(*info);
-      keys(values,
-           {"Title", "Author", "Subject", "Keywords", "Creator", "Producer", "CreationDate", "ModDate", "Trapped"});
-
       if (const auto *title = optional(values, "Title")) {
         data.title = titleText(resolve(*title), budget);
       }
@@ -213,6 +195,19 @@ public:
       fail(ErrorCode::UNSUPPORTED, "PDF contains no supported pages");
     }
 
+    if (const auto *legacy = optional(root, "Dests")) {
+      for (const auto &[name, value] : dictionary(*legacy)) {
+        budget.allocate(name.size() + sizeof(Value) + 128);
+        destinations.emplace(name, &value);
+      }
+    }
+
+    if (const auto *names = optional(root, "Names")) {
+      if (const auto *tree = optional(dictionary(*names), "Dests")) {
+        readDestinations(*tree, 0);
+      }
+    }
+
     if (const auto *outline = optional(root, "Outlines")) {
       const auto &items = dictionary(*outline);
 
@@ -223,6 +218,13 @@ public:
         readOutline(first, 0);
       } else if (!items.empty() && !optional(items, "Count") && !optional(items, "Type")) {
         fail(ErrorCode::UNSUPPORTED, "Unsupported PDF outline root");
+      }
+    }
+
+    std::sort(ranges.begin(), ranges.end());
+    for (std::size_t index = 1; index < ranges.size(); ++index) {
+      if (ranges[index].first < ranges[index - 1].second) {
+        fail(ErrorCode::INVALID, "Overlapping PDF object byte ranges");
       }
     }
 
@@ -242,13 +244,121 @@ private:
   const Inflate &inflate;
   std::map<Ref, std::size_t> pageNumbers;
   std::set<Ref> outlineVisited;
+  std::set<Ref> destinationVisited;
+  std::map<std::string, const Value *, std::less<>> destinations;
   FontCache fonts;
   std::string_view source;
   std::size_t xrefOffset{};
   std::map<std::size_t, Entry> entries;
   std::map<std::size_t, Object> objects;
+  std::map<std::size_t, PackedStream> packedStreams;
   std::vector<std::pair<std::size_t, std::size_t>> ranges;
   std::set<Ref> visited;
+
+  bool linearizedStreams{};
+
+  bool leadingLinearization(std::size_t firstIndex) {
+    Lexer first(source.substr(0, firstIndex), budget);
+    const auto id = first.integer();
+    const auto generation = first.integer();
+
+    if (!id || generation || !first.take("obj")) {
+      return false;
+    }
+
+    const auto parameters = first.parse();
+
+    if (parameters.kind != Kind::DICTIONARY || !first.take("endobj")) {
+      return false;
+    }
+
+    first.skip();
+    const auto *version = optional(parameters.dictionary, "Linearized");
+    const auto *length = optional(parameters.dictionary, "L");
+
+    return first.position == firstIndex && version && version->kind == Kind::NUMBER &&
+           std::floor(version->number) == 1 && length && positive(*length) == source.size();
+  }
+
+  Value readIndices(std::size_t lastStart) {
+    const auto firstIndex = xrefOffset;
+    std::set<std::size_t> offsets;
+    Value newest;
+    bool first = true;
+
+    while (true) {
+      budget.charge();
+      if (offsets.size() >= data.limits.maxDepth) {
+        fail(ErrorCode::LIMIT, "PDF revision depth exceeded");
+      }
+
+      if (!offsets.insert(xrefOffset).second) {
+        fail(ErrorCode::INVALID, "Cyclic PDF xref chain");
+      }
+
+      Lexer xref(source, budget, xrefOffset);
+      const bool classic = xref.take("xref");
+      auto trailer = classic ? classicIndex(xref) : streamIndex(xref, source.size());
+      xref.skip();
+
+      if (first && xref.position != lastStart) {
+        if (classic || !leadingLinearization(firstIndex)) {
+          fail(ErrorCode::UNSUPPORTED, "Additional PDF revision data requires a compatible engine");
+        }
+
+        linearizedStreams = true;
+      }
+
+      if (first) {
+        newest = trailer;
+        first = false;
+      } else {
+        for (const auto key : {"Root", "Info", "Encrypt"}) {
+          if (!optional(newest.dictionary, key)) {
+            if (const auto *inherited = optional(trailer.dictionary, key)) {
+              budget.allocate(sizeof(Value) + 128);
+              newest.dictionary.emplace(key, *inherited);
+            }
+          }
+        }
+      }
+
+      const auto *previous = optional(trailer.dictionary, "Prev");
+      if (!previous) {
+        break;
+      }
+
+      const auto offset = positive(*previous);
+      if (!offset || offset >= source.size() || (offset >= xrefOffset && !linearizedStreams)) {
+        fail(ErrorCode::INVALID, "Invalid PDF previous xref offset");
+      }
+
+      xrefOffset = offset;
+    }
+
+    for (const auto &[id, entry] : entries) {
+      budget.charge();
+      if (!entry.active || entry.packed) {
+        continue;
+      }
+
+      if (!linearizedStreams && entry.offset > firstIndex) {
+        fail(ErrorCode::INVALID, "PDF xref points beyond its revision");
+      }
+
+      Lexer header(source, budget, entry.offset);
+      if (header.integer() != id || header.integer() != entry.generation || !header.take("obj")) {
+        fail(ErrorCode::INVALID, "PDF xref does not point to the named object");
+      }
+    }
+
+    xrefOffset = firstIndex;
+    if (optional(newest.dictionary, "Encrypt")) {
+      fail(ErrorCode::UNSUPPORTED, "Encrypted PDFs require a compatible engine");
+    }
+
+    return newest;
+  }
 
   bool linearizedIndex(const Value &trailer) {
     const auto *previous = optional(trailer.dictionary, "Prev");
@@ -323,6 +433,7 @@ private:
   }
 
   Value classicIndex(Lexer &xref) {
+    std::map<std::size_t, Entry> section;
     bool forwardOffsets{};
 
     while (!xref.take("trailer")) {
@@ -350,7 +461,7 @@ private:
 
         budget.allocate(sizeof(Entry) + 128);
 
-        if (!entries.emplace(first + index, Entry{offset, generation, state == "n"}).second) {
+        if (!section.emplace(first + index, Entry{offset, generation, state == "n"}).second) {
           fail(ErrorCode::UNSUPPORTED, "Overlapping PDF xref sections require a compatible engine");
         }
       }
@@ -363,14 +474,21 @@ private:
     }
 
     if (forwardOffsets) {
-      if (linearizedIndex(trailer)) {
+      auto active = std::move(entries);
+      entries = section;
+      const auto recognized = linearizedIndex(trailer);
+      entries = std::move(active);
+      if (recognized) {
         fail(ErrorCode::UNSUPPORTED, "Linearized PDF requires a compatible engine");
       }
 
       fail(ErrorCode::INVALID, "Invalid PDF xref offset or generation");
     }
 
-    keys(trailer.dictionary, {"Size", "Root", "Info", "ID"});
+    keys(trailer.dictionary, {"Size", "Root", "Info", "ID", "Prev", "Encrypt"});
+    for (auto &[id, entry] : section) {
+      entries.try_emplace(id, entry);
+    }
 
     return trailer;
   }
@@ -391,16 +509,25 @@ private:
       fail(ErrorCode::INVALID, "Missing xref object terminator");
     if (const auto *filter = optional(object.value.dictionary, "Filter"); filter && filter->kind == Kind::REFERENCE)
       fail(ErrorCode::UNSUPPORTED, "Indirect xref filter");
-    readXref(resources(), object, xrefOffset, entries);
-    const auto self = entries.find(id);
-    if (self == entries.end() || !self->second.active || self->second.packed || self->second.generation != 0 ||
+    std::map<std::size_t, Entry> section;
+    readXref(resources(), object, source.size(), section);
+    const auto self = section.find(id);
+    if (self == section.end() || !self->second.active || self->second.packed || self->second.generation != 0 ||
         self->second.offset != xrefOffset)
       fail(ErrorCode::INVALID, "Missing xref self entry");
     // Its data lies beyond the regular object area. Keep a marked stream so
     // references to it cannot be interpreted as a second catalog dictionary.
     Object marker;
     marker.stream = true;
-    objects.emplace(id, std::move(marker));
+    const auto [selected, inserted] = entries.try_emplace(id, self->second);
+    if (inserted || (!selected->second.packed && selected->second.offset == xrefOffset)) {
+      objects.emplace(id, std::move(marker));
+    }
+    for (auto &[number, entry] : section) {
+      entries.try_emplace(number, entry);
+    }
+    budget.allocate(2 * sizeof(std::pair<std::size_t, std::size_t>));
+    ranges.emplace_back(xrefOffset, xref.position);
     return std::move(object.value);
   }
 
@@ -462,13 +589,31 @@ private:
       return parsed->second;
     }
 
-    if (found->second.packed)
-      fail(ErrorCode::UNSUPPORTED, "Stream length needs a packed object before index completion");
+    if (found->second.packed) {
+      const auto container = found->second.offset;
+      const auto streamEntry = entries.find(container);
+      if (streamEntry == entries.end() || !streamEntry->second.active || streamEntry->second.packed) {
+        fail(ErrorCode::INVALID, "Missing PDF object stream");
+      }
+      auto cached = packedStreams.find(container);
+      if (cached == packedStreams.end()) {
+        const auto &streamObject = object(Ref{container, streamEntry->second.generation});
+        auto decoded = readPackedStream(resources(), streamObject);
+        budget.allocate(sizeof(PackedStream) + 128);
+        cached = packedStreams.emplace(container, std::move(decoded)).first;
+      }
+      unpackObjectStream(resources(), container, entries, objects, cached->second, reference.object);
+      const auto unpacked = objects.find(reference.object);
+      if (unpacked == objects.end()) {
+        fail(ErrorCode::INVALID, "Unresolved packed PDF object");
+      }
+      return unpacked->second;
+    }
     if (reading.size() >= data.limits.maxDepth)
       fail(ErrorCode::LIMIT, "PDF indirect length depth limit");
     if (!reading.insert(reference).second)
       fail(ErrorCode::INVALID, "Recursive PDF stream length");
-    Lexer lexer(source.substr(0, xrefOffset), budget, found->second.offset);
+    Lexer lexer(source, budget, found->second.offset);
 
     if (lexer.integer() != reference.object || lexer.integer() != reference.generation || !lexer.take("obj")) {
       fail(ErrorCode::INVALID, "PDF xref does not point to the named object");
@@ -479,7 +624,7 @@ private:
     lexer.skip();
 
     if (lexer.take("stream")) {
-      readStream(lexer, parsed, xrefOffset, true);
+      readStream(lexer, parsed, source.size(), true);
     }
 
     if (!lexer.take("endobj")) {
@@ -584,8 +729,9 @@ private:
     keys(node, named(type, "Pages")
                  ? std::initializer_list<std::string_view>{"Type", "Parent", "Kids", "Count", "MediaBox", "CropBox",
                                                            "Rotate", "Resources"}
-                 : std::initializer_list<std::string_view>{"Type", "Parent", "MediaBox", "CropBox", "Rotate",
-                                                           "Resources", "Contents"});
+                 : std::initializer_list<std::string_view>{
+                     "Type", "Parent", "MediaBox", "CropBox", "Rotate", "Resources", "Contents", "ArtBox", "BleedBox",
+                     "TrimBox", "StructParents", "Tabs", "LastModified", "Metadata", "Annots", "Thumb", "Group"});
 
     const auto *actualParent = optional(node, "Parent");
 
@@ -637,6 +783,33 @@ private:
       return;
     }
 
+    if (const auto *group = optional(node, "Group")) {
+      const auto &fields = dictionary(*group);
+      keys(fields, {"Type", "S", "CS", "I", "K"});
+      if (!named(required(fields, "S"), "Transparency")) {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported PDF page group");
+      }
+
+      for (const auto key : {"I", "K"}) {
+        if (const auto *flag = optional(fields, key); flag && (flag->kind != Kind::BOOLEAN || flag->number != 0)) {
+          fail(ErrorCode::UNSUPPORTED, "Isolated or knockout PDF page group requires a compatible engine");
+        }
+      }
+    }
+
+    if (const auto *annotations = optional(node, "Annots")) {
+      const auto &list = resolve(*annotations);
+      if (list.kind != Kind::ARRAY) {
+        fail(ErrorCode::INVALID, "Expected PDF annotation array");
+      }
+      for (const auto &annotation : list.array) {
+        const auto &fields = dictionary(annotation);
+        if (!named(required(fields, "Subtype"), "Link") || optional(fields, "AP")) {
+          fail(ErrorCode::UNSUPPORTED, "PDF annotation appearance requires a compatible engine");
+        }
+      }
+    }
+
     if (!inherited.media) {
       fail(ErrorCode::INVALID, "Missing PDF MediaBox");
     }
@@ -678,6 +851,47 @@ private:
             }};
   }
 
+  void readDestinations(const Value &node, std::size_t depth) {
+    budget.charge();
+    if (depth >= data.limits.maxDepth || destinations.size() >= data.limits.maxObjects) {
+      fail(ErrorCode::LIMIT, "PDF destination tree limit exceeded");
+    }
+
+    if (node.kind == Kind::REFERENCE && !destinationVisited.insert(node.ref).second) {
+      fail(ErrorCode::INVALID, "Cyclic PDF destination tree");
+    }
+
+    const auto &fields = dictionary(node);
+    keys(fields, {"Names", "Kids", "Limits"});
+    if (const auto *kids = optional(fields, "Kids")) {
+      const auto &children = resolve(*kids);
+      if (children.kind != Kind::ARRAY || optional(fields, "Names")) {
+        fail(ErrorCode::INVALID, "Invalid PDF destination tree branch");
+      }
+
+      for (const auto &child : children.array) {
+        readDestinations(child, depth + 1);
+      }
+    } else {
+      const auto &names = resolve(required(fields, "Names"));
+      if (names.kind != Kind::ARRAY || names.array.size() % 2) {
+        fail(ErrorCode::INVALID, "Invalid PDF destination tree leaf");
+      }
+
+      for (std::size_t i = 0; i < names.array.size(); i += 2) {
+        const auto &name = resolve(names.array[i]);
+        if (name.kind != Kind::STRING || destinations.size() >= data.limits.maxObjects) {
+          fail(ErrorCode::INVALID, "Invalid PDF named destination");
+        }
+
+        budget.allocate(name.text.size() + 128);
+        if (!destinations.emplace(name.text, &names.array[i + 1]).second) {
+          fail(ErrorCode::INVALID, "Duplicate PDF named destination");
+        }
+      }
+    }
+  }
+
   void readOutline(const Value *current, unsigned depth) {
     while (current) {
       budget.charge();
@@ -699,7 +913,21 @@ private:
         destination = optional(fields, "D");
       }
       if (destination) {
-        const auto &target = resolve(*destination);
+        auto targetValue = &resolve(*destination);
+        if (targetValue->kind == Kind::STRING || targetValue->kind == Kind::NAME) {
+          const auto namedTarget = destinations.find(targetValue->text);
+          if (namedTarget == destinations.end()) {
+            fail(ErrorCode::INVALID, "Missing PDF named destination");
+          }
+
+          targetValue = &resolve(*namedTarget->second);
+        }
+
+        if (targetValue->kind == Kind::DICTIONARY) {
+          targetValue = &resolve(required(targetValue->dictionary, "D"));
+        }
+
+        const auto &target = *targetValue;
         if (target.kind != Kind::ARRAY || target.array.empty() || target.array.front().kind != Kind::REFERENCE) {
           fail(ErrorCode::UNSUPPORTED, "Expected a local PDF page destination");
         }

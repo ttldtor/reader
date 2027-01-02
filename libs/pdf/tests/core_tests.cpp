@@ -1,6 +1,7 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "layered_fixture.hpp"
 #include "linearized_fixture.hpp"
 #include "reader_pdf/pdf.hpp"
 #include <algorithm>
@@ -171,7 +172,7 @@ void rotations() {
 }
 
 void profile() {
-  for (const auto &extra : {"/Annots []", "/Group << /S /Transparency >>", "/UserUnit 2", "/Dur 5"}) {
+  for (const auto &extra : {"/Annots [<< /Subtype /Text >>]", "/Group << /S /Unknown >>", "/UserUnit 2", "/Dur 5"}) {
     rejects(
       [&] {
         Document::open(pdf(extra));
@@ -308,6 +309,71 @@ void linearizedClassification() {
       open(linearized, {}, stop.get_token());
     },
     ErrorCode::CANCELLED);
+}
+
+void layeredStructure() {
+  const auto input = reader_pdf::test::layeredPdf();
+  const auto open = [](const std::string &source, Limits limits = {}, std::stop_token stop = {}) {
+    return Document::open({source.begin(), source.end()}, limits, stop);
+  };
+  const auto doc = open(input);
+  check(doc.pages().size() == 1, "Split index lost the page tree");
+  pixel(doc.renderPage(0, 1, 1), 0, 0, {0, 0, 255});
+  auto cyclic = input;
+  cyclic.replace(cyclic.find("/Prev ") + 6, 10, "0000000089");
+  rejects(
+    [&] {
+      open(cyclic);
+    },
+    ErrorCode::INVALID);
+  auto wrongLength = input;
+  wrongLength.replace(wrongLength.find("/L ") + 3, 10, "0000000001");
+  rejects(
+    [&] {
+      open(wrongLength);
+    },
+    ErrorCode::UNSUPPORTED);
+  Limits limits;
+  limits.maxDepth = 1;
+  rejects(
+    [&] {
+      open(input, limits);
+    },
+    ErrorCode::LIMIT);
+  limits = {};
+  limits.maxWorkUnits = 100;
+  rejects(
+    [&] {
+      open(input, limits);
+    },
+    ErrorCode::LIMIT);
+  std::stop_source stop;
+  stop.request_stop();
+  rejects(
+    [&] {
+      open(input, {}, stop.get_token());
+    },
+    ErrorCode::CANCELLED);
+
+  auto classic = pdf();
+  std::string revision(classic.begin(), classic.end());
+  const auto locator = revision.rfind("startxref\n") + 10;
+  const auto previous = std::stoull(revision.substr(locator));
+  const auto object = revision.size();
+  revision += "6 0 obj\n<< /Title (Updated) >>\nendobj\n";
+  const auto latest = revision.size();
+  std::ostringstream xref;
+  xref << "xref\n6 1\n"
+       << std::setfill('0') << std::setw(10) << object << " 00000 n \n"
+       << "trailer\n<< /Size 7 /Info 6 0 R /Prev " << previous << " >>\nstartxref\n"
+       << latest << "\n%%EOF\n";
+  revision += xref.str();
+  check(open(revision).title() == "Updated", "Latest revision did not override the prior info object");
+  pixel(open(revision).renderPage(0, 2, 2), 0, 0, {255, 0, 0});
+
+  check(Document::open(pdf("/Annots []")).pages().size() == 1, "Empty annotations must be inert");
+  const auto symbols = Document::open(pdf({}, {}, false, false, {}, {}, "<8092A0>"));
+  check(symbols.title() == "\xe2\x80\xa2\xe2\x84\xa2\xe2\x82\xac", "PDFDocEncoding symbols changed");
 }
 
 void limitsAndCallbacks() {
@@ -513,6 +579,7 @@ int main() {
     rotations();
     profile();
     linearizedClassification();
+    layeredStructure();
     limitsAndCallbacks();
     decodersAndConcurrency();
     std::cout << "Passed standalone PDF core contracts.\n";
