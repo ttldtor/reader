@@ -7,12 +7,14 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <utility>
+#include <string_view>
 
 namespace reader_pdf::test {
 // Build the early/late classic-xref layout used by linearized documents.
 // The original hint payload is inert; this fixture tests structural recognition,
 // not hint interpretation or full linearization conformance.
-inline std::string linearizedPdf() {
+inline std::string linearizedPdf(bool reusedGeneration = false) {
   const auto decimal = [](std::size_t value) {
     std::ostringstream text;
     text << std::setfill('0') << std::setw(10) << value;
@@ -68,6 +70,17 @@ inline std::string linearizedPdf() {
   replace("/E ", offsets[5]);
   replace("/T ", mainXref + std::string("xref\n0 1\n").size());
   replace("/Prev ", mainXref);
+
+  if (reusedGeneration) {
+    for (const auto &[from, to] : {std::pair{" 0 obj", " 1 obj"}, std::pair{" 0 R", " 1 R"},
+                                  std::pair{" 00000 n ", " 00001 n "}}) {
+      std::size_t position{};
+      while ((position = text.find(from, position)) != std::string::npos) {
+        text.replace(position, std::string_view(from).size(), to);
+        position += std::string_view(to).size();
+      }
+    }
+  }
 
   return text;
 }
