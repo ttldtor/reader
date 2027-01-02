@@ -187,29 +187,17 @@ void paintAligned(Image &out, const Scan &scan, std::span<const std::uint8_t> sa
   }
 }
 
-void paintImage(Image &out, const Placement &placement, const Scan &scan, const Matrix &device,
-                std::span<const std::uint8_t> source, const DecodeImage &decode, Budget &budget,
-                std::size_t &remainingSamples, const PaintContext &context) {
-  const auto &clip = placement.clip;
-  if (clip.left >= clip.right || clip.bottom >= clip.top) {
-    return;
-  }
-  const auto toPage = inverse(device);
-  const auto imageToDevice = device * placement.transform;
-  const auto toUnit = inverse(imageToDevice);
-  const auto clipBounds = bounds(out, device, clip);
-  const auto imageBounds = bounds(out, imageToDevice, {0, 0, 1, 1});
-  RasterBox area{std::max(clipBounds.left, imageBounds.left), std::max(clipBounds.bottom, imageBounds.bottom),
-                 std::min(clipBounds.right, imageBounds.right), std::min(clipBounds.top, imageBounds.top)};
-  if (area.left >= area.right || area.bottom >= area.top) {
-    return;
-  }
+// Owners belong to the synchronous paint stack. A decoder may reenter the
+// document, while the immutable source remains held by renderPage.
+std::span<const std::uint8_t> imageSamplesForPaint(const Scan &scan, std::span<const std::uint8_t> source,
+                                                  const DecodeImage &decode, Budget &budget,
+                                                  std::size_t &remainingSamples,
+                                                  std::vector<std::uint8_t> &decoded,
+                                                  std::vector<std::uint8_t> &expanded) {
   auto samples = scan.samples ? std::span<const std::uint8_t>(*scan.samples)
                  : scan.encoded ? std::span<const std::uint8_t>(*scan.encoded)
                                 : source.subspan(scan.offset, scan.length);
-  std::vector<std::uint8_t> decoded;
   const auto count = byteCount(scan.width, scan.height, scan.components, budget.limits.maxDecodedBytes);
-  std::vector<std::uint8_t> expanded;
   if (scan.encoding) {
     const auto sampleWidth = scan.packedFlate ? (scan.width + 7) / 8 : scan.width;
     const auto packedCount = byteCount(sampleWidth, scan.height, scan.components, budget.limits.maxDecodedBytes);
@@ -244,11 +232,37 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
       samples = decoded;
     }
   }
-  if (!scan.stencil && !scan.interpolate && toUnit.b == 0 && toUnit.c == 0 && toPage.b == 0 && toPage.c == 0) {
+
+  return samples;
+}
+
+void paintImage(Image &out, const Placement &placement, const Scan &scan, const Matrix &device,
+                std::span<const std::uint8_t> source, const DecodeImage &decode, Budget &budget,
+                std::size_t &remainingSamples, const PaintContext &context) {
+  const auto &clip = placement.clip;
+  if (clip.left >= clip.right || clip.bottom >= clip.top) {
+    return;
+  }
+  const auto toPage = inverse(device);
+  const auto imageToDevice = device * placement.transform;
+  const auto toUnit = inverse(imageToDevice);
+  const auto clipBounds = bounds(out, device, clip);
+  const auto imageBounds = bounds(out, imageToDevice, {0, 0, 1, 1});
+  RasterBox area{std::max(clipBounds.left, imageBounds.left), std::max(clipBounds.bottom, imageBounds.bottom),
+                 std::min(clipBounds.right, imageBounds.right), std::min(clipBounds.top, imageBounds.top)};
+  if (area.left >= area.right || area.bottom >= area.top) {
+    return;
+  }
+  std::vector<std::uint8_t> decoded, expanded, alphaDecoded, alphaExpanded;
+  const auto samples = imageSamplesForPaint(scan, source, decode, budget, remainingSamples, decoded, expanded);
+  const auto alpha = scan.alpha ? imageSamplesForPaint(*scan.alpha, source, decode, budget, remainingSamples,
+                                                     alphaDecoded, alphaExpanded)
+                                : std::span<const std::uint8_t>{};
+  if (!scan.alpha && !scan.stencil && !scan.interpolate && toUnit.b == 0 && toUnit.c == 0 && toPage.b == 0 && toPage.c == 0) {
     paintAligned(out, scan, samples, area, clip, toPage, toUnit, budget, context);
     return;
   }
-  const auto samplesPerPixel = scan.interpolate ? 4u : 1u;
+  const auto samplesPerPixel = (scan.interpolate ? 4u : 1u) + (scan.alpha ? (scan.alpha->interpolate ? 4u : 1u) : 0u);
   for (auto y = area.bottom; y < area.top; ++y) {
     for (unsigned tap = 0; tap < samplesPerPixel; ++tap) {
       budget.charge(area.right - area.left);
@@ -265,7 +279,8 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
       }
       const auto color = sampleImage(scan, samples, uv);
       compositePixel(out, (y * out.width + x) * 3, scan.stencil ? placement.stencilColor : color,
-                     scan.stencil ? 1 - color[0] / 255.0 : 1, context);
+                     scan.stencil ? 1 - color[0] / 255.0 : scan.alpha ? sampleImage(*scan.alpha, alpha, uv)[0] / 255.0 : 1,
+                     context);
     }
   }
 }
@@ -346,24 +361,31 @@ void paintShading(Image &out, const Shading &shade, const Matrix &device, Budget
   }
 }
 
+Effects itemEffects(const Page &page, const Item &item) {
+  auto effects = std::visit([](const auto &value) { return value.effects; }, item);
+  if (const auto *placement = std::get_if<Placement>(&item); placement && page.images.at(placement->image).alpha) {
+    // An image SMask overrides the current graphics-state soft mask. A path
+    // clip still applies, as do the current constant alpha and blend mode.
+    effects.mask.reset();
+  }
+
+  return effects;
+}
+
 bool needsDecoder(const Page &page, Budget &budget, std::size_t depth = 0) {
   if (depth >= budget.limits.maxDepth) {
     fail(ErrorCode::LIMIT, "PDF decoder preflight depth exceeded");
   }
   for (const auto &image : page.images) {
     budget.charge();
-    if (image.encoding) {
+    if (image.encoding || (image.alpha && image.alpha->encoding)) {
       return true;
     }
   }
   std::set<const SoftMask *> checked;
   for (const auto &item : page.scene) {
     budget.charge();
-    const auto &effects = std::visit(
-      [](const auto &value) -> const Effects & {
-        return value.effects;
-      },
-      item);
+    const auto effects = itemEffects(page, item);
     if (const auto *group = std::get_if<Group>(&item); group && needsDecoder(*group->page, budget, depth + 1)) {
       return true;
     }
@@ -399,11 +421,7 @@ void paintPage(Image &output, const Page &page, const Matrix &device, std::span<
   RasterBox lastArea;
   for (const auto &item : page.scene) {
     cancelled(budget.stop);
-    const auto &effects = std::visit(
-      [](const auto &value) -> const Effects & {
-        return value.effects;
-      },
-      item);
+    const auto effects = itemEffects(page, item);
     if (effects.path || effects.mask) {
       const auto itemClip = std::visit(
         [](const auto &value) {

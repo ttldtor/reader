@@ -549,6 +549,81 @@ void tilingPatterns() {
         "General line parameters in a text object");
 }
 
+void imageSoftMasks() {
+  const auto masked = [](const std::string &pixels, unsigned width, const std::string &extra = {},
+                         const std::string &state = {}, const std::string &commands = {}) {
+    return graphicsPdf("0 0 1 rg 0 0 20 20 re f " + commands + " 20 0 0 20 0 0 cm /I Do",
+      "/XObject << /I 5 0 R >> " + state,
+      {streamBytes(std::string{char(255), 0, 0}, "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
+        "/BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 6 0 R"),
+       streamBytes(pixels, "/Type /XObject /Subtype /Image /Width " + std::to_string(width) +
+         " /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray " + extra)});
+  };
+  auto doc = open(masked(std::string{0, char(128)}, 2));
+  auto image = doc.renderPage(0, 8, 4);
+  check(pixelColor(image, 0, 0) == Color{0, 0, 255} && pixelColor(image, 7, 0) == Color{128, 0, 127},
+        "Image opacity or independent mask dimensions");
+  const auto inverse = open(masked(std::string{0, char(128)}, 2, "/Decode [1 0]")).renderPage(0, 8, 4);
+  check(pixelColor(inverse, 0, 0) == Color{255, 0, 0} && pixelColor(inverse, 7, 0) == Color{127, 0, 128},
+        "Soft mask decode mapping");
+  const auto smooth = open(masked(std::string{0, char(255)}, 2, "/Interpolate true")).renderPage(0, 8, 4);
+  const unsigned expected[] = {0, 0, 32, 96, 159, 223, 255, 255};
+  for (unsigned x = 0; x < 8; ++x) {
+    check(pixelColor(smooth, x, 0)[0] == expected[x], "Soft mask interpolation");
+  }
+  const auto alpha = open(masked(std::string(1, char(128)), 1, {},
+                                 "/ExtGState << /G << /ca 0.5 >> >>", "/G gs")).renderPage(0, 8, 4);
+  check(pixelColor(alpha, 0, 0) == Color{64, 0, 191}, "Image opacity with constant alpha");
+
+  const auto external = graphicsPdf("0 0 1 rg 0 0 20 20 re f /G gs 0 0 10 20 re W n 20 0 0 20 0 0 cm /I Do",
+      "/XObject << /I 5 0 R >> /ExtGState << /G << /SMask << /S /Luminosity /G 7 0 R /BC [0] >> >> >>",
+      {streamBytes(std::string{char(255), 0, 0}, "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
+         "/BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 6 0 R"),
+       streamBytes(std::string(1, char(255)), "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
+         "/BitsPerComponent 8 /ColorSpace /DeviceGray"),
+       streamBytes("0 g 0 0 20 20 re f", "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Group << /S /Transparency >>")});
+  const auto overrideMask = open(external).renderPage(0, 8, 4);
+  check(pixelColor(overrideMask, 1, 0) == Color{255, 0, 0} && pixelColor(overrideMask, 6, 0) == Color{0, 0, 255},
+        "Image mask overrides graphics-state mask while preserving path clipping");
+
+  auto compressed = open(masked("fake", 2, "/Filter /FlateDecode"));
+  unsigned admitted{}, calls{};
+  try {
+    (void)compressed.renderPage(0, 8, 4, {}, [&](std::size_t) { ++admitted; });
+    check(false, "Missing soft-mask decoder accepted");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::UNSUPPORTED && admitted == 0, "Mask decoder preflight or admission ordering");
+  }
+  const auto decode = [&](auto, ImageEncoding encoding, std::size_t width, std::size_t height, unsigned components, auto) {
+    check(admitted == 1 && encoding == ImageEncoding::FLATE && width == 2 && height == 1 && components == 1,
+          "Mask decoded before admission or with different geometry");
+    ++calls;
+    return std::vector<std::uint8_t>{0, 128};
+  };
+  const auto decoded = compressed.renderPage(0, 8, 4, decode, [&](std::size_t bytes) {
+    check(bytes == 96, "Masked image pixel admission");
+    ++admitted;
+  });
+  check(calls == 1 && decoded.pixels == image.pixels, "Deferred image soft-mask result");
+
+  Limits basic;
+  basic.basicStructureOnly = true;
+  try {
+    (void)open(masked(std::string(1, char(255)), 1), basic);
+    check(false, "Preferred profile accepted a soft mask");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::UNSUPPORTED, "Soft mask compatibility profile category");
+  }
+  for (const auto *parameters : {"/Matte [1 1 1]", "/SMask 5 0 R"}) {
+    try {
+      (void)open(masked(std::string(1, char(255)), 1, parameters));
+      check(false, "Unsupported preblending or recursive soft mask accepted");
+    } catch (const Error &error) {
+      check(error.code() == ErrorCode::UNSUPPORTED, "Unsupported soft mask category");
+    }
+  }
+}
+
 void identityTransfer() {
   const auto state = [](const std::string &parameters) {
     return graphicsPdf("/G gs 1 0 0 rg 0 0 20 20 re f", "/ExtGState << /G << /Name /G " + parameters + " >> >>");
@@ -704,6 +779,7 @@ void content() {
 
 int main() {
   try {
+    imageSoftMasks();
     tilingPatterns();
     identityTransfer();
     alignedScans();
