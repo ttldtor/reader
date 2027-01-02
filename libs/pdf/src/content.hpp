@@ -197,6 +197,7 @@ struct FontSpec {
   std::vector<std::uint8_t> cff;
   std::map<unsigned, std::string> glyphNames;
   bool pdfEncoding{};
+  bool basicProfile{};
   bool winAnsi{};
   bool identity{};
   bool bold{};
