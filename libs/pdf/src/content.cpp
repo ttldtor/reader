@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "graphics_resources.hpp"
+#include "image_source.hpp"
 #include "syntax.hpp"
 
 namespace reader_pdf::detail {
@@ -108,66 +109,6 @@ Box formClip(const Matrix &m, const std::array<double, 4> &box, Box clip) {
           std::min(clip.right, std::max(a.x, b.x)), std::min(clip.top, std::max(a.y, b.y))};
 }
 
-Scan imageSource(const Resources &r, const Object &image) {
-  const auto &values = image.value.dictionary;
-  keys(values, {"Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "Length", "Filter",
-                "Interpolate", "Name", "Intent", "Decode", "DecodeParms", "SMaskInData"});
-  Scan scan;
-  if (const auto *interpolate = optional(values, "Interpolate")) {
-    const auto &flag = r.resolve(*interpolate);
-    if (flag.kind != Kind::BOOLEAN) {
-      fail(ErrorCode::INVALID, "Invalid PDF interpolation flag");
-    }
-
-    scan.interpolate = flag.number != 0;
-  }
-  scan.width = positive(r.resolve(required(values, "Width")));
-  scan.height = positive(r.resolve(required(values, "Height")));
-  scan.offset = image.streamOffset;
-  scan.length = image.streamLength;
-  if (positive(r.resolve(required(values, "BitsPerComponent"))) != 8) {
-    fail(ErrorCode::UNSUPPORTED, "Only 8-bit PDF images are supported");
-  }
-  auto color = colorSpace(r, required(values, "ColorSpace"));
-  scan.components = color.components;
-  scan.palette = std::move(color.palette);
-  scan.indexed = color.indexed;
-  if (scan.indexed) {
-    scan.decode[1] = 255;
-  }
-  if (const auto *mapping = optional(values, "Decode")) {
-    auto mappingValues = numberArray(r, *mapping, 8);
-    if (mappingValues.size() != scan.components * 2) {
-      fail(ErrorCode::INVALID, "Invalid PDF image decode mapping");
-    }
-    std::copy(mappingValues.begin(), mappingValues.end(), scan.decode.begin());
-  }
-  const auto count = byteCount(scan.width, scan.height, scan.components, r.budget.limits.maxDecodedBytes);
-  if (const auto *filter = optional(values, "Filter")) {
-    const auto &v = r.resolve(*filter);
-    const auto &name = v.kind == Kind::ARRAY && v.array.size() == 1 ? r.resolve(v.array[0]) : v;
-    if (named(name, "DCTDecode")) {
-      scan.encoding = ImageEncoding::JPEG;
-    } else if (named(name, "FlateDecode")) {
-      scan.encoding = ImageEncoding::FLATE;
-    } else if (named(name, "JPXDecode")) {
-      scan.encoding = ImageEncoding::JPX;
-    } else {
-      fail(ErrorCode::UNSUPPORTED, "Unsupported PDF image filter");
-    }
-  } else if (scan.length != count) {
-    fail(ErrorCode::INVALID, "PDF image stream size mismatch");
-  }
-  if (const auto *parameters = optional(values, "DecodeParms");
-      parameters && r.resolve(*parameters).kind != Kind::NULL_VALUE) {
-    fail(ErrorCode::UNSUPPORTED, "Unsupported PDF image decode parameters");
-  }
-  if (const auto *mask = optional(values, "SMaskInData"); mask && scalar(r, *mask) != 0) {
-    fail(ErrorCode::UNSUPPORTED, "Embedded JPEG 2000 alpha is unsupported");
-  }
-
-  return scan;
-}
 
 struct Frame {
   State state;
@@ -262,7 +203,7 @@ private:
         fail(ErrorCode::UNSUPPORTED, "Degenerate image matrix");
       }
       r.budget.allocate(2 * (sizeof(Scan) + sizeof(Item)));
-      page.scene.emplace_back(Placement{page.images.size(), style.ctm, style.clip, style.effects});
+      page.scene.emplace_back(Placement{page.images.size(), style.ctm, style.clip, style.effects, style.fill});
       page.images.push_back(imageSource(r, object));
       return;
     }
@@ -329,8 +270,35 @@ private:
 
   void graphicsState(const Dictionary &local, const std::string &name, Frame &f, std::size_t depth) {
     const auto &dict = r.dictionary(resource(r, local, "ExtGState", name));
-    keys(dict, {"Type", "LW", "LC", "LJ", "ML", "D", "RI", "OP", "op", "OPM", "SA", "SM", "AIS", "TK", "BM", "CA", "ca",
-                "SMask"});
+    keys(dict, {"Type", "LW", "LC", "LJ", "ML", "D",     "RI",   "OP", "op",  "OPM", "SA",   "SM",
+                "AIS",  "TK", "BM", "CA", "ca", "SMask", "Name", "TR", "TR2", "BG2", "UCR2", "HT"});
+    // A resource name is descriptive. Only identity transfer or the default
+    // device transfer is meaningful on our uncalibrated RGB output.
+    constexpr std::string_view defaults[] = {"Name", "TR", "TR2", "BG2", "UCR2", "HT"};
+    for (const auto key : defaults) {
+      if (const auto *entry = optional(dict, key)) {
+        if (r.budget.limits.basicStructureOnly) {
+          fail(ErrorCode::UNSUPPORTED, "Extended graphics state requires the native profile");
+        }
+        const auto &v = r.resolve(*entry);
+        const bool nameOnly = key == "Name" && v.kind == Kind::NAME;
+        const bool identity = (key == "TR" || key == "TR2") && named(v, "Identity");
+        const bool deviceDefault = key != "Name" && key != "TR" && named(v, "Default");
+        // Print screens have no rasterization step on continuous-tone RGB.
+        // Leave spot functions and per-ink screens entirely unevaluated.
+        if (key == "HT" && v.kind == Kind::DICTIONARY) {
+          const auto &fields = v.dictionary;
+          const auto &type = r.resolve(required(fields, "HalftoneType"));
+          if (type.kind == Kind::NUMBER && (type.number == 1 || type.number == 5) &&
+              !optional(fields, "TransferFunction")) {
+            continue;
+          }
+        }
+        if (!nameOnly && !identity && !deviceDefault) {
+          fail(ErrorCode::UNSUPPORTED, "Unsupported PDF transfer, halftone or color separation");
+        }
+      }
+    }
     auto &g = f.state.graphics;
     if (const auto *v = optional(dict, "D")) {
       const auto &array = r.resolve(*v);

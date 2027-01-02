@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "content_fixtures.hpp"
+#include "hybrid_fixture.hpp"
 #include "layered_fixture.hpp"
 #include "linearized_fixture.hpp"
 #include "reader_pdf/pdf.hpp"
@@ -181,13 +182,35 @@ void profile() {
       ErrorCode::UNSUPPORTED);
   }
 
+  const auto isolated = pdf("/Group << /S /Transparency /I true /CS /DeviceRGB >>");
+  pixel(Document::open(isolated).renderPage(0, 2, 2), 1, 0, {0, 255, 0});
+  Limits basic;
+  basic.basicStructureOnly = true;
+  rejects(
+    [&] {
+      Document::open(isolated, basic);
+    },
+    ErrorCode::UNSUPPORTED);
+  for (const auto *group :
+       {"/Group << /S /Transparency /K true >>", "/Group << /S /Transparency /I true /CS /DeviceCMYK >>"}) {
+    rejects(
+      [&] {
+        Document::open(pdf(group));
+      },
+      ErrorCode::UNSUPPORTED);
+  }
+
   const auto smooth = Document::open(pdf({}, "/Interpolate true")).renderPage(0, 3, 3);
   pixel(smooth, 0, 0, {255, 0, 0});
   pixel(smooth, 1, 0, {128, 128, 0});
   pixel(smooth, 1, 1, {128, 128, 128});
   pixel(smooth, 2, 2, {255, 255, 255});
   pixel(Document::open(pdf({}, "/Interpolate false")).renderPage(0, 3, 3), 1, 1, {255, 255, 255});
-  rejects([] { Document::open(pdf({}, "/Interpolate 1")); }, ErrorCode::INVALID);
+  rejects(
+    [] {
+      Document::open(pdf({}, "/Interpolate 1"));
+    },
+    ErrorCode::INVALID);
 
   for (const auto &extra : {"/SMask 4 0 R", "/Mask [0 0]", "/OC 4 0 R"}) {
     rejects(
@@ -270,7 +293,35 @@ void linearizedClassification() {
     return source;
   };
   const auto linearized = reader_pdf::test::linearizedPdf();
-  reject(linearized, ErrorCode::UNSUPPORTED);
+  pixel(open(replace(linearized, "/Linearized 1.0", "/Linearized 1.1")).renderPage(0, 2, 2), 0, 0, {255, 0, 0});
+  const auto document = open(linearized);
+  check(document.pages().size() == 1, "Classic linearized page count changed");
+  pixel(document.renderPage(0, 2, 2), 0, 0, {255, 0, 0});
+  pixel(open(reader_pdf::test::linearizedPdf(true)).renderPage(0, 2, 2), 0, 0, {255, 0, 0});
+
+  // A later incremental revision retains the earlier linearization length and
+  // reaches the first-page section through its ordinary backward Prev pointer.
+  const auto previous = std::stoull(linearized.substr(linearized.rfind("startxref\n") + 10));
+  auto revised = linearized;
+  const auto updated = revised.size();
+  revised += "8 0 obj\n<< /Title (Updated linearized) >>\nendobj\n";
+  const auto nextIndex = revised.size();
+  std::ostringstream revision;
+  revision << "xref\n8 1\n"
+           << std::setfill('0') << std::setw(10) << updated << " 00000 n \n"
+           << "trailer\n<< /Size 9 /Info 8 0 R /Prev " << previous << " >>\nstartxref\n"
+           << nextIndex << "\n%%EOF\n";
+  revised += revision.str();
+  check(open(revised).title() == "Updated linearized", "Incremental linearized metadata lost");
+  pixel(open(revised).renderPage(0, 2, 2), 0, 0, {255, 0, 0});
+
+  Limits conservative;
+  conservative.basicStructureOnly = true;
+  rejects(
+    [&] {
+      open(linearized, conservative);
+    },
+    ErrorCode::UNSUPPORTED);
   reject(replace(linearized, "/Linearized 1", "/Linearized 2"), ErrorCode::INVALID);
   reject(replace(linearized, "/Linearized 1", "/Disguised  1"), ErrorCode::INVALID);
   const auto lengthAt = linearized.find("/L ") + 3;
@@ -287,6 +338,36 @@ void linearizedClassification() {
   reject(replace(linearized, objectOffset + " 00000 n ", "0000000000 00000 n "), ErrorCode::INVALID);
   reject(replace(linearized, objectOffset + " 00000 n ", "9999999999 00000 n "), ErrorCode::INVALID);
   reject(replace(linearized, objectOffset + " 00000 n ", objectOffset + " 65536 n "), ErrorCode::INVALID);
+  // A row in the original revision cannot select an object appended after
+  // its declared length, even when the appended object has a matching header.
+  auto escaped = linearized;
+  const auto escapedCatalog = escaped.size();
+  escaped += "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+  const auto escapedIndex = escaped.size();
+  escaped += "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 8 /Prev " + std::to_string(previous) +
+             " >>\nstartxref\n" + std::to_string(escapedIndex) + "\n%%EOF\n";
+  std::ostringstream escapedRow;
+  escapedRow << std::setfill('0') << std::setw(10) << escapedCatalog;
+  escaped.replace(rowsAt, 10, escapedRow.str());
+  reject(escaped, ErrorCode::INVALID);
+
+  // The main section of a linearized file is not another first-page section.
+  // It cannot gain permission to point forward by following the first one.
+  auto extraForward = linearized;
+  const auto main = std::stoull(extraForward.substr(extraForward.find("/Prev ") + 6, 10));
+  const auto mainTrailer = extraForward.find("trailer\n<<", main);
+  const auto insertion = extraForward.find(" >>", mainTrailer);
+  extraForward.insert(insertion, " /Prev 0000000000");
+  const auto extraIndex = extraForward.size();
+  extraForward += "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n" +
+                  std::to_string(previous) + "\n%%EOF\n";
+  std::ostringstream extraOffset, extraLength;
+  extraOffset << std::setfill('0') << std::setw(10) << extraIndex;
+  extraLength << std::setfill('0') << std::setw(10) << extraForward.size();
+  extraForward.replace(extraForward.find("/Prev ", mainTrailer) + 6, 10, extraOffset.str());
+  extraForward.replace(lengthAt, 10, extraLength.str());
+  reject(extraForward, ErrorCode::INVALID);
+
   const auto prevAt = linearized.find("/Prev ") + 6;
   reject(replace(linearized, linearized.substr(prevAt, 10), "0000000000"), ErrorCode::INVALID);
   reject(replace(linearized, linearized.substr(prevAt, 10), "9999999999"), ErrorCode::INVALID);
@@ -329,6 +410,107 @@ void linearizedClassification() {
       open(linearized, {}, stop.get_token());
     },
     ErrorCode::CANCELLED);
+}
+
+void inertMetadata() {
+  const auto withCatalog = [](const std::string &fields) {
+    return pdf({}, {}, false, false, {}, fields);
+  };
+  Limits basic;
+  basic.basicStructureOnly = true;
+
+  for (const auto extra :
+       {"/StructTreeRoot << /Type /StructTreeRoot /K [] >>", "/Threads []", "/JT << >>", "/Collection << >>",
+        "/PieceInfo << >>", "/CREO_AlternateDocSize [72 72]", "/ITXT (source metadata)"}) {
+    const auto input = withCatalog(extra);
+    const auto doc = Document::open(input);
+    pixel(doc.renderPage(0, 2, 2), 0, 0, {255, 0, 0});
+    rejects(
+      [&] {
+        Document::open(input, basic);
+      },
+      ErrorCode::UNSUPPORTED);
+  }
+
+  for (const auto extra :
+       {"/PieceInfo << >> /ID (page-id)", "/QITE_pageid (page-id)", "/ITXT << >> /Margins [0 0 0 0] /B []"}) {
+    const auto input = pdf(extra);
+    check(Document::open(input).pages().size() == 1, "Inert page metadata changed the page tree");
+    rejects(
+      [&] {
+        Document::open(input, basic);
+      },
+      ErrorCode::UNSUPPORTED);
+  }
+
+  for (const auto opening : {"/OpenAction [3 0 R /FitH null]", "/OpenAction << /S /GoTo /D [3 0 R /XYZ null null 1] >>",
+                             "/Dests << /Start [3 0 R /Fit] >> /OpenAction (Start)"}) {
+    const auto input = withCatalog(opening);
+    pixel(Document::open(input).renderPage(0, 2, 2), 0, 0, {255, 0, 0});
+    rejects(
+      [&] {
+        Document::open(input, basic);
+      },
+      ErrorCode::UNSUPPORTED);
+  }
+
+  for (const auto opening :
+       {"/OpenAction << /S /JavaScript /JS (throw 1) >>", "/OpenAction << /S /URI /URI (https://example.invalid) >>",
+        "/OpenAction << /S /GoTo /D [3 0 R /Fit] /Next << /S /JavaScript >> >>", "/OpenAction [2 0 R /Fit]"}) {
+    rejects(
+      [&] {
+        Document::open(withCatalog(opening));
+      },
+      ErrorCode::UNSUPPORTED);
+  }
+
+  rejects(
+    [&] {
+      Document::open(withCatalog("/OpenAction (Missing)"));
+    },
+    ErrorCode::INVALID);
+}
+
+void hybridStructure() {
+  const auto open = [](const std::string &source, Limits limits = {}) {
+    return Document::open({source.begin(), source.end()}, limits);
+  };
+  for (const bool linearized : {false, true}) {
+    for (const bool updated : {false, true}) {
+      const auto bytes = reader_pdf::test::hybridPdf(linearized, updated);
+      const auto document = open(bytes);
+      check(document.pages().size() == 1, "Hybrid page count changed");
+      pixel(document.renderPage(0, 1, 1), 0, 0,
+            updated ? std::array<unsigned, 3>{255, 0, 0} : std::array<unsigned, 3>{0, 0, 255});
+      const auto index = IndexedDocument::open({bytes.begin(), bytes.end()});
+      check(index.renderPage(0, 1, 1).pixels == document.renderPage(0, 1, 1).pixels, "Hybrid indexed render changed");
+      Limits basic;
+      basic.basicStructureOnly = true;
+      rejects(
+        [&] {
+          open(bytes, basic);
+        },
+        ErrorCode::UNSUPPORTED);
+    }
+  }
+
+  auto bad = reader_pdf::test::hybridPdf();
+  bad.replace(bad.find("/XRefStm ") + 9, 10, "0000000000");
+  rejects(
+    [&] {
+      open(bad);
+    },
+    ErrorCode::INVALID);
+  bad = reader_pdf::test::hybridPdf();
+  const auto table = std::stoull(bad.substr(bad.rfind("startxref\n") + 10));
+  std::ostringstream ownTable;
+  ownTable << std::setfill('0') << std::setw(10) << table;
+  bad.replace(bad.find("/XRefStm ") + 9, 10, ownTable.str());
+  rejects(
+    [&] {
+      open(bad);
+    },
+    ErrorCode::INVALID);
 }
 
 void layeredStructure() {
@@ -413,14 +595,30 @@ void layeredStructure() {
 
   Limits basic;
   basic.basicStructureOnly = true;
-  rejects([&] { open(input, basic); }, ErrorCode::UNSUPPORTED);
-  rejects([&] { open(revision, basic); }, ErrorCode::UNSUPPORTED);
-  rejects([&] { Document::open(pdf("/Annots []"), basic); }, ErrorCode::UNSUPPORTED);
+  rejects(
+    [&] {
+      open(input, basic);
+    },
+    ErrorCode::UNSUPPORTED);
+  rejects(
+    [&] {
+      open(revision, basic);
+    },
+    ErrorCode::UNSUPPORTED);
+  rejects(
+    [&] {
+      Document::open(pdf("/Annots []"), basic);
+    },
+    ErrorCode::UNSUPPORTED);
   const auto labels = reader_pdf::test::classic({"<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [] >> >>",
                                                  "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 20 20] >>",
                                                  "<< /Type /Page /Parent 2 0 R >>"});
   check(open(labels).pages().size() == 1, "Extended profile lost page labels");
-  rejects([&] { open(labels, basic); }, ErrorCode::UNSUPPORTED);
+  rejects(
+    [&] {
+      open(labels, basic);
+    },
+    ErrorCode::UNSUPPORTED);
   const auto symbols = Document::open(pdf({}, {}, false, false, {}, {}, "<8092A0>"));
   check(symbols.title() == "\xe2\x80\xa2\xe2\x84\xa2\xe2\x82\xac", "PDFDocEncoding symbols changed");
 }
@@ -733,6 +931,8 @@ int main() {
     profile();
     linearizedClassification();
     layeredStructure();
+    hybridStructure();
+    inertMetadata();
     destinationsAndMetadata();
     packedRevisions();
     limitsAndCallbacks();

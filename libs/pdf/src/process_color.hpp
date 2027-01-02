@@ -67,7 +67,9 @@ inline Color processColor(std::span<const double> inks) {
       return a + fraction[2] * (magenta(index + 9) - a);
     };
     const auto a = yellow(base);
-    color[channel] = static_cast<std::uint8_t>(a + fraction[3] * (yellow(base + 27) - a) + 0.5);
+    // A sample on a black-ink grid plane needs only that plane.
+    const auto value = fraction[3] == 0 ? a : a + fraction[3] * (yellow(base + 27) - a);
+    color[channel] = static_cast<std::uint8_t>(value + 0.5);
   }
 
   return color;

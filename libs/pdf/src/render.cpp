@@ -135,6 +135,58 @@ Color sampleImage(const Scan &scan, std::span<const std::uint8_t> samples, Point
   return result;
 }
 
+// Axis-aligned nearest-neighbour sampling is separable. Keep the column map
+// on the stack in bounded strips, even for unusually wide output rasters.
+void paintAligned(Image &out, const Scan &scan, std::span<const std::uint8_t> samples, RasterBox area, const Box &clip,
+                  const Matrix &toPage, const Matrix &toUnit, Budget &budget, const PaintContext &context) {
+  constexpr std::size_t STRIP_WIDTH = 512;
+  constexpr auto OUTSIDE = std::numeric_limits<std::size_t>::max();
+  std::array<std::size_t, STRIP_WIDTH> columns;
+  const bool rgb = scan.components == 3 && !scan.palette && scan.decode == Scan{}.decode;
+  // Resolve the 256 possible palette or grayscale values once for a large scan.
+  std::array<Color, 256> colors;
+  const bool lookup = scan.components == 1 && (area.right - area.left) * (area.top - area.bottom) >= colors.size();
+  if (lookup) {
+    for (std::size_t n = 0; n < colors.size(); ++n) {
+      const auto value = static_cast<std::uint8_t>(n);
+      colors[n] = imageColor(scan, {&value, 1}, 0);
+    }
+  }
+  const bool opaque =
+    context.alpha == 1 && context.mask.empty() && !context.multiply && context.accumulatedAlpha.empty();
+  for (auto left = area.left; left < area.right; left += STRIP_WIDTH) {
+    const auto count = std::min(area.right - left, STRIP_WIDTH);
+    for (std::size_t i = 0; i < count; ++i) {
+      const Point center{double(left + i) + 0.5, 0};
+      const auto x = toPage.map(center).x, u = toUnit.map(center).x;
+      columns[i] =
+        x >= clip.left && x < clip.right && u >= 0 && u < 1 ? sample(u, scan.width) * scan.components : OUTSIDE;
+    }
+    for (auto y = area.bottom; y < area.top; ++y) {
+      budget.charge(count);
+      const Point center{0, double(y) + 0.5};
+      const auto pageY = toPage.map(center).y, v = toUnit.map(center).y;
+      if (!(pageY >= clip.bottom && pageY < clip.top && v >= 0 && v < 1)) {
+        continue;
+      }
+      const auto row = sample(1 - v, scan.height) * scan.width * scan.components;
+      auto offset = (y * out.width + left) * 3;
+      for (std::size_t i = 0; i < count; ++i, offset += 3) {
+        if (columns[i] == OUTSIDE) {
+          continue;
+        }
+        const auto src = row + columns[i];
+        if (rgb && opaque) {
+          std::copy_n(samples.data() + src, 3, out.pixels.data() + offset);
+        } else {
+          const auto color = lookup ? colors[samples[src]] : imageColor(scan, samples, src);
+          compositePixel(out, offset, color, 1, context);
+        }
+      }
+    }
+  }
+}
+
 void paintImage(Image &out, const Placement &placement, const Scan &scan, const Matrix &device,
                 std::span<const std::uint8_t> source, const DecodeImage &decode, Budget &budget,
                 std::size_t &remainingSamples, const PaintContext &context) {
@@ -152,20 +204,49 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
   if (area.left >= area.right || area.bottom >= area.top) {
     return;
   }
-  auto samples = source.subspan(scan.offset, scan.length);
+  auto samples = scan.samples ? std::span<const std::uint8_t>(*scan.samples)
+                 : scan.encoded ? std::span<const std::uint8_t>(*scan.encoded)
+                                : source.subspan(scan.offset, scan.length);
   std::vector<std::uint8_t> decoded;
   const auto count = byteCount(scan.width, scan.height, scan.components, budget.limits.maxDecodedBytes);
+  std::vector<std::uint8_t> expanded;
   if (scan.encoding) {
-    if (count > remainingSamples) {
+    const auto sampleWidth = scan.packedFlate ? (scan.width + 7) / 8 : scan.width;
+    const auto packedCount = byteCount(sampleWidth, scan.height, scan.components, budget.limits.maxDecodedBytes);
+    if (count > remainingSamples || (scan.packedFlate && packedCount > remainingSamples - count)) {
       fail(ErrorCode::LIMIT, "PDF decoded image budget exceeded");
     }
+
     remainingSamples -= count;
-    decoded = decode(samples, *scan.encoding, scan.width, scan.height, scan.components, budget.stop);
+    if (scan.packedFlate) {
+      remainingSamples -= packedCount;
+    }
+
+    decoded = decode(samples, *scan.encoding, sampleWidth, scan.height, scan.components, budget.stop);
     cancelled(budget.stop);
-    if (decoded.size() != count) {
+    if (decoded.size() != packedCount) {
       fail(ErrorCode::INVALID, "PDF decoder returned an unexpected sample count");
     }
-    samples = decoded;
+
+    if (scan.packedFlate) {
+      budget.allocate(count);
+      expanded.resize(count);
+      for (std::size_t y = 0; y < scan.height; ++y) {
+        budget.charge(scan.width);
+        for (std::size_t x = 0; x < scan.width; ++x) {
+          const auto byte = decoded[y * sampleWidth + x / 8];
+          expanded[y * scan.width + x] = ((byte >> (7 - x % 8)) & 1) ? 255 : 0;
+        }
+      }
+
+      samples = expanded;
+    } else {
+      samples = decoded;
+    }
+  }
+  if (!scan.stencil && !scan.interpolate && toUnit.b == 0 && toUnit.c == 0 && toPage.b == 0 && toPage.c == 0) {
+    paintAligned(out, scan, samples, area, clip, toPage, toUnit, budget, context);
+    return;
   }
   const auto samplesPerPixel = scan.interpolate ? 4u : 1u;
   for (auto y = area.bottom; y < area.top; ++y) {
@@ -182,7 +263,9 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
       if (!(uv.x >= 0 && uv.x < 1 && uv.y >= 0 && uv.y < 1)) {
         continue;
       }
-      compositePixel(out, (y * out.width + x) * 3, sampleImage(scan, samples, uv), 1, context);
+      const auto color = sampleImage(scan, samples, uv);
+      compositePixel(out, (y * out.width + x) * 3, scan.stencil ? placement.stencilColor : color,
+                     scan.stencil ? 1 - color[0] / 255.0 : 1, context);
     }
   }
 }

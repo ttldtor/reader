@@ -84,6 +84,16 @@ inline void compositePixel(Image &image, std::size_t offset, Color color, double
   }
   const auto mask = context.mask.empty() ? 1.0 : context.mask[offset / 3] / 255.0;
   const auto alpha = std::clamp(coverage * context.alpha * mask, 0.0, 1.0);
+  if (alpha == 0) {
+    return;
+  }
+  if (alpha == 1 && !context.multiply) {
+    if (!context.accumulatedAlpha.empty()) {
+      context.accumulatedAlpha[offset / 3] = 255;
+    }
+    std::copy(color.begin(), color.end(), image.pixels.begin() + offset);
+    return;
+  }
   if (!context.accumulatedAlpha.empty()) {
     auto &old = context.accumulatedAlpha[offset / 3];
     old = static_cast<std::uint8_t>(std::lround(old + (255 - old) * alpha));
@@ -129,6 +139,7 @@ struct Placement {
   Matrix transform;
   Box clip;
   Effects effects;
+  Color stencilColor{};
 };
 
 struct Glyph;

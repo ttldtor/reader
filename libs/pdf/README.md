@@ -10,8 +10,11 @@ individual pages on request. Each render returns an independent RGB24 image.
 - Classic cross-reference tables, cross-reference streams, revision chains,
   compressed objects and PNG row predictors for cross-reference data.
   The newest entry wins even when it frees an older object. A validated
-  first-page cross-reference stream can refer forward to the main section.
-  Hint tables are not used. Classic forward tables remain unsupported.
+  first-page cross-reference table or stream can refer forward to the main
+  section of a linearized file. Hybrid sections can supplement a classic
+  table with a cross-reference stream. Hint tables are not used.
+  A local opening destination can be validated without following it.
+  Structure tags and descriptive metadata do not change the page raster.
   Page geometry and resources can be inherited. The renderer applies CropBox,
   nonzero origins and quarter-turn rotation.
 - One content stream or a sequence of streams, including Flate compression.
@@ -27,10 +30,28 @@ individual pages on request. Each render returns an independent RGB24 image.
   The renderer handles constant alpha, Normal and Multiply blending,
   luminosity masks and axial and radial shading. Text and path edges use fractional pixel
   coverage. Sampling is local to the spans of each path, with no full-page
-  supersampling buffer. Image interpolation is unchanged.
-- 8-bit scans use nearest-neighbor sampling at output pixel centers by
-  default. Interpolate requests use bilinear filtering of mapped colors. Encoded images require a matching JPEG, JPEG 2000 or Flate decoder.
-  JPEG 2000 requires an explicit color space and matching sample planes. Missing decoders are reported before pixel admission.
+  supersampling buffer. Consecutive glyphs in a run reuse sparse coverage
+  storage. Integral span interiors contribute the full scanline weight.
+  A top-level isolated DeviceRGB page starts on its own surface. Identity
+  transfer and default print settings are accepted. The continuous-tone
+  output does not simulate halftone screens or evaluate spot functions.
+- Scans use nearest-neighbor sampling at output pixel centers by default.
+  Axis-aligned scans reuse a bounded strip of column coordinates and a
+  local table for single-channel colors. Interpolate requests use bilinear
+  filtering of mapped colors. Encoded images require a matching JPEG,
+  JPEG 2000 or Flate decoder.
+  JPEG 2000 requires an explicit color space and matching sample planes.
+  Raw/Flate samples support 1, 2, 4, 8 and 16 bits with row padding and selected
+  PNG or TIFF predictors. One-bit Flate gray scans and stencils stay compressed
+  until render admission. For those images the decoder receives packed byte
+  width ceil(image width / 8), authored height and one component. The core
+  checks the returned packed size and expands rows with separate work and
+  decoded-sample charges. Other extended packed/predictor profiles use the
+  Inflate callback during page compilation and own normalized samples.
+  Stencils paint zero samples in the current fill color, honoring Decode
+  inversion. ICCBased spaces use their authored Alternate or corresponding
+  default device space, requiring matching component counts and unit ranges.
+  This fallback does not implement ICC color management. Missing decoders are reported before pixel admission.
 - Text matrices, spacing, leading, rise, horizontal scaling, string and array
   operators and rendering modes 0 through 3. The twelve Helvetica, Times
   and Courier variants use [standard advances](NOTICE.md) and original
@@ -51,7 +72,7 @@ individual pages on request. Each render returns an independent RGB24 image.
   using either borrowed result. IndexedDocument::pageText returns an owning string.
 
 Unsupported features include encryption, visible annotation appearances,
-interactive form fields, isolated or knockout groups,
+interactive form fields, isolated Form XObjects and knockout groups,
 CFF2, vertical text and general font substitution. The core does not execute
 PDF actions.
 Use a compatible renderer when a document is outside this profile.
@@ -101,7 +122,8 @@ Applications that can switch engines only at open should select Document
 and can set Limits::basicStructureOnly for conservative classification.
 renderPage checks a required decoder, calls output admission exactly once, then
 decodes and allocates output. Admission and decoding exceptions propagate. A
-failure publishes no image. A failed admission performs no decoding. Views given
+failure publishes no image. Failed admission skips DecodeImage. Stream
+expansion through Inflate can already have occurred during compilation. Views given
 to decoders and admission callbacks are borrowed synchronously and never retained.
 The renderer retains its immutable source through reentrant callbacks. The
 returned image survives destruction of every Document.

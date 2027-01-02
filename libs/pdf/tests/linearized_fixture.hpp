@@ -6,13 +6,15 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace reader_pdf::test {
 // Build the early/late classic-xref layout used by linearized documents.
 // The original hint payload is inert; this fixture tests structural recognition,
 // not hint interpretation or full linearization conformance.
-inline std::string linearizedPdf() {
+inline std::string linearizedPdf(bool reusedGeneration = false) {
   const auto decimal = [](std::size_t value) {
     std::ostringstream text;
     text << std::setfill('0') << std::setw(10) << value;
@@ -25,7 +27,7 @@ inline std::string linearizedPdf() {
 
   std::string text = "%PDF-1.7\n";
   const auto linearized = text.size();
-  text += "7 0 obj\n<< /Linearized 1 /L 0000000000 /H [0000000000 0000000000] "
+  text += "7 0 obj\n<< /Linearized 1.0 /L 0000000000 /H [0000000000 0000000000] "
           "/O 3 /E 0000000000 /N 1 /T 0000000000 >>\nendobj\n";
   const auto firstXref = text.size();
   text += "xref\n0 8\n0000000000 65535 f \n";
@@ -68,6 +70,17 @@ inline std::string linearizedPdf() {
   replace("/E ", offsets[5]);
   replace("/T ", mainXref + std::string("xref\n0 1\n").size());
   replace("/Prev ", mainXref);
+
+  if (reusedGeneration) {
+    for (const auto &[from, to] :
+         {std::pair{" 0 obj", " 1 obj"}, std::pair{" 0 R", " 1 R"}, std::pair{" 00000 n ", " 00001 n "}}) {
+      std::size_t position{};
+      while ((position = text.find(from, position)) != std::string::npos) {
+        text.replace(position, std::string_view(from).size(), to);
+        position += std::string_view(to).size();
+      }
+    }
+  }
 
   return text;
 }

@@ -132,6 +132,240 @@ Color pixelColor(const Image &image, unsigned x, unsigned y) {
   return {image.pixels.at(p), image.pixels.at(p + 1), image.pixels.at(p + 2)};
 }
 
+void expandedImages() {
+  const auto imagePdf = [](std::size_t width, std::size_t height, unsigned bits, const std::string &space,
+                           const std::string &samples, const std::string &extra = {}, bool stencil = false,
+                           std::vector<std::string> more = {}) {
+    auto images = std::vector<std::string>{
+      streamBytes(samples, "/Type /XObject /Subtype /Image /Width " + std::to_string(width) + " /Height " +
+                             std::to_string(height) + (stencil ? " /ImageMask true " : " /ColorSpace " + space) +
+                             " /BitsPerComponent " + std::to_string(bits) + " " + extra)};
+    images.insert(images.end(), more.begin(), more.end());
+    return graphicsPdf("1 0 0 rg q 20 0 0 20 0 0 cm /I Do Q", "/XObject << /I 5 0 R >>", std::move(images));
+  };
+  const auto bad = [&](const std::string &source, ErrorCode expected) {
+    try {
+      open(source);
+      throw std::runtime_error("Invalid image profile accepted");
+    } catch (const Error &error) {
+      check(error.code() == expected, "Wrong image failure category");
+    }
+  };
+
+  const auto gray1 = imagePdf(3, 2, 1, "/DeviceGray", std::string{char(0xa0), char(0x40)});
+  auto image = open(gray1).renderPage(0, 3, 2);
+  check(pixelColor(image, 0, 0) == Color{255, 255, 255} && pixelColor(image, 1, 0) == Color{0, 0, 0} &&
+          pixelColor(image, 2, 0) == Color{255, 255, 255} && pixelColor(image, 0, 1) == Color{0, 0, 0} &&
+          pixelColor(image, 1, 1) == Color{255, 255, 255} && pixelColor(image, 2, 1) == Color{0, 0, 0},
+        "Packed gray row padding changed pixels");
+  const auto packedFlate = imagePdf(3, 2, 1, "/DeviceGray", "packed", "/Filter /FlateDecode");
+  const auto delayed = open(packedFlate);
+  bool admission{};
+  unsigned decoderCalls{};
+  const DecodeImage packedDecode = [&](auto bytes, auto encoding, auto width, auto height, auto channels, auto) {
+    check(admission && encoding == ImageEncoding::FLATE && width == 1 && height == 2 && channels == 1 &&
+            bytes.size() == 6, "One-bit Flate geometry or admission order changed");
+    ++decoderCalls;
+
+    return std::vector<std::uint8_t>{0xa0, 0x40};
+  };
+  auto delayedImage = delayed.renderPage(0, 3, 2, packedDecode, [&](auto) { admission = true; });
+  check(delayedImage.pixels == image.pixels && decoderCalls == 1, "Deferred packed sample expansion changed pixels");
+  struct Refused {};
+  bool refused{};
+  try {
+    delayed.renderPage(0, 3, 2, packedDecode, [](auto) { throw Refused{}; });
+  } catch (const Refused &) {
+    refused = true;
+  }
+  check(refused && decoderCalls == 1, "Rejected output decoded a packed scan");
+  image = open(imagePdf(3, 1, 2, "/DeviceGray", std::string(1, char(0x1c)))).renderPage(0, 3, 1);
+  check(pixelColor(image, 0, 0) == Color{0, 0, 0} && pixelColor(image, 1, 0) == Color{85, 85, 85} &&
+          pixelColor(image, 2, 0) == Color{255, 255, 255},
+        "Two-bit gray scale");
+  image = open(imagePdf(3, 1, 4, "/DeviceGray", std::string{char(0x18), char(0xf0)})).renderPage(0, 3, 1);
+  check(pixelColor(image, 0, 0) == Color{17, 17, 17} && pixelColor(image, 1, 0) == Color{136, 136, 136} &&
+          pixelColor(image, 2, 0) == Color{255, 255, 255},
+        "Four-bit gray scale");
+  image = open(imagePdf(2, 1, 16, "/DeviceGray", std::string{0, 0, char(255), char(255)})).renderPage(0, 2, 1);
+  check(pixelColor(image, 0, 0) == Color{0, 0, 0} && pixelColor(image, 1, 0) == Color{255, 255, 255},
+        "Sixteen-bit sample scaling");
+
+  const std::string table{0, 0, 0, char(255), 0, 0, 0, char(255), 0};
+  image = open(imagePdf(3, 1, 2, "[/Indexed /DeviceRGB 2 6 0 R]", std::string(1, char(0x18)), "", false,
+                        {streamBytes(table)})).renderPage(0, 3, 1);
+  check(pixelColor(image, 0, 0) == Color{0, 0, 0} && pixelColor(image, 1, 0) == Color{255, 0, 0} &&
+          pixelColor(image, 2, 0) == Color{0, 255, 0},
+        "Packed indexed labels were scaled as colors");
+
+  for (const bool invert : {false, true}) {
+    image = open(imagePdf(3, 1, 1, "", std::string(1, char(0xa0)), invert ? "/Decode [1 0]" : "", true))
+              .renderPage(0, 3, 1);
+    check(pixelColor(image, 0, 0) == (invert ? Color{255, 0, 0} : Color{255, 255, 255}) &&
+            pixelColor(image, 1, 0) == (invert ? Color{255, 255, 255} : Color{255, 0, 0}) &&
+            pixelColor(image, 2, 0) == pixelColor(image, 0, 0),
+          "Stencil transparency, paint color or inversion changed");
+  }
+
+  const Inflate copy = [](auto bytes, std::size_t limit, auto stop) {
+    check(!stop.stop_requested() && bytes.size() <= limit, "Incorrect predictor inflation cap");
+
+    return std::vector<std::uint8_t>(bytes.begin(), bytes.end());
+  };
+  const auto expand = [&](const std::string &source) {
+    return Document::open({source.begin(), source.end()}, {}, {}, copy);
+  };
+  const auto predictor = [&](const std::string &samples, unsigned value, unsigned bits = 8) {
+    return imagePdf(3, 2, bits, "/DeviceGray", samples,
+                    "/Filter /FlateDecode /DecodeParms << /Predictor " + std::to_string(value) +
+                      " /Columns 3 /Colors 1 /BitsPerComponent " + std::to_string(bits) + " >>");
+  };
+  for (auto number : {12u, 15u}) {
+    const std::string packed = number == 12 ? std::string{2, 10, 20, 30, 2, 5, 5, 5}
+                                          : std::string{1, 10, 10, 10, 4, 5, 5, 5};
+    image = expand(predictor(packed, number)).renderPage(0, 3, 2);
+    check(pixelColor(image, 0, 0) == Color{10, 10, 10} && pixelColor(image, 2, 0) == Color{30, 30, 30} &&
+            pixelColor(image, 0, 1) == Color{15, 15, 15} && pixelColor(image, 2, 1) == Color{35, 35, 35},
+          "PNG predictor reconstruction");
+  }
+  image = expand(predictor(std::string{10, 10, 10, 15, 10, 10}, 2)).renderPage(0, 3, 2);
+  check(pixelColor(image, 2, 0) == Color{30, 30, 30} && pixelColor(image, 2, 1) == Color{35, 35, 35},
+        "TIFF horizontal sample differencing");
+  image = expand(predictor(std::string{char(0xe0), char(0x60)}, 2, 1)).renderPage(0, 3, 2);
+  check(pixelColor(image, 0, 0) == Color{255, 255, 255} && pixelColor(image, 1, 0) == Color{0, 0, 0} &&
+          pixelColor(image, 2, 0) == Color{255, 255, 255}, "Packed TIFF differencing");
+
+  // These small marker-only streams test profile classification. Full JPEG
+  // validation remains the render-time decoder's responsibility.
+  std::string jpegMarkers{char(255), char(216), char(255), char(192), 0, 17,
+                          8, 0, 4, 0, 4, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, char(255), char(218)};
+  const auto jpegProfile = [&](const std::string &markers, unsigned transform) {
+    return imagePdf(4, 4, 8, "/DeviceRGB", markers,
+                    "/Filter /DCTDecode /Metadata 999 0 R /DecodeParms << /Columns 4 /Rows 4 /Colors 3 "
+                    "/QFactor 0.125 /ColorTransform " + std::to_string(transform) + " >>");
+  };
+  check(open(jpegProfile(jpegMarkers, 1)).pages().size() == 1, "Default JPEG transform rejected");
+  bad(jpegProfile(jpegMarkers, 0), ErrorCode::UNSUPPORTED);
+  jpegMarkers[12] = 'R';
+  jpegMarkers[15] = 'G';
+  jpegMarkers[18] = 'B';
+  check(open(jpegProfile(jpegMarkers, 0)).pages().size() == 1, "Explicit RGB JPEG transform rejected");
+  bad(jpegProfile(jpegMarkers, 1), ErrorCode::UNSUPPORTED);
+  check(open(imagePdf(1, 1, 8, "/DeviceRGB", std::string{40, 100, char(200)}, "/Metadata 999 0 R")).pages().size() == 1,
+        "Inert image metadata was resolved");
+
+  const auto chained = imagePdf(1, 1, 8, "/DeviceRGB", "outer",
+                                "/Filter [/FlateDecode /DCTDecode] /DecodeParms [null <<>>]");
+  bool admitted{};
+  unsigned decoded{};
+  const auto nested = Document::open({chained.begin(), chained.end()}, {}, {}, [](auto bytes, auto limit, auto) {
+    check(bytes.size() == 5 && limit >= 3, "Wrong outer Flate input");
+
+    return std::vector<std::uint8_t>{7, 8, 9};
+  });
+  const DecodeImage jpeg = [&](auto bytes, auto type, auto width, auto height, auto channels, auto) {
+    check(admitted && type == ImageEncoding::JPEG && width == 1 && height == 1 && channels == 3 &&
+            bytes.size() == 3 && bytes[0] == 7 && bytes[2] == 9, "Filtered JPEG lost owner or admission order");
+    ++decoded;
+
+    return std::vector<std::uint8_t>{40, 100, 200};
+  };
+  image = nested.renderPage(0, 1, 1, jpeg, [&](auto) { admitted = true; });
+  check(decoded == 1 && pixelColor(image, 0, 0) == Color{40, 100, 200}, "Filtered JPEG decoding");
+  bad(chained, ErrorCode::UNSUPPORTED);
+
+  const auto color = imagePdf(1, 1, 8, "[/ICCBased 6 0 R]", std::string{char(40), char(100), char(200)}, "", false,
+                              {streamBytes("Original profile placeholder", "/N 3 /Alternate /DeviceRGB /Range [0 1 0 1 0 1]")});
+  check(pixelColor(open(color).renderPage(0, 1, 1), 0, 0) == Color{40, 100, 200}, "ICCBased alternate components");
+  std::vector<std::string> book{"<< /Type /Catalog /Pages 2 0 R >>", ""};
+  std::string kids;
+  for (unsigned i = 0; i < 74; ++i) {
+    kids += std::to_string(i + 3) + " 0 R ";
+    book.push_back("<< /Type /Page /Parent 2 0 R /Contents 77 0 R /Resources << /XObject << /I 78 0 R >> >> >>");
+  }
+  book[1] = "<< /Type /Pages /Count 74 /Kids [" + kids + "] /MediaBox [0 0 20 20] >>";
+  book.push_back(streamBytes("1 0 0 rg q 20 0 0 20 0 0 cm /I Do Q"));
+  book.push_back(streamBytes("packed", "/Type /XObject /Subtype /Image /Width 1748 /Height 2480 "
+                                      "/BitsPerComponent 1 /ImageMask true /Filter [/FlateDecode]"));
+  Limits small;
+  small.maxSyntaxBytes = 8 * 1024 * 1024;
+  const auto scanBook = open(classic(book), small);
+  check(scanBook.pages().size() == 74, "Packed scans accumulated decoded pages during open");
+  const auto stencilImage = scanBook.renderPage(73, 1, 1, [](auto, auto type, auto width, auto height, auto components, auto) {
+    check(type == ImageEncoding::FLATE && width == 219 && height == 2480 && components == 1,
+          "Large stencil decoder received expanded sample geometry");
+
+    return std::vector<std::uint8_t>(width * height);
+  });
+  check(pixelColor(stencilImage, 0, 0) == Color{255, 0, 0}, "Deferred large stencil lost its paint color");
+
+  Limits basic;
+  basic.basicStructureOnly = true;
+  for (const auto &source : {gray1, color, chained, jpegProfile(jpegMarkers, 0),
+                            imagePdf(1, 1, 8, "/DeviceGray", std::string(1, char(0)),
+                                     "/DecodeParms <<>>")}) {
+    try {
+      open(source, basic);
+      throw std::runtime_error("Eager compatibility entered extended image preparation");
+    } catch (const Error &error) {
+      check(error.code() == ErrorCode::UNSUPPORTED, "Wrong eager image rejection");
+    }
+  }
+
+  bad(imagePdf(1, 1, 8, "[/ICCBased 6 0 R]", std::string(1, char(40)), "", false,
+               {streamBytes("", "/N 1 /Alternate /DeviceRGB")}), ErrorCode::INVALID);
+  bad(imagePdf(1, 1, 8, "[/ICCBased 6 0 R]", std::string(1, char(40)), "", false,
+               {streamBytes("", "/N 1 /Range [-1 1]")}), ErrorCode::UNSUPPORTED);
+  bad(imagePdf(2, 2, 1, "/DeviceGray", std::string(1, char(255))), ErrorCode::INVALID);
+  bad(imagePdf(1, 1, 1, "", std::string(1, 0), "/Decode [0 0]", true), ErrorCode::INVALID);
+
+  bool failed{};
+  try {
+    expand(predictor(std::string{2, 10, 20, 30, 2, 5, 5}, 12));
+  } catch (const Error &error) {
+    failed = error.code() == ErrorCode::INVALID;
+  }
+  check(failed, "Truncated PNG predictor row accepted");
+
+  const auto filtered = predictor(std::string{2, 10, 20, 30, 2, 5, 5, 5}, 12);
+  failed = false;
+  try {
+    Document::open({filtered.begin(), filtered.end()}, {}, {}, [](auto, auto limit, auto) {
+      return std::vector<std::uint8_t>(limit + 1);
+    });
+  } catch (const Error &error) {
+    failed = error.code() == ErrorCode::LIMIT;
+  }
+  check(failed, "Inflater exceeded the declared packed-image cap");
+
+  struct ClientFailure {};
+  bool client{};
+  try {
+    Document::open({filtered.begin(), filtered.end()}, {}, {}, [](auto, auto, auto) -> std::vector<std::uint8_t> {
+      throw ClientFailure{};
+    });
+  } catch (const ClientFailure &) {
+    client = true;
+  }
+  check(client, "Packed-image expansion swallowed a client exception");
+
+  std::stop_source stop;
+  bool invoked{};
+  failed = false;
+  try {
+    Document::open({filtered.begin(), filtered.end()}, {}, stop.get_token(), [&](auto, auto, auto) {
+      invoked = true;
+      stop.request_stop();
+
+      return std::vector<std::uint8_t>{2, 10, 20, 30, 2, 5, 5, 5};
+    });
+  } catch (const Error &error) {
+    failed = error.code() == ErrorCode::CANCELLED;
+  }
+  check(invoked && failed, "Packed-image expansion did not observe cancellation");
+
+}
+
 void indexedPaletteSize() {
   const auto indexed = [](const std::string &table) {
     return open(graphicsPdf(
@@ -257,6 +491,55 @@ void graphicsPrograms() {
   check(pixelColor(image, 2, 2) == Color{0, 174, 239}, "Four-channel image conversion");
 }
 
+void identityTransfer() {
+  const auto state = [](const std::string &parameters) {
+    return graphicsPdf("/G gs 1 0 0 rg 0 0 20 20 re f", "/ExtGState << /G << /Name /G " + parameters + " >> >>");
+  };
+  const auto out =
+    open(state("/TR /Identity /TR2 /Default /HT /Default /BG2 /Default /UCR2 /Default")).renderPage(0, 5, 5);
+  check(pixelColor(out, 2, 2) == Color{255, 0, 0}, "Identity transfer modified the fill");
+  const auto screen = state("/HT << /Type /Halftone /HalftoneType 1 /Frequency 80 /Angle 45 /SpotFunction /Round >>");
+  check(open(screen).renderPage(0, 5, 5).pixels == out.pixels, "Print screen modified RGB output");
+  try {
+    (void)open(state("/TR /Other"));
+    check(false, "Unsupported transfer ignored");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::UNSUPPORTED, "Unsupported transfer category");
+  }
+}
+
+void alignedScans() {
+  const std::string pixels{char(255), 0, 0, 0, char(255), 0, 0, 0, char(255), char(255), char(255), 0};
+  const auto image = streamBytes(pixels, "/Type /XObject /Subtype /Image /Width 2 /Height 2 "
+                                         "/BitsPerComponent 8 /ColorSpace /DeviceRGB");
+  // Exercise several column strips, fractional clip edges, a reflected axis
+  // and a sample exactly at the boundary between the two source columns.
+  const auto page =
+    open(graphicsPdf("1.5 0 17 20 re W n -20 0 0 20 20 0 cm /I Do", "/XObject << /I 5 0 R >>", {image}));
+  const auto out = page.renderPage(0, 1201, 4);
+  for (unsigned y = 0; y < out.height; ++y) {
+    for (unsigned x = 0; x < out.width; ++x) {
+      Color expected{255, 255, 255};
+      if (x >= 90 && x < 1111) {
+        if (y < 2) {
+          expected = x <= 600 ? Color{0, 255, 0} : Color{255, 0, 0};
+        } else {
+          expected = x <= 600 ? Color{255, 255, 0} : Color{0, 0, 255};
+        }
+      }
+      check(pixelColor(out, x, y) == expected, "Reflected image or clip across strip boundaries");
+    }
+  }
+
+  const auto gray = streamBytes(std::string{0, char(255)}, "/Type /XObject /Subtype /Image /Width 2 /Height 1 "
+                                                           "/BitsPerComponent 8 /ColorSpace /DeviceGray /Decode [1 0]");
+  const auto alpha = open(graphicsPdf("1 0 0 rg 0 0 20 20 re f /G gs 20 0 0 20 0 0 cm /I Do",
+                                      "/ExtGState << /G << /ca 0.5 >> >> /XObject << /I 5 0 R >>", {gray}));
+  const auto blended = alpha.renderPage(0, 1026, 2);
+  check(pixelColor(blended, 512, 0) == Color{255, 128, 128} && pixelColor(blended, 513, 0) == Color{128, 0, 0},
+        "Aligned sample decode or alpha compositing");
+}
+
 void boundedClipMasks() {
   std::string source;
   for (int i = 0; i < 100; ++i) {
@@ -314,6 +597,7 @@ void content() {
   outlineBudget();
   sharedFontPages();
   denseText();
+  expandedImages();
   indexedPaletteSize();
   graphicsPrograms();
   boundedClipMasks();
@@ -362,6 +646,8 @@ void content() {
 
 int main() {
   try {
+    identityTransfer();
+    alignedScans();
     content();
     text();
     return 0;

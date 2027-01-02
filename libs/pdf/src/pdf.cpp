@@ -212,15 +212,46 @@ public:
     // Only reachable objects are materialized. Tagged documents can contain a
     // large structure tree that is irrelevant to fixed-page rendering.
     const auto &root = dictionary(required(trailer.dictionary, "Root"));
-    keys(root, {"Type", "Pages", "Version", "Outlines", "PageMode", "PageLayout", "Lang", "Metadata",
-                "ViewerPreferences", "MarkInfo", "PageLabels", "Names", "Extensions", "AcroForm", "Dests"});
+    keys(root, {"Type",
+                "Pages",
+                "Version",
+                "Outlines",
+                "PageMode",
+                "PageLayout",
+                "Lang",
+                "Metadata",
+                "ViewerPreferences",
+                "MarkInfo",
+                "PageLabels",
+                "Names",
+                "Extensions",
+                "AcroForm",
+                "Dests",
+                "StructTreeRoot",
+                "OpenAction",
+                "JT",
+                "Collection",
+                "PieceInfo",
+                "SpiderInfo",
+                "FICL:Enfocus",
+                "CREO_AlternateDocSize",
+                "CREO_ViewAlternatesExist",
+                "ITXT",
+                "Threads",
+                "LastModified"});
 
     if (!named(required(root, "Type"), "Catalog")) {
       fail(ErrorCode::INVALID, "Missing PDF catalog type");
     }
 
-    if (data.limits.basicStructureOnly && optional(root, "PageLabels")) {
-      fail(ErrorCode::UNSUPPORTED, "Page labels require the extended PDF profile");
+    if (data.limits.basicStructureOnly) {
+      for (const auto key :
+           {"PageLabels", "StructTreeRoot", "OpenAction", "JT", "Collection", "PieceInfo", "SpiderInfo", "FICL:Enfocus",
+            "CREO_AlternateDocSize", "CREO_ViewAlternatesExist", "ITXT", "Threads", "LastModified"}) {
+        if (optional(root, key)) {
+          fail(ErrorCode::UNSUPPORTED, "Document metadata requires the extended PDF profile");
+        }
+      }
     }
 
     if (const auto *form = optional(root, "AcroForm")) {
@@ -262,6 +293,40 @@ public:
       if (const auto *tree = optional(dictionary(*names), "Dests")) {
         readDestinations(*tree, 0);
       }
+    }
+
+    if (const auto *opening = optional(root, "OpenAction")) {
+      const auto &action = resolve(*opening);
+      const Value *destination = &action;
+      if (action.kind == Kind::DICTIONARY) {
+        keys(action.dictionary, {"Type", "S", "D"});
+        if (!named(required(action.dictionary, "S"), "GoTo")) {
+          fail(ErrorCode::UNSUPPORTED, "Only local PDF opening destinations are supported");
+        }
+
+        destination = &required(action.dictionary, "D");
+      }
+
+      auto target = &resolve(*destination);
+      if (target->kind == Kind::STRING || target->kind == Kind::NAME) {
+        const auto namedTarget = destinations.find(target->text);
+        if (namedTarget == destinations.end()) {
+          fail(ErrorCode::INVALID, "Missing PDF opening destination");
+        }
+
+        target = &resolve(*namedTarget->second);
+      }
+
+      if (target->kind == Kind::DICTIONARY) {
+        target = &resolve(required(target->dictionary, "D"));
+      }
+
+      if (target->kind != Kind::ARRAY || target->array.empty() || target->array.front().kind != Kind::REFERENCE ||
+          !pageNumbers.contains(target->array.front().ref)) {
+        fail(ErrorCode::UNSUPPORTED, "PDF opening destination is outside the page tree");
+      }
+      // Fixed-page clients select the initial page themselves. Validate this
+      // local destination as metadata and never execute opening actions.
     }
 
     if (const auto *outline = optional(root, "Outlines")) {
@@ -337,13 +402,14 @@ private:
   }
 
   bool linearizedStreams{};
+  std::size_t linearizedEnd{};
 
   bool leadingLinearization(std::size_t firstIndex) {
     Lexer first(source.substr(0, firstIndex), budget);
     const auto id = first.integer();
     const auto generation = first.integer();
 
-    if (!id || generation || !first.take("obj")) {
+    if (!id || generation > 65535 || !first.take("obj")) {
       return false;
     }
 
@@ -357,8 +423,44 @@ private:
     const auto *version = optional(parameters.dictionary, "Linearized");
     const auto *length = optional(parameters.dictionary, "L");
 
-    return first.position == firstIndex && version && version->kind == Kind::NUMBER &&
-           std::floor(version->number) == 1 && length && positive(*length) == source.size();
+    if (first.position != firstIndex || !version || version->kind != Kind::NUMBER || std::floor(version->number) != 1 ||
+        !length) {
+      return false;
+    }
+
+    const auto revisionLength = positive(*length);
+    if (revisionLength > source.size() || revisionLength <= firstIndex) {
+      return false;
+    }
+
+    // Incremental updates may follow the original linearized revision. Its
+    // declared length must still identify a complete revision whose final
+    // locator selects this first-page section.
+    auto end = revisionLength;
+    while (end && space(static_cast<unsigned char>(source[end - 1]))) {
+      --end;
+    }
+
+    if (end < 5 || source.substr(end - 5, 5) != "%%EOF") {
+      return false;
+    }
+
+    const auto start = source.rfind("startxref", end - 5);
+    if (start == std::string_view::npos || start <= firstIndex) {
+      return false;
+    }
+
+    Lexer locator(source.substr(0, end - 5), budget, start + 9);
+    const auto offset = locator.integer();
+    locator.skip();
+
+    if (offset != firstIndex || locator.position != end - 5) {
+      return false;
+    }
+
+    linearizedEnd = revisionLength;
+
+    return true;
   }
 
   Value readIndices(std::size_t lastStart) {
@@ -384,10 +486,6 @@ private:
       xref.skip();
 
       if (first && xref.position != lastStart) {
-        if (classic) {
-          fail(ErrorCode::UNSUPPORTED, "Additional PDF revision data requires a compatible engine");
-        }
-
         if (!leadingLinearization(firstIndex)) {
           fail(ErrorCode::INVALID, "Invalid PDF first-page cross-reference layout");
         }
@@ -420,8 +518,16 @@ private:
       }
 
       const auto offset = *previousOffset;
-      if (!offset || offset >= source.size() || (offset >= xrefOffset && !linearizedStreams)) {
+      if (!offset || offset >= source.size()) {
         fail(ErrorCode::INVALID, "Invalid PDF previous xref offset");
+      }
+
+      if (offset >= xrefOffset) {
+        if (!leadingLinearization(xrefOffset) || offset >= linearizedEnd) {
+          fail(ErrorCode::INVALID, "Invalid PDF previous xref offset");
+        }
+
+        linearizedStreams = true;
       }
 
       xrefOffset = offset;
@@ -449,78 +555,6 @@ private:
     }
 
     return newest;
-  }
-
-  bool linearizedIndex(const Value &trailer) {
-    const auto *previous = optional(trailer.dictionary, "Prev");
-
-    if (!previous) {
-      return false;
-    }
-
-    const auto previousOffset = positive(*previous);
-
-    if (previousOffset <= xrefOffset || previousOffset >= source.size()) {
-      return false;
-    }
-
-    Lexer mainIndex(source, budget, previousOffset);
-
-    if (!mainIndex.take("xref")) {
-      return false;
-    }
-
-    // Only inspect the leading dictionary after encountering forward xref rows.
-    // Normal documents keep their existing single-pass object classification.
-    // Use the ordinary lexer/budget so depth, storage, work and cancellation
-    // retain the same error categories during this bounded recognition.
-    Lexer first(source.substr(0, xrefOffset), budget);
-    const auto object = first.integer();
-    const auto generation = first.integer();
-
-    if (!object || generation || !first.take("obj")) {
-      return false;
-    }
-
-    const auto parameters = first.parse();
-
-    if (parameters.kind != Kind::DICTIONARY || !first.take("endobj")) {
-      return false;
-    }
-
-    first.skip();
-
-    if (first.position != xrefOffset) {
-      return false;
-    }
-
-    const auto *version = optional(parameters.dictionary, "Linearized");
-    const auto *length = optional(parameters.dictionary, "L");
-
-    if (!version || version->kind != Kind::NUMBER || std::floor(version->number) != 1 || !length ||
-        positive(*length) != source.size()) {
-      return false;
-    }
-
-    // A recognized profile must not hide a corrupt forward object locator.
-    // Validate only object headers here; never expand streams or publish objects.
-    for (const auto &[id, entry] : entries) {
-      if (!entry.active || entry.offset < xrefOffset) {
-        continue;
-      }
-
-      if (entry.offset >= previousOffset) {
-        fail(ErrorCode::INVALID, "Invalid PDF xref offset or generation");
-      }
-
-      Lexer objectHeader(source.substr(0, previousOffset), budget, entry.offset);
-
-      if (objectHeader.integer() != id || objectHeader.integer() != entry.generation || !objectHeader.take("obj")) {
-        fail(ErrorCode::INVALID, "Invalid PDF xref object locator");
-      }
-    }
-
-    return true;
   }
 
   Value classicIndex(Lexer &xref) {
@@ -565,24 +599,68 @@ private:
     }
 
     if (forwardOffsets) {
-      entries.swap(section);
-      const auto recognized = linearizedIndex(trailer);
-      entries.swap(section);
-      if (recognized) {
-        fail(ErrorCode::UNSUPPORTED, "Linearized PDF requires a compatible engine");
+      if (!leadingLinearization(xrefOffset)) {
+        fail(ErrorCode::INVALID, "Invalid PDF xref offset or generation");
       }
 
-      fail(ErrorCode::INVALID, "Invalid PDF xref offset or generation");
+      const auto *previous = optional(trailer.dictionary, "Prev");
+      if (!previous || positive(*previous) <= xrefOffset || positive(*previous) >= source.size()) {
+        fail(ErrorCode::INVALID, "Invalid linearized main xref locator");
+      }
+
+      if (data.limits.basicStructureOnly) {
+        fail(ErrorCode::UNSUPPORTED, "Linearized PDF requires the extended profile");
+      }
+
+      for (const auto &[id, entry] : section) {
+        budget.charge();
+        if (entry.active && entry.offset >= linearizedEnd) {
+          fail(ErrorCode::INVALID, "PDF xref row exceeds its linearized revision");
+        }
+      }
+
+      linearizedStreams = true;
     }
 
-    keys(trailer.dictionary, {"Size", "Root", "Info", "ID", "Prev", "Encrypt"});
+    keys(trailer.dictionary, {"Size", "Root", "Info", "ID", "Prev", "Encrypt", "XRefStm", "DocChecksum"});
+    if (data.limits.basicStructureOnly && optional(trailer.dictionary, "DocChecksum")) {
+      fail(ErrorCode::UNSUPPORTED, "Trailer metadata requires the extended PDF profile");
+    }
+
+    if (const auto *supplement = optional(trailer.dictionary, "XRefStm")) {
+      if (data.limits.basicStructureOnly) {
+        fail(ErrorCode::UNSUPPORTED, "Hybrid PDF requires the extended profile");
+      }
+
+      const auto offset = positive(*supplement);
+      if (!offset || offset >= source.size() || offset == xrefOffset ||
+          (offset > xrefOffset && (!leadingLinearization(xrefOffset) || offset >= linearizedEnd))) {
+        fail(ErrorCode::INVALID, "Invalid supplemental PDF xref locator");
+      }
+
+      // A stream supplements its own classic section before that revision is
+      // merged. Its rows override that table, while every newer revision keeps
+      // precedence over both. No page objects have been materialized yet.
+      const auto tableOffset = xrefOffset;
+      auto newer = std::move(entries);
+      entries = std::move(section);
+      xrefOffset = offset;
+      Lexer hybrid(source, budget, offset);
+      streamIndex(hybrid, source.size(), true);
+      xrefOffset = tableOffset;
+      section = std::move(entries);
+      entries = std::move(newer);
+    }
+
+    budget.allocate(2 * sizeof(std::pair<std::size_t, std::size_t>));
+    ranges.emplace_back(xrefOffset, xref.position);
     // Transfer map nodes, retaining the already selected newer revisions.
     entries.merge(section);
 
     return trailer;
   }
 
-  Value streamIndex(Lexer &xref, std::size_t start) {
+  Value streamIndex(Lexer &xref, std::size_t start, bool supplement = false) {
     // Bootstrap the last object directly. Its dictionary defines the index
     // needed for all other lookups. Its own length and filter must be direct.
     const auto id = xref.integer();
@@ -601,18 +679,22 @@ private:
     std::map<std::size_t, Entry> section;
     readXref(resources(), object, source.size(), section);
     const auto self = section.find(id);
-    if (self == section.end() || !self->second.active || self->second.packed || self->second.generation != 0 ||
-        self->second.offset != xrefOffset)
+    const auto tableSelf = entries.find(id);
+    const Entry *selfEntry = self != section.end()                      ? &self->second
+                             : supplement && tableSelf != entries.end() ? &tableSelf->second
+                                                                        : nullptr;
+    if ((!selfEntry && !supplement) || (selfEntry && (!selfEntry->active || selfEntry->packed ||
+                                                      selfEntry->generation != 0 || selfEntry->offset != xrefOffset))) {
       fail(ErrorCode::INVALID, "Missing xref self entry");
-    // Its data lies beyond the regular object area. Keep a marked stream so
-    // references to it cannot be interpreted as a second catalog dictionary.
-    Object marker;
-    marker.stream = true;
-    const auto selected = entries.find(id);
-    if (selected == entries.end() || (!selected->second.packed && selected->second.offset == xrefOffset)) {
-      objects.emplace(id, std::move(marker));
     }
-    entries.merge(section);
+
+    if (supplement) {
+      for (auto &[number, entry] : section) {
+        entries.insert_or_assign(number, std::move(entry));
+      }
+    } else {
+      entries.merge(section);
+    }
     budget.allocate(2 * sizeof(std::pair<std::size_t, std::size_t>));
     ranges.emplace_back(xrefOffset, xref.position);
     return std::move(object.value);
@@ -834,10 +916,43 @@ private:
 
     keys(node, named(type, "Pages")
                  ? std::initializer_list<std::string_view>{"Type", "Parent", "Kids", "Count", "MediaBox", "CropBox",
-                                                           "Rotate", "Resources"}
-                 : std::initializer_list<std::string_view>{
-                     "Type", "Parent", "MediaBox", "CropBox", "Rotate", "Resources", "Contents", "ArtBox", "BleedBox",
-                     "TrimBox", "StructParents", "Tabs", "LastModified", "Metadata", "Annots", "Thumb", "Group"});
+                                                           "Rotate", "Resources", "ITXT"}
+                 : std::initializer_list<std::string_view>{"Type",
+                                                           "Parent",
+                                                           "MediaBox",
+                                                           "CropBox",
+                                                           "Rotate",
+                                                           "Resources",
+                                                           "Contents",
+                                                           "ArtBox",
+                                                           "BleedBox",
+                                                           "TrimBox",
+                                                           "StructParents",
+                                                           "Tabs",
+                                                           "LastModified",
+                                                           "Metadata",
+                                                           "Annots",
+                                                           "Thumb",
+                                                           "Group",
+                                                           "PieceInfo",
+                                                           "ID",
+                                                           "PZ",
+                                                           "QITE_pageid",
+                                                           "ICNValidStructure",
+                                                           "ITXT",
+                                                           "Margins",
+                                                           "B",
+                                                           "CREO_Tools",
+                                                           "HDAG_Tools"});
+
+    if (data.limits.basicStructureOnly) {
+      for (const auto key : {"PieceInfo", "ID", "PZ", "QITE_pageid", "ICNValidStructure", "ITXT", "Margins", "B",
+                             "CREO_Tools", "HDAG_Tools"}) {
+        if (optional(node, key)) {
+          fail(ErrorCode::UNSUPPORTED, "Page metadata requires the extended PDF profile");
+        }
+      }
+    }
 
     const auto *actualParent = optional(node, "Parent");
 
@@ -896,9 +1011,17 @@ private:
         fail(ErrorCode::UNSUPPORTED, "Unsupported PDF page group");
       }
 
-      for (const auto key : {"I", "K"}) {
-        if (const auto *flag = optional(fields, key); flag && (flag->kind != Kind::BOOLEAN || flag->number != 0)) {
-          fail(ErrorCode::UNSUPPORTED, "Isolated or knockout PDF page group requires a compatible engine");
+      if (const auto *flag = optional(fields, "K"); flag && (flag->kind != Kind::BOOLEAN || flag->number != 0)) {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported PDF page knockout group");
+      }
+      // A top-level page has no previous page as its backdrop. The renderer
+      // already starts a fresh RGB surface for each page. This is not true
+      // of a nested Form XObject, which has its own isolation rules.
+      if (const auto *flag = optional(fields, "I")) {
+        const auto *space = optional(fields, "CS");
+        if (flag->kind != Kind::BOOLEAN ||
+            (flag->number != 0 && (data.limits.basicStructureOnly || !space || !named(resolve(*space), "DeviceRGB")))) {
+          fail(ErrorCode::UNSUPPORTED, "Unsupported PDF page isolation or blending color space");
         }
       }
     }

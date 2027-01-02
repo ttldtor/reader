@@ -705,6 +705,13 @@ private:
   fail(ErrorCode::INVALID_DOCUMENT, "Unknown PDF scan failure");
 }
 
+// Some writers count the end-of-line before endstream in /Length.
+// Never accept concatenated streams, arbitrary padding or a missing zlib terminator.
+bool flateEnd(std::span<const std::uint8_t> tail) {
+  return tail.empty() || (tail.size() == 1 && (tail[0] == '\n' || tail[0] == '\r')) ||
+         (tail.size() == 2 && tail[0] == '\r' && tail[1] == '\n');
+}
+
 std::vector<std::uint8_t> decodeScan(std::span<const std::uint8_t> data, reader_pdf::ImageEncoding encoding,
                                      std::size_t width, std::size_t height, unsigned components, std::stop_token stop) {
   stopped(stop);
@@ -716,7 +723,8 @@ std::vector<std::uint8_t> decodeScan(std::span<const std::uint8_t> data, reader_
     auto bytes = static_cast<mz_ulong>(count);
     auto input = static_cast<mz_ulong>(data.size());
 
-    if (mz_uncompress2(output.data(), &bytes, data.data(), &input) != MZ_OK || bytes != count || input != data.size()) {
+    if (mz_uncompress2(output.data(), &bytes, data.data(), &input) != MZ_OK || bytes != count ||
+        !flateEnd(data.subspan(input))) {
       fail(ErrorCode::INVALID_IMAGE, "Invalid PDF Flate stream or sample count");
     }
 
@@ -768,7 +776,7 @@ std::vector<std::uint8_t> inflatePdf(std::span<const std::uint8_t> input, std::s
       fail(ErrorCode::LIMIT_EXCEEDED, "Decoded PDF stream exceeds the content limit");
     }
     output.insert(output.end(), chunk.data(), chunk.data() + produced);
-    if (result == MZ_STREAM_END && !state.avail_in) {
+    if (result == MZ_STREAM_END && flateEnd(input.last(state.avail_in))) {
       return output;
     }
     if (result == MZ_MEM_ERROR) {
