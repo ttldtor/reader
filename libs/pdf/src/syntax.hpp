@@ -501,6 +501,8 @@ struct Scan {
   std::shared_ptr<const std::vector<Color>> palette;
   bool indexed{};
   bool interpolate{};
+  bool stencil{};
+  std::shared_ptr<const std::vector<std::uint8_t>> samples;
   std::array<double, 8> decode{0, 1, 0, 1, 0, 1, 0, 1};
 };
 

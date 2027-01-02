@@ -204,7 +204,7 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
   if (area.left >= area.right || area.bottom >= area.top) {
     return;
   }
-  auto samples = source.subspan(scan.offset, scan.length);
+  auto samples = scan.samples ? std::span<const std::uint8_t>(*scan.samples) : source.subspan(scan.offset, scan.length);
   std::vector<std::uint8_t> decoded;
   const auto count = byteCount(scan.width, scan.height, scan.components, budget.limits.maxDecodedBytes);
   if (scan.encoding) {
@@ -238,7 +238,9 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
       if (!(uv.x >= 0 && uv.x < 1 && uv.y >= 0 && uv.y < 1)) {
         continue;
       }
-      compositePixel(out, (y * out.width + x) * 3, sampleImage(scan, samples, uv), 1, context);
+      const auto color = sampleImage(scan, samples, uv);
+      compositePixel(out, (y * out.width + x) * 3, scan.stencil ? placement.stencilColor : color,
+                     scan.stencil ? 1 - color[0] / 255.0 : 1, context);
     }
   }
 }

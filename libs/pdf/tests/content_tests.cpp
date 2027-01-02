@@ -132,6 +132,107 @@ Color pixelColor(const Image &image, unsigned x, unsigned y) {
   return {image.pixels.at(p), image.pixels.at(p + 1), image.pixels.at(p + 2)};
 }
 
+void expandedImages() {
+  const auto imagePdf = [](std::size_t width, std::size_t height, unsigned bits, const std::string &space,
+                           const std::string &samples, const std::string &extra = {}, bool stencil = false,
+                           std::vector<std::string> more = {}) {
+    auto images = std::vector<std::string>{
+      streamBytes(samples, "/Type /XObject /Subtype /Image /Width " + std::to_string(width) + " /Height " +
+                             std::to_string(height) + (stencil ? " /ImageMask true " : " /ColorSpace " + space) +
+                             " /BitsPerComponent " + std::to_string(bits) + " " + extra)};
+    images.insert(images.end(), more.begin(), more.end());
+    return graphicsPdf("1 0 0 rg q 20 0 0 20 0 0 cm /I Do Q", "/XObject << /I 5 0 R >>", std::move(images));
+  };
+  const auto bad = [&](const std::string &source, ErrorCode expected) {
+    try {
+      open(source);
+      throw std::runtime_error("Invalid image profile accepted");
+    } catch (const Error &error) {
+      check(error.code() == expected, "Wrong image failure category");
+    }
+  };
+
+  const auto gray1 = imagePdf(3, 2, 1, "/DeviceGray", std::string{char(0xa0), char(0x40)});
+  auto image = open(gray1).renderPage(0, 3, 2);
+  check(pixelColor(image, 0, 0) == Color{255, 255, 255} && pixelColor(image, 1, 0) == Color{0, 0, 0} &&
+          pixelColor(image, 2, 0) == Color{255, 255, 255} && pixelColor(image, 0, 1) == Color{0, 0, 0} &&
+          pixelColor(image, 1, 1) == Color{255, 255, 255} && pixelColor(image, 2, 1) == Color{0, 0, 0},
+        "Packed gray row padding changed pixels");
+  image = open(imagePdf(3, 1, 2, "/DeviceGray", std::string(1, char(0x1c)))).renderPage(0, 3, 1);
+  check(pixelColor(image, 0, 0) == Color{0, 0, 0} && pixelColor(image, 1, 0) == Color{85, 85, 85} &&
+          pixelColor(image, 2, 0) == Color{255, 255, 255},
+        "Two-bit gray scale");
+  image = open(imagePdf(3, 1, 4, "/DeviceGray", std::string{char(0x18), char(0xf0)})).renderPage(0, 3, 1);
+  check(pixelColor(image, 0, 0) == Color{17, 17, 17} && pixelColor(image, 1, 0) == Color{136, 136, 136} &&
+          pixelColor(image, 2, 0) == Color{255, 255, 255},
+        "Four-bit gray scale");
+  image = open(imagePdf(2, 1, 16, "/DeviceGray", std::string{0, 0, char(255), char(255)})).renderPage(0, 2, 1);
+  check(pixelColor(image, 0, 0) == Color{0, 0, 0} && pixelColor(image, 1, 0) == Color{255, 255, 255},
+        "Sixteen-bit sample scaling");
+
+  const std::string table{0, 0, 0, char(255), 0, 0, 0, char(255), 0};
+  image = open(imagePdf(3, 1, 2, "[/Indexed /DeviceRGB 2 6 0 R]", std::string(1, char(0x18)), "", false,
+                        {streamBytes(table)})).renderPage(0, 3, 1);
+  check(pixelColor(image, 0, 0) == Color{0, 0, 0} && pixelColor(image, 1, 0) == Color{255, 0, 0} &&
+          pixelColor(image, 2, 0) == Color{0, 255, 0},
+        "Packed indexed labels were scaled as colors");
+
+  for (const bool invert : {false, true}) {
+    image = open(imagePdf(3, 1, 1, "", std::string(1, char(0xa0)), invert ? "/Decode [1 0]" : "", true))
+              .renderPage(0, 3, 1);
+    check(pixelColor(image, 0, 0) == (invert ? Color{255, 0, 0} : Color{255, 255, 255}) &&
+            pixelColor(image, 1, 0) == (invert ? Color{255, 255, 255} : Color{255, 0, 0}) &&
+            pixelColor(image, 2, 0) == pixelColor(image, 0, 0),
+          "Stencil transparency, paint color or inversion changed");
+  }
+
+  const Inflate copy = [](auto bytes, std::size_t limit, auto stop) {
+    check(!stop.stop_requested() && bytes.size() <= limit, "Incorrect predictor inflation cap");
+
+    return std::vector<std::uint8_t>(bytes.begin(), bytes.end());
+  };
+  const auto expand = [&](const std::string &source) {
+    return Document::open({source.begin(), source.end()}, {}, {}, copy);
+  };
+  const auto predictor = [&](const std::string &samples, unsigned value, unsigned bits = 8) {
+    return imagePdf(3, 2, bits, "/DeviceGray", samples,
+                    "/Filter /FlateDecode /DecodeParms << /Predictor " + std::to_string(value) +
+                      " /Columns 3 /Colors 1 /BitsPerComponent " + std::to_string(bits) + " >>");
+  };
+  for (auto number : {12u, 15u}) {
+    const std::string packed = number == 12 ? std::string{2, 10, 20, 30, 2, 5, 5, 5}
+                                          : std::string{1, 10, 10, 10, 4, 5, 5, 5};
+    image = expand(predictor(packed, number)).renderPage(0, 3, 2);
+    check(pixelColor(image, 0, 0) == Color{10, 10, 10} && pixelColor(image, 2, 0) == Color{30, 30, 30} &&
+            pixelColor(image, 0, 1) == Color{15, 15, 15} && pixelColor(image, 2, 1) == Color{35, 35, 35},
+          "PNG predictor reconstruction");
+  }
+  image = expand(predictor(std::string{10, 10, 10, 15, 10, 10}, 2)).renderPage(0, 3, 2);
+  check(pixelColor(image, 2, 0) == Color{30, 30, 30} && pixelColor(image, 2, 1) == Color{35, 35, 35},
+        "TIFF horizontal sample differencing");
+  image = expand(predictor(std::string{char(0xe0), char(0x60)}, 2, 1)).renderPage(0, 3, 2);
+  check(pixelColor(image, 0, 0) == Color{255, 255, 255} && pixelColor(image, 1, 0) == Color{0, 0, 0} &&
+          pixelColor(image, 2, 0) == Color{255, 255, 255}, "Packed TIFF differencing");
+
+  const auto color = imagePdf(1, 1, 8, "[/ICCBased 6 0 R]", std::string{char(40), char(100), char(200)}, "", false,
+                              {streamBytes("Original profile placeholder", "/N 3 /Alternate /DeviceRGB /Range [0 1 0 1 0 1]")});
+  check(pixelColor(open(color).renderPage(0, 1, 1), 0, 0) == Color{40, 100, 200}, "ICCBased alternate components");
+  bad(imagePdf(1, 1, 8, "[/ICCBased 6 0 R]", std::string(1, char(40)), "", false,
+               {streamBytes("", "/N 1 /Alternate /DeviceRGB")}), ErrorCode::INVALID);
+  bad(imagePdf(1, 1, 8, "[/ICCBased 6 0 R]", std::string(1, char(40)), "", false,
+               {streamBytes("", "/N 1 /Range [-1 1]")}), ErrorCode::UNSUPPORTED);
+  bad(imagePdf(2, 2, 1, "/DeviceGray", std::string(1, char(255))), ErrorCode::INVALID);
+  bad(imagePdf(1, 1, 1, "", std::string(1, 0), "/Decode [0 0]", true), ErrorCode::INVALID);
+
+  bool failed{};
+  try {
+    expand(predictor(std::string{2, 10, 20, 30, 2, 5, 5}, 12));
+  } catch (const Error &error) {
+    failed = error.code() == ErrorCode::INVALID;
+  }
+  check(failed, "Truncated PNG predictor row accepted");
+}
+
 void indexedPaletteSize() {
   const auto indexed = [](const std::string &table) {
     return open(graphicsPdf(
@@ -346,6 +447,7 @@ void content() {
   outlineBudget();
   sharedFontPages();
   denseText();
+  expandedImages();
   indexedPaletteSize();
   graphicsPrograms();
   boundedClipMasks();

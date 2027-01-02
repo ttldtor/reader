@@ -139,6 +139,7 @@ struct Placement {
   Matrix transform;
   Box clip;
   Effects effects;
+  Color stencilColor{};
 };
 
 struct Glyph;
