@@ -162,13 +162,31 @@ public:
       if (std::string_view("0123456789.+-/[(<").find(ch) != std::string_view::npos) {
         if (args.size() >= 64)
           fail(ErrorCode::LIMIT, "Too many PDF operands");
-        args.push_back(operand(lexer.parse(0, false), r.budget));
+        const bool reuse = !r.budget.limits.basicStructureOnly;
+        if (reuse && args.size() == args.capacity()) {
+          const auto slots = args.empty() ? std::size_t{4} : args.size() * 2;
+          r.budget.allocate(slots * sizeof(TextOperand));
+          args.reserve(slots);
+        }
+        if (reuse && std::string_view("0123456789.+-").find(ch) != std::string_view::npos) {
+          // Stream coordinates directly into a bounded reusable operand slot.
+          // No syntax tree node is created. Charge both the token and its bytes.
+          r.budget.charge();
+          auto &arg = args.emplace_back();
+          arg.number = Lexer::number(lexer.word());
+        } else {
+          args.push_back(operand(lexer.parse(0, false), r.budget));
+        }
         continue;
       }
       if (delimiter(static_cast<unsigned char>(ch)))
         fail(ErrorCode::INVALID, "Unexpected PDF content delimiter");
       const auto op = lexer.word();
-      execute(op, args, local, f, depth);
+      if (op == "BI" && !r.budget.limits.basicStructureOnly && args.empty() && !f.text.active) {
+        inlineImage(lexer, f.state.graphics);
+      } else {
+        execute(op, args, local, f, depth);
+      }
       args.clear();
     }
     if (!args.empty() || !f.stack.empty() || f.text.active || f.path.clipping || !f.path.contours.empty() ||
@@ -185,6 +203,20 @@ private:
   std::shared_ptr<std::set<const Object *>> forms;
   std::map<const Dictionary *, std::shared_ptr<const std::vector<Color>>> shadingTables;
 
+  // Resource dictionaries are stable for this page compilation only.
+  std::map<const Value *, ColorSpace> colorSpaces;
+
+  ColorSpace namedColorSpace(const Dictionary &local, std::string_view name) {
+    const auto &entry = resource(r, local, "ColorSpace", name);
+    if (const auto it = colorSpaces.find(&entry); it != colorSpaces.end()) {
+      return it->second;
+    }
+    auto selected = colorSpace(r, entry);
+    r.budget.allocate(sizeof(ColorSpace) + 8 * sizeof(void *));
+    colorSpaces.emplace(&entry, selected);
+    return selected;
+  }
+
   Letter lookup(const Dictionary &local, std::string_view name, std::string_view bytes) {
     const auto &dictionary = r.dictionary(resource(r, local, "Font", name));
     auto it = fonts.find(&dictionary);
@@ -195,19 +227,97 @@ private:
     return it->second(bytes);
   }
 
+  void placeImage(Scan image, const Style &style) {
+    checkMatrix(style.ctm);
+    if (std::abs(style.ctm.a * style.ctm.d - style.ctm.b * style.ctm.c) < 1e-12) {
+      fail(ErrorCode::UNSUPPORTED, "Degenerate image matrix");
+    }
+    r.budget.allocate(2 * (sizeof(Scan) + sizeof(Item)));
+    page.scene.emplace_back(Placement{page.images.size(), style.ctm, style.clip, style.effects, style.fill});
+    page.images.push_back(std::move(image));
+  }
+
+  void inlineImage(Lexer &lexer, const Style &style) {
+    Dictionary fields;
+    while (!lexer.take("ID")) {
+      auto name = lexer.name();
+      if (name == "Width") name = "W";
+      if (name == "Height") name = "H";
+      if (name == "BitsPerComponent") name = "BPC";
+      if (name == "ImageMask") name = "IM";
+      if (name == "ColorSpace") name = "CS";
+      if (name != "W" && name != "H" && name != "BPC" && name != "IM" && name != "CS") {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported inline image parameter");
+      }
+      if (!fields.emplace(std::move(name), lexer.parse(0, false)).second) {
+        fail(ErrorCode::INVALID, "Duplicate inline image parameter");
+      }
+    }
+
+    Scan scan;
+    scan.width = positive(required(fields, "W"));
+    scan.height = positive(required(fields, "H"));
+    if (const auto *mask = optional(fields, "IM")) {
+      if (mask->kind != Kind::BOOLEAN) {
+        fail(ErrorCode::INVALID, "Invalid inline image mask");
+      }
+      scan.stencil = mask->number != 0;
+    }
+    if (scan.stencil) {
+      if (optional(fields, "CS")) {
+        fail(ErrorCode::INVALID, "Inline stencil specifies a color space");
+      }
+      scan.components = 1;
+    } else {
+      const auto &cs = required(fields, "CS");
+      if (named(cs, "CMYK") || named(cs, "DeviceCMYK")) {
+        scan.components = 4;
+      } else if (named(cs, "RGB") || named(cs, "DeviceRGB")) {
+        scan.components = 3;
+      } else if (named(cs, "G") || named(cs, "DeviceGray")) {
+        scan.components = 1;
+      } else {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported inline image color space");
+      }
+    }
+    const auto *precision = optional(fields, "BPC");
+    const auto bits = precision ? positive(*precision) : 1;
+    if (bits != (scan.stencil ? 1u : 8u)) {
+      fail(ErrorCode::UNSUPPORTED, "Unsupported inline sample precision");
+    }
+    const auto count = byteCount(scan.width, scan.height, scan.components, r.budget.limits.maxDecodedBytes);
+    const auto size = scan.stencil ? ((scan.width + 7) / 8) * scan.height : count;
+    // Unfiltered data has an exact length. A binary EI sequence inside
+    // the samples is not a terminator. Only consume the ID separator.
+    auto &pos = lexer.position;
+    const auto input = lexer.input;
+    if (pos == input.size() || !space(static_cast<unsigned char>(input[pos]))) {
+      fail(ErrorCode::INVALID, "Missing inline image separator");
+    }
+    pos += input.substr(pos).starts_with("\r\n") ? 2 : 1;
+    if (size >= input.size() - pos || !space(static_cast<unsigned char>(input[pos + size]))) {
+      fail(ErrorCode::INVALID, "Truncated inline image");
+    }
+    Resources local = r;
+    local.bytes = {reinterpret_cast<const std::uint8_t *>(input.data() + pos), size};
+    pos += size;
+    if (!lexer.take("EI")) {
+      fail(ErrorCode::INVALID, "Missing inline image terminator");
+    }
+    Object object;
+    object.streamLength = size;
+    r.budget.allocate(sizeof(std::vector<std::uint8_t>) + 64);
+    scan.samples = std::make_shared<const std::vector<std::uint8_t>>(
+        imageSamples(local, object, scan, static_cast<unsigned>(bits), 1));
+    placeImage(std::move(scan), style);
+  }
+
   void xobject(const Dictionary &local, const std::string &name, const State &parent, std::size_t depth) {
     const auto &object = r.stream(resource(r, local, "XObject", name));
     const auto &fields = object.value.dictionary;
     const auto &type = required(fields, "Subtype");
     if (named(type, "Image")) {
-      const auto &style = parent.graphics;
-      checkMatrix(style.ctm);
-      if (std::abs(style.ctm.a * style.ctm.d - style.ctm.b * style.ctm.c) < 1e-12) {
-        fail(ErrorCode::UNSUPPORTED, "Degenerate image matrix");
-      }
-      r.budget.allocate(2 * (sizeof(Scan) + sizeof(Item)));
-      page.scene.emplace_back(Placement{page.images.size(), style.ctm, style.clip, style.effects, style.fill});
-      page.images.push_back(imageSource(r, object));
+      placeImage(imageSource(r, object), parent.graphics);
       return;
     }
     if (!named(type, "Form"))
@@ -606,8 +716,7 @@ private:
         Value direct;
         direct.kind = Kind::NAME;
         direct.text = args[0].text;
-        const auto &v = direct.text.starts_with("Device") ? direct : resource(r, local, "ColorSpace", direct.text);
-        auto selected = colorSpace(r, v);
+        auto selected = direct.text.starts_with("Device") ? colorSpace(r, direct) : namedColorSpace(local, direct.text);
         std::array<double, 4> initial{};
         if (selected.process[0]) {
           initial.fill(1);

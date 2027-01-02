@@ -309,6 +309,7 @@ struct Edge {
 struct Crossing {
   double x;
   int winding;
+  const Edge *source;
 };
 
 // Reuse small coverage blocks across rows. The list records only blocks touched
@@ -463,7 +464,6 @@ struct FillBuffers {
   std::vector<std::pair<double, double>> rowBands;
   std::vector<Crossing> crossings;
   std::vector<double> levels;
-  std::vector<const Edge *> rowEdges;
   CoverageRow coverage;
 };
 
@@ -485,7 +485,7 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
           const Matrix &toPixels, const Charge &charge, FillBuffers &buffers, const Matrix *glyph = nullptr,
           const PaintContext &context = {}) {
   constexpr unsigned VERTICAL_SAMPLES = 4;
-  auto &[edges, rowBands, crossings, levels, rowEdges, coverage] = buffers;
+  auto &[edges, rowBands, crossings, levels, coverage] = buffers;
   std::size_t count{};
   for (const auto &contour : contours) {
     account(charge, 1);
@@ -497,7 +497,7 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
     }
   }
 
-  rowEdges.clear();
+  crossings.clear();
   resetBuffer(edges, count, charge);
   resetBuffer(rowBands, contours.size(), charge);
   const auto mapPoint = [&](Point p) {
@@ -598,7 +598,6 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
 
   resetBuffer(crossings, edges.size(), charge);
   resetBuffer(levels, edges.size(), charge);
-  resetBuffer(rowEdges, edges.size(), charge);
 
   account(charge, edges.size());
 
@@ -614,6 +613,59 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
     return a < b;
   });
   levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
+  // Keep the crossing order between successive sample lines. Edges remain
+  // stationary in memory after sorting and no crossing escapes this fill.
+  const auto lower = [](const Edge &edge) { return std::min(edge.a.y, edge.b.y); };
+  std::sort(edges.begin(), edges.end(), [&](const Edge &a, const Edge &b) {
+    account(charge, 1);
+    return lower(a) < lower(b);
+  });
+  auto pending = edges.begin();
+  const auto updateCrossings = [&](double y) {
+    while (pending != edges.end() && lower(*pending) <= y) {
+      account(charge, 1);
+      crossings.push_back({0, pending->b.y > pending->a.y ? 1 : -1, &*pending});
+      ++pending;
+    }
+    std::size_t active{};
+    std::size_t ordered = crossings.size();
+    chargedItems(crossings, charge, [&](Crossing hit) {
+      const auto &edge = *hit.source;
+      if (std::max(edge.a.y, edge.b.y) <= y) {
+        return;
+      }
+      hit.x = edge.a.x + (y - edge.a.y) / (edge.b.y - edge.a.y) * (edge.b.x - edge.a.x);
+      if (active && hit.x < crossings[active - 1].x) {
+        ordered = std::min(ordered, active);
+      }
+      crossings[active++] = hit;
+    });
+    crossings.resize(active);
+    const auto byX = [&](const Crossing &a, const Crossing &b) {
+      account(charge, 1);
+      return a.x < b.x;
+    };
+    // A vertex normally changes just one edge. Repair a short disorder
+    // locally and fall back to a full sort before shifts become quadratic.
+    auto shifts = active * 2;
+    for (auto i = ordered; i < active; ++i) {
+      const auto hit = crossings[i];
+      if (!byX(hit, crossings[i - 1])) {
+        continue;
+      }
+      const auto end = crossings.begin() + i;
+      const auto position = std::upper_bound(crossings.begin(), end, hit, byX);
+      const auto distance = static_cast<std::size_t>(end - position);
+      if (distance > shifts) {
+        std::sort(crossings.begin(), crossings.end(), byX);
+        break;
+      }
+      account(charge, distance);
+      shifts -= distance;
+      std::move_backward(position, end, end + 1);
+      *position = hit;
+    }
+  };
   auto nextLevel = levels.begin();
 
   for (const auto band : rowBands) {
@@ -622,15 +674,6 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
 
       const auto rowTop = std::min(top, static_cast<double>(y) + 1);
       auto sliceBottom = std::max(bottom, static_cast<double>(y));
-
-      // Freeze the edge vector before borrowing from it. Only edges that
-      // overlap this pixel row can intersect any of its sample lines.
-      rowEdges.clear();
-      chargedItems(edges, charge, [&](const Edge &edge) {
-        if (std::min(edge.a.y, edge.b.y) < rowTop && std::max(edge.a.y, edge.b.y) > sliceBottom) {
-          rowEdges.push_back(&edge);
-        }
-      });
 
       while (sliceBottom < rowTop) {
         while (nextLevel != levels.end() && *nextLevel <= sliceBottom) {
@@ -644,23 +687,7 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
 
         for (unsigned sample = 0; sample < samples; ++sample) {
           account(charge, 1);
-          crossings.clear();
-
-          const auto scanY = sliceBottom + (sample + 0.5) * weight;
-
-          chargedItems(rowEdges, charge, [&](const Edge *candidate) {
-            const auto &edge = *candidate;
-
-            if ((edge.a.y <= scanY && edge.b.y > scanY) || (edge.b.y <= scanY && edge.a.y > scanY)) {
-              const auto x = edge.a.x + (scanY - edge.a.y) / (edge.b.y - edge.a.y) * (edge.b.x - edge.a.x);
-              crossings.push_back({x, edge.b.y > edge.a.y ? 1 : -1});
-            }
-          });
-
-          std::sort(crossings.begin(), crossings.end(), [&](const auto &a, const auto &b) {
-            account(charge, 1);
-            return a.x < b.x;
-          });
+          updateCrossings(sliceBottom + (sample + 0.5) * weight);
 
           int winding{};
           double start{};

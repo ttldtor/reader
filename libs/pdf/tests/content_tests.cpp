@@ -152,6 +152,32 @@ void expandedImages() {
     }
   };
 
+  // Page information followed by one immediate generic region, white
+  // center on a black 3x3 canvas. Exercise both grayscale and stencil use.
+  const std::string jbig2{
+      "\x00\x00\x00\x01\x30\x00\x01\x00\x00\x00\x13\x00\x00\x00\x03\x00\x00\x00"
+      "\x03\x00\x00\x00\x00\x00\x00\x00\x00\x44\x00\x00\x00\x00\x00\x02\x26\x00"
+      "\x01\x00\x00\x00\x1e\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00"
+      "\x00\x00\x01\x04\x00\x00\xff\x00\xff\x00\xff\x00\xff\x84\xc7\xff\xac", 71};
+  const auto bilevel = imagePdf(3, 3, 1, "/DeviceGray", jbig2,
+      "/Filter [/JBIG2Decode] /DecodeParms [<< /JBIG2Globals 6 0 R >>]", false, {streamBytes("")});
+  const auto grayPage = open(bilevel).renderPage(0, 3, 3);
+  check(pixelColor(grayPage, 0, 0) == Color{0, 0, 0} && pixelColor(grayPage, 1, 1) == Color{255, 255, 255},
+        "JBIG2 grayscale polarity");
+  const auto stencilPage = open(imagePdf(3, 3, 1, "", jbig2, "/Filter /JBIG2Decode /Decode [1 0]", true))
+                               .renderPage(0, 3, 3);
+  check(pixelColor(stencilPage, 0, 0) == Color{255, 255, 255} && pixelColor(stencilPage, 1, 1) == Color{255, 0, 0},
+        "JBIG2 stencil inversion");
+  bad(imagePdf(3, 3, 8, "/DeviceGray", jbig2, "/Filter /JBIG2Decode"), ErrorCode::UNSUPPORTED);
+
+  const auto inlineRgb = open(graphicsPdf("20 0 0 20 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 ID\r\n EI EI", ""));
+  check(pixelColor(inlineRgb.renderPage(0, 3, 3), 1, 1) == Color{32, 69, 73}, "Inline binary EI and whitespace");
+  const auto inlineMask = open(graphicsPdf("1 0 0 rg 20 0 0 20 0 0 cm BI /W 2 /H 1 /IM true ID @ EI", ""));
+  const auto maskPixels = inlineMask.renderPage(0, 2, 1);
+  check(pixelColor(maskPixels, 0, 0) == Color{255, 0, 0} && pixelColor(maskPixels, 1, 0) == Color{255, 255, 255},
+        "Inline mask row padding");
+  bad(graphicsPdf("BI /W 2 /H 1 /CS /RGB /BPC 8 ID abc EI", ""), ErrorCode::INVALID);
+
   const auto gray1 = imagePdf(3, 2, 1, "/DeviceGray", std::string{char(0xa0), char(0x40)});
   auto image = open(gray1).renderPage(0, 3, 2);
   check(pixelColor(image, 0, 0) == Color{255, 255, 255} && pixelColor(image, 1, 0) == Color{0, 0, 0} &&

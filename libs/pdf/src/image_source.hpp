@@ -63,6 +63,29 @@ void faxParameters(const Resources &r, const Dictionary &values, Scan &scan, uns
   }
 }
 
+void jbig2Parameters(const Resources &r, const Dictionary &values, Scan &scan, unsigned bits) {
+  if (r.budget.limits.basicStructureOnly || bits != 1 || scan.components != 1) {
+    fail(ErrorCode::UNSUPPORTED, "JBIG2 requires one-bit single-channel samples in the extended profile");
+  }
+  const auto *parameters = optional(values, "DecodeParms");
+  if (!parameters) {
+    return;
+  }
+  const auto &p = r.resolve(*parameters);
+  const auto &entry = p.kind == Kind::ARRAY && p.array.size() == 1 ? r.resolve(p.array[0]) : p;
+  if (entry.kind == Kind::NULL_VALUE) {
+    return;
+  }
+  const auto &fields = r.dictionary(entry);
+  keys(fields, {"JBIG2Globals"});
+  if (const auto *globals = optional(fields, "JBIG2Globals")) {
+    const auto &object = r.stream(*globals);
+    keys(object.value.dictionary, {"Length", "Filter"});
+    r.budget.allocate(sizeof(std::vector<std::uint8_t>) + 64);
+    scan.jbig2Globals = std::make_shared<const std::vector<std::uint8_t>>(r.read(object));
+  }
+}
+
 bool imageFilter(const Resources &r, const Dictionary &values, Scan &scan) {
   bool outerFlate{};
   if (const auto *filter = optional(values, "Filter")) {
@@ -78,6 +101,8 @@ bool imageFilter(const Resources &r, const Dictionary &values, Scan &scan) {
       scan.encoding = ImageEncoding::FLATE;
     } else if (named(name, "CCITTFaxDecode")) {
       scan.fax = true;
+    } else if (named(name, "JBIG2Decode")) {
+      scan.jbig2 = true;
     } else if (named(name, "JPXDecode")) {
       scan.encoding = ImageEncoding::JPX;
     } else {
@@ -330,6 +355,13 @@ Scan imageSource(const Resources &r, const Object &image) {
 
   const auto count = byteCount(scan.width, scan.height, scan.components, r.budget.limits.maxDecodedBytes);
   const auto outerFlate = imageFilter(r, values, scan);
+  if (const auto *mask = optional(values, "SMaskInData"); mask && scalar(r, *mask) != 0) {
+    fail(ErrorCode::UNSUPPORTED, "Embedded JPEG 2000 alpha is unsupported");
+  }
+  if (scan.jbig2) {
+    jbig2Parameters(r, values, scan, static_cast<unsigned>(bits));
+    return scan;
+  }
   if (scan.fax) {
     faxParameters(r, values, scan, static_cast<unsigned>(bits));
     return scan;
@@ -355,10 +387,6 @@ Scan imageSource(const Resources &r, const Object &image) {
     scan.encoding.reset();
   } else if (!scan.encoding && scan.length != count) {
     fail(ErrorCode::INVALID, "PDF image stream size mismatch");
-  }
-
-  if (const auto *mask = optional(values, "SMaskInData"); mask && scalar(r, *mask) != 0) {
-    fail(ErrorCode::UNSUPPORTED, "Embedded JPEG 2000 alpha is unsupported");
   }
 
   return scan;
