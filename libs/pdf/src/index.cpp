@@ -81,10 +81,13 @@ void unfilterRows(std::vector<std::uint8_t> &bytes, const Value &parameters, std
 
 void readXref(const Resources &r, Object &object, std::size_t offset, std::map<std::size_t, Entry> &entries) {
   auto &fields = object.value.dictionary;
-  keys(fields,
-       {"Type", "Size", "Root", "Info", "ID", "W", "Index", "Filter", "Length", "DecodeParms", "Prev", "Encrypt"});
+  keys(fields, {"Type", "Size", "Root", "Info", "ID", "W", "Index", "Filter", "Length", "DecodeParms", "Prev",
+                "Encrypt", "Compress", "DocChecksum"});
   if (!object.stream || !named(required(fields, "Type"), "XRef"))
     fail(ErrorCode::INVALID, "Expected PDF xref stream");
+  if (r.budget.limits.basicStructureOnly && (optional(fields, "Compress") || optional(fields, "DocChecksum"))) {
+    fail(ErrorCode::UNSUPPORTED, "Xref metadata requires the extended PDF profile");
+  }
   const auto count = positive(required(fields, "Size"));
   if (count > r.budget.limits.maxObjects)
     fail(ErrorCode::LIMIT, "PDF cross-reference limit exceeded");
