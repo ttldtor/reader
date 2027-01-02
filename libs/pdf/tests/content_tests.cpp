@@ -257,6 +257,38 @@ void graphicsPrograms() {
   check(pixelColor(image, 2, 2) == Color{0, 174, 239}, "Four-channel image conversion");
 }
 
+void alignedScans() {
+  const std::string pixels{char(255), 0, 0, 0, char(255), 0, 0, 0, char(255), char(255), char(255), 0};
+  const auto image = streamBytes(pixels, "/Type /XObject /Subtype /Image /Width 2 /Height 2 "
+                                         "/BitsPerComponent 8 /ColorSpace /DeviceRGB");
+  // Exercise several column strips, fractional clip edges, a reflected axis
+  // and a sample exactly at the boundary between the two source columns.
+  const auto page =
+    open(graphicsPdf("1.5 0 17 20 re W n -20 0 0 20 20 0 cm /I Do", "/XObject << /I 5 0 R >>", {image}));
+  const auto out = page.renderPage(0, 1201, 4);
+  for (unsigned y = 0; y < out.height; ++y) {
+    for (unsigned x = 0; x < out.width; ++x) {
+      Color expected{255, 255, 255};
+      if (x >= 90 && x < 1111) {
+        if (y < 2) {
+          expected = x <= 600 ? Color{0, 255, 0} : Color{255, 0, 0};
+        } else {
+          expected = x <= 600 ? Color{255, 255, 0} : Color{0, 0, 255};
+        }
+      }
+      check(pixelColor(out, x, y) == expected, "Reflected image or clip across strip boundaries");
+    }
+  }
+
+  const auto gray = streamBytes(std::string{0, char(255)}, "/Type /XObject /Subtype /Image /Width 2 /Height 1 "
+                                                           "/BitsPerComponent 8 /ColorSpace /DeviceGray /Decode [1 0]");
+  const auto alpha = open(graphicsPdf("1 0 0 rg 0 0 20 20 re f /G gs 20 0 0 20 0 0 cm /I Do",
+                                      "/ExtGState << /G << /ca 0.5 >> >> /XObject << /I 5 0 R >>", {gray}));
+  const auto blended = alpha.renderPage(0, 1026, 2);
+  check(pixelColor(blended, 512, 0) == Color{255, 128, 128} && pixelColor(blended, 513, 0) == Color{128, 0, 0},
+        "Aligned sample decode or alpha compositing");
+}
+
 void boundedClipMasks() {
   std::string source;
   for (int i = 0; i < 100; ++i) {
@@ -362,6 +394,7 @@ void content() {
 
 int main() {
   try {
+    alignedScans();
     content();
     text();
     return 0;
