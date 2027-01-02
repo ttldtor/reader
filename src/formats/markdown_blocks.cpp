@@ -809,6 +809,16 @@ private:
     return result;
   }
 
+  bool continuesNote(Line line) {
+    const auto text = trim(line.text);
+
+    if (text.empty() || (text.starts_with('[') && text.find("]:") != std::string_view::npos)) {
+      return false;
+    }
+
+    return !startsBlock(line) && setextHeading(line.text) == 0;
+  }
+
   // Definitions are collected before the current container is rendered, allowing
   // forward references without retaining any borrowed slice in the final model.
   std::vector<Line> definitions(const std::vector<Line> &lines) {
@@ -885,6 +895,11 @@ private:
             appendScratch(note.lines, stripColumns(next, 4));
             ++index;
           } else if (blank(next) && index + 2 < lines.size() && indentation(lines[index + 2].text) >= 4) {
+            appendScratch(note.lines, next);
+            ++index;
+          } else if (continuesNote(next)) {
+            // Lazy continuation belongs to the note even when the definition
+            // line has no text. Preserve its own source location for navigation.
             appendScratch(note.lines, next);
             ++index;
           } else {
