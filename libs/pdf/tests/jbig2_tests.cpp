@@ -70,8 +70,10 @@ std::vector<std::uint8_t> sample(unsigned pattern) {
   append(region, pattern << 1, 1);
   const unsigned count = pattern == 0 ? 4 : 1;
   for (unsigned n = 0; n < count; ++n) {
-    append(region, 0, 1);
-    append(region, 255, 1);
+    constexpr int dx[] = {3, -3, 2, -2};
+    constexpr int dy[] = {-1, -1, -2, -2};
+    append(region, static_cast<std::uint8_t>(pattern == 0 ? dx[n] : pattern == 1 ? 3 : 2), 1);
+    append(region, static_cast<std::uint8_t>(pattern == 0 ? dy[n] : -1), 1);
   }
   auto data = hex("84c7ffac");
   region.insert(region.end(), data.begin(), data.end());
@@ -210,11 +212,31 @@ void huffmanSymbols() {
   }
 }
 
+void genericMmr() {
+  std::vector<std::uint8_t> data, page, region;
+  for (unsigned n : {3, 3, 0, 0})
+    append(page, n, 4);
+  append(page, 0x44, 1);
+  append(page, 0, 2);
+  add(data, 1, 48, page);
+  for (unsigned n : {2, 2, 1, 1})
+    append(region, n, 4);
+  append(region, 4, 1);
+  append(region, 1, 1);
+  // Two all-white rows use the vertical-zero code on the initial white row.
+  region.push_back(0xc0);
+  add(data, 2, 39, region);
+  Budget budget;
+  const auto pixels = decodeJbig2(data, {}, 3, 3, budget);
+  check(pixels == std::vector<std::uint8_t>{0, 0, 0, 0, 255, 255, 0, 255, 255}, "MMR generic region polarity");
+}
+
 int main() {
   try {
     arithmetic();
     generic();
     huffmanSymbols();
+    genericMmr();
     return 0;
   } catch (std::exception const &e) {
     std::cerr << e.what() << '\n';
