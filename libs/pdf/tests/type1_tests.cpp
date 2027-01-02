@@ -104,7 +104,24 @@ void accentAndFlex() {
   type1Append(flex, type1Command({}, 1217));
   type1Append(flex, type1Command({}, 1233));
   type1Append(flex, type1Command({}, 14));
-  check(load(makeType1Fixture({{"A", flex}}))(65, {}).contours[0].size() > 10, "Type 1 flex outline");
+  auto direct = type1Command({0, 600}, 13);
+  type1Append(direct, type1Command({0, 0}, 21));
+  type1Append(direct, type1Command({100, 20, 100, 100, 100, 0}, 8));
+  type1Append(direct, type1Command({100, 0, 100, -100, 100, 0}, 8));
+  type1Append(direct, type1Command({}, 14));
+  const auto flexGlyph = load(makeType1Fixture({{"A", flex}}))(65, {});
+  const auto directGlyph = load(makeType1Fixture({{"A", direct}}))(65, {});
+  check(flexGlyph.contours.size() == directGlyph.contours.size(), "Type 1 flex contour count");
+
+  for (std::size_t i = 0; i < flexGlyph.contours.size(); ++i) {
+    check(flexGlyph.contours[i].size() == directGlyph.contours[i].size(), "Type 1 flex point count");
+
+    for (std::size_t j = 0; j < flexGlyph.contours[i].size(); ++j) {
+      check(flexGlyph.contours[i][j].x == directGlyph.contours[i][j].x &&
+              flexGlyph.contours[i][j].y == directGlyph.contours[i][j].y,
+            "Type 1 flex differs from its explicit cubic curves");
+    }
+  }
 
   auto hint = type1Command({0, 600}, 13);
   type1Append(hint, type1Command({0, 1, 3}, 1216));
@@ -186,6 +203,36 @@ void contracts() {
   }
 
   check(escaped, "Type 1 glyph callback exception changed");
+
+  Budget limited;
+  limited.limits.maxWorkUnits = 1;
+  rejects(
+    [&] {
+      (void)font(65, [&](std::size_t work, std::size_t storage) {
+        limited.charge(work);
+        limited.allocate(storage);
+      });
+    },
+    ErrorCode::LIMIT);
+
+  std::stop_source cancellation;
+  Budget cancelledBudget;
+  cancelledBudget.stop = cancellation.get_token();
+  cancellation.request_stop();
+  rejects(
+    [&] {
+      (void)font(65, [&](std::size_t work, std::size_t storage) {
+        cancelledBudget.charge(work);
+        cancelledBudget.allocate(storage);
+      });
+    },
+    ErrorCode::CANCELLED);
+
+  auto transient = fixture;
+  auto retained = makeType1(std::move(transient.bytes), transient.clear, transient.encrypted, {}, false, false, {});
+  transient = {};
+  font = {};
+  check(retained(65, {}).contours.size() == 1, "Type 1 retained borrowed source data");
 }
 
 void pdfIntegration() {
