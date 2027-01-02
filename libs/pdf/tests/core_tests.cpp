@@ -293,6 +293,7 @@ void linearizedClassification() {
     return source;
   };
   const auto linearized = reader_pdf::test::linearizedPdf();
+  pixel(open(replace(linearized, "/Linearized 1.0", "/Linearized 1.1")).renderPage(0, 2, 2), 0, 0, {255, 0, 0});
   const auto document = open(linearized);
   check(document.pages().size() == 1, "Classic linearized page count changed");
   pixel(document.renderPage(0, 2, 2), 0, 0, {255, 0, 0});
@@ -337,6 +338,36 @@ void linearizedClassification() {
   reject(replace(linearized, objectOffset + " 00000 n ", "0000000000 00000 n "), ErrorCode::INVALID);
   reject(replace(linearized, objectOffset + " 00000 n ", "9999999999 00000 n "), ErrorCode::INVALID);
   reject(replace(linearized, objectOffset + " 00000 n ", objectOffset + " 65536 n "), ErrorCode::INVALID);
+  // A row in the original revision cannot select an object appended after
+  // its declared length, even when the appended object has a matching header.
+  auto escaped = linearized;
+  const auto escapedCatalog = escaped.size();
+  escaped += "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+  const auto escapedIndex = escaped.size();
+  escaped += "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 8 /Prev " + std::to_string(previous) +
+             " >>\nstartxref\n" + std::to_string(escapedIndex) + "\n%%EOF\n";
+  std::ostringstream escapedRow;
+  escapedRow << std::setfill('0') << std::setw(10) << escapedCatalog;
+  escaped.replace(rowsAt, 10, escapedRow.str());
+  reject(escaped, ErrorCode::INVALID);
+
+  // The main section of a linearized file is not another first-page section.
+  // It cannot gain permission to point forward by following the first one.
+  auto extraForward = linearized;
+  const auto main = std::stoull(extraForward.substr(extraForward.find("/Prev ") + 6, 10));
+  const auto mainTrailer = extraForward.find("trailer\n<<", main);
+  const auto insertion = extraForward.find(" >>", mainTrailer);
+  extraForward.insert(insertion, " /Prev 0000000000");
+  const auto extraIndex = extraForward.size();
+  extraForward += "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n" +
+                  std::to_string(previous) + "\n%%EOF\n";
+  std::ostringstream extraOffset, extraLength;
+  extraOffset << std::setfill('0') << std::setw(10) << extraIndex;
+  extraLength << std::setfill('0') << std::setw(10) << extraForward.size();
+  extraForward.replace(extraForward.find("/Prev ", mainTrailer) + 6, 10, extraOffset.str());
+  extraForward.replace(lengthAt, 10, extraLength.str());
+  reject(extraForward, ErrorCode::INVALID);
+
   const auto prevAt = linearized.find("/Prev ") + 6;
   reject(replace(linearized, linearized.substr(prevAt, 10), "0000000000"), ErrorCode::INVALID);
   reject(replace(linearized, linearized.substr(prevAt, 10), "9999999999"), ErrorCode::INVALID);

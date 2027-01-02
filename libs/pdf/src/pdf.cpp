@@ -402,6 +402,7 @@ private:
   }
 
   bool linearizedStreams{};
+  std::size_t linearizedEnd{};
 
   bool leadingLinearization(std::size_t firstIndex) {
     Lexer first(source.substr(0, firstIndex), budget);
@@ -422,7 +423,8 @@ private:
     const auto *version = optional(parameters.dictionary, "Linearized");
     const auto *length = optional(parameters.dictionary, "L");
 
-    if (first.position != firstIndex || !version || version->kind != Kind::NUMBER || version->number != 1 || !length) {
+    if (first.position != firstIndex || !version || version->kind != Kind::NUMBER || std::floor(version->number) != 1 ||
+        !length) {
       return false;
     }
 
@@ -452,7 +454,13 @@ private:
     const auto offset = locator.integer();
     locator.skip();
 
-    return offset == firstIndex && locator.position == end - 5;
+    if (offset != firstIndex || locator.position != end - 5) {
+      return false;
+    }
+
+    linearizedEnd = revisionLength;
+
+    return true;
   }
 
   Value readIndices(std::size_t lastStart) {
@@ -510,12 +518,16 @@ private:
       }
 
       const auto offset = *previousOffset;
-      if (offset >= xrefOffset && !linearizedStreams && leadingLinearization(xrefOffset)) {
-        linearizedStreams = true;
+      if (!offset || offset >= source.size()) {
+        fail(ErrorCode::INVALID, "Invalid PDF previous xref offset");
       }
 
-      if (!offset || offset >= source.size() || (offset >= xrefOffset && !linearizedStreams)) {
-        fail(ErrorCode::INVALID, "Invalid PDF previous xref offset");
+      if (offset >= xrefOffset) {
+        if (!leadingLinearization(xrefOffset) || offset >= linearizedEnd) {
+          fail(ErrorCode::INVALID, "Invalid PDF previous xref offset");
+        }
+
+        linearizedStreams = true;
       }
 
       xrefOffset = offset;
@@ -600,6 +612,13 @@ private:
         fail(ErrorCode::UNSUPPORTED, "Linearized PDF requires the extended profile");
       }
 
+      for (const auto &[id, entry] : section) {
+        budget.charge();
+        if (entry.active && entry.offset >= linearizedEnd) {
+          fail(ErrorCode::INVALID, "PDF xref row exceeds its linearized revision");
+        }
+      }
+
       linearizedStreams = true;
     }
 
@@ -615,7 +634,7 @@ private:
 
       const auto offset = positive(*supplement);
       if (!offset || offset >= source.size() || offset == xrefOffset ||
-          (offset > xrefOffset && !leadingLinearization(xrefOffset))) {
+          (offset > xrefOffset && (!leadingLinearization(xrefOffset) || offset >= linearizedEnd))) {
         fail(ErrorCode::INVALID, "Invalid supplemental PDF xref locator");
       }
 

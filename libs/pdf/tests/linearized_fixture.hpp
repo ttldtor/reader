@@ -6,9 +6,9 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
-#include <vector>
-#include <utility>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace reader_pdf::test {
 // Build the early/late classic-xref layout used by linearized documents.
@@ -27,7 +27,7 @@ inline std::string linearizedPdf(bool reusedGeneration = false) {
 
   std::string text = "%PDF-1.7\n";
   const auto linearized = text.size();
-  text += "7 0 obj\n<< /Linearized 1 /L 0000000000 /H [0000000000 0000000000] "
+  text += "7 0 obj\n<< /Linearized 1.0 /L 0000000000 /H [0000000000 0000000000] "
           "/O 3 /E 0000000000 /N 1 /T 0000000000 >>\nendobj\n";
   const auto firstXref = text.size();
   text += "xref\n0 8\n0000000000 65535 f \n";
@@ -72,8 +72,8 @@ inline std::string linearizedPdf(bool reusedGeneration = false) {
   replace("/Prev ", mainXref);
 
   if (reusedGeneration) {
-    for (const auto &[from, to] : {std::pair{" 0 obj", " 1 obj"}, std::pair{" 0 R", " 1 R"},
-                                  std::pair{" 00000 n ", " 00001 n "}}) {
+    for (const auto &[from, to] :
+         {std::pair{" 0 obj", " 1 obj"}, std::pair{" 0 R", " 1 R"}, std::pair{" 00000 n ", " 00001 n "}}) {
       std::size_t position{};
       while ((position = text.find(from, position)) != std::string::npos) {
         text.replace(position, std::string_view(from).size(), to);
