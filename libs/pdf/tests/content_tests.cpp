@@ -237,6 +237,19 @@ void expandedImages() {
   const auto color = imagePdf(1, 1, 8, "[/ICCBased 6 0 R]", std::string{char(40), char(100), char(200)}, "", false,
                               {streamBytes("Original profile placeholder", "/N 3 /Alternate /DeviceRGB /Range [0 1 0 1 0 1]")});
   check(pixelColor(open(color).renderPage(0, 1, 1), 0, 0) == Color{40, 100, 200}, "ICCBased alternate components");
+  Limits basic;
+  basic.basicStructureOnly = true;
+  for (const auto &source : {gray1, color, chained,
+                            imagePdf(1, 1, 8, "/DeviceGray", std::string(1, char(0)),
+                                     "/DecodeParms <<>>")}) {
+    try {
+      open(source, basic);
+      throw std::runtime_error("Eager compatibility entered extended image preparation");
+    } catch (const Error &error) {
+      check(error.code() == ErrorCode::UNSUPPORTED, "Wrong eager image rejection");
+    }
+  }
+
   bad(imagePdf(1, 1, 8, "[/ICCBased 6 0 R]", std::string(1, char(40)), "", false,
                {streamBytes("", "/N 1 /Alternate /DeviceRGB")}), ErrorCode::INVALID);
   bad(imagePdf(1, 1, 8, "[/ICCBased 6 0 R]", std::string(1, char(40)), "", false,
@@ -251,6 +264,44 @@ void expandedImages() {
     failed = error.code() == ErrorCode::INVALID;
   }
   check(failed, "Truncated PNG predictor row accepted");
+
+  const auto filtered = predictor(std::string{2, 10, 20, 30, 2, 5, 5, 5}, 12);
+  failed = false;
+  try {
+    Document::open({filtered.begin(), filtered.end()}, {}, {}, [](auto, auto limit, auto) {
+      return std::vector<std::uint8_t>(limit + 1);
+    });
+  } catch (const Error &error) {
+    failed = error.code() == ErrorCode::LIMIT;
+  }
+  check(failed, "Inflater exceeded the declared packed-image cap");
+
+  struct ClientFailure {};
+  bool client{};
+  try {
+    Document::open({filtered.begin(), filtered.end()}, {}, {}, [](auto, auto, auto) -> std::vector<std::uint8_t> {
+      throw ClientFailure{};
+    });
+  } catch (const ClientFailure &) {
+    client = true;
+  }
+  check(client, "Packed-image expansion swallowed a client exception");
+
+  std::stop_source stop;
+  bool invoked{};
+  failed = false;
+  try {
+    Document::open({filtered.begin(), filtered.end()}, {}, stop.get_token(), [&](auto, auto, auto) {
+      invoked = true;
+      stop.request_stop();
+
+      return std::vector<std::uint8_t>{2, 10, 20, 30, 2, 5, 5, 5};
+    });
+  } catch (const Error &error) {
+    failed = error.code() == ErrorCode::CANCELLED;
+  }
+  check(invoked && failed, "Packed-image expansion did not observe cancellation");
+
 }
 
 void indexedPaletteSize() {

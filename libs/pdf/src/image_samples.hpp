@@ -36,6 +36,10 @@ std::vector<std::uint8_t> imageSamples(const Resources &r, const Object &image, 
     packed.assign(input.begin(), input.end());
   }
 
+  if (packed.size() > encodedCount) {
+    fail(ErrorCode::LIMIT, "Decoded PDF image exceeds its packed sample limit");
+  }
+
   if (packed.size() != encodedCount) {
     fail(ErrorCode::INVALID, "PDF image has an inconsistent packed sample count");
   }

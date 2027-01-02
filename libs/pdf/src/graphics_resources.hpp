@@ -395,6 +395,10 @@ ColorSpace colorSpace(const Resources &r, const Value &reference, std::size_t de
   const auto &a = value.array;
   const auto &kind = r.resolve(a.front());
   if (named(kind, "ICCBased")) {
+    if (r.budget.limits.basicStructureOnly) {
+      fail(ErrorCode::UNSUPPORTED, "ICCBased fallback requires the extended PDF color profile");
+    }
+
     if (a.size() != 2) {
       fail(ErrorCode::INVALID, "Invalid ICCBased PDF color space");
     }

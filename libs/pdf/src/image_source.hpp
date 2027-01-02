@@ -27,6 +27,10 @@ bool imageFilter(const Resources &r, const Dictionary &values, Scan &scan) {
     }
   }
 
+  if (outerFlate && r.budget.limits.basicStructureOnly) {
+    fail(ErrorCode::UNSUPPORTED, "Filtered JPEG requires the extended PDF image profile");
+  }
+
   return outerFlate;
 }
 
@@ -35,6 +39,9 @@ unsigned imagePredictor(const Resources &r, const Dictionary &values, const Scan
   unsigned predictor = 1;
   if (const auto *parameters = optional(values, "DecodeParms")) {
     const auto &resolved = r.resolve(*parameters);
+    if (r.budget.limits.basicStructureOnly && resolved.kind != Kind::NULL_VALUE) {
+      fail(ErrorCode::UNSUPPORTED, "Decode parameters require the extended PDF image profile");
+    }
     if (outerFlate && resolved.kind != Kind::NULL_VALUE) {
       if (resolved.kind != Kind::ARRAY || resolved.array.size() != 2) {
         fail(ErrorCode::UNSUPPORTED, "Expected two PDF filter parameter entries");
@@ -105,6 +112,10 @@ Scan imageSource(const Resources &r, const Object &image) {
   const auto &values = image.value.dictionary;
   keys(values, {"Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "Length", "Filter",
                 "Interpolate", "Name", "Intent", "Decode", "DecodeParms", "SMaskInData", "ImageMask"});
+  if (r.budget.limits.basicStructureOnly && optional(values, "ImageMask")) {
+    fail(ErrorCode::UNSUPPORTED, "Image masks require the extended PDF image profile");
+  }
+
   Scan scan;
   if (const auto *mask = optional(values, "ImageMask")) {
     const auto &flag = r.resolve(*mask);
@@ -129,6 +140,10 @@ Scan imageSource(const Resources &r, const Object &image) {
   scan.length = image.streamLength;
   const auto *precision = optional(values, "BitsPerComponent");
   const auto bits = precision ? positive(r.resolve(*precision)) : scan.stencil ? 1 : 0;
+  if (bits != 8 && r.budget.limits.basicStructureOnly) {
+    fail(ErrorCode::UNSUPPORTED, "Packed samples require the extended PDF image profile");
+  }
+
   if (bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16) {
     fail(ErrorCode::UNSUPPORTED, "Unsupported PDF image sample precision");
   }
