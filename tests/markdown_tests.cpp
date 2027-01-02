@@ -223,6 +223,21 @@ void footnotes() {
   check(links == 4, "Two references and two backlinks");
 }
 
+void tableAdmission() {
+  const auto mismatch = parse("Name | Price | Term\n--- | ---\nA | B | C\n");
+  check(mismatch.blocks.size() == 1 && text(mismatch, 0) == "Name | Price | Term --- | --- A | B | C" &&
+          paragraph(mismatch, 0).tableCells.empty(),
+        "A mismatched header must not lose canonical text or searchable columns");
+  const auto lead = parse("Intro\nName | Price\n--- | ---\nA | B | C\n");
+  check(lead.blocks.size() == 1 && text(lead, 0) == "Intro Name | Price --- | --- A | B | C" &&
+          paragraph(lead, 0).sourceByteOffset == 0,
+        "An apparent table inside a paragraph keeps the text and original source start");
+  const auto valid = parse("Intro\n\nA \\| B | [link](x \"a|b\")\n-- | --\nC | D\n");
+  check(valid.blocks.size() == 3 && paragraph(valid, 1).tableCells.size() == 2 &&
+          text(valid, 1) == "A | B | link" && text(valid, 2) == "C | D" && paragraph(valid, 1).sourceByteOffset == 7,
+        "A real table handles escaped pipes, link titles and source offsets");
+}
+
 void tablesAndBreaks() {
   std::string wideHeader;
   std::string separator;
@@ -738,6 +753,7 @@ int main() {
     headingsAndLinks();
     imagesAndOwnership();
     footnotes();
+    tableAdmission();
     tablesAndBreaks();
     tableSpacing();
     tableAndImageBoundaries();

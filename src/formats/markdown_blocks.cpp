@@ -1411,7 +1411,9 @@ private:
 
       auto alignment = index + 1 < lines.size() ? tableAlignment(lines[index + 1].text) : std::pmr::vector<Alignment>{};
 
-      if (!alignment.empty()) {
+      // A delimiter cannot discard fields from a mismatched header. The
+      // header must also start a block, never interrupt an existing paragraph.
+      if (!alignment.empty() && cells(lines[index].text).size() == alignment.size()) {
         sink->enterBlock(BlockKind::TABLE);
         tableRow(lines[index], alignment, true, depth);
         index += 2;
@@ -1441,10 +1443,6 @@ private:
           }
 
           if (startsBlock(lines[index], true)) {
-            break;
-          }
-
-          if (index + 1 < lines.size() && !tableAlignment(lines[index + 1].text).empty()) {
             break;
           }
 
