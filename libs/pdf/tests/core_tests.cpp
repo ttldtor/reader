@@ -384,6 +384,16 @@ void decodersAndConcurrency() {
         bounded.renderPage(0, 65, 64, decode);
       },
       ErrorCode::LIMIT);
+    const auto repeated = pdf({}, "/Filter " + std::string(filter), false, false, "72 0 0 72 0 0 cm /Im0 Do /Im0 Do");
+    exact.maxDecodedBytes = 24;
+    pixel(Document::open(repeated, exact).renderPage(0, 2, 2, decode), 0, 0, {255, 0, 0});
+    --exact.maxDecodedBytes;
+    const auto overBudget = Document::open(repeated, exact);
+    rejects(
+      [&] {
+        overBudget.renderPage(0, 2, 2, decode);
+      },
+      ErrorCode::LIMIT);
     DecodeImage wrong = [](auto, auto, auto, auto, auto, auto) {
       return std::vector<std::uint8_t>{};
     };

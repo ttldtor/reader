@@ -122,11 +122,11 @@ with tempfile.TemporaryDirectory(prefix="reader-cli-") as temporary:
     disguised = root / "pdf-as-text.txt"
     shutil.copyfile(samples / "format-original.pdf", disguised)
     check(b"Format: PDF" in run("--inspect", "--pdf-dpi", "73", disguised).stdout, "PDF signature must beat suffix")
-    for engine in ("pdfium", "prefer-native"):
+    for engine in ("pdfium", "prefer-native", "native"):
         check(b"Contents: 3" in run("--inspect", "--pdf-engine", engine, disguised).stdout,
               f"PDF outline lost with {engine}")
-    check(run("--inspect", "--pdf-engine", "native", disguised).returncode == 3,
-          "Strict scan profile must reject the vector sample")
+    check(b"Reader original PDF" in run("--inspect", "--pdf-engine", "native", disguised).stdout,
+          "Native PDF title missing")
     misleading = root / "epub-as-pdf.pdf"
     shutil.copyfile(samples / "format-original.epub", misleading)
     check(b"Format: EPUB" in run("--inspect", misleading).stdout, "EPUB signature must beat PDF suffix")

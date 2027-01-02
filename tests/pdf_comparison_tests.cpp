@@ -1,10 +1,12 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "../libs/pdf/tests/content_fixtures.hpp"
 #include "pdf_fixtures.hpp"
 #include "pdf_scan_fixtures.hpp"
 #include "reader/image.hpp"
 #include "reader/pdf.hpp"
+#include <miniz.h>
 #include <reader_pdf/pdf.hpp>
 
 #include <algorithm>
@@ -143,6 +145,7 @@ enum class Comparison {
   UNIFORM,
   CORNERS,
   ROTATED,
+  TEXT,
   REPORT
 };
 
@@ -196,8 +199,25 @@ void compare(const fs::path &path, PdfEngine candidate, int dpi, Comparison poli
       require(diff.mean <= 12.0, "Patterned scan mean error exceeded its interpolation allowance");
     } else if (policy == Comparison::ROTATED) {
       require(diff.mean <= 8.0, "Rotated gray pattern exceeds the sampling tolerance");
+    } else if (policy == Comparison::TEXT) {
+      // Standard font outlines are deliberately independent. Check the full
+      // page plus the title band to catch missing or misplaced text.
+      require(diff.mean < 15, "Reference page differs beyond the text allowance");
+      if (page == 0) {
+        for (const auto *image : {left.get(), right.get()}) {
+          unsigned ink{};
+          for (int y = 160; y < 240; ++y) {
+            for (int x = 80; x < 420; ++x) {
+              const auto offset = (static_cast<std::size_t>(y) * image->size.width + x) * 3;
+              if (image->pixels.at(offset) > 200)
+                ++ink;
+            }
+          }
+          require(ink > 300, "Missing white title on the first PDF page");
+        }
+      }
     } else if (policy == Comparison::EXACT) {
-      require(diff.maximum == 0, "Fallback raster differs from PDFium");
+      require(diff.maximum == 0, "Raster differs from PDFium");
     } else if (policy == Comparison::UNIFORM) {
       // Independent interpolation can affect edge pixels. Both the worst error
       // and the whole-page mean are bounded, so missing content cannot pass.
@@ -258,6 +278,17 @@ void cancellationAndLimits(const fs::path &path) {
     ErrorCode::LIMIT_EXCEEDED, "PDF source byte limit was not enforced");
 }
 
+std::string deflateStream(const std::string &text) {
+  auto size = mz_compressBound(static_cast<mz_ulong>(text.size()));
+  std::string result(size, '\0');
+  require(mz_compress(reinterpret_cast<unsigned char *>(result.data()), &size,
+                      reinterpret_cast<const unsigned char *>(text.data()),
+                      static_cast<mz_ulong>(text.size())) == MZ_OK,
+          "Cannot encode PDF test stream");
+  result.resize(size);
+  return result;
+}
+
 void fixtures() {
   using namespace reader::test_pdf;
   Fixtures files;
@@ -271,7 +302,8 @@ void fixtures() {
   const auto flate = files.write("flate.pdf", scanPdf({{1, 1, false, false, compressed, true}}));
   const auto colors = std::string("\xff\x00\x00\x00\xff\x00\x00\x00\xff\xff\xff\xff", 12);
   const auto pattern = files.write("corners.pdf", scanPdf({{2, 2, false, false, colors}}));
-  const auto unsupported = files.write("vector.pdf", originalPdf());
+  const auto vector = files.write("vector.pdf", originalPdf());
+  const auto unsupported = files.write("external-action.pdf", originalPdf(Variant::EXTERNAL_ACTION));
 
   for (const auto &path : {single, multiple, jpeg, flate}) {
     for (int dpi : {73, 144}) {
@@ -323,13 +355,18 @@ void fixtures() {
     },
     ErrorCode::IO_ERROR, "Changed scan source was rendered");
 
+  compare(vector, PdfEngine::NATIVE_ONLY, 144, Comparison::EXACT);
+  compare(files.write("composite.pdf", reader_pdf::test::mixed()), PdfEngine::NATIVE_ONLY, 144, Comparison::EXACT);
+  compare(files.write("packed.pdf", reader_pdf::test::packed(deflateStream, true)), PdfEngine::NATIVE_ONLY, 144,
+          Comparison::EXACT);
+  compare(fs::path(READER_PDF_SAMPLE), PdfEngine::NATIVE_ONLY, 144, Comparison::TEXT);
   PdfOptions native;
   native.engine = PdfEngine::NATIVE_ONLY;
   rejects(
     [&] {
       openPdf(unsupported, native);
     },
-    ErrorCode::UNSUPPORTED_FORMAT, "Native-only mode must reject a vector page instead of silently falling back");
+    ErrorCode::UNSUPPORTED_FORMAT, "Native-only mode must reject an external action instead of silently falling back");
   compare(unsupported, PdfEngine::PREFER_NATIVE, DEFAULT_PDF_DPI, Comparison::EXACT);
   std::cout << "PDF comparison corpus passed.\n";
 }
