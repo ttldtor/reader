@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "graphics_resources.hpp"
-#include "image_samples.hpp"
+#include "image_source.hpp"
 #include "syntax.hpp"
 
 namespace reader_pdf::detail {
@@ -109,135 +109,6 @@ Box formClip(const Matrix &m, const std::array<double, 4> &box, Box clip) {
           std::min(clip.right, std::max(a.x, b.x)), std::min(clip.top, std::max(a.y, b.y))};
 }
 
-Scan imageSource(const Resources &r, const Object &image) {
-  const auto &values = image.value.dictionary;
-  keys(values, {"Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "Length", "Filter",
-                "Interpolate", "Name", "Intent", "Decode", "DecodeParms", "SMaskInData", "ImageMask"});
-  Scan scan;
-  if (const auto *mask = optional(values, "ImageMask")) {
-    const auto &flag = r.resolve(*mask);
-    if (flag.kind != Kind::BOOLEAN) {
-      fail(ErrorCode::INVALID, "Invalid PDF image mask flag");
-    }
-
-    scan.stencil = flag.number != 0;
-  }
-  if (const auto *interpolate = optional(values, "Interpolate")) {
-    const auto &flag = r.resolve(*interpolate);
-    if (flag.kind != Kind::BOOLEAN) {
-      fail(ErrorCode::INVALID, "Invalid PDF interpolation flag");
-    }
-
-    scan.interpolate = flag.number != 0;
-  }
-
-  scan.width = positive(r.resolve(required(values, "Width")));
-  scan.height = positive(r.resolve(required(values, "Height")));
-  scan.offset = image.streamOffset;
-  scan.length = image.streamLength;
-  const auto *precision = optional(values, "BitsPerComponent");
-  const auto bits = precision ? positive(r.resolve(*precision)) : scan.stencil ? 1 : 0;
-  if (bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16) {
-    fail(ErrorCode::UNSUPPORTED, "Unsupported PDF image sample precision");
-  }
-
-  if (scan.stencil) {
-    if (bits != 1 || optional(values, "ColorSpace") || scan.interpolate) {
-      fail(ErrorCode::UNSUPPORTED, "Unsupported PDF image stencil profile");
-    }
-
-    scan.components = 1;
-  } else {
-    auto color = colorSpace(r, required(values, "ColorSpace"));
-    scan.components = color.components;
-    scan.palette = std::move(color.palette);
-    scan.indexed = color.indexed;
-  }
-
-  if (scan.indexed) {
-    if (bits == 16) {
-      fail(ErrorCode::UNSUPPORTED, "Indexed PDF images require at most eight bits");
-    }
-
-    scan.decode[1] = static_cast<double>((1u << bits) - 1);
-  }
-
-  if (const auto *mapping = optional(values, "Decode")) {
-    auto mappingValues = numberArray(r, *mapping, 8);
-    if (mappingValues.size() != scan.components * 2) {
-      fail(ErrorCode::INVALID, "Invalid PDF image decode mapping");
-    }
-
-    if (scan.stencil && !(mappingValues == std::vector<double>{0, 1} || mappingValues == std::vector<double>{1, 0})) {
-      fail(ErrorCode::INVALID, "Invalid PDF image stencil decode mapping");
-    }
-
-    std::copy(mappingValues.begin(), mappingValues.end(), scan.decode.begin());
-  }
-
-  const auto count = byteCount(scan.width, scan.height, scan.components, r.budget.limits.maxDecodedBytes);
-  if (const auto *filter = optional(values, "Filter")) {
-    const auto &v = r.resolve(*filter);
-    const auto &name = v.kind == Kind::ARRAY && v.array.size() == 1 ? r.resolve(v.array[0]) : v;
-    if (named(name, "DCTDecode")) {
-      scan.encoding = ImageEncoding::JPEG;
-    } else if (named(name, "FlateDecode")) {
-      scan.encoding = ImageEncoding::FLATE;
-    } else if (named(name, "JPXDecode")) {
-      scan.encoding = ImageEncoding::JPX;
-    } else {
-      fail(ErrorCode::UNSUPPORTED, "Unsupported PDF image filter");
-    }
-  }
-
-  unsigned predictor = 1;
-  if (const auto *parameters = optional(values, "DecodeParms")) {
-    const auto &resolved = r.resolve(*parameters);
-    const auto &params =
-      resolved.kind == Kind::ARRAY && resolved.array.size() == 1 ? r.resolve(resolved.array[0]) : resolved;
-
-    if (params.kind != Kind::NULL_VALUE) {
-      const auto &fields = r.dictionary(params);
-      keys(fields, {"Predictor", "Colors", "BitsPerComponent", "Columns"});
-      if (!fields.empty() && scan.encoding != ImageEncoding::FLATE) {
-        fail(ErrorCode::UNSUPPORTED, "PDF image predictor requires Flate encoding");
-      }
-
-      const auto parameter = [&](std::string_view key, std::size_t fallback) {
-        const auto *v = optional(fields, key);
-        return v ? positive(r.resolve(*v)) : fallback;
-      };
-      predictor = static_cast<unsigned>(parameter("Predictor", 1));
-      if (predictor != 1 && predictor != 2 && (predictor < 10 || predictor > 15)) {
-        fail(ErrorCode::UNSUPPORTED, "Unsupported PDF image predictor");
-      }
-
-      if (predictor != 1 && (parameter("Colors", 1) != scan.components || parameter("BitsPerComponent", 8) != bits ||
-                             parameter("Columns", 1) != scan.width)) {
-        fail(ErrorCode::UNSUPPORTED, "PDF image predictor geometry differs from image samples");
-      }
-    }
-  }
-
-  if (bits != 8 || predictor != 1 || scan.stencil) {
-    if (scan.encoding && scan.encoding != ImageEncoding::FLATE) {
-      fail(ErrorCode::UNSUPPORTED, "Packed image samples require raw or Flate encoding");
-    }
-
-    r.budget.allocate(sizeof(std::vector<std::uint8_t>) + 64);
-    scan.samples = std::make_shared<const std::vector<std::uint8_t>>(
-      imageSamples(r, image, scan, static_cast<unsigned>(bits), predictor));
-    scan.encoding.reset();
-  } else if (!scan.encoding && scan.length != count) {
-    fail(ErrorCode::INVALID, "PDF image stream size mismatch");
-  }
-
-  if (const auto *mask = optional(values, "SMaskInData"); mask && scalar(r, *mask) != 0) {
-    fail(ErrorCode::UNSUPPORTED, "Embedded JPEG 2000 alpha is unsupported");
-  }
-
-  return scan;
-}
 
 struct Frame {
   State state;

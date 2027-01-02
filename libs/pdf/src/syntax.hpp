@@ -503,6 +503,7 @@ struct Scan {
   bool interpolate{};
   bool stencil{};
   std::shared_ptr<const std::vector<std::uint8_t>> samples;
+  std::shared_ptr<const std::vector<std::uint8_t>> encoded;
   std::array<double, 8> decode{0, 1, 0, 1, 0, 1, 0, 1};
 };
 

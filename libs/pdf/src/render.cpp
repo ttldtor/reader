@@ -204,7 +204,9 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
   if (area.left >= area.right || area.bottom >= area.top) {
     return;
   }
-  auto samples = scan.samples ? std::span<const std::uint8_t>(*scan.samples) : source.subspan(scan.offset, scan.length);
+  auto samples = scan.samples ? std::span<const std::uint8_t>(*scan.samples)
+                 : scan.encoded ? std::span<const std::uint8_t>(*scan.encoded)
+                                : source.subspan(scan.offset, scan.length);
   std::vector<std::uint8_t> decoded;
   const auto count = byteCount(scan.width, scan.height, scan.components, budget.limits.maxDecodedBytes);
   if (scan.encoding) {
