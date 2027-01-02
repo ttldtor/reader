@@ -394,6 +394,45 @@ ColorSpace colorSpace(const Resources &r, const Value &reference, std::size_t de
   }
   const auto &a = value.array;
   const auto &kind = r.resolve(a.front());
+  if (named(kind, "ICCBased")) {
+    if (a.size() != 2) {
+      fail(ErrorCode::INVALID, "Invalid ICCBased PDF color space");
+    }
+
+    const auto &profile = r.stream(a[1]).value.dictionary;
+    keys(profile, {"N", "Alternate", "Range", "Metadata", "Length", "Filter", "DecodeParms"});
+    const auto channels = positive(r.resolve(required(profile, "N")));
+    if (channels != 1 && channels != 3 && channels != 4) {
+      fail(ErrorCode::UNSUPPORTED, "Unsupported ICCBased component count");
+    }
+
+    if (const auto *range = optional(profile, "Range")) {
+      const auto values = numberArray(r, *range, 8);
+      if (values.size() != channels * 2) {
+        fail(ErrorCode::INVALID, "Invalid ICCBased component range");
+      }
+
+      for (std::size_t i = 0; i < values.size(); i += 2) {
+        if (values[i] != 0 || values[i + 1] != 1) {
+          fail(ErrorCode::UNSUPPORTED, "ICCBased fallback requires unit component ranges");
+        }
+      }
+    }
+
+    // The core has no ICC color-management implementation. Use the authored
+    // alternate or default device space as an explicitly approximate profile.
+    if (const auto *alternate = optional(profile, "Alternate")) {
+      auto result = colorSpace(r, *alternate, depth + 1);
+      if (result.components != channels || result.indexed) {
+        fail(ErrorCode::INVALID, "ICCBased alternate has inconsistent components");
+      }
+
+      return result;
+    }
+
+    return {static_cast<unsigned>(channels)};
+  }
+
   if (named(kind, "Separation") || named(kind, "DeviceN")) {
     if (a.size() < 4 || a.size() > 5) {
       fail(ErrorCode::INVALID, "Invalid PDF spot color space");
