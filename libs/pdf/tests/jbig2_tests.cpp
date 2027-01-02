@@ -231,12 +231,62 @@ void genericMmr() {
   check(pixels == std::vector<std::uint8_t>{0, 0, 0, 0, 255, 255, 0, 255, 255}, "MMR generic region polarity");
 }
 
+void importLimit() {
+  std::vector<std::uint8_t> globals, definition;
+  append(definition, 1, 2);
+  append(definition, 4, 4);
+  append(definition, 4, 4);
+  // Four one-pixel symbols in a raw collective row.
+  auto code = packedBits("0"
+                         "10"
+                         "0"
+                         "0"
+                         "0"
+                         "111111"
+                         "00000");
+  definition.insert(definition.end(), code.begin(), code.end());
+  definition.push_back(0xa0);
+  code = packedBits("00000"
+                    "00100");
+  definition.insert(definition.end(), code.begin(), code.end());
+  appendSegment(globals, 0, 0, definition, {}, 0);
+  definition.clear();
+  append(definition, 1, 2);
+  append(definition, 4, 4);
+  append(definition, 0, 4);
+  definition.insert(definition.end(), code.begin(), code.end());
+  appendSegment(globals, 1, 0, definition, {0}, 0);
+  appendSegment(globals, 2, 0, definition, {0}, 0);
+  std::vector<std::uint8_t> data, page, text;
+  for (unsigned n : {10, 4, 0, 0})
+    append(page, n, 4);
+  append(page, 64, 1);
+  append(page, 0, 2);
+  appendSegment(data, 3, 48, page);
+  for (unsigned n : {10, 4, 0, 0})
+    append(text, n, 4);
+  append(text, 0, 1);
+  append(text, 17, 2);
+  append(text, 0, 2);
+  append(text, 1, 4);
+  appendSegment(data, 4, 6, text, {0, 1, 2});
+  Budget budget;
+  budget.limits.maxObjects = 10;
+  try {
+    (void)decodeJbig2(data, globals, 10, 4, budget);
+    check(false, "Cumulative symbol imports exceeded their limit");
+  } catch (Error const &error) {
+    check(error.code() == ErrorCode::LIMIT, "Cumulative symbol imports must fail before reading text codes");
+  }
+}
+
 int main() {
   try {
     arithmetic();
     generic();
     huffmanSymbols();
     genericMmr();
+    importLimit();
     return 0;
   } catch (std::exception const &e) {
     std::cerr << e.what() << '\n';
