@@ -73,6 +73,20 @@ void embeddedCff() {
   const auto accent = loadFace(resources, latin)("\xe9");
   check(accent.utf8 == "\xc3\xa9" && accent.glyph->advance == .8 && !accent.glyph->contours.empty());
 
+  const auto mac = parse("<< /Subtype /TrueType /BaseFont /Test /Encoding /MacRomanEncoding "
+                         "/FontDescriptor << /FontFile2 3 0 R >> /FirstChar 142 /Widths [810] >>")
+                     .dictionary;
+  const auto macFace = loadFace(resources, mac);
+  const auto macAccent = macFace(std::string(1, char(142)));
+  check(macAccent.utf8 == "\xc3\xa9" && macAccent.glyph->advance == .810 && !macAccent.glyph->contours.empty());
+  check(macFace("A").utf8 == "A");
+
+  const auto macDifference = parse("<< /Subtype /TrueType /BaseFont /Test /Encoding "
+                                   "<< /BaseEncoding /MacRomanEncoding /Differences [142 /A] >> "
+                                   "/FontDescriptor << /FontFile2 3 0 R >> >>")
+                               .dictionary;
+  check(loadFace(resources, macDifference)(std::string(1, char(142))).utf8 == "A");
+
   source.assign(source.size(), '\0');
   check(face("A").glyph == letter.glyph);
 
@@ -94,6 +108,28 @@ void embeddedCff() {
     visibleRejected = e.code() == ErrorCode::UNSUPPORTED;
   }
   check(visibleRejected);
+
+  dictionary = parse("<< /Subtype /TrueType /BaseFont /Arial,Bold /Encoding /WinAnsiEncoding "
+                     "/FirstChar 65 /Widths [720] >>")
+                 .dictionary;
+  face = loadFace(resources, dictionary);
+  check(face("A").utf8 == "A" && !face("A").glyph->contours.empty() && face("A").glyph->advance == .720);
+  check(face(" ").glyph->advance == .25);
+  check(!face(std::string(1, char(167))).glyph->contours.empty());
+  check(face(std::string(1, char(12))).utf8 == "\xef\xbf\xbd" &&
+        face(std::string(1, char(12))).glyph->contours.size() == 2);
+  check(face(std::string(1, char(141))).utf8 == "\xef\xbf\xbd");
+
+  auto limited = resources.budget.limits;
+  resources.budget.limits.basicStructureOnly = true;
+  bool substitutionDeclined{};
+  try {
+    loadFace(resources, dictionary);
+  } catch (const Error &error) {
+    substitutionDeclined = error.code() == ErrorCode::UNSUPPORTED;
+  }
+  resources.budget.limits = limited;
+  check(substitutionDeclined);
 
   dictionary = parse("<< /Subtype /Type1 /BaseFont /Symbol "
                      "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [31 /minus] >> "

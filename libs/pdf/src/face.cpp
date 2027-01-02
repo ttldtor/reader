@@ -1,6 +1,7 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include "cff_names.hpp"
+#include "mac_roman.hpp"
 #include "syntax.hpp"
 
 namespace reader_pdf::detail {
@@ -144,6 +145,7 @@ constexpr std::array<std::uint16_t, 32> CP1252 = {0x20ac, 0,      0x201a, 0x0192
 struct Encoding {
   bool builtin{true};
   bool winAnsi{};
+  bool macRoman{};
   std::map<unsigned, std::string> names;
 };
 
@@ -172,8 +174,25 @@ Encoding readEncoding(const Resources &r, const Value *value) {
   }
 
   result.winAnsi = base == "WinAnsiEncoding";
-  if (base != "StandardEncoding" && !result.winAnsi) {
+  result.macRoman = base == "MacRomanEncoding";
+  if (base != "StandardEncoding" && !result.winAnsi && !result.macRoman) {
     fail(ErrorCode::UNSUPPORTED, "Unsupported PDF font encoding");
+  }
+
+  if (result.macRoman) {
+    if (r.budget.limits.basicStructureOnly) {
+      fail(ErrorCode::UNSUPPORTED, "MacRoman requires the extended native font profile");
+    }
+
+    for (unsigned c = 32; c < 256; ++c) {
+      const auto scalar = c < 128 ? c : MAC_ROMAN[c - 128];
+      const auto glyph = unicodeGlyphName(scalar);
+      if (glyph != ".notdef") {
+        r.budget.charge();
+        r.budget.allocate(96 + glyph.size());
+        result.names.emplace(c, glyph);
+      }
+    }
   }
 
   if (differences) {
@@ -255,6 +274,77 @@ std::uint32_t glyphScalar(std::string_view glyph) {
   return 0;
 }
 
+Glyph substituteGlyph(const Font &font, std::uint32_t scalar, const Charge &charge) {
+  if (scalar == 0xfffd) {
+    // An undefined WinAnsi slot has no recoverable character identity.
+    // Keep an explicit .notdef outline and let PDF Widths set its advance.
+    charge(1, sizeof(Glyph) + 2 * sizeof(Contour) + 10 * sizeof(Point));
+    Glyph result;
+    result.advance = .6;
+    result.contours = {{{.05, 0}, {.55, 0}, {.55, .7}, {.05, .7}, {.05, 0}},
+                       {{.1, .05}, {.1, .65}, {.5, .65}, {.5, .05}, {.1, .05}}};
+    return result;
+  }
+
+  if (scalar == 0xa7) {
+    // Original section sign assembled from the built-in curved S outline.
+    // The two parts share the same stroke width and slant as the substitute.
+    auto upper = font('S', charge);
+    auto lower = font('S', charge);
+    for (auto *part : {&upper, &lower}) {
+      for (auto &contour : part->contours) {
+        charge(contour.size(), 0);
+        for (auto &point : contour) {
+          point.x *= .75;
+          point.y = point.y * .7 + (part == &upper ? .28 : -.08);
+        }
+      }
+    }
+
+    charge(1, lower.contours.size() * sizeof(Contour));
+    upper.contours.insert(upper.contours.end(), std::make_move_iterator(lower.contours.begin()),
+                          std::make_move_iterator(lower.contours.end()));
+    upper.advance *= .75;
+    return upper;
+  }
+
+  auto glyph = font(scalar, charge);
+  if (scalar == 32) {
+    // Preserve the established spacing-only fallback when Widths is absent.
+    glyph.advance = .25;
+  }
+
+  return glyph;
+}
+
+std::string_view substituteFamily(std::string_view base) {
+  if (base.size() > 7 && base[6] == '+' && std::all_of(base.begin(), base.begin() + 6, [](char c) {
+        return c >= 'A' && c <= 'Z';
+      })) {
+    base.remove_prefix(7);
+  }
+
+  if (base == "Arial" || base == "ArialMT" || base == "Arial,Bold" || base == "Arial,Italic" ||
+      base == "Arial,BoldItalic" || base == "Arial-BoldMT" || base == "Arial-ItalicMT" ||
+      base == "Arial-BoldItalicMT") {
+    return "Helvetica";
+  }
+
+  if (base == "TimesNewRoman" || base == "TimesNewRomanPSMT" || base == "TimesNewRoman,Bold" ||
+      base == "TimesNewRoman,Italic" || base == "TimesNewRoman,BoldItalic" || base == "TimesNewRomanPS-BoldMT" ||
+      base == "TimesNewRomanPS-ItalicMT" || base == "TimesNewRomanPS-BoldItalicMT") {
+    return "Times-Roman";
+  }
+
+  if (base == "CourierNew" || base == "CourierNewPSMT" || base == "CourierNew,Bold" || base == "CourierNew,Italic" ||
+      base == "CourierNew,BoldItalic" || base == "CourierNewPS-BoldMT" || base == "CourierNewPS-ItalicMT" ||
+      base == "CourierNewPS-BoldItalicMT") {
+    return "Courier";
+  }
+
+  return {};
+}
+
 } // namespace
 
 Face loadFace(const Resources &resources, const Dictionary &font) {
@@ -306,6 +396,14 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
   if (identity && spec.truetype.empty() && spec.cff.empty())
     fail(ErrorCode::UNSUPPORTED, "CIDFont requires embedded outlines");
   const bool missingTrueType = subtype == "TrueType" && spec.truetype.empty() && spec.cff.empty();
+  const auto substitute = spec.truetype.empty() && spec.cff.empty() ? substituteFamily(spec.base) : std::string_view{};
+  if (!substitute.empty()) {
+    if (budget.limits.basicStructureOnly) {
+      fail(ErrorCode::UNSUPPORTED, "Font substitution requires the extended native profile");
+    }
+
+    spec.base = substitute;
+  }
   const bool symbol = spec.base == "Symbol";
   const bool dingbats = spec.base == "ZapfDingbats";
   if (spec.truetype.empty() && spec.cff.empty() && !missingTrueType && !symbol && !dingbats) {
@@ -369,7 +467,7 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
     spec.glyphNames = encoding.names;
   }
   Font engine;
-  if (missingTrueType || ((symbol || dingbats) && standard)) {
+  if ((missingTrueType && substitute.empty()) || ((symbol || dingbats) && standard)) {
     // Whitespace has no outline. A PDF may select an unembedded font solely
     // to insert a measured space between two embedded font runs.
     engine = [symbol](std::uint32_t scalar, const Charge &glyphCharge) {
@@ -393,9 +491,14 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
     };
   } else {
     engine = makeFont(std::move(spec), charge);
+    if (!substitute.empty()) {
+      engine = [fallback = std::move(engine)](std::uint32_t scalar, const Charge &glyphCharge) {
+        return substituteGlyph(fallback, scalar, glyphCharge);
+      };
+    }
   }
-  return [identity, cff, standard, encoding = std::move(encoding), widths = std::move(widths), defaultWidth,
-          mapping = std::move(mapping), engine = std::move(engine), charge,
+  return [substituted = !substitute.empty(), identity, cff, standard, encoding = std::move(encoding),
+          widths = std::move(widths), defaultWidth, mapping = std::move(mapping), engine = std::move(engine), charge,
           cache = std::map<unsigned, std::shared_ptr<const Glyph>>{}](std::string_view bytes) mutable -> Letter {
     if (bytes.empty() || (identity && bytes.size() < 2))
       fail(ErrorCode::INVALID, "Truncated PDF character code");
@@ -414,6 +517,8 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
     if (!identity) {
       if (auto named = encoding.names.find(c); named != encoding.names.end()) {
         scalar = glyphScalar(named->second);
+      } else if (encoding.macRoman && c >= 128) {
+        scalar = MAC_ROMAN[c - 128];
       } else if (encoding.winAnsi && c >= 128 && c < 160) {
         scalar = CP1252[c - 128];
       } else if (!encoding.builtin && !encoding.winAnsi) {
@@ -421,6 +526,11 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
       } else if (c < 32 || (!encoding.winAnsi && c > 126)) {
         scalar = 0;
       }
+      if (substituted && encoding.winAnsi && !encoding.names.contains(c) &&
+          (c < 32 || c == 127 || (c >= 128 && c < 160 && !CP1252[c - 128]))) {
+        scalar = 0xfffd;
+      }
+
       if (text.empty()) {
         charge(1, 4);
         utf8(text, scalar ? scalar : 0xfffd);
