@@ -3,6 +3,7 @@
 
 #include "../src/jbig2.hpp"
 #include "../src/jbig2_arithmetic.hpp"
+#include "../src/jbig2_huffman.hpp"
 #include <iostream>
 
 using namespace reader_pdf;
@@ -280,6 +281,26 @@ void importLimit() {
   }
 }
 
+void largeSymbolTable() {
+  using namespace reader_pdf::detail::jbig2;
+  std::vector<HuffmanRow> rows;
+  for (unsigned n = 0; n < 1024; ++n)
+    rows.push_back({10, 0, n, 0});
+  Budget budget;
+  budget.limits.maxWorkUnits = 100000;
+  Huffman table(rows, budget);
+  std::string input;
+  for (unsigned n = 0; n < 32; ++n) {
+    const auto value = n * 31;
+    for (int bit = 9; bit >= 0; --bit)
+      input += ((value >> bit) & 1) ? '1' : '0';
+  }
+  const auto bytes = packedBits(input);
+  Bits bits(bytes, budget);
+  for (unsigned n = 0; n < 32; ++n)
+    check(table.value(bits) == n * 31, "Large symbol table lookup");
+}
+
 int main() {
   try {
     arithmetic();
@@ -287,6 +308,7 @@ int main() {
     huffmanSymbols();
     genericMmr();
     importLimit();
+    largeSymbolTable();
     return 0;
   } catch (std::exception const &e) {
     std::cerr << e.what() << '\n';
