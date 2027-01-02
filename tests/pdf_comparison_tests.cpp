@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "../libs/pdf/tests/content_fixtures.hpp"
+#include "../libs/pdf/tests/linearized_fixture.hpp"
 #include "pdf_fixtures.hpp"
 #include "pdf_scan_fixtures.hpp"
 #include "reader/image.hpp"
@@ -368,6 +369,13 @@ void fixtures() {
     },
     ErrorCode::UNSUPPORTED_FORMAT, "Native-only mode must reject an external action instead of silently falling back");
   compare(unsupported, PdfEngine::PREFER_NATIVE, DEFAULT_PDF_DPI, Comparison::EXACT);
+  const auto linearized = files.write("linearized.pdf", reader_pdf::test::linearizedPdf());
+  rejects(
+    [&] {
+      openPdf(linearized, native);
+    },
+    ErrorCode::UNSUPPORTED_FORMAT, "Linearized documents must require a compatible engine");
+  compare(linearized, PdfEngine::PREFER_NATIVE, DEFAULT_PDF_DPI, Comparison::EXACT);
   std::cout << "PDF comparison corpus passed.\n";
 }
 

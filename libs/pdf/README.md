@@ -18,14 +18,18 @@ all pages at open. Each render returns an independent RGB24 image.
 - Lines, rectangles, cubic curves, nonzero and even-odd fills, solid strokes,
   joins, caps, affine placement and rectangular clipping. Strokes need a
   uniform orthogonal transform. DeviceGray, DeviceRGB and approximate
-  DeviceCMYK colors are supported. Edges are not antialiased.
+  DeviceCMYK colors are supported. Text and path edges use fractional pixel
+  coverage. Sampling is local to the spans of each path, with no full-page
+  supersampling buffer. Image interpolation is unchanged.
 - Unmasked, noninterpolated 8-bit RGB or grayscale images use nearest-neighbor
   sampling at output pixel centers. Encoded images require the caller's JPEG
   or Flate decoder. Missing decoders are reported before pixel admission.
 - Text matrices, spacing, leading, rise, horizontal scaling, string and array
   operators and rendering modes 0 through 3. The twelve Helvetica, Times
   and Courier variants use [standard advances](NOTICE.md) and original
-  approximate geometric outlines for printable ASCII. Embedded TrueType
+  approximate curved outlines for printable ASCII. Stroke weight, slant and
+  serifs are synthetic. Outline-only text can show internal edges where
+  independent strokes meet. Embedded TrueType
   supports simple and composite glyf outlines without executing hint programs.
   Supported mappings include simple WinAnsi fonts and horizontal Identity-H
   CIDFontType2 with identity glyph mapping and ToUnicode bfchar/bfrange.
@@ -34,7 +38,8 @@ all pages at open. Each render returns an independent RGB24 image.
   of reading order across columns. Document::outline exposes local page
   destinations. Keep the document alive while using either borrowed result.
 
-Unsupported features include incremental revisions, encryption, annotation
+Unsupported features include linearized layouts with forward references,
+incremental revisions, encryption, annotation
 appearances, transparency, masks, gradients, general clipping paths, dashed
 strokes, CFF and vertical text. The core does not execute PDF actions.
 Use a compatible renderer when a document is outside this profile.

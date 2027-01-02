@@ -300,6 +300,19 @@ before publication. Existing ComicSource implementations keep `readPage()` and
 container kind; the adapter probes/decodes their owned encoded bytes through
 ImageStore without an extra image serialization roundtrip.
 
+For vertical pans the SDK page provider can retain one immutable viewport
+tile on the original raster budget. The worker copies overlapping rows into a
+new buffer and resamples only the exposed strip. A new source, scale, crop
+width, height or horizontal origin prevents reuse. Non-overlap and capacity
+pressure use full sampling after releasing the old alias. The SDK serializes
+sampling per source. A published tile is never overwritten.
+
+Large opaque SIXEL fragments use the same palette and screen origin with
+single-pass staging in the SDK scratch pool. If scratch space runs out, the
+two-pass encoder uses the same work ledger. Work admission accounts for all
+three possible passes. Memory and terminal output caps stay unchanged. Small
+and color-keyed fragments use the exact-size path directly.
+
 Both PDF engines share the Reader page index, DPI rounding, source stamp,
 page IDs and fingerprint calculation. The optional [C++ PDF library](../libs/pdf/README.md)
 owns its input and validates the whole page tree before publishing the document.

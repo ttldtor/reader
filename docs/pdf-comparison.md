@@ -18,7 +18,9 @@ rendering for arbitrary images. The vector, composite and packed fixtures must
 match byte for byte in `NATIVE_ONLY`. The shipped text sample allows a mean
 error below 15 per page. Both engines must paint over 300 white pixels in the
 first title band. A separate unsupported action fixture checks exact PDFium
-fallback and local outlines in `PREFER_NATIVE`. The tests also check pre-cancellation and source and pixel
+fallback and local outlines in `PREFER_NATIVE`. A generated linearized
+fixture checks that a confirmed forward cross-reference layout selects
+the compatible renderer and that its raster matches the default engine. The tests also check pre-cancellation and source and pixel
 limits, changes to the opened file, admission exceptions and decoded size mismatches.
 
 The executable is also a local diagnostic. Its `--help` describes the command,
