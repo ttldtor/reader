@@ -1,29 +1,36 @@
 # Reader PDF core
 
-ReaderPdfCore 0.2 is a standalone C++23 library. It has no Reader, UI, PDFium,
-filesystem, network or process dependency. It owns the source bytes and prepares
-all pages at open. Each render returns an independent RGB24 image.
+ReaderPdfCore 0.3 is a standalone C++23 library. It has no Reader, UI, PDFium,
+filesystem, network or process dependency. It owns the source bytes. Document prepares all
+pages at open. IndexedDocument builds an immutable page directory and compiles
+individual pages on request. Each render returns an independent RGB24 image.
 
 ## Supported document profile
 
-- One revision with a classic cross-reference table or a cross-reference stream,
-  including compressed objects and PNG row predictors for cross-reference data.
+- Classic cross-reference tables, cross-reference streams, revision chains,
+  compressed objects and PNG row predictors for cross-reference data.
+  The newest entry wins even when it frees an older object. A validated
+  first-page cross-reference stream can refer forward to the main section.
+  Hint tables are not used. Classic forward tables remain unsupported.
   Page geometry and resources can be inherited. The renderer applies CropBox,
   nonzero origins and quarter-turn rotation.
 - One content stream or a sequence of streams, including Flate compression.
   Graphics state spans stream boundaries. Form and image XObjects, text and
-  paths are painted in content order. The embedding application supplies an
-  optional synchronous Inflate callback to the four-argument open overload.
-  It must enforce the supplied output limit during expansion.
-- Lines, rectangles, cubic curves, nonzero and even-odd fills, solid strokes,
-  joins, caps, affine placement and rectangular clipping. Strokes need a
+  paths are painted in content order. The embedding application supplies
+  synchronous stream expansion and enforces the given output limit.
+- Lines, rectangles, cubic curves, nonzero and even-odd fills, solid and dashed
+  strokes, joins, caps, affine placement and bounded clipping paths. Strokes need a
   uniform orthogonal transform. DeviceGray, DeviceRGB and approximate
-  DeviceCMYK colors are supported. Text and path edges use fractional pixel
+  DeviceCMYK colors are supported. The process-color approximation interpolates
+  81 reference patches, without ICC color management. Indexed palettes,
+  Separation and single-channel DeviceN support selected tint functions.
+  The renderer handles constant alpha, Normal and Multiply blending,
+  luminosity masks and axial and radial shading. Text and path edges use fractional pixel
   coverage. Sampling is local to the spans of each path, with no full-page
   supersampling buffer. Image interpolation is unchanged.
-- Unmasked, noninterpolated 8-bit RGB or grayscale images use nearest-neighbor
-  sampling at output pixel centers. Encoded images require the caller's JPEG
-  or Flate decoder. Missing decoders are reported before pixel admission.
+- 8-bit scans use nearest-neighbor sampling at output pixel centers by
+  default. Interpolate requests use bilinear filtering of mapped colors. Encoded images require a matching JPEG, JPEG 2000 or Flate decoder.
+  JPEG 2000 requires an explicit color space and matching sample planes. Missing decoders are reported before pixel admission.
 - Text matrices, spacing, leading, rise, horizontal scaling, string and array
   operators and rendering modes 0 through 3. The twelve Helvetica, Times
   and Courier variants use [standard advances](NOTICE.md) and original
@@ -33,15 +40,20 @@ all pages at open. Each render returns an independent RGB24 image.
   supports simple and composite glyf outlines without executing hint programs.
   Supported mappings include simple WinAnsi fonts and horizontal Identity-H
   CIDFontType2 with identity glyph mapping and ToUnicode bfchar/bfrange.
+  Embedded Type1C and CIDFontType0C programs with Type 2 outlines support
+  local and global subroutines, Differences and bounded curve subdivision.
+  Hint instructions do not move outlines. PDF widths control advances.
+  Missing TrueType outlines are allowed only for spacing without visible ink.
 - Document::pageText returns borrowed UTF-8 in content order. Line breaks
   and spaces can be inferred from positioning. There is no OCR or reconstruction
   of reading order across columns. Document::outline exposes local page
-  destinations. Keep the document alive while using either borrowed result.
+  destinations, including named destinations. Keep the document alive while
+  using either borrowed result. IndexedDocument::pageText returns an owning string.
 
-Unsupported features include linearized layouts with forward references,
-incremental revisions, encryption, annotation
-appearances, transparency, masks, gradients, general clipping paths, dashed
-strokes, CFF and vertical text. The core does not execute PDF actions.
+Unsupported features include encryption, visible annotation appearances,
+interactive form fields, isolated or knockout groups,
+CFF2, vertical text and general font substitution. The core does not execute
+PDF actions.
 Use a compatible renderer when a document is outside this profile.
 
 ## Build and use
@@ -78,7 +90,15 @@ Source and decoded raster bytes remain separate owners. These limits are not a
 process RSS limit. The callback must enforce declared decoder dimensions before
 allocating its own sample buffer.
 
-Document::open completely classifies every page before publishing the document.
+Document::open classifies page programs before publishing the document.
+For a large source, pass explicit limits and an inflater to IndexedDocument::open.
+Keep the inflater available separately and supply it to pageText and renderPage.
+No callback is stored. The source and index remain resident while any handle
+exists. Each request owns its own temporary objects, glyphs and page program.
+The index, page compiler and rasterizer each start with a fresh budget.
+An accepted index does not establish that every page is supported.
+Applications that can switch engines only at open should select Document
+and can set Limits::basicStructureOnly for conservative classification.
 renderPage checks a required decoder, calls output admission exactly once, then
 decodes and allocates output. Admission and decoding exceptions propagate. A
 failure publishes no image. A failed admission performs no decoding. Views given

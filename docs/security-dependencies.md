@@ -79,6 +79,19 @@ the build list and local patches alongside the upstream OSV results.
   is a static fork. Its directory tree hash identifies the retained source
   but cannot serve as an upstream commit query. Keep this gap visible.
 
+### OpenJPEG in the native PDF adapter
+
+The adapter links the static openjp2 codec at
+[8314119](https://github.com/uclouvain/openjpeg/tree/8314119b067c0fc77834731168daaebd379fdb12).
+This revision includes [the decoder fix](https://github.com/uclouvain/openjpeg/pull/1621)
+and [the encoder fix](https://github.com/uclouvain/openjpeg/commit/839936aa33eb8899bbbd80fda02796bb65068951)
+described below. The adapter only decodes in-memory codestreams.
+It checks sample dimensions, precision and tile count before entering the codec.
+OpenJPIP, applications and worker threads are disabled. The standalone PDF core
+has no codec dependency. Upstream describes this repository as unmaintained.
+Track this source separately from the copy in PDFium and review updates manually.
+The sample limit does not bound all internal codec allocations.
+
 ### OpenJPEG 2.5.4 in PDFium 8244
 
 The [PDFium build list](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/third_party/BUILD.gn)

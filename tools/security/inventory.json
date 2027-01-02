@@ -1501,11 +1501,26 @@
       "query": {
         "commit": "81d405f87606faa810220dc0917f46213a65e9cd"
       }
+    },
+    {
+      "id": "reader_openjpeg",
+      "name": "OpenJPEG",
+      "version": "2.5.4+8314119",
+      "source": "https://github.com/uclouvain/openjpeg",
+      "evidence": [
+        "cmake/Dependencies.cmake",
+        "licenses/OpenJPEG-LICENSE.txt"
+      ],
+      "role": "Native PDF image decoder",
+      "query": {
+        "commit": "8314119b067c0fc77834731168daaebd379fdb12"
+      },
+      "sha256": "e723e8babb2188e8743308842bb1bfc9809f0375cd964cfeac2fb17285094321"
     }
   ],
   "metadata": {
     "tools/security/pdfium-8244-deps.json": "32824cac37e3860f9f36134d8e34629a6ac4fa4265d7d3644f88878bb7a7c99a",
-    "cmake/Dependencies.cmake": "240bde6ce0e6606e6ae1c9059d7e6f9d27bf1de207042ed6a19c2b88f2f29e40",
+    "cmake/Dependencies.cmake": "cf962a9ad88ed0618dd9daa744d10b4fb95a84a8c7d440248880495989f902cb",
     "licenses/pdfium-8244/manifest.json": "c3c25e1d21b7f136c47365b1bc238784b64ad5a72690bf683cbfea011a0e0fd2",
     "tools/security/portals-0.16.0.json": "40858909465f757b3ee64c482ee3b2cabb1145cb9e34480718ce54461315e101",
     "cmake/OpdsDependencies.cmake": "e8887302d7d2ce87cfd6530d9ff217e1ce985a9833a13e82da7b4a38a5568df7",
@@ -1520,7 +1535,8 @@
     "licenses/Unicode-LICENSE.txt": "03a3b92269da0ea598414e4bd3a1684731ab824ee00c25069f1229c8df07210d",
     "licenses/Boost-LICENSE.txt": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
     "libs/pdf/src/fonts_metrics.hpp": "b7a7cce5b248d4c7ff0b25414ed8ca88eef5707ef98ea39f543f7d399d0745c2",
-    "libs/pdf/NOTICE.md": "0f4be8a2a284337d5f5751516cb6cc3c42ee3d0cf510939e0525d341f3b17a0b"
+    "libs/pdf/NOTICE.md": "0f4be8a2a284337d5f5751516cb6cc3c42ee3d0cf510939e0525d341f3b17a0b",
+    "licenses/OpenJPEG-LICENSE.txt": "7a81d5bbd4008c63cc4bf64496b1e75b9f5fbf009ec3b06c79d8b05974f6b8b6"
   },
   "cmake_roots": [
     "CMakeLists.txt",
@@ -1563,6 +1579,9 @@
     ],
     "cmake/OpdsDependencies.cmake:reader_boost": [
       "reader_boost"
+    ],
+    "cmake/Dependencies.cmake:reader_openjpeg": [
+      "reader_openjpeg"
     ]
   },
   "vendor_roots": {},

@@ -4,9 +4,11 @@
 #pragma once
 #include "reader_pdf/pdf.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string_view>
 #include <variant>
@@ -36,6 +38,64 @@ struct Box {
   double left{}, bottom{}, right{}, top{};
 };
 
+using Contour = std::vector<Point>;
+struct Page;
+
+struct Clip {
+  std::shared_ptr<const Clip> previous;
+  std::vector<Contour> contours;
+  bool evenOdd{};
+};
+
+struct SoftMask {
+  std::shared_ptr<const Page> page;
+  Color backdrop{};
+  bool luminosity{};
+};
+
+struct Effects {
+  std::shared_ptr<const Clip> path;
+  std::shared_ptr<const SoftMask> mask;
+  bool multiply{};
+  double alpha{1};
+};
+
+// Borrowed for a synchronous paint call. The rendering stack owns the mask.
+struct PaintContext {
+  std::span<const std::uint8_t> mask;
+  double alpha{1};
+  bool multiply{};
+  std::span<std::uint8_t> accumulatedAlpha;
+};
+
+inline void compositePixel(Image &image, std::size_t offset, Color color, double coverage,
+                           const PaintContext &context = {}) {
+  if (context.alpha == 1 && context.mask.empty() && !context.multiply && context.accumulatedAlpha.empty()) {
+    if (coverage == 1) {
+      std::copy(color.begin(), color.end(), image.pixels.begin() + offset);
+    } else {
+      for (unsigned c = 0; c < 3; ++c) {
+        const auto old = image.pixels[offset + c];
+        image.pixels[offset + c] = static_cast<std::uint8_t>(std::lround(old + (double(color[c]) - old) * coverage));
+      }
+    }
+
+    return;
+  }
+  const auto mask = context.mask.empty() ? 1.0 : context.mask[offset / 3] / 255.0;
+  const auto alpha = std::clamp(coverage * context.alpha * mask, 0.0, 1.0);
+  if (!context.accumulatedAlpha.empty()) {
+    auto &old = context.accumulatedAlpha[offset / 3];
+    old = static_cast<std::uint8_t>(std::lround(old + (255 - old) * alpha));
+  }
+
+  for (unsigned c = 0; c < 3; ++c) {
+    const auto old = image.pixels[offset + c];
+    const auto target = context.multiply ? old * color[c] / 255.0 : double(color[c]);
+    image.pixels[offset + c] = static_cast<std::uint8_t>(std::lround(old + (target - old) * alpha));
+  }
+}
+
 struct Style {
   Matrix ctm;
   Color fill{}, stroke{};
@@ -43,9 +103,11 @@ struct Style {
   unsigned cap{}, join{};
   double miterLimit{10};
   Box clip;
+  Effects effects;
+  double strokeAlpha{1};
+  std::vector<double> dash;
+  double dashPhase{};
 };
-
-using Contour = std::vector<Point>;
 
 struct Shape {
   std::vector<Contour> contours;
@@ -57,12 +119,16 @@ struct Shape {
   unsigned cap{}, join{};
   double miterLimit{10};
   std::vector<bool> closed;
+  Effects effects;
+  std::vector<double> dash;
+  double dashPhase{};
 };
 
 struct Placement {
   std::size_t image{};
   Matrix transform;
   Box clip;
+  Effects effects;
 };
 
 struct Glyph;
@@ -80,9 +146,28 @@ struct GlyphRun {
   double lineWidth{}, miterLimit{};
   unsigned mode{}, cap{}, join{};
   std::vector<PositionedGlyph> letters;
+  Effects effects;
+  double strokeAlpha{1};
 };
 
-using Item = std::variant<Shape, Placement, GlyphRun>;
+struct Shading {
+  Box clip;
+  Matrix transform;
+  std::array<double, 6> coordinates{};
+  std::shared_ptr<const std::vector<Color>> colors;
+  bool radial{};
+  bool extendStart{}, extendEnd{};
+  std::optional<Color> background;
+  Effects effects;
+};
+
+struct Group {
+  std::shared_ptr<const Page> page;
+  Box clip;
+  Effects effects;
+};
+
+using Item = std::variant<Shape, Placement, GlyphRun, Shading, Group>;
 using Scene = std::vector<Item>;
 
 // Synchronous calls charge cumulative work and logical storage, in that order.
@@ -96,6 +181,9 @@ struct Glyph {
 struct FontSpec {
   std::string base;
   std::vector<std::uint8_t> truetype;
+  std::vector<std::uint8_t> cff;
+  std::map<unsigned, std::string> glyphNames;
+  bool pdfEncoding{};
   bool winAnsi{};
   bool identity{};
   bool bold{};
@@ -110,7 +198,8 @@ struct TextOperand {
     NUMBER,
     STRING,
     NAME,
-    ARRAY
+    ARRAY,
+    DICTIONARY
   };
   Kind kind{};
   double number{};
@@ -144,10 +233,13 @@ struct Path {
   std::vector<Contour> contours;
   std::vector<bool> closed;
   bool clipping{};
+  bool evenOddClip{};
 };
 
 bool pathOperator(std::string_view op, std::span<const double> args, Path &path, Style &style, Scene &scene,
                   const Charge &charge);
-void paintText(Image &image, const GlyphRun &run, const Matrix &device, const Charge &charge);
-void paintShape(Image &image, const Shape &shape, const Matrix &toPixels, const Charge &charge);
+void paintText(Image &image, const GlyphRun &run, const Matrix &device, const Charge &charge,
+               const PaintContext &context = {});
+void paintShape(Image &image, const Shape &shape, const Matrix &toPixels, const Charge &charge,
+                const PaintContext &context = {});
 } // namespace reader_pdf::detail

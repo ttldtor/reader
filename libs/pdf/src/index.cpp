@@ -81,7 +81,8 @@ void unfilterRows(std::vector<std::uint8_t> &bytes, const Value &parameters, std
 
 void readXref(const Resources &r, Object &object, std::size_t offset, std::map<std::size_t, Entry> &entries) {
   auto &fields = object.value.dictionary;
-  keys(fields, {"Type", "Size", "Root", "Info", "ID", "W", "Index", "Filter", "Length", "DecodeParms"});
+  keys(fields,
+       {"Type", "Size", "Root", "Info", "ID", "W", "Index", "Filter", "Length", "DecodeParms", "Prev", "Encrypt"});
   if (!object.stream || !named(required(fields, "Type"), "XRef"))
     fail(ErrorCode::INVALID, "Expected PDF xref stream");
   const auto count = positive(required(fields, "Size"));
@@ -130,62 +131,80 @@ void readXref(const Resources &r, Object &object, std::size_t offset, std::map<s
     fail(ErrorCode::INVALID, "Unexpected trailing xref stream data");
 }
 
-void unpackObjects(const Resources &r, const std::map<std::size_t, Entry> &entries,
-                   std::map<std::size_t, Object> &objects) {
-  std::set<std::size_t> processed;
-  for (const auto &[id, entry] : entries) {
-    if (!entry.packed)
-      continue;
-    if (processed.insert(entry.offset).second) {
-      const auto found = objects.find(entry.offset);
-      if (found == objects.end() || !found->second.stream)
-        fail(ErrorCode::INVALID, "Missing PDF object stream");
-      const auto &container = found->second;
-      const auto &fields = container.value.dictionary;
-      keys(fields, {"Type", "N", "First", "Filter", "Length"});
-      if (!named(required(fields, "Type"), "ObjStm"))
-        fail(ErrorCode::INVALID, "Expected PDF object stream");
-      const auto count = positive(required(fields, "N"));
-      const auto first = positive(required(fields, "First"));
-      if (count > r.budget.limits.maxObjects || count > entries.size())
-        fail(ErrorCode::LIMIT, "Too many packed PDF objects");
-      auto bytes = r.read(container);
-      if (first >= bytes.size())
-        fail(ErrorCode::INVALID, "Missing PDF object stream data");
-      const std::string_view data(reinterpret_cast<const char *>(bytes.data()), bytes.size());
-      Lexer header(data.substr(0, first), r.budget);
-      std::vector<std::pair<std::size_t, std::size_t>> index;
-      r.budget.allocate(sizeof(index.front()) * count);
-      index.reserve(count);
-      for (std::size_t i = 0; i < count; ++i) {
-        const auto number = header.integer();
-        const auto start = header.integer();
-        const auto target = entries.find(number);
-        if (target == entries.end() || !target->second.packed || target->second.offset != entry.offset ||
-            target->second.slot != i || start >= data.size() - first || (i && start <= index.back().second)) {
-          fail(ErrorCode::INVALID, "Inconsistent PDF object stream directory");
-        }
-        index.emplace_back(number, start);
-      }
-      header.skip();
-      if (header.position != first)
-        fail(ErrorCode::INVALID, "Unexpected PDF object stream header");
-      for (std::size_t i = 0; i < count; ++i) {
-        const auto [number, start] = index[i];
-        const auto end = i + 1 < count ? index[i + 1].second : data.size() - first;
-        Lexer lexer(data.substr(first + start, end - start), r.budget);
-        Object parsed;
-        parsed.value = lexer.parse();
-        lexer.skip();
-        if (lexer.position != lexer.input.size())
-          fail(ErrorCode::INVALID, "Trailing packed object data");
-        r.budget.allocate(sizeof(Object) + 128);
-        if (!objects.emplace(number, std::move(parsed)).second)
-          fail(ErrorCode::INVALID, "Duplicate packed object");
-      }
+PackedStream readPackedStream(const Resources &r, const Object &container) {
+  if (!container.stream) {
+    fail(ErrorCode::INVALID, "Missing PDF object stream");
+  }
+
+  const auto &fields = container.value.dictionary;
+  keys(fields, {"Type", "N", "First", "Filter", "Length", "Extends"});
+  if (!named(required(fields, "Type"), "ObjStm")) {
+    fail(ErrorCode::INVALID, "Expected PDF object stream");
+  }
+
+  const auto count = positive(required(fields, "N"));
+  const auto first = positive(required(fields, "First"));
+  if (count > r.budget.limits.maxObjects) {
+    fail(ErrorCode::LIMIT, "Too many packed PDF objects");
+  }
+
+  PackedStream stream;
+  stream.bytes = r.read(container);
+  if (first >= stream.bytes.size()) {
+    fail(ErrorCode::INVALID, "Missing PDF object stream data");
+  }
+
+  const std::string_view data(reinterpret_cast<const char *>(stream.bytes.data()), stream.bytes.size());
+  Lexer header(data.substr(0, first), r.budget);
+  std::set<std::size_t> ids;
+  r.budget.allocate(sizeof(std::pair<std::size_t, std::size_t>) * count);
+  stream.index.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto number = header.integer();
+    const auto start = header.integer();
+    r.budget.allocate(128);
+    if (!number || !ids.insert(number).second || start >= data.size() - first ||
+        (i && first + start <= stream.index.back().second)) {
+      fail(ErrorCode::INVALID, "Inconsistent PDF object stream directory");
     }
-    if (!objects.contains(id))
-      fail(ErrorCode::INVALID, "Unresolved packed PDF object");
+    stream.index.emplace_back(number, first + start);
+  }
+
+  header.skip();
+  if (header.position != first) {
+    fail(ErrorCode::INVALID, "Unexpected PDF object stream header");
+  }
+
+  return stream;
+}
+
+void unpackObjectStream(const Resources &r, std::size_t containerId, const std::map<std::size_t, Entry> &entries,
+                        std::map<std::size_t, Object> &objects, const PackedStream &stream, std::size_t targetId) {
+  const auto selected = entries.find(targetId);
+  if (selected == entries.end() || !selected->second.active || !selected->second.packed ||
+      selected->second.offset != containerId || selected->second.slot >= stream.index.size()) {
+    fail(ErrorCode::INVALID, "Missing packed PDF object slot");
+  }
+
+  const auto slot = selected->second.slot;
+  const auto [number, start] = stream.index[slot];
+  if (number != targetId) {
+    fail(ErrorCode::INVALID, "Inconsistent packed PDF object slot");
+  }
+
+  const auto end = slot + 1 < stream.index.size() ? stream.index[slot + 1].second : stream.bytes.size();
+  const std::string_view data(reinterpret_cast<const char *>(stream.bytes.data()), stream.bytes.size());
+  Lexer lexer(data.substr(start, end - start), r.budget);
+  Object parsed;
+  parsed.value = lexer.parse();
+  lexer.skip();
+  if (lexer.position != lexer.input.size()) {
+    fail(ErrorCode::INVALID, "Trailing packed object data");
+  }
+  r.budget.allocate(sizeof(Object) + 128);
+  if (!objects.emplace(number, std::move(parsed)).second) {
+    fail(ErrorCode::INVALID, "Duplicate packed object");
   }
 }
+
 } // namespace reader_pdf::detail

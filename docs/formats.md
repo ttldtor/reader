@@ -515,23 +515,34 @@ paths. No Reader operation changes the process-global locale.
 
 ## PDF fixed pages
 
-The PDF signature takes precedence over a misleading extension. A PDF source
-retains a file-backed native document and owning metadata, not an in-memory copy
-of every page or a set of temporary image files. Opening synchronously indexes
+The PDF signature takes precedence over a misleading extension. The default PDF
+source retains a file-backed document and owning metadata. The native engine
+owns the input bytes. Neither creates temporary page files. Opening synchronously indexes
 page count, geometry, title and usable outline destinations. Requested pages are
 rasterized by the page worker. PDFium may parse additional source structures while
 indexing or rendering; lazy pixels do not imply that all parser work is deferred.
 
 The default `--pdf-engine pdfium` keeps the full fixed-page behavior.
 The experimental [C++ engine](../libs/pdf/README.md) accepts classic xref
-tables and a subset of xref and object streams. It paints raw, JPEG and Flate
-images, paths, Form XObjects and text, including embedded TrueType outlines.
+tables, revision chains and a subset of xref and object streams. It paints raw,
+JPEG, JPEG 2000 and Flate images, paths, Form XObjects and text, including
+embedded TrueType and CFF outlines. Process colors and blending are approximate.
 Standard font shapes are approximate. Text stays part of the fixed page in Reader.
-It owns up to 32 MiB of input, indexes at most 10,000 pages and caps decoded
-samples and each RGB raster separately at 64 MiB. Reader's configured limits
-still apply. Nearest-neighbor sampling can differ from PDFium at image edges.
-Use `native` to require this subset or `prefer-native` for fallback at open
-when the document falls outside the supported profile. See the
+The engine indexes at most 10,000 pages and caps decoded samples and each RGB
+raster separately at 64 MiB. Reader's configured limits still apply. Nearest-neighbor
+sampling can differ from PDFium at image edges.
+
+- Up to 32 MiB the native renderer prepares all page programs at open.
+- In `native` mode, larger files up to `PdfOptions::maxIndexedBytes` (128 MiB
+  by default) use a shared immutable index and per-request compilation.
+  A page can fail independently of a successful open. The index and each page
+  have separate limits of 262,144 values, 128 MiB of cumulative syntax charges
+  and 268,435,456 work units. Codec scratch space and process RSS are separate.
+- `prefer-native` requires eager classification. It delegates files above 32 MiB,
+  multiple cross-reference sections, annotations and page labels to PDFium.
+  It never changes engines in response to a rendering error.
+
+See the
 [comparison corpus and tolerances](pdf-comparison.md).
 
 The fixed source raster uses `--pdf-dpi N` (36–300, default 144). View fit, zoom

@@ -1,6 +1,7 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "../src/content.hpp"
 #include "content_fixtures.hpp"
 #include "reader_pdf/pdf.hpp"
 #include "test_font_fixture.hpp"
@@ -11,6 +12,7 @@
 namespace {
 using namespace reader_pdf;
 using namespace reader_pdf::test;
+using reader_pdf::detail::Color;
 
 void check(bool ok, const char *message) {
   if (!ok)
@@ -94,8 +96,7 @@ void denseText() {
     source += "(A regular paragraph filled with words on a page of editable text.) Tj T* ";
   }
   source += "ET";
-  auto document = open(classic({"<< /Type /Catalog /Pages 2 0 R >>",
-                                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+  auto document = open(classic({"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
                                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 450 1000] "
                                 "/Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>",
                                 streamBytes(source), "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"}));
@@ -113,6 +114,182 @@ void denseText() {
     difference += std::abs(int(first[i]) - int(last[i]));
   }
   check(difference <= 3 * 255, "Dense text changed across rows");
+}
+
+std::string graphicsPdf(const std::string &commands, const std::string &resources,
+                        std::vector<std::string> extra = {}) {
+  std::vector<std::string> objects{
+    "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 20 20] >>",
+    "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << " + resources + " >> >>", streamBytes(commands)};
+  objects.insert(objects.end(), extra.begin(), extra.end());
+
+  return classic(objects);
+}
+
+Color pixelColor(const Image &image, unsigned x, unsigned y) {
+  const auto p = (y * image.width + x) * 3;
+
+  return {image.pixels.at(p), image.pixels.at(p + 1), image.pixels.at(p + 2)};
+}
+
+void indexedPaletteSize() {
+  const auto indexed = [](const std::string &table) {
+    return open(graphicsPdf(
+      "q 20 0 0 20 0 0 cm /I Do Q", "/XObject << /I 5 0 R >>",
+      {streamBytes(std::string(1, char(255)), "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
+                                              "/BitsPerComponent 8 /ColorSpace [/Indexed /DeviceCMYK 255 6 0 R]"),
+       streamBytes(table)}));
+  };
+
+  std::string table(256 * 4, char(0));
+  table.back() = char(255);
+  const auto image = indexed(table).renderPage(0, 20, 20);
+  check(pixelColor(image, 2, 2) == Color{35, 31, 32}, "Last four-component palette entry lost");
+
+  table.pop_back();
+  try {
+    indexed(table);
+    throw std::runtime_error("Incomplete four-component palette accepted");
+  } catch (const Error &error) {
+    check(error.code() == ErrorCode::INVALID, "Wrong failure for incomplete indexed palette");
+  }
+}
+
+void graphicsPrograms() {
+  const auto clip =
+    open(graphicsPdf("/Span << /MCID 0 >> BDC q 1 1 m 19 1 l 1 19 l h W n 1 0 0 rg 0 0 20 20 re f Q EMC "
+                     "0 0 1 rg 18 18 2 2 re f",
+                     ""));
+  auto image = clip.renderPage(0, 20, 20);
+  check(pixelColor(image, 3, 15) == Color{255, 0, 0}, "General clipping lost its interior");
+  check(pixelColor(image, 15, 5) == Color{255, 255, 255}, "General clipping painted its exterior");
+  check(pixelColor(image, 19, 0) == Color{0, 0, 255}, "Restoring graphics state did not restore clipping");
+
+  auto fractional = open(graphicsPdf("q 0 0 m 20 0 l 0 20 l h W n 0.5 0 19.5 20 re W n "
+                                     "1 0 0 rg 0 0 20 20 re f Q", ""));
+  const auto edge = pixelColor(fractional.renderPage(0, 20, 20), 0, 19);
+  check(edge[0] == 255 && std::abs(int(edge[1]) - 128) <= 1 && edge[1] == edge[2],
+        "A rectangular clip reduced fractional coverage twice");
+
+  auto reset = open(graphicsPdf("1 0 0 rg /DeviceGray cs 0 0 20 20 re f", ""));
+  check(pixelColor(reset.renderPage(0, 20, 20), 5, 5) == Color{0, 0, 0}, "Color space selection initial color");
+
+  auto grouped =
+    open(graphicsPdf("/A gs /F Do", "/ExtGState << /A << /ca 0.5 >> >> /XObject << /F 5 0 R >>",
+                     {streamBytes("1 0 0 rg 0 0 15 20 re f 5 0 15 20 re f",
+                                  "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Group << /S /Transparency >>")}));
+  image = grouped.renderPage(0, 20, 20);
+  check(pixelColor(image, 2, 2) == Color{255, 128, 128} && pixelColor(image, 10, 2) == Color{255, 128, 128},
+        "Transparency group alpha applied more than once");
+
+  const auto groupText = open(graphicsPdf(
+    "BT /T 10 Tf (Before) Tj ET /F Do BT /T 10 Tf (After) Tj ET",
+    "/XObject << /F 5 0 R >> /Font << /T 6 0 R >>",
+    {streamBytes("BT /T 10 Tf (Grouped) Tj ET",
+                 "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Group << /S /Transparency >>"),
+     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"}));
+  check(groupText.pageText(0) == "Before\nGrouped\nAfter", "Transparency group lost text or changed reading order");
+
+  auto stateDash = open(graphicsPdf("/A gs 0 10 m 20 10 l S", "/ExtGState << /A << /LW 2 /D [[4 2] 0] >> >>"));
+  image = stateDash.renderPage(0, 20, 20);
+  check(pixelColor(image, 1, 10)[0] == 0 && pixelColor(image, 4, 10)[0] == 255, "Graphics state dash entry");
+
+  auto blend = open(graphicsPdf("1 0 0 rg 0 0 20 20 re f q /A gs 0 0 1 rg 0 0 10 20 re f Q "
+                                "q /M gs 0 1 1 rg 10 0 10 20 re f Q",
+                                "/ExtGState << /A << /ca 0.5 >> /M << /BM /Multiply >> >>"));
+  image = blend.renderPage(0, 20, 20);
+  check(pixelColor(image, 2, 2) == Color{128, 0, 128}, "Fill alpha compositing");
+  check(pixelColor(image, 12, 2) == Color{0, 0, 0}, "Multiply blend compositing");
+
+  auto mask = open(graphicsPdf(
+    "/A gs 1 0 0 rg 0 0 20 20 re f", "/ExtGState << /A << /SMask << /S /Luminosity /G 5 0 R /BC [0] >> >> >>",
+    {streamBytes("0.5 g 0 0 10 20 re f",
+                 "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Group << /S /Transparency >>")}));
+  image = mask.renderPage(0, 20, 20);
+  check(pixelColor(image, 2, 2) == Color{255, 127, 127}, "Luminosity mask interior");
+  check(pixelColor(image, 12, 2) == Color{255, 255, 255}, "Luminosity mask backdrop");
+
+  auto shade = open(graphicsPdf("/S sh", "/Shading << /S << /ShadingType 2 /ColorSpace /DeviceRGB "
+                                         "/Coords [0 0 20 0] /Function << /FunctionType 2 /Domain [0 1] "
+                                         "/C0 [1 0 0] /C1 [0 0 1] /N 1 >> /Extend [true true] >> >>"));
+  image = shade.renderPage(0, 20, 20);
+  check(pixelColor(image, 0, 5)[0] > 240 && pixelColor(image, 19, 5)[2] > 240, "Axial shading direction");
+  check(std::abs(int(pixelColor(image, 10, 5)[0]) - 121) <= 1, "Axial shading interpolation");
+
+  auto radial = open(graphicsPdf(
+    "/S sh", "/Shading << /S << /ShadingType 3 /ColorSpace /DeviceGray "
+             "/Coords [10 10 0 10 10 10] /Function << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >> "
+             "/Extend [true true] >> >>"));
+  image = radial.renderPage(0, 20, 20);
+  check(pixelColor(image, 10, 10)[0] > 230 && pixelColor(image, 0, 10)[0] < 20, "Radial shading distance");
+
+  auto dashed = open(graphicsPdf("2 w [4 2] 0 d 0 10 m 20 10 l S", ""));
+  image = dashed.renderPage(0, 20, 20);
+  check(pixelColor(image, 1, 10)[0] == 0 && pixelColor(image, 4, 10)[0] == 255 && pixelColor(image, 7, 10)[0] == 0,
+        "Dashed stroke pattern");
+
+  for (const std::string kind : {"Separation /Ink", "DeviceN [/Ink]"}) {
+    const auto fullTint = open(graphicsPdf("/CS cs 0 0 20 20 re f", "/ColorSpace << /CS [/" + kind +
+      " /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>] >>"));
+    check(pixelColor(fullTint.renderPage(0, 20, 20), 5, 5) == Color{0, 0, 0}, "Spot color must start at full tint");
+  }
+
+  auto spot =
+    open(graphicsPdf("/CS cs 1 scn 0 0 20 20 re f", "/ColorSpace << /CS [/Separation /Ink /DeviceCMYK 5 0 R] >>",
+                     {streamBytes("{0 0 0 4 -1 roll}", "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]")}));
+  image = spot.renderPage(0, 20, 20);
+  check(pixelColor(image, 5, 5) == Color{35, 31, 32}, "Separation calculator mapping");
+
+  const std::string rgb{char(40), char(100), char(200)};
+  auto indexed = open(graphicsPdf(
+    "q 20 0 0 20 0 0 cm /I Do Q", "/XObject << /I 5 0 R >>",
+    {streamBytes(std::string(1, char(255)), "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
+                                            "/BitsPerComponent 8 /ColorSpace [/Indexed /DeviceRGB 0 6 0 R]"),
+     streamBytes(rgb)}));
+  image = indexed.renderPage(0, 20, 20);
+  check(pixelColor(image, 2, 2) == Color{40, 100, 200}, "Single-entry indexed palette mapping");
+
+  auto cmyk =
+    open(graphicsPdf("q 20 0 0 20 0 0 cm /I Do Q", "/XObject << /I 5 0 R >>",
+                     {streamBytes(std::string{char(255), 0, 0, 0}, "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
+                                                                   "/BitsPerComponent 8 /ColorSpace /DeviceCMYK")}));
+  image = cmyk.renderPage(0, 20, 20);
+  check(pixelColor(image, 2, 2) == Color{0, 174, 239}, "Four-channel image conversion");
+}
+
+void boundedClipMasks() {
+  std::string source;
+  for (int i = 0; i < 100; ++i) {
+    const auto x = (i % 10) * 2, y = (i / 10) * 2;
+    source += "q " + std::to_string(x) + " " + std::to_string(y) + " m " + std::to_string(x + 1) + " " +
+              std::to_string(y) + " l " + std::to_string(x) + " " + std::to_string(y + 1) + " l h W n /S sh Q ";
+  }
+  Limits limits;
+  limits.maxWorkUnits = 2000000;
+  auto document = open(graphicsPdf(source, "/Shading << /S << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 20 0] "
+                                           "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> "
+                                           "/Extend [true true] >> >>"),
+                       limits);
+  const auto image = document.renderPage(0, 400, 400);
+  check(pixelColor(image, 1, 398) != Color{255, 255, 255}, "Small clipped shading disappeared");
+  check(pixelColor(image, 30, 390) == Color{255, 255, 255}, "Small clipped shading escaped");
+
+  // Reuse the same path node across a narrow rectangular clip, then restore
+  // the wider rectangle. Stale pixels from the first preparation must not leak.
+  auto reuse = open(graphicsPdf("q 0 0 m 20 0 l 0 20 l h W n "
+                                "q 0 0 4 20 re W n 1 0 0 rg 0 0 20 20 re f Q "
+                                "0 0 1 rg 0 0 20 20 re f Q",
+                                ""));
+  const auto repeated = reuse.renderPage(0, 20, 20);
+  check(pixelColor(repeated, 2, 15) == Color{0, 0, 255} && pixelColor(repeated, 10, 15) == Color{0, 0, 255} &&
+          pixelColor(repeated, 15, 5) == Color{255, 255, 255},
+        "Clip mask reuse region or clearing");
+
+  auto offsetDots = open(graphicsPdf("2 w 1 J [0 2.983] 0.001 d 0 10 m 20 10 l S", ""));
+  check(!offsetDots.renderPage(0, 80, 80).pixels.empty(), "Dash phase at a zero-length starting dash");
+
+  auto tinyRemainder = open(graphicsPdf("[2.376 1.584] 0 d 0.1 0.1 m 19.9 10.1 l 19.9 19.9 l 0.1 10.1 l S", ""));
+  check(!tinyRemainder.renderPage(0, 80, 80).pixels.empty(), "Dash boundary remainder rejected");
 }
 
 void outlineBudget() {
@@ -137,6 +314,9 @@ void content() {
   outlineBudget();
   sharedFontPages();
   denseText();
+  indexedPaletteSize();
+  graphicsPrograms();
+  boundedClipMasks();
   const auto packedPage = open(packed(
     [](const std::string &s) {
       return s;

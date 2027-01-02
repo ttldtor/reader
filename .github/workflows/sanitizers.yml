@@ -80,7 +80,7 @@ jobs:
           build = Path(os.environ['BUILD_DIR'])
           command = ['ctest', '--test-dir', str(build), '--output-on-failure', '--no-tests=error', '--parallel', '2', '--timeout', '120', '--output-junit', str(build / 'sanitizer-tests.xml')]
           if os.environ['FULL_SUITE'] != 'true':
-              expected = ['reader.local_documents', 'reader.markdown', 'reader.markdown_inline', 'reader.markdown_compatibility', 'reader.pdf_core', 'reader.pdf_path', 'reader.pdf_font', 'reader.pdf_text', 'reader.pdf_face', 'reader.pdf_content', 'reader.parse_budget', 'reader.http', 'reader.opds', 'reader.text_file', 'reader.csv_file', 'reader.library_service', 'reader.portals_document', 'reader.search_source']
+              expected = ['reader.local_documents', 'reader.markdown', 'reader.markdown_inline', 'reader.markdown_compatibility', 'reader.pdf_core', 'reader.pdf_path', 'reader.pdf_font', 'reader.pdf_text', 'reader.pdf_face', 'reader.pdf_content', 'reader.pdf_indexed', 'reader.parse_budget', 'reader.http', 'reader.opds', 'reader.text_file', 'reader.csv_file', 'reader.library_service', 'reader.portals_document', 'reader.search_source']
               pattern = '^(' + '|'.join(re.escape(name) for name in expected) + ')$'
               inventory = json.loads(subprocess.check_output(['ctest', '--test-dir', str(build), '-R', pattern, '--show-only=json-v1'], text=True))
               actual = {test['name'] for test in inventory['tests']}

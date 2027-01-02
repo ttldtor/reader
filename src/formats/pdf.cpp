@@ -9,6 +9,7 @@
 
 #include "reader/pdf.hpp"
 #include "../render/scan_jpeg.hpp"
+#include "../render/scan_jpx.hpp"
 #include "reader/image.hpp"
 #include <miniz.h>
 #include <reader_pdf/pdf.hpp>
@@ -29,6 +30,7 @@
 #include <set>
 #include <thread>
 #include <utility>
+#include <variant>
 
 #ifdef _WIN32
 #  include <windows.h>
@@ -723,6 +725,10 @@ std::vector<std::uint8_t> decodeScan(std::span<const std::uint8_t> data, reader_
     return output;
   }
 
+  if (encoding == reader_pdf::ImageEncoding::JPX) {
+    return decodeScanJpx(data, width, height, components, stop);
+  }
+
   return decodeScanJpeg(data, width, height, components, stop);
 }
 
@@ -774,13 +780,30 @@ std::vector<std::uint8_t> inflatePdf(std::span<const std::uint8_t> input, std::s
   }
 }
 
-reader_pdf::Document loadNative(const fs::path &path, Stamp source, const PdfOptions &options) {
+using NativeDocument = std::variant<reader_pdf::Document, reader_pdf::IndexedDocument>;
+
+NativeDocument loadNative(const fs::path &path, Stamp source, const PdfOptions &options) {
   reader_pdf::Limits limits;
+  limits.basicStructureOnly = options.engine == PdfEngine::PREFER_NATIVE;
   limits.maxPages = std::min(limits.maxPages, options.maxPages);
   limits.maxOutlineEntries = std::min(limits.maxOutlineEntries, options.maxOutlineEntries);
 
-  if (source.bytes > limits.maxFileBytes) {
-    throw reader_pdf::Error(reader_pdf::ErrorCode::UNSUPPORTED, "PDF exceeds the native file profile");
+  const bool indexed = source.bytes > limits.maxFileBytes;
+
+  if (indexed) {
+    // Compatibility selection must finish before publication. Only an explicit
+    // native request may defer classifying unsupported page-level features.
+    if (options.engine != PdfEngine::NATIVE_ONLY || source.bytes > options.maxIndexedBytes) {
+      throw reader_pdf::Error(reader_pdf::ErrorCode::UNSUPPORTED, "PDF exceeds the native file profile");
+    }
+
+    constexpr std::size_t INDEX_STORAGE = 128 * 1024 * 1024;
+    constexpr std::size_t INDEX_WORK = 256 * 1024 * 1024;
+    constexpr std::size_t INDEX_VALUES = 256 * 1024;
+    limits.maxFileBytes = std::min(options.maxFileBytes, options.maxIndexedBytes);
+    limits.maxSyntaxBytes = INDEX_STORAGE;
+    limits.maxWorkUnits = INDEX_WORK;
+    limits.maxObjects = INDEX_VALUES;
   }
 
   std::ifstream input(path, std::ios::binary);
@@ -790,6 +813,10 @@ reader_pdf::Document loadNative(const fs::path &path, Stamp source, const PdfOpt
     fail(ErrorCode::IO_ERROR, "Cannot read PDF scan source");
   }
 
+  if (indexed) {
+    return reader_pdf::IndexedDocument::open(std::move(bytes), limits, {}, inflatePdf);
+  }
+
   return reader_pdf::Document::open(std::move(bytes), limits, {}, inflatePdf);
 }
 
@@ -797,8 +824,16 @@ class NativePdfSource final : public IndexedPdfSource {
 public:
   NativePdfSource(fs::path path, PdfOptions options)
       : IndexedPdfSource(std::move(path), options), document_(loadNative(path_, sourceStamp_, options_)) {
+    std::visit([this](const auto &document) { indexDocument(document); }, document_);
+    checkStamp();
+  }
+
+private:
+  NativeDocument document_;
+
+  template <class Document> void indexDocument(const Document &document) {
     MetadataBudget budget(options_.maxMetadataBytes);
-    const auto pages = document_.pages();
+    const auto pages = document.pages();
 
     indexGeometry(static_cast<int>(pages.size()), budget, [&](int index) {
       const auto &page = pages[static_cast<std::size_t>(index)];
@@ -816,10 +851,10 @@ public:
 
       return points;
     });
-    budget.take(document_.title().size());
-    title_ = document_.title();
+    budget.take(document.title().size());
+    title_ = document.title();
     defaultTitle(budget);
-    const auto bookmarks = document_.outline();
+    const auto bookmarks = document.outline();
     if (bookmarks.size() > options_.maxOutlineEntries) {
       fail(ErrorCode::LIMIT_EXCEEDED, "PDF outline exceeds the configured entry limit");
     }
@@ -827,7 +862,6 @@ public:
       budget.take(sizeof(PageOutline) + item.title.size());
       outline_.push_back({item.title, item.page, item.depth});
     }
-    checkStamp();
   }
 
   std::shared_ptr<const RgbImage> renderPage(std::size_t index, const Limits &limits, const PagePixelAdmission &admit,
@@ -844,8 +878,12 @@ public:
     };
 
     try {
-      auto rendered = document_.renderPage(index, static_cast<std::size_t>(dimensions.width),
-                                           static_cast<std::size_t>(dimensions.height), decodeScan, admission, stop);
+      const auto width = static_cast<std::size_t>(dimensions.width);
+      const auto height = static_cast<std::size_t>(dimensions.height);
+      const auto *indexed = std::get_if<reader_pdf::IndexedDocument>(&document_);
+      auto rendered = indexed ? indexed->renderPage(index, width, height, inflatePdf, decodeScan, admission, stop)
+                              : std::get<reader_pdf::Document>(document_).renderPage(index, width, height, decodeScan,
+                                                                                     admission, stop);
       checkStamp();
       stopped(stop);
       auto image = std::make_shared<RgbImage>();
@@ -862,9 +900,6 @@ public:
       scanFailure(error);
     }
   }
-
-private:
-  reader_pdf::Document document_;
 };
 } // namespace
 

@@ -336,9 +336,9 @@ void curvesAndClipping() {
   unsupportedClip.op("m", {1, 1});
   unsupportedClip.op("l", {4, 2});
   unsupportedClip.op("l", {2, 4});
-  rejects(ErrorCode::UNSUPPORTED, [&] {
-    unsupportedClip.op("W");
-  });
+  unsupportedClip.op("W");
+  unsupportedClip.op("n");
+  check(unsupportedClip.style.effects.path != nullptr, "General clip was not retained");
 }
 
 void strokesAndColors() {
@@ -436,9 +436,13 @@ void strokesAndColors() {
   check(f.style.fill == Color{128, 128, 128}, "Gray mismatch");
   f.op("G", {0});
   f.op("k", {0, 1, 1, 0});
-  check(f.style.fill == Color{255, 0, 0}, "CMYK mismatch");
+  check(f.style.fill == Color{238, 29, 35}, "CMYK mismatch");
   f.op("K", {0, 0, 0, 1});
-  check(f.style.stroke == Color{0, 0, 0}, "Stroke CMYK mismatch");
+  check(f.style.stroke == Color{35, 31, 32}, "Stroke CMYK mismatch");
+  f.op("k", {0.25, 0, 0, 0});
+  check(f.style.fill == Color{181, 231, 251}, "CMYK interpolation mismatch");
+  f.op("k", {1, 1, 1, 1});
+  check(f.style.fill == Color{0, 0, 0}, "Rich black mismatch");
 
   Fixture afterClose;
 

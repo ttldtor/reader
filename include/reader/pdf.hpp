@@ -25,13 +25,17 @@ struct PdfOptions {
   std::size_t maxMetadataBytes{8 * 1024 * 1024}; ///< Logical owning/temporary metadata admission, not process RSS.
   std::size_t maxOutlineEntries{100000};         ///< Maximum visited PDF outline items, including invalid targets.
   PdfEngine engine{PdfEngine::PDFIUM};           ///< The native engine is opt-in.
+  std::size_t maxIndexedBytes{128 * 1024 * 1024}; ///< Strict native index cap above 32 MiB, also bounded by maxFileBytes.
 };
 
 /** @brief Open an immutable native PDF page source without rasterizing its pages.
  * @param path Existing ordinary local PDF file; canonicalized and retained as owning metadata.
  * @param options Positive source/index bounds and source raster resolution.
  * @return Owning metadata, authored outline where present, and worker-side RGB rendering.
- * The native engine owns at most 32 MiB of source. It indexes supported page content and local bookmarks.
+ * Up to 32 MiB the native engine classifies page content and local bookmarks at open.
+ * Above that size, NATIVE_ONLY owns the source up to maxIndexedBytes and prepares
+ * each requested page independently. Page-specific failures can occur at render.
+ * PREFER_NATIVE requires eager classification and retains PDFium for large files.
  * It never retries a failed render, cancellation, invalid input or resource rejection with another engine.
  * PDFium calls are serialized process-wide. File callback state and the document outlive
  * every native call; metadata getters perform no I/O. Each page result owns its pixels.

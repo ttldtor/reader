@@ -3,6 +3,7 @@
 
 #include "../libs/pdf/tests/content_fixtures.hpp"
 #include "../libs/pdf/tests/linearized_fixture.hpp"
+#include "../src/render/scan_jpx.hpp"
 #include "pdf_fixtures.hpp"
 #include "pdf_scan_fixtures.hpp"
 #include "reader/image.hpp"
@@ -290,13 +291,54 @@ std::string deflateStream(const std::string &text) {
   return result;
 }
 
+void jpeg2000(Fixtures &files) {
+  using namespace reader::test_pdf;
+  const auto jp2 = scanJpx();
+  const std::span data(reinterpret_cast<const std::uint8_t *>(jp2.data()), jp2.size());
+  const auto samples = decodeScanJpx(data, 4, 4, 3, {});
+  require(samples.size() == 48, "Unexpected JPEG 2000 sample size");
+
+  for (std::size_t i = 0; i < samples.size(); i += 3) {
+    require(samples[i] == 50 && samples[i + 1] == 120 && samples[i + 2] == 190, "JPEG 2000 planes changed");
+  }
+
+  const auto start = jp2.find("jp2c");
+  require(start != std::string::npos && decodeScanJpx(data.subspan(start + 4), 4, 4, 3, {}) == samples,
+          "Raw JPEG 2000 differs from its container");
+
+  rejects([&] { decodeScanJpx(data, 4, 5, 3, {}); }, ErrorCode::INVALID_IMAGE, "JPX dimensions not checked");
+  rejects([&] { decodeScanJpx(data, 4, 4, 1, {}); }, ErrorCode::INVALID_IMAGE, "JPX components not checked");
+  rejects([&] { decodeScanJpx(data.first(data.size() - 1), 4, 4, 3, {}); }, ErrorCode::INVALID_IMAGE,
+          "Truncated JP2 box accepted");
+  rejects([&] { decodeScanJpx(data, 32768, 32768, 4, {}); }, ErrorCode::LIMIT_EXCEEDED, "JPX limit not checked");
+
+  std::stop_source stop;
+  stop.request_stop();
+  rejects([&] { decodeScanJpx(data, 4, 4, 3, stop.get_token()); }, ErrorCode::IO_ERROR, "JPX cancellation lost");
+
+  ScanPage page{4, 4, false, false, jp2};
+  page.jpx = true;
+  const auto path = files.write("solid-jp2.pdf", scanPdf({page}));
+  compare(path, PdfEngine::NATIVE_ONLY, 144, Comparison::UNIFORM);
+  cancellationAndLimits(path);
+}
+
 void fixtures() {
   using namespace reader::test_pdf;
   Fixtures files;
+  jpeg2000(files);
   const auto rgb = std::string("\x32\x78\xbe", 3);
   const auto gray = std::string("\x80", 1);
   const auto single = files.write("rgb.pdf", scanPdf({{1, 1, false, false, rgb}}));
   const auto multiple = files.write("multipage.pdf", scanPdf({{1, 1, false, false, rgb}, {1, 1, true, false, gray}}));
+  const auto large = files.write("indexed.pdf", scanPdf({{1, 1, false, false, rgb}}, reader_pdf::Limits{}.maxFileBytes));
+  compare(large, PdfEngine::NATIVE_ONLY, DEFAULT_PDF_DPI, Comparison::UNIFORM);
+  compare(large, PdfEngine::PREFER_NATIVE, DEFAULT_PDF_DPI, Comparison::EXACT);
+  PdfOptions limited;
+  limited.engine = PdfEngine::NATIVE_ONLY;
+  limited.maxIndexedBytes = fs::file_size(large) - 1;
+  rejects([&] { openPdf(large, limited); }, ErrorCode::UNSUPPORTED_FORMAT, "Native index cap was ignored");
+
   const auto jpeg = files.write("jpeg.pdf", scanPdf({{4, 4, false, true, scanJpeg()}}));
   // zlib-compressed single RGB pixel, identical to rgb.pdf.
   const std::string compressed("\x78\x9c\x33\xaa\xd8\x07\x00\x02\x47\x01\x69", 11);

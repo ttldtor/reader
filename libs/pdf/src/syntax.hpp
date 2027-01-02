@@ -498,6 +498,10 @@ struct Scan {
   std::size_t offset{};
   std::size_t length{};
   std::optional<ImageEncoding> encoding;
+  std::shared_ptr<const std::vector<Color>> palette;
+  bool indexed{};
+  bool interpolate{};
+  std::array<double, 8> decode{0, 1, 0, 1, 0, 1, 0, 1};
 };
 
 inline std::size_t byteCount(std::size_t width, std::size_t height, std::size_t channels, std::size_t limit) {
@@ -562,8 +566,17 @@ struct Entry {
 };
 
 void readXref(const Resources &r, Object &object, std::size_t offset, std::map<std::size_t, Entry> &entries);
-void unpackObjects(const Resources &r, const std::map<std::size_t, Entry> &entries,
-                   std::map<std::size_t, Object> &objects);
+
+// The owning decoded stream and directory outlive every borrowed slice used
+// while resolving its members. Only the requested member becomes a Value.
+struct PackedStream {
+  std::vector<std::uint8_t> bytes;
+  std::vector<std::pair<std::size_t, std::size_t>> index;
+};
+
+PackedStream readPackedStream(const Resources &r, const Object &container);
+void unpackObjectStream(const Resources &r, std::size_t containerId, const std::map<std::size_t, Entry> &entries,
+                        std::map<std::size_t, Object> &objects, const PackedStream &stream, std::size_t targetId);
 
 using Face = std::function<Letter(std::string_view)>;
 using FontCache = std::map<const Dictionary *, Face>;

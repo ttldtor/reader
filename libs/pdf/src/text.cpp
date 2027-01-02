@@ -72,6 +72,8 @@ void show(std::string_view bytes, TextState &state, const TextStyle &text, const
   run.fill = style.fill;
   run.stroke = style.stroke;
   run.mode = text.mode;
+  run.effects = style.effects;
+  run.strokeAlpha = style.strokeAlpha;
   run.cap = style.cap;
   run.join = style.join;
   run.miterLimit = style.miterLimit;
