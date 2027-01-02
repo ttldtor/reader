@@ -1,5 +1,6 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
+#include "cff_names.hpp"
 #include "syntax.hpp"
 
 namespace reader_pdf::detail {
@@ -62,10 +63,12 @@ std::string unicode(std::string_view bytes, Budget &budget) {
 }
 
 unsigned code(const Value &v, bool identity) {
-  if (v.kind != Kind::STRING || v.text.size() != (identity ? 2 : 1))
-    fail(ErrorCode::UNSUPPORTED, "Identity-H requires two-byte CMap codes");
-  return identity ? (static_cast<unsigned char>(v.text[0]) << 8) | static_cast<unsigned char>(v.text[1])
-                  : static_cast<unsigned char>(v.text[0]);
+  if (v.kind != Kind::STRING || v.text.empty() || v.text.size() > 2 || (identity && v.text.size() != 2)) {
+    fail(ErrorCode::UNSUPPORTED, "Unsupported ToUnicode source code width");
+  }
+
+  return v.text.size() == 2 ? (static_cast<unsigned char>(v.text[0]) << 8) | static_cast<unsigned char>(v.text[1])
+                            : static_cast<unsigned char>(v.text[0]);
 }
 
 std::map<unsigned, std::string> cmap(const Resources &r, const Value &value, bool identity) {
@@ -137,6 +140,121 @@ constexpr std::array<std::uint16_t, 32> CP1252 = {0x20ac, 0,      0x201a, 0x0192
                                                   0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0,      0x017d, 0,
                                                   0,      0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
                                                   0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0,      0x017e, 0x0178};
+
+struct Encoding {
+  bool builtin{true};
+  bool winAnsi{};
+  std::map<unsigned, std::string> names;
+};
+
+Encoding readEncoding(const Resources &r, const Value *value) {
+  Encoding result;
+  if (!value) {
+    return result;
+  }
+
+  result.builtin = false;
+  const auto &v = r.resolve(*value);
+  std::string base = "StandardEncoding";
+  const Value *differences{};
+  if (v.kind == Kind::NAME) {
+    base = v.text;
+  } else if (v.kind == Kind::DICTIONARY) {
+    if (const auto *b = optional(v.dictionary, "BaseEncoding")) {
+      base = name(r, *b);
+    } else {
+      result.builtin = true;
+    }
+
+    differences = optional(v.dictionary, "Differences");
+  } else {
+    fail(ErrorCode::INVALID, "Invalid PDF font encoding");
+  }
+
+  result.winAnsi = base == "WinAnsiEncoding";
+  if (base != "StandardEncoding" && !result.winAnsi) {
+    fail(ErrorCode::UNSUPPORTED, "Unsupported PDF font encoding");
+  }
+
+  if (differences) {
+    unsigned code = 256;
+    for (const auto &entry : array(r, *differences)) {
+      const auto &item = r.resolve(entry);
+      if (item.kind == Kind::NUMBER) {
+        code = integer(r, item, 255);
+      } else {
+        if (item.kind != Kind::NAME || code > 255) {
+          fail(ErrorCode::INVALID, "Invalid PDF encoding difference");
+        }
+
+        r.budget.charge(1);
+        r.budget.allocate(96 + item.text.size());
+        result.names[code++] = item.text;
+      }
+    }
+  }
+
+  return result;
+}
+
+std::uint32_t glyphScalar(std::string_view glyph) {
+  const auto dot = glyph.find('.');
+  glyph = glyph.substr(0, dot);
+  if (glyph.size() == 1) {
+    return static_cast<unsigned char>(glyph.front());
+  }
+
+  if (glyph == "fi" || glyph == "f_i")
+    return 0xfb01;
+  if (glyph == "fl" || glyph == "f_l")
+    return 0xfb02;
+  if (glyph == "ff")
+    return 0xfb00;
+  if (glyph == "ffi")
+    return 0xfb03;
+  if (glyph == "ffl")
+    return 0xfb04;
+  if (glyph == "figuredash")
+    return 0x2012;
+  if (glyph == "minute")
+    return 0x2032;
+  if (glyph == "H11006")
+    return 0x25cf;
+  if (glyph == "H11022")
+    return 0x25a0;
+  if (glyph == "visiblespace")
+    return 0x2423;
+
+  if ((glyph.starts_with("uni") && glyph.size() == 7) ||
+      (glyph.starts_with('u') && glyph.size() >= 5 && glyph.size() <= 7)) {
+    const auto digits = glyph.substr(glyph.starts_with("uni") ? 3 : 1);
+    std::uint32_t scalar{};
+    const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), scalar, 16);
+    if (parsed.ec == std::errc{} && parsed.ptr == digits.data() + digits.size() && scalar <= 0x10ffff &&
+        !(scalar >= 0xd800 && scalar <= 0xdfff)) {
+      return scalar;
+    }
+  }
+
+  for (std::uint32_t code = 32; code <= 255; ++code) {
+    if (unicodeGlyphName(code) == glyph) {
+      return code;
+    }
+  }
+
+  constexpr std::uint32_t EXTRA[] = {0x131,  0x141,  0x142,  0x152,  0x153,  0x160,  0x161,  0x178,  0x17d,  0x17e,
+                                     0x192,  0x2c6,  0x2c7,  0x2d8,  0x2d9,  0x2da,  0x2db,  0x2dc,  0x2dd,  0x2013,
+                                     0x2014, 0x2018, 0x2019, 0x201a, 0x201c, 0x201d, 0x201e, 0x2020, 0x2021, 0x2022,
+                                     0x2026, 0x2030, 0x2039, 0x203a, 0x2044, 0x20ac, 0x2122, 0x2212};
+  for (auto code : EXTRA) {
+    if (unicodeGlyphName(code) == glyph) {
+      return code;
+    }
+  }
+
+  return 0;
+}
+
 } // namespace
 
 Face loadFace(const Resources &resources, const Dictionary &font) {
@@ -158,8 +276,8 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
       fail(ErrorCode::UNSUPPORTED, "Unsupported descendant font count");
     metrics = &resources.dictionary(descendants.front());
     const auto *gidMap = optional(*metrics, "CIDToGIDMap");
-    if (name(resources, required(*metrics, "Subtype")) != "CIDFontType2" ||
-        (gidMap && name(resources, *gidMap) != "Identity"))
+    const auto cidType = name(resources, required(*metrics, "Subtype"));
+    if ((cidType != "CIDFontType2" && cidType != "CIDFontType0") || (gidMap && name(resources, *gidMap) != "Identity"))
       fail(ErrorCode::UNSUPPORTED, "Unsupported CID font mapping");
   }
   FontSpec spec;
@@ -167,27 +285,29 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
   spec.identity = identity;
   spec.bold = spec.base.find("Bold") != std::string::npos;
   spec.italic = spec.base.find("Italic") != std::string::npos || spec.base.find("Oblique") != std::string::npos;
-  if (const auto *encoding = optional(font, "Encoding")) {
-    if (!identity) {
-      auto enc = name(resources, *encoding);
-      if (enc == "WinAnsiEncoding")
-        spec.winAnsi = true;
-      else if (enc != "StandardEncoding")
-        fail(ErrorCode::UNSUPPORTED, "Unsupported PDF font encoding");
-    }
-  }
+  auto encoding = identity ? Encoding{} : readEncoding(resources, optional(font, "Encoding"));
+  spec.winAnsi = encoding.winAnsi;
+  spec.pdfEncoding = !encoding.builtin;
   if (const auto *descriptor = optional(*metrics, "FontDescriptor")) {
     const auto &dict = resources.dictionary(*descriptor);
     if (const auto *file = optional(dict, "FontFile2"))
       spec.truetype = resources.read(resources.stream(*file));
-    else if (optional(dict, "FontFile") || optional(dict, "FontFile3"))
-      fail(ErrorCode::UNSUPPORTED, "Unsupported embedded font");
+    else if (const auto *file = optional(dict, "FontFile3")) {
+      const auto &program = resources.stream(*file);
+      const auto &format = required(program.value.dictionary, "Subtype");
+      if (!named(format, identity ? "CIDFontType0C" : "Type1C")) {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported embedded FontFile3 format");
+      }
+      spec.cff = resources.read(program);
+    } else if (optional(dict, "FontFile")) {
+      fail(ErrorCode::UNSUPPORTED, "Embedded Type1 programs are unsupported");
+    }
   }
-  if (identity && spec.truetype.empty())
-    fail(ErrorCode::UNSUPPORTED, "CIDFont requires embedded TrueType");
+  if (identity && spec.truetype.empty() && spec.cff.empty())
+    fail(ErrorCode::UNSUPPORTED, "CIDFont requires embedded outlines");
   if (subtype == "TrueType" && spec.truetype.empty())
     fail(ErrorCode::UNSUPPORTED, "TrueType font is not embedded");
-  if (spec.truetype.empty()) {
+  if (spec.truetype.empty() && spec.cff.empty()) {
     const auto base = spec.base;
     if (!(base == "Helvetica" || base == "Helvetica-Bold" || base == "Helvetica-Oblique" ||
           base == "Helvetica-BoldOblique" || base == "Courier" || base == "Courier-Bold" || base == "Courier-Oblique" ||
@@ -237,11 +357,13 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
     fail(ErrorCode::UNSUPPORTED, "Identity-H requires ToUnicode");
   const auto *toUnicode = optional(font, "ToUnicode");
   auto mapping = toUnicode ? cmap(resources, *toUnicode, identity) : std::map<unsigned, std::string>{};
+  const bool cff = !spec.cff.empty();
+  if (cff) {
+    spec.glyphNames = encoding.names;
+  }
   auto engine = makeFont(std::move(spec), charge);
-  const bool winAnsi =
-    !identity && optional(font, "Encoding") && name(resources, *optional(font, "Encoding")) == "WinAnsiEncoding";
-  return [identity, winAnsi, widths = std::move(widths), defaultWidth, mapping = std::move(mapping),
-          engine = std::move(engine), charge,
+  return [identity, cff, encoding = std::move(encoding), widths = std::move(widths), defaultWidth,
+          mapping = std::move(mapping), engine = std::move(engine), charge,
           cache = std::map<unsigned, std::shared_ptr<const Glyph>>{}](std::string_view bytes) mutable -> Letter {
     if (bytes.empty() || (identity && bytes.size() < 2))
       fail(ErrorCode::INVALID, "Truncated PDF character code");
@@ -252,27 +374,36 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
     unsigned scalar = c;
     if (!mapping.empty()) {
       auto found = mapping.find(c);
-      if (found == mapping.end())
-        fail(ErrorCode::UNSUPPORTED, "Missing ToUnicode mapping");
-      charge(found->second.size(), found->second.size());
-      text = found->second;
+      if (found != mapping.end()) {
+        charge(found->second.size(), found->second.size());
+        text = found->second;
+      }
     }
     if (!identity) {
-      if (!winAnsi && (c < 32 || c > 126))
-        fail(ErrorCode::UNSUPPORTED, "Unsupported StandardEncoding character");
-      if (winAnsi && c >= 128 && c < 160)
+      if (auto named = encoding.names.find(c); named != encoding.names.end()) {
+        scalar = glyphScalar(named->second);
+      } else if (encoding.winAnsi && c >= 128 && c < 160) {
         scalar = CP1252[c - 128];
-      if (!scalar || (winAnsi && c < 32))
-        fail(ErrorCode::UNSUPPORTED, "Undefined PDF character");
-      if (mapping.empty()) {
-        charge(1, 4);
-        utf8(text, scalar);
+      } else if (!encoding.builtin && !encoding.winAnsi) {
+        scalar = glyphScalar(standardEncodingName(c));
+      } else if (c < 32 || c > 126) {
+        scalar = 0;
       }
+      if (text.empty()) {
+        charge(1, 4);
+        utf8(text, scalar ? scalar : 0xfffd);
+      }
+      if (!cff && !scalar) {
+        fail(ErrorCode::UNSUPPORTED, "Missing Unicode glyph mapping");
+      }
+    } else if (text.empty()) {
+      charge(1, 3);
+      utf8(text, 0xfffd);
     }
     auto entry = cache.find(c);
     if (entry == cache.end()) {
       charge(1, sizeof(Glyph) + 160);
-      auto glyph = engine(identity ? c : scalar, charge);
+      auto glyph = engine(identity || cff ? c : scalar, charge);
       if (const auto found = widths.find(c); found != widths.end()) {
         glyph.advance = found->second;
       } else if (identity) {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 
 #include "../src/content.hpp"
+#include "test_cff_fixture.hpp"
 #include "test_font_fixture.hpp"
 
 #include <algorithm>
@@ -109,12 +110,127 @@ void standardRasterContracts(const Font &font, bool italic, const Charge &charge
   }
 }
 
+void cffFonts(const Charge &charge) {
+  using namespace reader_pdf::test;
+  const auto fontFor = [&](CffData data, bool identity = false) {
+    FontSpec spec;
+    spec.cff = std::move(data);
+    spec.identity = identity;
+
+    return makeFont(std::move(spec), charge);
+  };
+  const auto font = fontFor(makeCff());
+  const auto a = font('A', charge), b = font('B', charge);
+  checkOutline(a);
+  checkOutline(b);
+  require(std::abs(a.advance - .6) < 1e-10, "CFF default width changed");
+  require(a.contours.front().size() == 5 && b.contours.front().size() > 10, "CFF cubic not flattened");
+  require(std::abs(a.contours[0][0].x - .01) < 1e-10, "CFF FontMatrix changed");
+  double top{};
+  for (auto point : b.contours.front()) {
+    top = std::max(top, point.y);
+  }
+  require(std::abs(top - .3) < .001, "CFF cubic height changed");
+
+  const auto cid = fontFor(makeCff(true), true);
+  require(cid(500, charge).contours.size() == 1, "CID did not select its charset glyph");
+  error(
+    [&] {
+      cid(1, charge);
+    },
+    ErrorCode::UNSUPPORTED);
+
+  auto program = type2({650, 0, 10}, 1);
+  program.insert(program.end(), {19, 0x80});
+  cffAppend(program, type2({10, 0}, 21));
+  cffAppend(program, type2({-107}, 10));
+  program.push_back(14);
+  auto subr = type2({200, 0, 0, 700, -200, 0}, 5);
+  subr.push_back(11);
+  const auto local = fontFor(makeCff(false, {{14}, program}, {subr}));
+  require(local('A', charge).contours[0].size() == 5 && std::abs(local('A', charge).advance - .650) < 1e-10,
+          "CFF width, hint mask or local subroutine changed");
+
+  auto globalProgram = type2({8, 2}, 1210);
+  cffAppend(globalProgram, type2({0}, 21));
+  cffAppend(globalProgram, type2({-107}, 29));
+  globalProgram.push_back(14);
+  const auto global = fontFor(makeCff(false, {{14}, globalProgram}, {}, {subr}));
+  require(global('A', charge).contours[0][0].x == a.contours[0][0].x, "Type2 arithmetic/global call changed");
+
+  for (auto op : {1234u, 1235u, 1236u, 1237u}) {
+    auto p = type2({0, 0}, 21);
+    auto values = op == 1234   ? std::vector<int>{10, 20, 15, 20, 20, 20, 10}
+                  : op == 1235 ? std::vector<int>{10, 0, 20, 15, 20, 0, 20, 0, 20, -15, 10, 0, 50}
+                  : op == 1236 ? std::vector<int>{10, 0, 20, 15, 20, 20, 20, -15, 10}
+                               : std::vector<int>{10, 0, 20, 15, 20, 0, 20, 0, 20, -15, 10};
+    cffAppend(p, type2(values, op));
+    p.push_back(14);
+    checkOutline(fontFor(makeCff(false, {{14}, p}))('A', charge));
+  }
+
+  auto recursive = type2({-107}, 10);
+  recursive.push_back(11);
+  const auto recursion = fontFor(makeCff(false, {{14}, program}, {recursive}));
+  error(
+    [&] {
+      recursion('A', charge);
+    },
+    ErrorCode::LIMIT);
+
+  auto malformed = makeCff();
+  malformed.resize(12);
+  error(
+    [&] {
+      fontFor(malformed);
+    },
+    ErrorCode::INVALID);
+  const auto emptyStack = fontFor(makeCff(false, {{14}, {5, 14}}));
+  error(
+    [&] {
+      emptyStack('A', charge);
+    },
+    ErrorCode::INVALID);
+  auto noReturn = type2({10, 0}, 21);
+  const auto incomplete = fontFor(makeCff(false, {{14}, noReturn}));
+  error(
+    [&] {
+      incomplete('A', charge);
+    },
+    ErrorCode::INVALID);
+
+  unsigned calls{};
+  bool thrown{};
+  try {
+    font('B', [&](std::size_t, std::size_t) {
+      if (++calls == 5)
+        throw std::logic_error("CFF budget callback");
+    });
+  } catch (const std::logic_error &) {
+    thrown = true;
+  }
+  require(thrown, "CFF lost callback exception");
+  require(font('B', charge).contours[0].size() == b.contours[0].size(), "Failed CFF call mutated the font");
+
+  Font retained;
+  {
+    auto source = makeCff();
+    FontSpec spec;
+    spec.cff = source;
+    spec.glyphNames.emplace(65, "B");
+    retained = makeFont(std::move(spec), charge);
+    std::fill(source.begin(), source.end(), 0);
+  }
+  require(retained('A', charge).contours[0].size() == b.contours[0].size(), "CFF name mapping/ownership changed");
+}
+
 void runTests() {
   std::size_t work = 0, bytes = 0;
   const Charge charge = [&](std::size_t w, std::size_t b) {
     work += w;
     bytes += b;
   };
+  cffFonts(charge);
   const char *names[]{"Helvetica",   "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
                       "Courier",     "Courier-Bold",   "Courier-Oblique",   "Courier-BoldOblique",
                       "Times-Roman", "Times-Bold",     "Times-Italic",      "Times-BoldItalic"};

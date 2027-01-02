@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string_view>
 #include <variant>
@@ -96,6 +97,9 @@ struct Glyph {
 struct FontSpec {
   std::string base;
   std::vector<std::uint8_t> truetype;
+  std::vector<std::uint8_t> cff;
+  std::map<unsigned, std::string> glyphNames;
+  bool pdfEncoding{};
   bool winAnsi{};
   bool identity{};
   bool bold{};
