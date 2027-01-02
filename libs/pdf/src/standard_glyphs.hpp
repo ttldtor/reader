@@ -98,7 +98,7 @@ inline std::string_view standardGlyphPath(char code) {
   case 'e':
     return "M 0 270 L 100 270 Q 100 510 50 510 Q 0 510 0 250 Q 0 -10 50 -10 Q 82 -10 100 90";
   case 'f':
-    return "M 40 0 L 40 560 Q 40 720 86 720 L 100 720 M 0 500 L 85 500";
+    return "M 40 0 L 40 560 Q 40 720 86 720 L 100 720 M 0 500 L 100 500";
   case 'g':
     return "M 100 500 L 100 -30 Q 100 -210 48 -210 Q 12 -210 0 -110 M 100 375 Q 80 510 49 510 Q 0 510 0 250 Q 0 -10 49 "
            "-10 Q 80 -10 100 125";
@@ -128,7 +128,7 @@ inline std::string_view standardGlyphPath(char code) {
   case 's':
     return "M 100 420 Q 80 510 48 510 Q 0 510 0 380 Q 0 285 50 250 Q 100 215 100 115 Q 100 -10 50 -10 Q 17 -10 0 80";
   case 't':
-    return "M 40 675 L 40 100 Q 40 -10 80 -10 L 100 0 M 0 500 L 90 500";
+    return "M 40 675 L 40 100 Q 40 -10 80 -10 L 100 0 M 0 500 L 100 500";
   case 'u':
     return "M 0 500 L 0 170 Q 0 -10 44 -10 Q 75 -10 100 140 M 100 500 L 100 0";
   case 'v':

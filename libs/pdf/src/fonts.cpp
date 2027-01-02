@@ -646,8 +646,9 @@ constexpr std::size_t STANDARD_MAX_POINTS = 1024;
 constexpr double STANDARD_BOLD_STROKE = .105;
 constexpr double STANDARD_SERIF_STROKE = .065;
 constexpr double STANDARD_SANS_STROKE = .075;
-constexpr double STANDARD_MONO_BEARING = .07;
-constexpr double STANDARD_PROPORTIONAL_BEARING = .055;
+constexpr double STANDARD_SIDE_SPACE = .045;
+constexpr double STANDARD_SERIF_EXTENSION = .02;
+constexpr double STANDARD_MAX_BEARING_RATIO = .30;
 
 void appendStandard(Contour &points, Point point, const Charge &charge) {
   if (points.size() == STANDARD_MAX_POINTS) {
@@ -803,10 +804,11 @@ void standardStroke(Glyph &glyph, Contour points, bool closed, double thickness,
       const auto tip = points[indices.first], adjacent = points[indices.second];
 
       if (std::abs(tip.y - adjacent.y) > .15 && std::abs(tip.x - adjacent.x) < .03) {
-        Contour terminal{{tip.x - thickness, tip.y - half / 2},
-                         {tip.x + thickness, tip.y - half / 2},
-                         {tip.x + thickness, tip.y + half / 2},
-                         {tip.x - thickness, tip.y + half / 2}};
+        const auto reach = half + STANDARD_SERIF_EXTENSION;
+        Contour terminal{{tip.x - reach, tip.y - half / 2},
+                         {tip.x + reach, tip.y - half / 2},
+                         {tip.x + reach, tip.y + half / 2},
+                         {tip.x - reach, tip.y + half / 2}};
         charge(1, 2 * terminal.size() * sizeof(Point));
         addStandardContour(glyph, std::move(terminal), true, charge);
       }
@@ -882,7 +884,12 @@ struct StandardFont {
     }
 
     const auto thickness = bold ? STANDARD_BOLD_STROKE : (serif ? STANDARD_SERIF_STROKE : STANDARD_SANS_STROKE);
-    const auto bearing = mono ? STANDARD_MONO_BEARING : STANDARD_PROPORTIONAL_BEARING;
+    // Reserve the same clear space beside stems at either weight. Keep the
+    // centerline design wide enough even on the narrowest punctuation.
+    // Horizontal butt caps end at the design boundary, unlike vertical stems.
+    const bool crossbarEnds = code == 'f' || code == 't' || code == 'I' || code == 'l';
+    const auto inset = STANDARD_SIDE_SPACE + (crossbarEnds ? 0 : thickness / 2);
+    const auto bearing = std::min(result.advance * STANDARD_MAX_BEARING_RATIO, inset);
     const auto width = result.advance - bearing * 2;
     StandardDesign design{standardGlyphPath(char(code))};
     Contour points;

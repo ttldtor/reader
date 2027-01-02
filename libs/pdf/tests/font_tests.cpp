@@ -65,6 +65,30 @@ void checkOutline(const Glyph &glyph) {
 }
 
 void standardRasterContracts(const Font &font, bool italic, const Charge &charge) {
+  if (!italic) {
+    const auto n = font('n', charge);
+    double left = n.advance, right = 0;
+    for (const auto &contour : n.contours) {
+      for (auto point : contour) {
+        left = std::min(left, point.x);
+        right = std::max(right, point.x);
+      }
+    }
+
+    // Two adjacent stems need at least one pixel of clearance at 24 px/em,
+    // including the terminals on the bold serif face.
+    require((n.advance + left - right) * 24 >= 1, "Adjacent n stems touch");
+
+    for (char code : std::string_view{"ft"}) {
+      const auto glyph = font(code, charge);
+      const auto &bar = glyph.contours.back();
+      const auto [first, last] = std::minmax_element(bar.begin(), bar.end(), [](Point a, Point b) {
+        return a.x < b.x;
+      });
+      require(last->x - first->x >= .65 * glyph.advance, "Narrow glyph lost its crossbar");
+    }
+  }
+
   for (char code : std::string_view{"O8"}) {
     const auto glyph = font(code, charge);
     Image image{128, 128, std::vector<std::uint8_t>(128 * 128 * 3, 255)};
@@ -193,7 +217,8 @@ void runTests() {
   dShape.stroke = true;
   dShape.lineWidth = .012;
   paintShape(dOutline, dShape, Matrix{128, 0, 0, 128, 0, 0}, charge);
-  require(dOutline.pixels.at(7 * 3) == 255, "Closed D outline exposes an internal end cap");
+  // Sample the base of the left stem at its centerline (0.0825 em).
+  require(dOutline.pixels.at(10 * 3) == 255, "Closed D outline exposes an internal end cap");
 
   FontSpec absent;
   absent.base = "Unknown";
