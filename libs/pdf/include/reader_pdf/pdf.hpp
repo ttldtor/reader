@@ -86,6 +86,9 @@ enum class ImageEncoding {
 /** @brief Synchronous optional stream decoder.
  * Arguments are encoded bytes, encoding, authored image width, height, components
  * (one for gray or a sample index, three for RGB, four for CMYK) and cooperative cancellation.
+ * For a packed one-bit Flate image, width is ceil(authored width / 8), height
+ * is the authored row count and components is one. Return the packed row bytes.
+ * The core expands those rows after output admission with a separate sample charge.
  * Return exactly width * height * components top-down samples. The callable and
  * byte view are borrowed only during renderPage. Exceptions propagate unchanged.
  * The callback must enforce the supplied dimensions before allocating its output.
