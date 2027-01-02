@@ -323,10 +323,31 @@ void jpeg2000(Fixtures &files) {
   cancellationAndLimits(path);
 }
 
+void jpegColorTransforms(Fixtures &files) {
+  using namespace reader::test_pdf;
+  ScanPage ycbcr{4, 4, false, true, scanJpeg()};
+  ycbcr.decodeParameters = " /DecodeParms << /ColorTransform 1 >>";
+  compare(files.write("ycbcr.pdf", scanPdf({ycbcr})), PdfEngine::NATIVE_ONLY, 144, Comparison::UNIFORM);
+
+  // Reinterpret the three constant planes as red, green and blue by
+  // changing their identifiers in both the frame and the scan header.
+  auto rgb = ycbcr;
+  const auto frame = rgb.samples.find("\xff\xc0"), scan = rgb.samples.find("\xff\xda");
+  require(frame != std::string::npos && scan != std::string::npos, "Expected baseline JPEG headers");
+  for (std::size_t channel = 0; channel < 3; ++channel) {
+    rgb.samples.at(frame + 10 + 3 * channel) = "RGB"[channel];
+    rgb.samples.at(scan + 5 + 2 * channel) = "RGB"[channel];
+  }
+
+  rgb.decodeParameters = " /DecodeParms << /ColorTransform 0 >>";
+  compare(files.write("explicit-rgb.pdf", scanPdf({rgb})), PdfEngine::NATIVE_ONLY, 144, Comparison::UNIFORM);
+}
+
 void fixtures() {
   using namespace reader::test_pdf;
   Fixtures files;
   jpeg2000(files);
+  jpegColorTransforms(files);
   const auto rgb = std::string("\x32\x78\xbe", 3);
   const auto gray = std::string("\x80", 1);
   const auto single = files.write("rgb.pdf", scanPdf({{1, 1, false, false, rgb}}));
