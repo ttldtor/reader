@@ -73,6 +73,11 @@ void embeddedCff() {
   const auto accent = loadFace(resources, latin)("\xe9");
   check(accent.utf8 == "\xc3\xa9" && accent.glyph->advance == .8 && !accent.glyph->contours.empty());
 
+  const auto implicitDifference = parse("<< /Subtype /TrueType /BaseFont /Test /Encoding "
+                                        "<< /Differences [65 /B] >> /FontDescriptor << /FontFile2 3 0 R >> >>").dictionary;
+  const auto changed = loadFace(resources, implicitDifference)("A");
+  check(changed.utf8 == "B" && changed.glyph->advance == .8);
+
   const auto mac = parse("<< /Subtype /TrueType /BaseFont /Test /Encoding /MacRomanEncoding "
                          "/FontDescriptor << /FontFile2 3 0 R >> /FirstChar 142 /Widths [810] >>")
                      .dictionary;

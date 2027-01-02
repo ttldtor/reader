@@ -459,7 +459,10 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
   const auto *toUnicode = optional(font, "ToUnicode");
   auto mapping = toUnicode ? cmap(resources, *toUnicode, identity) : std::map<unsigned, std::string>{};
   const bool cff = !spec.cff.empty();
-  const bool builtinTrueType = !spec.truetype.empty() && encoding.builtin;
+  const bool builtinTrueType = !spec.truetype.empty() && encoding.builtin && encoding.names.empty();
+  if (!spec.truetype.empty() && !encoding.names.empty()) {
+    spec.pdfEncoding = true;
+  }
   const bool standard = !cff && spec.truetype.empty();
   if (cff) {
     for (const auto &[code, glyphName] : encoding.names) {
