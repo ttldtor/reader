@@ -245,6 +245,10 @@ void footnoteContinuation() {
           text(following, 2) == "[1] One continued [back 1]" && text(following, 3) == "[2] Two [back 1]",
         "Adjacent definitions and headings stop lazy continuation");
 
+  const auto inlineLink = parse("Text[^n]\n\n[^n]: First\n[link](url \"x]:y\") rest\n");
+  check(inlineLink.blocks.size() == 2 && text(inlineLink, 1) == "[1] First link rest [back 1]",
+        "A colon inside a link title does not introduce a new definition");
+
   const auto paragraphBreak = parse("Text[^a]\n\n[^a]: First\n\n    Second\n\nBody\n");
   check(paragraphBreak.blocks.size() == 4 && text(paragraphBreak, 1) == "Body" &&
           text(paragraphBreak, 2) == "[1] First" && text(paragraphBreak, 3) == "Second [back 1]",

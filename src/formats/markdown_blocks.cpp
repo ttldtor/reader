@@ -811,14 +811,25 @@ private:
     return result;
   }
 
-  bool continuesNote(Line line) {
+  bool continuesNote(const std::vector<Line> &lines, std::size_t index) {
+    const auto line = lines[index];
     const auto text = trim(line.text);
 
-    if (text.empty() || (text.starts_with('[') && text.find("]:") != std::string_view::npos)) {
+    if (text.empty() || startsBlock(line) || setextHeading(line.text) != 0) {
       return false;
     }
 
-    return !startsBlock(line) && setextHeading(line.text) == 0;
+    if (!text.starts_with('[')) {
+      return true;
+    }
+
+    if (text.starts_with("[^")) {
+      const auto closing = text.find_first_of("[]", 2);
+
+      return closing == std::string_view::npos || closing == 2 || !text.substr(closing).starts_with("]:");
+    }
+
+    return !readReference(lines, index).has_value();
   }
 
   // Definitions are collected before the current container is rendered, allowing
@@ -899,7 +910,7 @@ private:
           } else if (blank(next) && index + 2 < lines.size() && indentation(lines[index + 2].text) >= 4) {
             appendScratch(note.lines, next);
             ++index;
-          } else if (continuesNote(next)) {
+          } else if (continuesNote(lines, index + 1)) {
             // Lazy continuation belongs to the note even when the definition
             // line has no text. Preserve its own source location for navigation.
             appendScratch(note.lines, next);
