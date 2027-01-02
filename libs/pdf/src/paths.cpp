@@ -30,6 +30,26 @@ void account(const Charge &charge, std::size_t work, std::size_t bytes = 0) {
   }
 }
 
+// Keep cancellation responsive during scans without invoking the application
+// callback for each edge. Every edge is admitted before its arithmetic runs.
+template <class T, class Action>
+void chargedItems(const std::vector<T> &items, const Charge &charge, Action action) {
+  constexpr std::size_t CANCEL_INTERVAL = 256;
+  std::size_t first{};
+
+  while (first < items.size()) {
+    const auto count = std::min(CANCEL_INTERVAL, items.size() - first);
+
+    account(charge, count);
+
+    for (std::size_t i = first; i < first + count; ++i) {
+      action(items[i]);
+    }
+
+    first += count;
+  }
+}
+
 void checked(Point point) {
   if (!std::isfinite(point.x) || !std::isfinite(point.y) || std::abs(point.x) > MAX_COORDINATE ||
       std::abs(point.y) > MAX_COORDINATE) {
@@ -272,7 +292,7 @@ class CoverageRow {
 
   struct Tile {
     std::array<double, TILE_WIDTH> samples{};
-    std::size_t row{std::numeric_limits<std::size_t>::max()};
+    std::size_t generation{};
   };
 
   using Tiles = std::map<std::size_t, Tile>;
@@ -286,14 +306,23 @@ class CoverageRow {
   Tiles tiles_;
   std::vector<std::pair<std::size_t, Tile *>> active_;
   std::size_t row_{};
+  std::size_t generation_{};
 
 public:
   explicit CoverageRow(const Charge &charge) : tiles_(makeTiles(charge)) {
   }
 
-  void begin(std::size_t row) {
+  void begin(std::size_t row, const Charge &charge) {
     row_ = row;
     active_.clear();
+
+    if (generation_ == std::numeric_limits<std::size_t>::max()) {
+      account(charge, tiles_.size());
+      tiles_.clear();
+      generation_ = 0;
+    }
+
+    ++generation_;
   }
 
   void add(double begin, double end, double weight, const Charge &charge) {
@@ -315,10 +344,10 @@ public:
 
       auto &tile = found->second;
 
-      if (tile.row != row_) {
+      if (tile.generation != generation_) {
         account(charge, 1);
         tile.samples.fill(0);
-        tile.row = row_;
+        tile.generation = generation_;
         active_.emplace_back(index, &tile);
       }
 
@@ -385,11 +414,15 @@ void validateRaster(const Image &image) {
 // A text run paints one glyph at a time. Reuse actual vector capacity so the
 // cumulative budget pays for each buffer growth, not every use of a buffer.
 struct FillBuffers {
+  explicit FillBuffers(const Charge &charge) : coverage(charge) {
+  }
+
   std::vector<Edge> edges;
   std::vector<std::pair<double, double>> rowBands;
   std::vector<Crossing> crossings;
   std::vector<double> levels;
   std::vector<const Edge *> rowEdges;
+  CoverageRow coverage;
 };
 
 template <class T> void resetBuffer(std::vector<T> &buffer, std::size_t count, const Charge &charge) {
@@ -410,7 +443,7 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
           const Matrix &toPixels, const Charge &charge, FillBuffers &buffers, const Matrix *glyph = nullptr,
           const PaintContext &context = {}) {
   constexpr unsigned VERTICAL_SAMPLES = 4;
-  auto &[edges, rowBands, crossings, levels, rowEdges] = buffers;
+  auto &[edges, rowBands, crossings, levels, rowEdges, coverage] = buffers;
   std::size_t count{};
   for (const auto &contour : contours) {
     account(charge, 1);
@@ -521,7 +554,6 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
 
   rowBands.resize(bandCount);
 
-  CoverageRow coverage(charge);
   resetBuffer(crossings, edges.size(), charge);
   resetBuffer(levels, edges.size(), charge);
   resetBuffer(rowEdges, edges.size(), charge);
@@ -544,7 +576,7 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
 
   for (const auto band : rowBands) {
     for (auto y = static_cast<std::size_t>(band.first); y < static_cast<std::size_t>(band.second); ++y) {
-      coverage.begin(y);
+      coverage.begin(y, charge);
 
       const auto rowTop = std::min(top, static_cast<double>(y) + 1);
       auto sliceBottom = std::max(bottom, static_cast<double>(y));
@@ -552,12 +584,11 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
       // Freeze the edge vector before borrowing from it. Only edges that
       // overlap this pixel row can intersect any of its sample lines.
       rowEdges.clear();
-      for (const auto &edge : edges) {
-        account(charge, 1);
+      chargedItems(edges, charge, [&](const Edge &edge) {
         if (std::min(edge.a.y, edge.b.y) < rowTop && std::max(edge.a.y, edge.b.y) > sliceBottom) {
           rowEdges.push_back(&edge);
         }
-      }
+      });
 
       while (sliceBottom < rowTop) {
         while (nextLevel != levels.end() && *nextLevel <= sliceBottom) {
@@ -575,15 +606,14 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
 
           const auto scanY = sliceBottom + (sample + 0.5) * weight;
 
-          for (const auto *candidate : rowEdges) {
-            account(charge, 1);
+          chargedItems(rowEdges, charge, [&](const Edge *candidate) {
             const auto &edge = *candidate;
 
             if ((edge.a.y <= scanY && edge.b.y > scanY) || (edge.b.y <= scanY && edge.a.y > scanY)) {
               const auto x = edge.a.x + (scanY - edge.a.y) / (edge.b.y - edge.a.y) * (edge.b.x - edge.a.x);
               crossings.push_back({x, edge.b.y > edge.a.y ? 1 : -1});
             }
-          }
+          });
 
           std::sort(crossings.begin(), crossings.end(), [&](const auto &a, const auto &b) {
             account(charge, 1);
@@ -910,7 +940,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
     }
   }
 
-  FillBuffers buffers;
+  FillBuffers buffers(charge);
   fill(image, outlines, shape.color, shape.clip, false, matrix, charge, buffers, nullptr, context);
 }
 } // namespace
@@ -1065,7 +1095,7 @@ void paintText(Image &image, const GlyphRun &run, const Matrix &device, const Ch
     return;
   }
 
-  FillBuffers buffers;
+  FillBuffers buffers(charge);
   for (const auto &letter : run.letters) {
     account(charge, 1);
     if (run.mode != 1) {
@@ -1112,7 +1142,7 @@ void paintShape(Image &image, const Shape &shape, const Matrix &toPixels, const 
   if (shape.stroke) {
     stroke(image, shape, toPixels, charge, context);
   } else {
-    FillBuffers buffers;
+    FillBuffers buffers(charge);
     fill(image, shape.contours, shape.color, shape.clip, shape.evenOdd, toPixels, charge, buffers, nullptr, context);
   }
 }
