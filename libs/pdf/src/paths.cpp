@@ -1,0 +1,674 @@
+// Copyright (c) 2027 ttldtor.
+// SPDX-License-Identifier: BSL-1.0
+
+#include "content.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <numbers>
+#include <utility>
+
+namespace reader_pdf::detail {
+namespace {
+constexpr double MAX_COORDINATE = 1e9;
+constexpr unsigned MAX_CURVE_DEPTH = 16;
+constexpr double CURVE_TOLERANCE = 0.1;
+
+[[noreturn]] void invalid(const char *message) {
+  throw Error(ErrorCode::INVALID, message);
+}
+
+[[noreturn]] void unsupported(const char *message) {
+  throw Error(ErrorCode::UNSUPPORTED, message);
+}
+
+void account(const Charge &charge, std::size_t work, std::size_t bytes = 0) {
+  if (charge) {
+    charge(work, bytes);
+  }
+}
+
+void checked(Point point) {
+  if (!std::isfinite(point.x) || !std::isfinite(point.y) || std::abs(point.x) > MAX_COORDINATE ||
+      std::abs(point.y) > MAX_COORDINATE) {
+    throw Error(ErrorCode::LIMIT, "PDF path coordinate limit exceeded");
+  }
+}
+
+Point add(Point a, Point b) {
+  return {a.x + b.x, a.y + b.y};
+}
+
+Point subtract(Point a, Point b) {
+  return {a.x - b.x, a.y - b.y};
+}
+
+Point multiply(Point a, double scale) {
+  return {a.x * scale, a.y * scale};
+}
+
+double cross(Point a, Point b) {
+  return a.x * b.y - a.y * b.x;
+}
+
+void append(Contour &contour, Point point, const Charge &charge) {
+  checked(point);
+  account(charge, 1, 2 * sizeof(Point));
+  contour.push_back(point);
+}
+
+Point midpoint(Point a, Point b) {
+  return multiply(add(a, b), 0.5);
+}
+
+// De Casteljau subdivision is bounded independently of authored coordinates.
+void cubic(Contour &contour, Point a, Point b, Point c, Point d, unsigned depth, const Charge &charge) {
+  account(charge, 1);
+
+  const auto chord = subtract(d, a);
+  const auto length = std::hypot(chord.x, chord.y);
+  const auto distance = [&](Point p) {
+    const auto offset = subtract(p, a);
+    return length > 0 ? std::abs(cross(chord, offset)) / length : std::hypot(offset.x, offset.y);
+  };
+  const auto polygonLength =
+    std::hypot(b.x - a.x, b.y - a.y) + std::hypot(c.x - b.x, c.y - b.y) + std::hypot(d.x - c.x, d.y - c.y);
+
+  if (distance(b) <= CURVE_TOLERANCE && distance(c) <= CURVE_TOLERANCE && polygonLength - length <= CURVE_TOLERANCE) {
+    append(contour, d, charge);
+    return;
+  }
+
+  if (depth == MAX_CURVE_DEPTH) {
+    throw Error(ErrorCode::LIMIT, "PDF curve subdivision limit exceeded");
+  }
+
+  const auto ab = midpoint(a, b), bc = midpoint(b, c), cd = midpoint(c, d);
+  const auto abc = midpoint(ab, bc), bcd = midpoint(bc, cd);
+  const auto center = midpoint(abc, bcd);
+
+  cubic(contour, a, ab, abc, center, depth + 1, charge);
+  cubic(contour, center, bcd, cd, d, depth + 1, charge);
+}
+
+std::optional<std::size_t> operandCount(std::string_view op) {
+  if (op == "c" || op == "cm") {
+    return 6;
+  }
+
+  if (op == "re" || op == "v" || op == "y" || op == "k" || op == "K") {
+    return 4;
+  }
+
+  if (op == "rg" || op == "RG") {
+    return 3;
+  }
+
+  if (op == "m" || op == "l") {
+    return 2;
+  }
+
+  if (op == "w" || op == "J" || op == "j" || op == "M" || op == "g" || op == "G") {
+    return 1;
+  }
+
+  if (op == "h" || op == "S" || op == "s" || op == "f" || op == "F" || op == "f*" || op == "B" || op == "B*" ||
+      op == "b" || op == "b*" || op == "n" || op == "W" || op == "W*") {
+    return 0;
+  }
+
+  return std::nullopt;
+}
+
+void require(std::span<const double> args, std::size_t count) {
+  if (args.size() != count) {
+    invalid("Incorrect PDF path operand count");
+  }
+
+  for (const auto value : args) {
+    if (!std::isfinite(value)) {
+      invalid("Nonfinite PDF path operand");
+    }
+  }
+}
+
+void current(const Path &path) {
+  if (path.contours.empty() || path.contours.back().empty()) {
+    invalid("PDF path has no current point");
+  }
+}
+
+void begin(Path &path, Point point, const Charge &charge) {
+  account(charge, 1, 2 * (sizeof(Contour) + sizeof(bool)));
+  path.contours.emplace_back();
+  path.closed.push_back(false);
+  append(path.contours.back(), point, charge);
+}
+
+Box rectangle(const Path &path, const Charge &charge) {
+  if (path.contours.size() != 1) {
+    unsupported("Only rectangular PDF clipping paths are supported");
+  }
+
+  const auto &points = path.contours.front();
+  auto count = points.size();
+
+  if (count == 5 && points.front().x == points.back().x && points.front().y == points.back().y) {
+    --count;
+  }
+
+  if (count != 4) {
+    unsupported("Only rectangular PDF clipping paths are supported");
+  }
+
+  Box box{points[0].x, points[0].y, points[0].x, points[0].y};
+
+  for (std::size_t i = 0; i < count; ++i) {
+    account(charge, 1);
+
+    const auto a = points[i], b = points[(i + 1) % count];
+
+    if ((a.x == b.x) == (a.y == b.y)) {
+      unsupported("Only axis-aligned nondegenerate PDF clipping rectangles are supported");
+    }
+
+    box.left = std::min(box.left, a.x);
+    box.right = std::max(box.right, a.x);
+    box.bottom = std::min(box.bottom, a.y);
+    box.top = std::max(box.top, a.y);
+  }
+
+  // Four alternating edges must visit each bounding-box corner exactly once.
+  unsigned corners{};
+
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto p = points[i];
+
+    if ((p.x != box.left && p.x != box.right) || (p.y != box.bottom && p.y != box.top)) {
+      unsupported("PDF clipping path is not a rectangle");
+    }
+
+    const auto bit = 1u << ((p.x == box.right ? 1u : 0u) + (p.y == box.top ? 2u : 0u));
+
+    if (corners & bit) {
+      unsupported("PDF clipping path repeats a corner");
+    }
+
+    corners |= bit;
+  }
+
+  return box;
+}
+
+void emit(const Path &path, const Style &style, Scene &scene, bool stroke, bool evenOdd, const Charge &charge) {
+  if (path.contours.empty()) {
+    return;
+  }
+
+  double scale = 1;
+
+  if (stroke) {
+    const auto &m = style.ctm;
+    const auto x = std::hypot(m.a, m.b), y = std::hypot(m.c, m.d);
+    constexpr double RELATIVE_TRANSFORM_TOLERANCE = 1e-8;
+
+    if (x == 0 || y == 0 || std::abs(x - y) > RELATIVE_TRANSFORM_TOLERANCE * std::max(x, y) ||
+        std::abs((m.a / x) * (m.c / y) + (m.b / x) * (m.d / y)) > RELATIVE_TRANSFORM_TOLERANCE) {
+      unsupported("Nonuniform PDF stroke transformations are not supported");
+    }
+
+    scale = x;
+  }
+
+  account(charge, 1, 2 * sizeof(Item));
+
+  for (const auto &contour : path.contours) {
+    account(charge, contour.size(), 2 * sizeof(Contour) + 2 * contour.size() * sizeof(Point));
+  }
+
+  account(charge, path.closed.size(), 2 * path.closed.size());
+
+  Shape shape;
+
+  shape.contours = path.contours;
+  shape.closed = path.closed;
+  shape.color = stroke ? style.stroke : style.fill;
+  shape.clip = style.clip;
+  shape.stroke = stroke;
+  shape.evenOdd = evenOdd;
+  shape.lineWidth = style.width * scale;
+  shape.cap = style.cap;
+  shape.join = style.join;
+  shape.miterLimit = style.miterLimit;
+  scene.emplace_back(std::move(shape));
+}
+
+std::uint8_t channel(double value) {
+  return static_cast<std::uint8_t>(std::lround(255 * std::clamp(value, 0.0, 1.0)));
+}
+
+struct Edge {
+  Point a, b;
+};
+
+struct Crossing {
+  double x;
+  int winding;
+};
+
+// Raster traversal is clipped before integer conversion. Even enormous authored
+// off-page geometry cannot cause off-page iteration or integer overflow.
+void fill(Image &image, const std::vector<Contour> &contours, Color color, Box clip, bool evenOdd,
+          const Matrix &toPixels, const Charge &charge) {
+  std::vector<Edge> edges;
+  double minY = static_cast<double>(image.height), maxY = 0;
+
+  for (const auto &contour : contours) {
+    account(charge, 1);
+
+    if (contour.size() < 3) {
+      continue;
+    }
+
+    for (std::size_t i = 0; i < contour.size(); ++i) {
+      const auto a = toPixels.map(contour[i]), b = toPixels.map(contour[(i + 1) % contour.size()]);
+
+      checked(a);
+      checked(b);
+      account(charge, 1, 2 * sizeof(Edge));
+      edges.push_back({a, b});
+      minY = std::min({minY, a.y, b.y});
+      maxY = std::max({maxY, a.y, b.y});
+    }
+  }
+
+  if (edges.empty() || clip.left >= clip.right || clip.bottom >= clip.top) {
+    return;
+  }
+
+  const std::array corners{toPixels.map({clip.left, clip.bottom}), toPixels.map({clip.right, clip.bottom}),
+                           toPixels.map({clip.right, clip.top}), toPixels.map({clip.left, clip.top})};
+  Box pixels{corners[0].x, corners[0].y, corners[0].x, corners[0].y};
+
+  for (const auto p : corners) {
+    checked(p);
+    pixels.left = std::min(pixels.left, p.x);
+    pixels.right = std::max(pixels.right, p.x);
+    pixels.bottom = std::min(pixels.bottom, p.y);
+    pixels.top = std::max(pixels.top, p.y);
+  }
+
+  if (toPixels.a * toPixels.c != 0 || toPixels.b * toPixels.d != 0) {
+    unsupported("Raster clip requires a quarter-turn page transformation");
+  }
+
+  const auto firstY = std::max({0.0, std::ceil(minY - 0.5), std::ceil(pixels.bottom - 0.5)});
+  const auto lastY = std::min({static_cast<double>(image.height), std::ceil(maxY - 0.5), std::ceil(pixels.top - 0.5)});
+  std::vector<Crossing> crossings;
+
+  account(charge, 1, edges.size() * sizeof(Crossing));
+  crossings.reserve(edges.size());
+
+  for (auto y = firstY; y < lastY; ++y) {
+    account(charge, 1);
+    crossings.clear();
+
+    const auto scanY = y + 0.5;
+
+    for (const auto &edge : edges) {
+      account(charge, 1);
+
+      if ((edge.a.y <= scanY && edge.b.y > scanY) || (edge.b.y <= scanY && edge.a.y > scanY)) {
+        const auto x = edge.a.x + (scanY - edge.a.y) / (edge.b.y - edge.a.y) * (edge.b.x - edge.a.x);
+
+        crossings.push_back({x, edge.b.y > edge.a.y ? 1 : -1});
+      }
+    }
+
+    std::sort(crossings.begin(), crossings.end(), [&](const auto &a, const auto &b) {
+      account(charge, 1);
+      return a.x < b.x;
+    });
+
+    int winding{};
+    double start{};
+
+    for (const auto hit : crossings) {
+      const bool wasInside = evenOdd ? (winding % 2 != 0) : winding != 0;
+
+      winding += evenOdd ? 1 : hit.winding;
+
+      const bool inside = evenOdd ? (winding % 2 != 0) : winding != 0;
+
+      if (!wasInside && inside) {
+        start = hit.x;
+      } else if (wasInside && !inside) {
+        const auto firstX = std::max({0.0, std::ceil(start - 0.5), std::ceil(pixels.left - 0.5)});
+        const auto lastX =
+          std::min({static_cast<double>(image.width), std::ceil(hit.x - 0.5), std::ceil(pixels.right - 0.5)});
+
+        for (auto x = firstX; x < lastX; ++x) {
+          account(charge, 1);
+
+          const auto offset = (static_cast<std::size_t>(y) * image.width + static_cast<std::size_t>(x)) * 3;
+
+          std::copy(color.begin(), color.end(), image.pixels.begin() + offset);
+        }
+      }
+    }
+  }
+}
+
+void polygon(Image &image, std::initializer_list<Point> points, const Shape &shape, const Matrix &matrix,
+             const Charge &charge) {
+  account(charge, 1, 2 * sizeof(Contour) + points.size() * sizeof(Point));
+
+  const std::vector<Contour> contours{Contour(points)};
+
+  fill(image, contours, shape.color, shape.clip, false, matrix, charge);
+}
+
+void disk(Image &image, Point center, double radius, const Shape &shape, const Matrix &matrix, const Charge &charge) {
+  constexpr unsigned MAX_ROUND_SEGMENTS = 4096;
+  constexpr double ROUND_PIXEL_TOLERANCE = 0.25;
+
+  const auto pixelRadius = radius * std::max(std::hypot(matrix.a, matrix.b), std::hypot(matrix.c, matrix.d));
+  const auto angleStep =
+    pixelRadius > ROUND_PIXEL_TOLERANCE ? std::acos(1 - ROUND_PIXEL_TOLERANCE / pixelRadius) : std::numbers::pi;
+  const auto needed = std::ceil(std::numbers::pi / angleStep);
+
+  if (!std::isfinite(needed) || needed > MAX_ROUND_SEGMENTS) {
+    throw Error(ErrorCode::LIMIT, "PDF round stroke subdivision limit exceeded");
+  }
+
+  const auto segments = std::max(12u, static_cast<unsigned>(needed));
+
+  account(charge, 1, sizeof(Contour));
+
+  std::vector<Contour> contours(1);
+
+  for (unsigned i = 0; i < segments; ++i) {
+    const auto angle = 2 * std::numbers::pi * i / segments;
+
+    append(contours.front(), {center.x + radius * std::cos(angle), center.y + radius * std::sin(angle)}, charge);
+  }
+
+  fill(image, contours, shape.color, shape.clip, false, matrix, charge);
+}
+
+void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge &charge) {
+  if (shape.lineWidth == 0) {
+    // Hairlines have one device-pixel width, even with unequal page raster scales.
+    for (const auto &contour : shape.contours) {
+      account(charge, contour.size(), 2 * sizeof(Contour) + 2 * contour.size() * sizeof(Point));
+    }
+
+    account(charge, 1, shape.closed.size() * 2);
+
+    Shape raster = shape;
+
+    for (auto &contour : raster.contours) {
+      for (auto &point : contour) {
+        account(charge, 1);
+        point = matrix.map(point);
+        checked(point);
+      }
+    }
+
+    const std::array corners{
+      matrix.map({shape.clip.left, shape.clip.bottom}), matrix.map({shape.clip.right, shape.clip.bottom}),
+      matrix.map({shape.clip.right, shape.clip.top}), matrix.map({shape.clip.left, shape.clip.top})};
+
+    raster.clip = {corners[0].x, corners[0].y, corners[0].x, corners[0].y};
+
+    for (const auto p : corners) {
+      checked(p);
+      raster.clip.left = std::min(raster.clip.left, p.x);
+      raster.clip.right = std::max(raster.clip.right, p.x);
+      raster.clip.bottom = std::min(raster.clip.bottom, p.y);
+      raster.clip.top = std::max(raster.clip.top, p.y);
+    }
+
+    if (shape.clip.left >= shape.clip.right || shape.clip.bottom >= shape.clip.top) {
+      return;
+    }
+
+    raster.lineWidth = 1;
+    stroke(image, raster, Matrix{}, charge);
+    return;
+  }
+
+  const auto radius = shape.lineWidth / 2;
+
+  for (std::size_t index = 0; index < shape.contours.size(); ++index) {
+    account(charge, 1);
+
+    const auto &input = shape.contours[index];
+    const auto closed = index < shape.closed.size() && shape.closed[index];
+    Contour points;
+
+    account(charge, 1, input.size() * sizeof(Point));
+    points.reserve(input.size());
+
+    // Repeated vertices do not introduce new tangent directions. Removing them
+    // keeps the adjacent nonzero segments joined, including explicit closure.
+    for (const auto point : input) {
+      account(charge, 1);
+
+      if (points.empty() || point.x != points.back().x || point.y != points.back().y) {
+        points.push_back(point);
+      }
+    }
+
+    if (closed && points.size() > 1 && points.front().x == points.back().x && points.front().y == points.back().y) {
+      points.pop_back();
+    }
+
+    if (points.size() < 2) {
+      if (!points.empty() && shape.cap == 1 && (closed || input.size() > 1)) {
+        disk(image, points.front(), radius, shape, matrix, charge);
+      }
+
+      continue;
+    }
+
+    const auto count = points.size() - (closed ? 0 : 1);
+
+    for (std::size_t i = 0; i < count; ++i) {
+      account(charge, 1);
+
+      const auto a = points[i], b = points[(i + 1) % points.size()];
+      const auto delta = subtract(b, a);
+      const auto length = std::hypot(delta.x, delta.y);
+
+      if (length == 0) {
+        if (shape.cap == 1) {
+          disk(image, a, radius, shape, matrix, charge);
+        }
+
+        continue;
+      }
+
+      const auto tangent = multiply(delta, 1 / length);
+      const Point normal{-tangent.y * radius, tangent.x * radius};
+      const auto start = !closed && i == 0 && shape.cap == 2 ? subtract(a, multiply(tangent, radius)) : a;
+      const auto end = !closed && i + 1 == count && shape.cap == 2 ? add(b, multiply(tangent, radius)) : b;
+
+      polygon(image, {add(start, normal), add(end, normal), subtract(end, normal), subtract(start, normal)}, shape,
+              matrix, charge);
+
+      if (!closed && shape.cap == 1) {
+        if (i == 0) {
+          disk(image, a, radius, shape, matrix, charge);
+        }
+
+        if (i + 1 == count) {
+          disk(image, b, radius, shape, matrix, charge);
+        }
+      }
+
+      if (!closed && i + 1 == count) {
+        continue;
+      }
+
+      const auto next = points[(i + 2) % points.size()];
+      const auto after = subtract(next, b);
+      const auto nextLength = std::hypot(after.x, after.y);
+
+      if (nextLength == 0) {
+        continue;
+      }
+
+      const auto nextTangent = multiply(after, 1 / nextLength);
+      const auto turn = cross(tangent, nextTangent);
+
+      if (shape.join == 1) {
+        disk(image, b, radius, shape, matrix, charge);
+      } else if (std::abs(turn) > 1e-12) {
+        const auto side = turn > 0 ? -1.0 : 1.0;
+        const auto outer = add(b, multiply(normal, side));
+        const Point nextNormal{-nextTangent.y * radius * side, nextTangent.x * radius * side};
+        const auto nextOuter = add(b, nextNormal);
+        const auto distance = cross(subtract(nextOuter, outer), nextTangent) / turn;
+        const auto tip = add(outer, multiply(tangent, distance));
+
+        if (shape.join == 0 && std::hypot(tip.x - b.x, tip.y - b.y) <= shape.miterLimit * radius) {
+          polygon(image, {b, outer, tip, nextOuter}, shape, matrix, charge);
+        } else {
+          polygon(image, {b, outer, nextOuter}, shape, matrix, charge);
+        }
+      }
+    }
+  }
+}
+} // namespace
+
+bool pathOperator(std::string_view op, std::span<const double> args, Path &path, Style &style, Scene &scene,
+                  const Charge &charge) {
+  const auto count = operandCount(op);
+
+  if (!count) {
+    return false;
+  }
+
+  account(charge, 1);
+  require(args, *count);
+
+  const auto point = [&](std::size_t index) {
+    const auto result = style.ctm.map({args[index], args[index + 1]});
+    checked(result);
+    return result;
+  };
+
+  if (op == "cm") {
+    const auto next = style.ctm * Matrix{args[0], args[1], args[2], args[3], args[4], args[5]};
+
+    for (const auto value : {next.a, next.b, next.c, next.d, next.e, next.f}) {
+      if (!std::isfinite(value) || std::abs(value) > MAX_COORDINATE) {
+        throw Error(ErrorCode::LIMIT, "PDF transformation limit exceeded");
+      }
+    }
+
+    style.ctm = next;
+  } else if (op == "rg" || op == "RG" || op == "g" || op == "G" || op == "k" || op == "K") {
+    Color color;
+
+    if (*count == 4) {
+      color = {channel(1 - std::min(1.0, std::clamp(args[0], 0.0, 1.0) + std::clamp(args[3], 0.0, 1.0))),
+               channel(1 - std::min(1.0, std::clamp(args[1], 0.0, 1.0) + std::clamp(args[3], 0.0, 1.0))),
+               channel(1 - std::min(1.0, std::clamp(args[2], 0.0, 1.0) + std::clamp(args[3], 0.0, 1.0)))};
+    } else {
+      color = {channel(args[0]), channel(args[*count == 3 ? 1 : 0]), channel(args[*count == 3 ? 2 : 0])};
+    }
+
+    (op == "RG" || op == "G" || op == "K" ? style.stroke : style.fill) = color;
+  } else if (op == "w" || op == "M") {
+    if (args[0] < (op == "M" ? 1 : 0) || args[0] > MAX_COORDINATE) {
+      invalid("Invalid PDF line width or miter limit");
+    }
+
+    (op == "w" ? style.width : style.miterLimit) = args[0];
+  } else if (op == "J" || op == "j") {
+    if (args[0] < 0 || args[0] > 2 || std::floor(args[0]) != args[0]) {
+      invalid("Invalid PDF line cap or join");
+    }
+
+    (op == "J" ? style.cap : style.join) = static_cast<unsigned>(args[0]);
+  } else if (op == "m") {
+    begin(path, point(0), charge);
+  } else if (op == "re") {
+    begin(path, point(0), charge);
+    append(path.contours.back(), style.ctm.map({args[0] + args[2], args[1]}), charge);
+    append(path.contours.back(), style.ctm.map({args[0] + args[2], args[1] + args[3]}), charge);
+    append(path.contours.back(), style.ctm.map({args[0], args[1] + args[3]}), charge);
+    path.closed.back() = true;
+  } else if (op == "l" || op == "c" || op == "v" || op == "y" || op == "h") {
+    current(path);
+
+    // closepath ends the previous subpath, but leaves its initial point current.
+    // A following segment must not turn its closed join into an open join.
+    if (path.closed.back() && op != "h") {
+      const auto initial = path.contours.back().front();
+
+      begin(path, initial, charge);
+    }
+
+    auto &contour = path.contours.back();
+
+    if (op == "l") {
+      append(contour, point(0), charge);
+    } else if (op == "h") {
+      path.closed.back() = true;
+    } else {
+      const auto start = contour.back();
+      const auto control1 = op == "v" ? start : point(0);
+      const auto control2 = op == "y" ? point(2) : point(op == "v" ? 0 : 2);
+      const auto end = point(op == "c" ? 4 : 2);
+
+      cubic(contour, start, control1, control2, end, 0, charge);
+    }
+  } else if (op == "W" || op == "W*") {
+    rectangle(path, charge);
+    path.clipping = true;
+  } else {
+    if ((op == "s" || op == "b" || op == "b*") && !path.contours.empty()) {
+      path.closed.back() = true;
+    }
+
+    if (op == "f" || op == "F" || op == "f*" || op == "B" || op == "B*" || op == "b" || op == "b*") {
+      emit(path, style, scene, false, op.ends_with('*'), charge);
+    }
+
+    if (op == "S" || op == "s" || op == "B" || op == "B*" || op == "b" || op == "b*") {
+      emit(path, style, scene, true, false, charge);
+    }
+
+    if (path.clipping) {
+      const auto clip = rectangle(path, charge);
+
+      style.clip = {std::max(style.clip.left, clip.left), std::max(style.clip.bottom, clip.bottom),
+                    std::min(style.clip.right, clip.right), std::min(style.clip.top, clip.top)};
+    }
+
+    path = {};
+  }
+
+  return true;
+}
+
+void paintShape(Image &image, const Shape &shape, const Matrix &toPixels, const Charge &charge) {
+  account(charge, 1);
+
+  if (image.width == 0 || image.height == 0 ||
+      image.width > std::numeric_limits<std::size_t>::max() / image.height / 3 ||
+      image.pixels.size() != image.width * image.height * 3) {
+    invalid("Invalid PDF raster storage");
+  }
+
+  if (shape.stroke) {
+    stroke(image, shape, toPixels, charge);
+  } else {
+    fill(image, shape.contours, shape.color, shape.clip, shape.evenOdd, toPixels, charge);
+  }
+}
+} // namespace reader_pdf::detail
