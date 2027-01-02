@@ -361,7 +361,7 @@ Color colorValue(const ColorSpace &space, std::span<const double> values) {
   if (!space.palette) {
     return deviceColor(values);
   }
-  const auto index = space.indexed ? std::clamp(values[0], 0.0, double(space.palette->size() - 1))
+  const auto index = space.indexed ? std::clamp(std::round(values[0]), 0.0, double(space.palette->size() - 1))
                                    : std::clamp(values[0], 0.0, 1.0) * (space.palette->size() - 1);
   const auto from = static_cast<std::size_t>(index), to = std::min(from + 1, space.palette->size() - 1);
   Color result;

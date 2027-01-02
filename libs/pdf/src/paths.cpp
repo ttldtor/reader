@@ -713,8 +713,15 @@ Shape dashedShape(const Shape &shape, const Charge &charge) {
           continue;
         }
         const auto part = std::min(length - position, remaining);
-        if (part <= 0 || position + part == position) {
+        if (part <= 0) {
           throw Error(ErrorCode::LIMIT, "PDF dash subdivision is unrepresentable");
+        }
+        if (position + part == position) {
+          // A subtraction at the previous vertex can leave a dash remainder
+          // below the ULP of this segment's position. Consume that boundary;
+          // each transition remains charged, including tiny authored dashes.
+          remaining = 0;
+          continue;
         }
         position += part;
         remaining -= part;
@@ -1003,6 +1010,24 @@ bool pathOperator(std::string_view op, std::span<const double> args, Path &path,
         for (const auto &contour : path.contours) {
           account(charge, contour.size(), 2 * contour.size() * sizeof(Point));
           clip->contours.push_back(contour);
+        }
+        // No subsequent mark can escape the clip path's bounding box.
+        // Narrowing the rectangle also bounds mask preparation and shadings.
+        if (clip->contours.empty()) {
+          style.clip = {};
+        } else {
+          Box bound{MAX_COORDINATE, MAX_COORDINATE, -MAX_COORDINATE, -MAX_COORDINATE};
+          for (const auto &contour : clip->contours) {
+            for (const auto vertex : contour) {
+              account(charge, 1);
+              bound.left = std::min(bound.left, vertex.x);
+              bound.bottom = std::min(bound.bottom, vertex.y);
+              bound.right = std::max(bound.right, vertex.x);
+              bound.top = std::max(bound.top, vertex.y);
+            }
+          }
+          style.clip = {std::max(style.clip.left, bound.left), std::max(style.clip.bottom, bound.bottom),
+                        std::min(style.clip.right, bound.right), std::min(style.clip.top, bound.top)};
         }
         style.effects.path = std::move(clip);
       }

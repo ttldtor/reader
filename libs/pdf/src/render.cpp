@@ -40,6 +40,7 @@ std::size_t sample(double unit, std::size_t count) {
 
 struct RasterBox {
   std::size_t left{}, bottom{}, right{}, top{};
+  bool operator==(const RasterBox &) const = default;
 };
 
 RasterBox bounds(const Image &image, const Matrix &matrix, Box box) {
@@ -67,13 +68,22 @@ RasterBox bounds(const Image &image, const Matrix &matrix, Box box) {
 }
 
 Color imageColor(const Scan &scan, std::span<const std::uint8_t> samples, std::size_t offset) {
+  if (!scan.palette && scan.decode[0] == 0 && scan.decode[1] == 1 && scan.decode[2] == 0 && scan.decode[3] == 1 &&
+      scan.decode[4] == 0 && scan.decode[5] == 1) {
+    if (scan.components == 3) {
+      return {samples[offset], samples[offset + 1], samples[offset + 2]};
+    }
+    if (scan.components == 1) {
+      return {samples[offset], samples[offset], samples[offset]};
+    }
+  }
   std::array<double, 4> components{};
   for (unsigned c = 0; c < scan.components; ++c) {
     components[c] = scan.decode[c * 2] + samples[offset + c] / 255.0 * (scan.decode[c * 2 + 1] - scan.decode[c * 2]);
   }
   if (scan.palette) {
     const auto high = scan.palette->size() - 1;
-    const auto raw = scan.indexed ? components[0] : components[0] * high;
+    const auto raw = scan.indexed ? std::round(components[0]) : components[0] * high;
     const auto position = std::clamp(raw, 0.0, double(high));
     const auto first = static_cast<std::size_t>(position), last = std::min(first + 1, high);
     Color color;
@@ -206,14 +216,19 @@ void paintShading(Image &out, const Shading &shade, const Matrix &device, Budget
       }
       const auto t = shadePosition(shade, toShade.map(p));
       if (!t || (*t < 0 && !shade.extendStart) || (*t > 1 && !shade.extendEnd)) {
+        if (shade.background) {
+          compositePixel(out, (y * out.width + x) * 3, *shade.background, 1, context);
+        }
+
         continue;
       }
-      const auto position = std::clamp(*t, 0.0, 1.0) * (shade.colors.size() - 1);
-      const auto first = static_cast<std::size_t>(position), last = std::min(first + 1, shade.colors.size() - 1);
+      const auto position = std::clamp(*t, 0.0, 1.0) * (shade.colors->size() - 1);
+      const auto first = static_cast<std::size_t>(position), last = std::min(first + 1, shade.colors->size() - 1);
       Color color;
       for (unsigned c = 0; c < 3; ++c) {
-        color[c] = static_cast<std::uint8_t>(std::lround(
-          shade.colors[first][c] + (position - first) * (double(shade.colors[last][c]) - shade.colors[first][c])));
+        color[c] = static_cast<std::uint8_t>(
+          std::lround((*shade.colors)[first][c] +
+                      (position - first) * (double((*shade.colors)[last][c]) - (*shade.colors)[first][c])));
       }
       compositePixel(out, (y * out.width + x) * 3, color, 1, context);
     }
@@ -238,6 +253,9 @@ bool needsDecoder(const Page &page, Budget &budget, std::size_t depth = 0) {
         return value.effects;
       },
       item);
+    if (const auto *group = std::get_if<Group>(&item); group && needsDecoder(*group->page, budget, depth + 1)) {
+      return true;
+    }
     if (effects.mask && checked.insert(effects.mask.get()).second) {
       budget.allocate(sizeof(void *) * 6);
       if (needsDecoder(*effects.mask->page, budget, depth + 1)) {
@@ -250,7 +268,8 @@ bool needsDecoder(const Page &page, Budget &budget, std::size_t depth = 0) {
 }
 
 void paintPage(Image &output, const Page &page, const Matrix &device, std::span<const std::uint8_t> source,
-               const DecodeImage &decode, Budget &budget, std::size_t &remainingSamples, std::size_t depth) {
+               const DecodeImage &decode, Budget &budget, std::size_t &remainingSamples, std::size_t depth,
+               std::span<std::uint8_t> outputAlpha = {}) {
   if (depth >= budget.limits.maxDepth) {
     fail(ErrorCode::LIMIT, "PDF soft mask render depth exceeded");
   }
@@ -261,10 +280,12 @@ void paintPage(Image &output, const Page &page, const Matrix &device, std::span<
   // Only one composed mask and RGB scratch raster are retained per nesting
   // level. Adjacent objects with the same clip and mask reuse the result.
   std::vector<std::uint8_t> mask;
-  Image scratch;
+  Image scratch, groupScratch;
+  std::vector<std::uint8_t> groupCoverage;
   const Clip *lastPath{};
   const SoftMask *lastMask{};
   bool initialized{};
+  RasterBox lastArea;
   for (const auto &item : page.scene) {
     cancelled(budget.stop);
     const auto &effects = std::visit(
@@ -273,7 +294,21 @@ void paintPage(Image &output, const Page &page, const Matrix &device, std::span<
       },
       item);
     if (effects.path || effects.mask) {
-      if (!initialized || lastPath != effects.path.get() || lastMask != effects.mask.get()) {
+      const auto itemClip = std::visit(
+        [](const auto &value) {
+          return value.clip;
+        },
+        item);
+      const auto area = bounds(output, device, itemClip);
+      const auto eachPixel = [&](const auto &action) {
+        for (auto y = area.bottom; y < area.top; ++y) {
+          budget.charge(area.right >= area.left ? area.right - area.left : 0);
+          for (auto x = area.left; x < area.right; ++x) {
+            action(y * output.width + x);
+          }
+        }
+      };
+      if (!initialized || lastPath != effects.path.get() || lastMask != effects.mask.get() || lastArea != area) {
         const auto count = output.width * output.height;
         if (mask.empty()) {
           budget.allocate(count);
@@ -281,17 +316,21 @@ void paintPage(Image &output, const Page &page, const Matrix &device, std::span<
           budget.allocate(output.pixels.size());
           scratch = {output.width, output.height, std::vector<std::uint8_t>(output.pixels.size())};
         }
-        budget.charge(count);
-        std::fill(mask.begin(), mask.end(), 255);
+        eachPixel([&](std::size_t n) {
+          mask[n] = 255;
+        });
         std::size_t clipDepth{};
         for (auto path = effects.path; path; path = path->previous) {
           if (++clipDepth > budget.limits.maxDepth) {
             fail(ErrorCode::LIMIT, "PDF clipping path depth exceeded");
           }
-          budget.charge(count);
-          std::fill(scratch.pixels.begin(), scratch.pixels.end(), 0);
+          eachPixel([&](std::size_t n) {
+            scratch.pixels[n * 3] = 0;
+            scratch.pixels[n * 3 + 1] = 0;
+            scratch.pixels[n * 3 + 2] = 0;
+          });
           Shape clip;
-          clip.clip = page.crop;
+          clip.clip = itemClip;
           budget.allocate(path->contours.size() * sizeof(Contour));
           for (const auto &contour : path->contours) {
             budget.allocate(contour.size() * sizeof(Point));
@@ -300,26 +339,24 @@ void paintPage(Image &output, const Page &page, const Matrix &device, std::span<
           clip.evenOdd = path->evenOdd;
           clip.color = {255, 255, 255};
           paintShape(scratch, clip, device, charge);
-          budget.charge(count);
-          for (std::size_t n = 0; n < count; ++n) {
+          eachPixel([&](std::size_t n) {
             mask[n] = static_cast<std::uint8_t>((unsigned(mask[n]) * scratch.pixels[n * 3] + 127) / 255);
-          }
+          });
         }
         if (effects.mask) {
           const auto &soft = *effects.mask;
-          budget.charge(count);
-          for (std::size_t n = 0; n < count; ++n) {
+          eachPixel([&](std::size_t n) {
             std::copy(soft.backdrop.begin(), soft.backdrop.end(), scratch.pixels.begin() + n * 3);
-          }
+          });
           paintPage(scratch, *soft.page, device, source, decode, budget, remainingSamples, depth + 1);
-          budget.charge(count);
-          for (std::size_t n = 0; n < count; ++n) {
+          eachPixel([&](std::size_t n) {
             const auto offset = n * 3;
             const auto luminosity =
               .30 * scratch.pixels[offset] + .59 * scratch.pixels[offset + 1] + .11 * scratch.pixels[offset + 2];
             mask[n] = static_cast<std::uint8_t>(std::lround(mask[n] * luminosity / 255));
-          }
+          });
         }
+        lastArea = area;
         lastPath = effects.path.get();
         lastMask = effects.mask.get();
         initialized = true;
@@ -327,7 +364,7 @@ void paintPage(Image &output, const Page &page, const Matrix &device, std::span<
     }
     PaintContext context{effects.path || effects.mask ? std::span<const std::uint8_t>(mask)
                                                       : std::span<const std::uint8_t>{},
-                         effects.alpha, effects.multiply};
+                         effects.alpha, effects.multiply, outputAlpha};
     if (const auto *shape = std::get_if<Shape>(&item)) {
       paintShape(output, *shape, device, charge, context);
     } else if (const auto *run = std::get_if<GlyphRun>(&item)) {
@@ -335,8 +372,39 @@ void paintPage(Image &output, const Page &page, const Matrix &device, std::span<
     } else if (const auto *placement = std::get_if<Placement>(&item)) {
       paintImage(output, *placement, page.images.at(placement->image), device, source, decode, budget, remainingSamples,
                  context);
+    } else if (const auto *shade = std::get_if<Shading>(&item)) {
+      paintShading(output, *shade, device, budget, context);
     } else {
-      paintShading(output, std::get<Shading>(item), device, budget, context);
+      const auto &group = std::get<Group>(item);
+      const auto count = output.width * output.height;
+      if (groupCoverage.empty()) {
+        budget.allocate(count + output.pixels.size());
+        groupCoverage.resize(count);
+        groupScratch = {output.width, output.height, std::vector<std::uint8_t>(output.pixels.size())};
+      }
+      budget.charge(count);
+      std::fill(groupCoverage.begin(), groupCoverage.end(), std::uint8_t{0});
+      std::copy(output.pixels.begin(), output.pixels.end(), groupScratch.pixels.begin());
+      paintPage(groupScratch, *group.page, device, source, decode, budget, remainingSamples, depth + 1, groupCoverage);
+      const auto area = bounds(output, device, group.clip);
+      for (auto y = area.bottom; y < area.top; ++y) {
+        budget.charge(area.right - area.left);
+        for (auto x = area.left; x < area.right; ++x) {
+          const auto pixel = y * output.width + x, offset = pixel * 3;
+          const auto alpha = groupCoverage[pixel] / 255.0;
+          if (!alpha) {
+            continue;
+          }
+          Color color;
+          for (unsigned c = 0; c < 3; ++c) {
+            // Recover the group's source color from its result over this
+            // backdrop, then apply the outside graphics state exactly once.
+            color[c] = static_cast<std::uint8_t>(std::lround(std::clamp(
+              (groupScratch.pixels[offset + c] - (1 - alpha) * output.pixels[offset + c]) / alpha, 0.0, 255.0)));
+          }
+          compositePixel(output, offset, color, alpha, context);
+        }
+      }
     }
   }
 }

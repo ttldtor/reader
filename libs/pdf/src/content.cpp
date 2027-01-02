@@ -239,6 +239,7 @@ private:
   Charge charge;
   FontCache &fonts;
   std::shared_ptr<std::set<const Object *>> forms;
+  std::map<const Dictionary *, std::shared_ptr<const std::vector<Color>>> shadingTables;
 
   Letter lookup(const Dictionary &local, std::string_view name, std::string_view bytes) {
     const auto &dictionary = r.dictionary(resource(r, local, "Font", name));
@@ -301,8 +302,24 @@ private:
     style.clip = formClip(style.ctm, numbers<4>(r, required(fields, "BBox")), style.clip);
     const auto *resources = optional(fields, "Resources");
     auto content = r.read(object);
-    run(resources ? r.dictionary(*resources) : local, std::move(state),
-        {reinterpret_cast<const char *>(content.data()), content.size()}, depth + 1);
+    if (optional(fields, "Group")) {
+      // A transparency group's alpha, blend mode and soft mask apply once to
+      // its composited result. Its children start with ordinary opaque paint.
+      r.budget.allocate(sizeof(Page) + sizeof(Item));
+      auto nestedPage = std::make_shared<Page>();
+      nestedPage->crop = page.crop;
+      const auto effects = state.graphics.effects;
+      const auto clip = state.graphics.clip;
+      state.graphics.effects = {};
+      state.graphics.strokeAlpha = 1;
+      Compiler nested(r, *nestedPage, fonts, forms);
+      nested.run(resources ? r.dictionary(*resources) : local, std::move(state),
+                 {reinterpret_cast<const char *>(content.data()), content.size()}, depth + 1);
+      page.scene.emplace_back(Group{std::move(nestedPage), clip, effects});
+    } else {
+      run(resources ? r.dictionary(*resources) : local, std::move(state),
+          {reinterpret_cast<const char *>(content.data()), content.size()}, depth + 1);
+    }
     forms->erase(&object);
   }
 
@@ -311,6 +328,25 @@ private:
     keys(dict, {"Type", "LW", "LC", "LJ", "ML", "D", "RI", "OP", "op", "OPM", "SA", "SM", "AIS", "TK", "BM", "CA", "ca",
                 "SMask"});
     auto &g = f.state.graphics;
+    if (const auto *v = optional(dict, "D")) {
+      const auto &array = r.resolve(*v);
+      if (array.kind != Kind::ARRAY || array.array.size() != 2) {
+        fail(ErrorCode::INVALID, "Invalid PDF graphics-state dash array");
+      }
+      TextOperand pattern;
+      pattern.kind = TextOperand::Kind::ARRAY;
+      for (const auto length : numberArray(r, array.array[0], 64)) {
+        TextOperand entry;
+        entry.kind = TextOperand::Kind::NUMBER;
+        entry.number = length;
+        pattern.array.push_back(std::move(entry));
+      }
+      TextOperand phase;
+      phase.kind = TextOperand::Kind::NUMBER;
+      phase.number = scalar(r, array.array[1]);
+      const std::array args{std::move(pattern), std::move(phase)};
+      dash(args, g);
+    }
     if (const auto *v = optional(dict, "LW")) {
       const auto n = scalar(r, *v);
       pathOperator("w", std::span(&n, 1), f.path, g, page.scene, charge);
@@ -418,13 +454,23 @@ private:
       result.clip = formClip(style.ctm, numbers<4>(r, *bbox), result.clip);
     }
     const auto color = colorSpace(r, required(fields, "ColorSpace"));
-    r.budget.allocate(2 * sizeof(Item) + 1024 * sizeof(Color));
-    result.colors.reserve(1024);
-    const auto function = compileFunction(r, required(fields, "Function"));
-    for (unsigned i = 0; i < 1024; ++i) {
-      auto values = function.evaluate(domain[0] + (domain[1] - domain[0]) * i / 1023, r.budget);
-      result.colors.push_back(colorValue(color, values));
+    if (const auto *background = optional(fields, "Background")) {
+      result.background = colorValue(color, numberArray(r, *background, 4));
     }
+    r.budget.allocate(2 * sizeof(Item));
+    auto found = shadingTables.find(&fields);
+    if (found == shadingTables.end()) {
+      r.budget.allocate(1024 * sizeof(Color) + sizeof(std::vector<Color>) + 8 * sizeof(void *));
+      auto table = std::make_shared<std::vector<Color>>();
+      table->reserve(1024);
+      const auto function = compileFunction(r, required(fields, "Function"));
+      for (unsigned i = 0; i < 1024; ++i) {
+        auto values = function.evaluate(domain[0] + (domain[1] - domain[0]) * i / 1023, r.budget);
+        table->push_back(colorValue(color, values));
+      }
+      found = shadingTables.emplace(&fields, std::move(table)).first;
+    }
+    result.colors = found->second;
     page.scene.emplace_back(std::move(result));
   }
 
@@ -499,7 +545,14 @@ private:
         direct.kind = Kind::NAME;
         direct.text = args[0].text;
         const auto &v = direct.text.starts_with("Device") ? direct : resource(r, local, "ColorSpace", direct.text);
-        (op == "CS" ? state.strokeSpace : state.fillSpace) = colorSpace(r, v);
+        auto selected = colorSpace(r, v);
+        std::array<double, 4> initial{};
+        if (!selected.palette && selected.components == 4) {
+          initial[3] = 1;
+        }
+        (op == "CS" ? graphics.stroke : graphics.fill) =
+          colorValue(selected, std::span(initial).first(selected.components));
+        (op == "CS" ? state.strokeSpace : state.fillSpace) = std::move(selected);
       }
 
       return;
