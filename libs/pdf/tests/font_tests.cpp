@@ -440,6 +440,19 @@ void runTests() {
     }
   }
 
+  FontSpec punct;
+  punct.base = "Helvetica";
+  const auto punctuation = makeFont(punct, charge);
+  for (const auto code : {0x2013u, 0x2014u, 0x2022u, 0xb0u, 0xabu, 0xbbu}) {
+    checkOutline(punctuation(code, charge));
+  }
+  punct.basicProfile = true;
+  error(
+    [&] {
+      makeFont(punct, charge)(0x2014, charge);
+    },
+    ErrorCode::UNSUPPORTED);
+
   macCmap(charge);
 
   FontSpec identity;
