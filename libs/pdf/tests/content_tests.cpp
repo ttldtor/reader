@@ -77,7 +77,14 @@ void sharedFontPages() {
   auto image = document.renderPage(PAGE_COUNT - 1, 450, 1000, {}, [&](std::size_t) {
     document = open(mixed());
   });
-  check(std::count(image.pixels.begin(), image.pixels.end(), 0) > 5000, "Cached glyphs lost after reentrant admission");
+  // Integrate coverage so the assertion also accepts antialiased narrow strokes.
+  std::size_t ink{};
+
+  for (auto component : image.pixels) {
+    ink += 255 - component;
+  }
+
+  check(ink > 5000 * 255, "Cached glyphs lost after reentrant admission");
 }
 
 void outlineBudget() {
