@@ -19,8 +19,10 @@ match byte for byte in `NATIVE_ONLY`. The shipped text sample allows a mean
 error below 15 per page. Both engines must paint over 300 white pixels in the
 first title band. A separate unsupported action fixture checks exact PDFium
 fallback and local outlines in `PREFER_NATIVE`. A generated linearized
-fixture checks that a confirmed forward cross-reference layout selects
-the compatible renderer and that its raster matches the default engine. The tests also check pre-cancellation and source and pixel
+fixture checks the forward cross-reference layout in strict native mode
+and compatibility selection in preferred mode. Both must match the default
+raster. Compressed fixtures accept an end-of-line counted in the stream length
+and reject other trailing data. The tests also check pre-cancellation and source and pixel
 limits, changes to the opened file, admission exceptions and decoded size mismatches.
 A file with an unused 32 MiB stream checks indexed rendering and selection at the
 eager profile boundary. The JPEG 2000 case checks raw and wrapped codestreams,
@@ -64,7 +66,12 @@ all books or estimate support for every publisher.
 3. For each accepted native file, run `reader_pdf_comparison_tests --file FILE`
    to compare all pages. Record the completed page count, per-channel error
    and any early failures. Keep the same DPI and input order between builds.
-4. For interactive checks, give each run a fresh `--state-dir`. Hold the
+4. Measure first paint separately. Use the same optimized build settings,
+   source DPI and page order. Open once per pass and request each page once
+   without a viewport cache. Record open time, first page, median, 95th
+   percentile and total render time. Compare dimensions and RGB checksums
+   outside the timed interval. A fresh document does not imply cold disk I/O.
+5. For interactive checks, give each run a fresh `--state-dir`. Hold the
    terminal geometry, cell size, page, zoom, fit mode and input sequence
    constant. Compare RGB crops with full resampling and SIXEL payloads with the
    baseline. Report page rendering, crop preparation and input-to-output times
@@ -100,6 +107,10 @@ all books or estimate support for every publisher.
 `--inspect` во всех трёх режимах, затем отрисуйте первую страницу через
 `PageSource::renderPage` при 144 DPI. Отдельно учитывайте строгий режим,
 переход на PDFium и ошибки. Для поддерживаемых книг сравните все страницы
-через `reader_pdf_comparison_tests --file FILE`. При замере прокрутки сохраняйте
+через `reader_pdf_comparison_tests --file FILE`. Для первой отрисовки откройте
+документ заново и запросите каждую страницу один раз без кэша просмотра.
+Сравните время открытия, первой страницы, медиану, 95-й процентиль и сумму
+по всем страницам. Размеры и контрольные суммы RGB проверяйте вне замера.
+Кэш файловой системы при этом может быть прогрет. При замере прокрутки сохраняйте
 одинаковые размеры терминала и ячейки, страницу, масштаб и команды. Время
 подготовки фрагмента и время до окончания вывода SIXEL измеряйте отдельно.
