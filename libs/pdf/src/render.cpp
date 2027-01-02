@@ -25,62 +25,321 @@ Matrix toDevice(Box crop, unsigned rotation, double width, double height) {
 Matrix inverse(Matrix matrix) {
   const auto [a, b, c, d, e, f] = matrix;
   const auto det = a * d - b * c;
-  if (!std::isfinite(det) || det == 0)
+  if (!std::isfinite(det) || det == 0) {
     fail(ErrorCode::LIMIT, "Invalid PDF device matrix");
+  }
+
   return {d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det};
 }
 
 std::size_t sample(double unit, std::size_t count) {
-  // Avoid selecting the previous sample when inverse mapping places a pixel
-  // center within floating-point roundoff of an exact texel boundary.
   const auto index = std::floor(unit * static_cast<double>(count) + 1e-10);
+
   return std::min(count - 1, static_cast<std::size_t>(index));
+}
+
+struct RasterBox {
+  std::size_t left{}, bottom{}, right{}, top{};
+};
+
+RasterBox bounds(const Image &image, const Matrix &matrix, Box box) {
+  const std::array corners{matrix.map({box.left, box.bottom}), matrix.map({box.right, box.bottom}),
+                           matrix.map({box.right, box.top}), matrix.map({box.left, box.top})};
+  Box result{double(image.width), double(image.height), 0, 0};
+  for (const auto p : corners) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y)) {
+      fail(ErrorCode::LIMIT, "Unrepresentable PDF raster bound");
+    }
+    result.left = std::min(result.left, p.x);
+    result.right = std::max(result.right, p.x);
+    result.bottom = std::min(result.bottom, p.y);
+    result.top = std::max(result.top, p.y);
+  }
+  const auto x = [&](double value) {
+    return static_cast<std::size_t>(std::clamp(value, 0.0, double(image.width)));
+  };
+  const auto y = [&](double value) {
+    return static_cast<std::size_t>(std::clamp(value, 0.0, double(image.height)));
+  };
+
+  return {x(std::floor(result.left)), y(std::floor(result.bottom)), x(std::ceil(result.right)),
+          y(std::ceil(result.top))};
+}
+
+Color imageColor(const Scan &scan, std::span<const std::uint8_t> samples, std::size_t offset) {
+  std::array<double, 4> components{};
+  for (unsigned c = 0; c < scan.components; ++c) {
+    components[c] = scan.decode[c * 2] + samples[offset + c] / 255.0 * (scan.decode[c * 2 + 1] - scan.decode[c * 2]);
+  }
+  if (scan.palette) {
+    const auto high = scan.palette->size() - 1;
+    const auto raw = scan.indexed ? components[0] : components[0] * high;
+    const auto position = std::clamp(raw, 0.0, double(high));
+    const auto first = static_cast<std::size_t>(position), last = std::min(first + 1, high);
+    Color color;
+    for (unsigned c = 0; c < 3; ++c) {
+      color[c] = static_cast<std::uint8_t>(
+        std::lround((*scan.palette)[first][c] +
+                    (position - first) * (double((*scan.palette)[last][c]) - (*scan.palette)[first][c])));
+    }
+
+    return color;
+  }
+  const auto channel = [](double value) {
+    return static_cast<std::uint8_t>(std::lround(255 * std::clamp(value, 0.0, 1.0)));
+  };
+  if (scan.components == 4) {
+    return {channel(1 - std::min(1.0, components[0] + components[3])),
+            channel(1 - std::min(1.0, components[1] + components[3])),
+            channel(1 - std::min(1.0, components[2] + components[3]))};
+  }
+
+  return {channel(components[0]), channel(components[scan.components == 1 ? 0 : 1]),
+          channel(components[scan.components == 1 ? 0 : 2])};
 }
 
 void paintImage(Image &out, const Placement &placement, const Scan &scan, const Matrix &device,
                 std::span<const std::uint8_t> source, const DecodeImage &decode, Budget &budget,
-                std::size_t &remainingSamples) {
+                std::size_t &remainingSamples, const PaintContext &context) {
   const auto &clip = placement.clip;
-  if (clip.left >= clip.right || clip.bottom >= clip.top)
+  if (clip.left >= clip.right || clip.bottom >= clip.top) {
     return;
+  }
   const auto toPage = inverse(device);
-  const auto toUnit = inverse(placement.transform) * toPage;
+  const auto imageToDevice = device * placement.transform;
+  const auto toUnit = inverse(imageToDevice);
+  const auto clipBounds = bounds(out, device, clip);
+  const auto imageBounds = bounds(out, imageToDevice, {0, 0, 1, 1});
+  RasterBox area{std::max(clipBounds.left, imageBounds.left), std::max(clipBounds.bottom, imageBounds.bottom),
+                 std::min(clipBounds.right, imageBounds.right), std::min(clipBounds.top, imageBounds.top)};
+  if (area.left >= area.right || area.bottom >= area.top) {
+    return;
+  }
   auto samples = source.subspan(scan.offset, scan.length);
   std::vector<std::uint8_t> decoded;
   const auto count = byteCount(scan.width, scan.height, scan.components, budget.limits.maxDecodedBytes);
   if (scan.encoding) {
-    // A full-size scan and its output have independent limits. Accumulate
-    // decoded bytes across placements so repeated images still have a bound.
     if (count > remainingSamples) {
       fail(ErrorCode::LIMIT, "PDF decoded image budget exceeded");
     }
     remainingSamples -= count;
     decoded = decode(samples, *scan.encoding, scan.width, scan.height, scan.components, budget.stop);
     cancelled(budget.stop);
-    if (decoded.size() != count)
+    if (decoded.size() != count) {
       fail(ErrorCode::INVALID, "PDF decoder returned an unexpected sample count");
+    }
     samples = decoded;
   }
-  for (std::size_t y = 0; y < out.height; ++y) {
-    budget.charge(out.width);
-    for (std::size_t x = 0; x < out.width; ++x) {
-      const Point center{static_cast<double>(x) + 0.5, static_cast<double>(y) + 0.5};
+  for (auto y = area.bottom; y < area.top; ++y) {
+    budget.charge(area.right - area.left);
+    for (auto x = area.left; x < area.right; ++x) {
+      const Point center{double(x) + 0.5, double(y) + 0.5};
       const auto p = toPage.map(center);
-      if (!(p.x >= clip.left && p.x < clip.right && p.y >= clip.bottom && p.y < clip.top))
+      if (!(p.x >= clip.left && p.x < clip.right && p.y >= clip.bottom && p.y < clip.top)) {
         continue;
-      const auto uv = toUnit.map(center);
-      if (!(uv.x >= 0 && uv.x < 1 && uv.y >= 0 && uv.y < 1))
-        continue;
-      const auto sx = sample(uv.x, scan.width);
-      const auto sy = sample(1 - uv.y, scan.height);
-      const auto offset = (sy * scan.width + sx) * scan.components;
-      for (unsigned ch = 0; ch < 3; ++ch) {
-        out.pixels[(y * out.width + x) * 3 + ch] = samples[offset + (scan.components == 1 ? 0 : ch)];
       }
+      const auto uv = toUnit.map(center);
+      if (!(uv.x >= 0 && uv.x < 1 && uv.y >= 0 && uv.y < 1)) {
+        continue;
+      }
+      const auto sx = sample(uv.x, scan.width), sy = sample(1 - uv.y, scan.height);
+      const auto offset = (sy * scan.width + sx) * scan.components;
+      compositePixel(out, (y * out.width + x) * 3, imageColor(scan, samples, offset), 1, context);
     }
   }
 }
 
+std::optional<double> shadePosition(const Shading &shade, Point p) {
+  const auto &c = shade.coordinates;
+  if (!shade.radial) {
+    const auto dx = c[2] - c[0], dy = c[3] - c[1], length = dx * dx + dy * dy;
+    if (length == 0) {
+      return {};
+    }
+
+    return ((p.x - c[0]) * dx + (p.y - c[1]) * dy) / length;
+  }
+  const auto dx = c[3] - c[0], dy = c[4] - c[1], dr = c[5] - c[2];
+  const auto x = p.x - c[0], y = p.y - c[1];
+  const auto a = dx * dx + dy * dy - dr * dr;
+  const auto b = -2 * (x * dx + y * dy + c[2] * dr);
+  const auto d = x * x + y * y - c[2] * c[2];
+  constexpr double EQUATION_TOLERANCE = 1e-12;
+  if (std::abs(a) < EQUATION_TOLERANCE) {
+    if (std::abs(b) < EQUATION_TOLERANCE) {
+      return {};
+    }
+
+    return -d / b;
+  }
+  const auto discriminant = b * b - 4 * a * d;
+  if (discriminant < 0) {
+    return {};
+  }
+  const auto root = std::sqrt(discriminant);
+  const auto first = (-b - root) / (2 * a), last = (-b + root) / (2 * a);
+  std::optional<double> result;
+  for (const auto t : {first, last}) {
+    if (c[2] + t * dr >= 0 && (!result || t > *result)) {
+      result = t;
+    }
+  }
+
+  return result;
+}
+
+void paintShading(Image &out, const Shading &shade, const Matrix &device, Budget &budget, const PaintContext &context) {
+  if (shade.clip.left >= shade.clip.right || shade.clip.bottom >= shade.clip.top) {
+    return;
+  }
+  const auto toShade = inverse(device * shade.transform);
+  const auto toPage = inverse(device);
+  const auto area = bounds(out, device, shade.clip);
+  for (auto y = area.bottom; y < area.top; ++y) {
+    budget.charge(area.right - area.left);
+    for (auto x = area.left; x < area.right; ++x) {
+      const Point p{double(x) + .5, double(y) + .5};
+      const auto page = toPage.map(p);
+      if (page.x < shade.clip.left || page.x >= shade.clip.right || page.y < shade.clip.bottom ||
+          page.y >= shade.clip.top) {
+        continue;
+      }
+      const auto t = shadePosition(shade, toShade.map(p));
+      if (!t || (*t < 0 && !shade.extendStart) || (*t > 1 && !shade.extendEnd)) {
+        continue;
+      }
+      const auto position = std::clamp(*t, 0.0, 1.0) * (shade.colors.size() - 1);
+      const auto first = static_cast<std::size_t>(position), last = std::min(first + 1, shade.colors.size() - 1);
+      Color color;
+      for (unsigned c = 0; c < 3; ++c) {
+        color[c] = static_cast<std::uint8_t>(std::lround(
+          shade.colors[first][c] + (position - first) * (double(shade.colors[last][c]) - shade.colors[first][c])));
+      }
+      compositePixel(out, (y * out.width + x) * 3, color, 1, context);
+    }
+  }
+}
+
+bool needsDecoder(const Page &page, Budget &budget, std::size_t depth = 0) {
+  if (depth >= budget.limits.maxDepth) {
+    fail(ErrorCode::LIMIT, "PDF decoder preflight depth exceeded");
+  }
+  for (const auto &image : page.images) {
+    budget.charge();
+    if (image.encoding) {
+      return true;
+    }
+  }
+  std::set<const SoftMask *> checked;
+  for (const auto &item : page.scene) {
+    budget.charge();
+    const auto &effects = std::visit(
+      [](const auto &value) -> const Effects & {
+        return value.effects;
+      },
+      item);
+    if (effects.mask && checked.insert(effects.mask.get()).second) {
+      budget.allocate(sizeof(void *) * 6);
+      if (needsDecoder(*effects.mask->page, budget, depth + 1)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+void paintPage(Image &output, const Page &page, const Matrix &device, std::span<const std::uint8_t> source,
+               const DecodeImage &decode, Budget &budget, std::size_t &remainingSamples, std::size_t depth) {
+  if (depth >= budget.limits.maxDepth) {
+    fail(ErrorCode::LIMIT, "PDF soft mask render depth exceeded");
+  }
+  const Charge charge = [&](std::size_t work, std::size_t storage) {
+    budget.charge(work);
+    budget.allocate(storage);
+  };
+  // Only one composed mask and RGB scratch raster are retained per nesting
+  // level. Adjacent objects with the same clip and mask reuse the result.
+  std::vector<std::uint8_t> mask;
+  Image scratch;
+  const Clip *lastPath{};
+  const SoftMask *lastMask{};
+  bool initialized{};
+  for (const auto &item : page.scene) {
+    cancelled(budget.stop);
+    const auto &effects = std::visit(
+      [](const auto &value) -> const Effects & {
+        return value.effects;
+      },
+      item);
+    if (effects.path || effects.mask) {
+      if (!initialized || lastPath != effects.path.get() || lastMask != effects.mask.get()) {
+        const auto count = output.width * output.height;
+        if (mask.empty()) {
+          budget.allocate(count);
+          mask.resize(count);
+          budget.allocate(output.pixels.size());
+          scratch = {output.width, output.height, std::vector<std::uint8_t>(output.pixels.size())};
+        }
+        budget.charge(count);
+        std::fill(mask.begin(), mask.end(), 255);
+        std::size_t clipDepth{};
+        for (auto path = effects.path; path; path = path->previous) {
+          if (++clipDepth > budget.limits.maxDepth) {
+            fail(ErrorCode::LIMIT, "PDF clipping path depth exceeded");
+          }
+          budget.charge(count);
+          std::fill(scratch.pixels.begin(), scratch.pixels.end(), 0);
+          Shape clip;
+          clip.clip = page.crop;
+          budget.allocate(path->contours.size() * sizeof(Contour));
+          for (const auto &contour : path->contours) {
+            budget.allocate(contour.size() * sizeof(Point));
+          }
+          clip.contours = path->contours;
+          clip.evenOdd = path->evenOdd;
+          clip.color = {255, 255, 255};
+          paintShape(scratch, clip, device, charge);
+          budget.charge(count);
+          for (std::size_t n = 0; n < count; ++n) {
+            mask[n] = static_cast<std::uint8_t>((unsigned(mask[n]) * scratch.pixels[n * 3] + 127) / 255);
+          }
+        }
+        if (effects.mask) {
+          const auto &soft = *effects.mask;
+          budget.charge(count);
+          for (std::size_t n = 0; n < count; ++n) {
+            std::copy(soft.backdrop.begin(), soft.backdrop.end(), scratch.pixels.begin() + n * 3);
+          }
+          paintPage(scratch, *soft.page, device, source, decode, budget, remainingSamples, depth + 1);
+          budget.charge(count);
+          for (std::size_t n = 0; n < count; ++n) {
+            const auto offset = n * 3;
+            const auto luminosity =
+              .30 * scratch.pixels[offset] + .59 * scratch.pixels[offset + 1] + .11 * scratch.pixels[offset + 2];
+            mask[n] = static_cast<std::uint8_t>(std::lround(mask[n] * luminosity / 255));
+          }
+        }
+        lastPath = effects.path.get();
+        lastMask = effects.mask.get();
+        initialized = true;
+      }
+    }
+    PaintContext context{effects.path || effects.mask ? std::span<const std::uint8_t>(mask)
+                                                      : std::span<const std::uint8_t>{},
+                         effects.alpha, effects.multiply};
+    if (const auto *shape = std::get_if<Shape>(&item)) {
+      paintShape(output, *shape, device, charge, context);
+    } else if (const auto *run = std::get_if<GlyphRun>(&item)) {
+      paintText(output, *run, device, charge, context);
+    } else if (const auto *placement = std::get_if<Placement>(&item)) {
+      paintImage(output, *placement, page.images.at(placement->image), device, source, decode, budget, remainingSamples,
+                 context);
+    } else {
+      paintShading(output, std::get<Shading>(item), device, budget, context);
+    }
+  }
+}
 } // namespace
 
 Image render(const Page &page, unsigned rotation, std::span<const std::uint8_t> source, std::size_t width,
@@ -90,40 +349,29 @@ Image render(const Page &page, unsigned rotation, std::span<const std::uint8_t> 
     fail(ErrorCode::LIMIT, "PDF output dimensions exceed the implementation ceiling");
   }
   const auto bytes = byteCount(width, height, 3, limits.maxDecodedBytes);
-  if (bytes / 3 > limits.maxWorkUnits)
+  if (bytes / 3 > limits.maxWorkUnits) {
     fail(ErrorCode::LIMIT, "PDF raster work limit exceeded");
-  if (!decode && std::any_of(page.images.begin(), page.images.end(), [](const Scan &image) {
-        return image.encoding.has_value();
-      })) {
+  }
+  Budget preflight{limits, stop};
+  if (!decode && needsDecoder(page, preflight)) {
     fail(ErrorCode::UNSUPPORTED, "PDF image requires an explicit decoder");
   }
-  const auto device = toDevice(page.crop, rotation, static_cast<double>(width), static_cast<double>(height));
-  for (double d : {device.a, device.b, device.c, device.d, device.e, device.f}) {
-    if (!std::isfinite(d))
+  const auto device = toDevice(page.crop, rotation, double(width), double(height));
+  for (const auto d : {device.a, device.b, device.c, device.d, device.e, device.f}) {
+    if (!std::isfinite(d)) {
       fail(ErrorCode::LIMIT, "PDF output transform is unrepresentable");
+    }
   }
-  if (admit)
+  if (admit) {
     admit(bytes);
+  }
   cancelled(stop);
   Image output{width, height, std::vector<std::uint8_t>(bytes, 255)};
   Budget budget{limits, stop};
   auto remainingSamples = limits.maxDecodedBytes;
-  const Charge charge = [&](std::size_t work, std::size_t storage) {
-    budget.charge(work);
-    budget.allocate(storage);
-  };
-  for (const auto &item : page.scene) {
-    cancelled(stop);
-    if (const auto *shape = std::get_if<Shape>(&item)) {
-      paintShape(output, *shape, device, charge);
-    } else if (const auto *run = std::get_if<GlyphRun>(&item)) {
-      paintText(output, *run, device, charge);
-    } else {
-      const auto &placement = std::get<Placement>(item);
-      paintImage(output, placement, page.images.at(placement.image), device, source, decode, budget, remainingSamples);
-    }
-  }
+  paintPage(output, page, device, source, decode, budget, remainingSamples, 0);
   cancelled(stop);
+
   return output;
 }
 } // namespace reader_pdf::detail

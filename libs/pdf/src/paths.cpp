@@ -235,6 +235,13 @@ void emit(const Path &path, const Style &style, Scene &scene, bool stroke, bool 
   shape.closed = path.closed;
   shape.color = stroke ? style.stroke : style.fill;
   shape.clip = style.clip;
+  shape.effects = style.effects;
+  shape.effects.alpha = stroke ? style.strokeAlpha : style.effects.alpha;
+  shape.dash = style.dash;
+  shape.dashPhase = style.dashPhase * scale;
+  for (auto &value : shape.dash) {
+    value *= scale;
+  }
   shape.stroke = stroke;
   shape.evenOdd = evenOdd;
   shape.lineWidth = style.width * scale;
@@ -324,7 +331,7 @@ public:
     }
   }
 
-  void paint(Image &image, Color color, const Charge &charge) const {
+  void paint(Image &image, Color color, const Charge &charge, const PaintContext &context) const {
     for (const auto &[index, tile] : active_) {
       account(charge, TILE_WIDTH);
 
@@ -340,16 +347,7 @@ public:
 
         const auto offset = (row_ * image.width + first + x) * 3;
 
-        if (alpha == 1) {
-          std::copy(color.begin(), color.end(), image.pixels.begin() + offset);
-          continue;
-        }
-
-        for (unsigned c = 0; c < 3; ++c) {
-          const auto original = image.pixels[offset + c];
-          image.pixels[offset + c] =
-            static_cast<std::uint8_t>(std::lround(original + (static_cast<double>(color[c]) - original) * alpha));
-        }
+        compositePixel(image, offset, color, alpha, context);
       }
     }
   }
@@ -373,8 +371,7 @@ struct FillBuffers {
   std::vector<const Edge *> rowEdges;
 };
 
-template <class T>
-void resetBuffer(std::vector<T> &buffer, std::size_t count, const Charge &charge) {
+template <class T> void resetBuffer(std::vector<T> &buffer, std::size_t count, const Charge &charge) {
   buffer.clear();
   if (count > buffer.capacity()) {
     if (count > buffer.max_size()) {
@@ -389,7 +386,8 @@ void resetBuffer(std::vector<T> &buffer, std::size_t count, const Charge &charge
 // contour vertices and clip boundaries preserves bands thinner than a sample.
 // Storage covers only the touched columns, never a supersampled full page.
 void fill(Image &image, const std::vector<Contour> &contours, Color color, Box clip, bool evenOdd,
-          const Matrix &toPixels, const Charge &charge, FillBuffers &buffers, const Matrix *glyph = nullptr) {
+          const Matrix &toPixels, const Charge &charge, FillBuffers &buffers, const Matrix *glyph = nullptr,
+          const PaintContext &context = {}) {
   constexpr unsigned VERTICAL_SAMPLES = 4;
   auto &[edges, rowBands, crossings, levels, rowEdges] = buffers;
   std::size_t count{};
@@ -597,7 +595,7 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
         sliceBottom = sliceTop;
       }
 
-      coverage.paint(image, color, charge);
+      coverage.paint(image, color, charge, context);
     }
   }
 }
@@ -645,7 +643,101 @@ void disk(std::vector<Contour> &contours, Point center, double radius, const Mat
   }
 }
 
-void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge &charge) {
+Shape dashedShape(const Shape &shape, const Charge &charge) {
+  Shape result;
+  result.color = shape.color;
+  result.clip = shape.clip;
+  result.stroke = true;
+  result.lineWidth = shape.lineWidth;
+  result.cap = shape.cap;
+  result.join = shape.join;
+  result.miterLimit = shape.miterLimit;
+  result.effects = shape.effects;
+  auto pattern = shape.dash;
+  account(charge, 1, 2 * pattern.size() * sizeof(double));
+  if (pattern.size() % 2) {
+    pattern.insert(pattern.end(), shape.dash.begin(), shape.dash.end());
+  }
+  double period{};
+  for (const auto length : pattern) {
+    if (!std::isfinite(length) || length < 0) {
+      invalid("Invalid PDF stroke dash length");
+    }
+    period += length;
+  }
+  if (!(period > 0) || !std::isfinite(shape.dashPhase)) {
+    invalid("Invalid PDF stroke dash period");
+  }
+
+  for (std::size_t ci = 0; ci < shape.contours.size(); ++ci) {
+    const auto &points = shape.contours[ci];
+    if (points.size() < 2) {
+      continue;
+    }
+    std::size_t slot{};
+    auto phase = std::fmod(std::max(0.0, shape.dashPhase), period);
+    while (phase >= pattern[slot] && pattern[slot] != 0) {
+      phase -= pattern[slot];
+      slot = (slot + 1) % pattern.size();
+    }
+    auto remaining = pattern[slot] - phase;
+    Contour current;
+    const auto finish = [&]() {
+      if (!current.empty()) {
+        account(charge, 1, 2 * sizeof(Contour) + 2 * sizeof(bool));
+        result.contours.push_back(std::move(current));
+        result.closed.push_back(false);
+        current = {};
+      }
+    };
+    const bool closed = ci < shape.closed.size() && shape.closed[ci];
+    const auto segments = points.size() - (closed ? 0 : 1);
+    for (std::size_t i = 0; i < segments; ++i) {
+      const auto a = points[i], b = points[(i + 1) % points.size()];
+      const auto length = std::hypot(b.x - a.x, b.y - a.y);
+      if (length == 0) {
+        continue;
+      }
+      double position{};
+      while (position < length) {
+        account(charge, 1);
+        const auto start = Point{a.x + (b.x - a.x) * position / length, a.y + (b.y - a.y) * position / length};
+        if (remaining == 0) {
+          if (slot % 2 == 0 && pattern[slot] == 0) {
+            append(current, start, charge);
+            append(current, start, charge);
+          }
+          finish();
+          slot = (slot + 1) % pattern.size();
+          remaining = pattern[slot];
+          continue;
+        }
+        const auto part = std::min(length - position, remaining);
+        if (part <= 0 || position + part == position) {
+          throw Error(ErrorCode::LIMIT, "PDF dash subdivision is unrepresentable");
+        }
+        position += part;
+        remaining -= part;
+        if (slot % 2 == 0) {
+          if (current.empty()) {
+            append(current, start, charge);
+          }
+          append(current, {a.x + (b.x - a.x) * position / length, a.y + (b.y - a.y) * position / length}, charge);
+        }
+      }
+    }
+    finish();
+  }
+
+  return result;
+}
+
+void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge &charge, const PaintContext &context) {
+  if (!shape.dash.empty()) {
+    stroke(image, dashedShape(shape, charge), matrix, charge, context);
+
+    return;
+  }
   if (shape.lineWidth == 0) {
     // Hairlines have one device-pixel width, even with unequal page raster scales.
     for (const auto &contour : shape.contours) {
@@ -683,7 +775,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
     }
 
     raster.lineWidth = 1;
-    stroke(image, raster, Matrix{}, charge);
+    stroke(image, raster, Matrix{}, charge, context);
     return;
   }
 
@@ -791,7 +883,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
   }
 
   FillBuffers buffers;
-  fill(image, outlines, shape.color, shape.clip, false, matrix, charge, buffers);
+  fill(image, outlines, shape.color, shape.clip, false, matrix, charge, buffers, nullptr, context);
 }
 } // namespace
 
@@ -880,8 +972,8 @@ bool pathOperator(std::string_view op, std::span<const double> args, Path &path,
       cubic(contour, start, control1, control2, end, 0, charge);
     }
   } else if (op == "W" || op == "W*") {
-    rectangle(path, charge);
     path.clipping = true;
+    path.evenOddClip = op == "W*";
   } else {
     if ((op == "s" || op == "b" || op == "b*") && !path.contours.empty()) {
       path.closed.back() = true;
@@ -896,10 +988,24 @@ bool pathOperator(std::string_view op, std::span<const double> args, Path &path,
     }
 
     if (path.clipping) {
-      const auto clip = rectangle(path, charge);
-
-      style.clip = {std::max(style.clip.left, clip.left), std::max(style.clip.bottom, clip.bottom),
-                    std::min(style.clip.right, clip.right), std::min(style.clip.top, clip.top)};
+      try {
+        const auto clip = rectangle(path, charge);
+        style.clip = {std::max(style.clip.left, clip.left), std::max(style.clip.bottom, clip.bottom),
+                      std::min(style.clip.right, clip.right), std::min(style.clip.top, clip.top)};
+      } catch (const Error &error) {
+        if (error.code() != ErrorCode::UNSUPPORTED) {
+          throw;
+        }
+        account(charge, 1, sizeof(Clip) + 2 * path.contours.size() * sizeof(Contour));
+        auto clip = std::make_shared<Clip>();
+        clip->previous = style.effects.path;
+        clip->evenOdd = path.evenOddClip;
+        for (const auto &contour : path.contours) {
+          account(charge, contour.size(), 2 * contour.size() * sizeof(Point));
+          clip->contours.push_back(contour);
+        }
+        style.effects.path = std::move(clip);
+      }
     }
 
     path = {};
@@ -908,7 +1014,8 @@ bool pathOperator(std::string_view op, std::span<const double> args, Path &path,
   return true;
 }
 
-void paintText(Image &image, const GlyphRun &run, const Matrix &device, const Charge &charge) {
+void paintText(Image &image, const GlyphRun &run, const Matrix &device, const Charge &charge,
+               const PaintContext &context) {
   validateRaster(image);
   if (run.mode == 3) {
     return;
@@ -918,7 +1025,8 @@ void paintText(Image &image, const GlyphRun &run, const Matrix &device, const Ch
   for (const auto &letter : run.letters) {
     account(charge, 1);
     if (run.mode != 1) {
-      fill(image, letter.outline->contours, run.fill, run.clip, false, device, charge, buffers, &letter.transform);
+      fill(image, letter.outline->contours, run.fill, run.clip, false, device, charge, buffers, &letter.transform,
+           context);
     }
     if (run.mode != 1 && run.mode != 2) {
       continue;
@@ -945,20 +1053,23 @@ void paintText(Image &image, const GlyphRun &run, const Matrix &device, const Ch
     }
     shape.stroke = true;
     shape.color = run.stroke;
-    paintShape(image, shape, device, charge);
+    auto strokeContext = context;
+    strokeContext.alpha = run.strokeAlpha;
+    paintShape(image, shape, device, charge, strokeContext);
   }
 }
 
-void paintShape(Image &image, const Shape &shape, const Matrix &toPixels, const Charge &charge) {
+void paintShape(Image &image, const Shape &shape, const Matrix &toPixels, const Charge &charge,
+                const PaintContext &context) {
   account(charge, 1);
 
   validateRaster(image);
 
   if (shape.stroke) {
-    stroke(image, shape, toPixels, charge);
+    stroke(image, shape, toPixels, charge, context);
   } else {
     FillBuffers buffers;
-    fill(image, shape.contours, shape.color, shape.clip, shape.evenOdd, toPixels, charge, buffers);
+    fill(image, shape.contours, shape.color, shape.clip, shape.evenOdd, toPixels, charge, buffers, nullptr, context);
   }
 }
 } // namespace reader_pdf::detail

@@ -498,6 +498,9 @@ struct Scan {
   std::size_t offset{};
   std::size_t length{};
   std::optional<ImageEncoding> encoding;
+  std::shared_ptr<const std::vector<Color>> palette;
+  bool indexed{};
+  std::array<double, 8> decode{0, 1, 0, 1, 0, 1, 0, 1};
 };
 
 inline std::size_t byteCount(std::size_t width, std::size_t height, std::size_t channels, std::size_t limit) {

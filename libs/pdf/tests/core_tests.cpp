@@ -181,14 +181,25 @@ void profile() {
       ErrorCode::UNSUPPORTED);
   }
 
-  for (const auto &extra :
-       {"/SMask 4 0 R", "/Mask [0 0]", "/Decode [1 0]", "/Interpolate true", "/Filter /JPXDecode", "/OC 4 0 R"}) {
+  for (const auto &extra : {"/SMask 4 0 R", "/Mask [0 0]", "/Interpolate true", "/OC 4 0 R"}) {
     rejects(
       [&] {
         Document::open(pdf({}, extra));
       },
       ErrorCode::UNSUPPORTED);
   }
+
+  rejects(
+    [] {
+      Document::open(pdf({}, "/Decode [1 0]"));
+    },
+    ErrorCode::INVALID);
+  const auto jpx = Document::open(pdf({}, "/Filter /JPXDecode"));
+  rejects(
+    [&] {
+      (void)jpx.renderPage(0, 4, 4);
+    },
+    ErrorCode::UNSUPPORTED);
 
   rejects(
     [] {

@@ -1,6 +1,7 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "graphics_resources.hpp"
 #include "syntax.hpp"
 
 namespace reader_pdf::detail {
@@ -38,6 +39,7 @@ namespace {
 struct State {
   Style graphics;
   TextStyle text;
+  ColorSpace fillSpace, strokeSpace;
 };
 
 TextOperand operand(Value value, Budget &budget) {
@@ -51,6 +53,9 @@ TextOperand operand(Value value, Budget &budget) {
   case Kind::STRING:
     result.kind = value.kind == Kind::NAME ? TextOperand::Kind::NAME : TextOperand::Kind::STRING;
     result.text = std::move(value.text);
+    break;
+  case Kind::DICTIONARY:
+    result.kind = TextOperand::Kind::DICTIONARY;
     break;
   case Kind::ARRAY:
     result.kind = TextOperand::Kind::ARRAY;
@@ -94,7 +99,7 @@ void checkMatrix(const Matrix &m) {
 }
 
 Box formClip(const Matrix &m, const std::array<double, 4> &box, Box clip) {
-  if (!((m.a == 0 && m.d == 0) || (m.b == 0 && m.c == 0)) || box[0] >= box[2] || box[1] >= box[3]) {
+  if (!((m.a == 0 && m.d == 0) || (m.b == 0 && m.c == 0)) || box[0] == box[2] || box[1] == box[3]) {
     fail(ErrorCode::UNSUPPORTED, "Form requires non-rectangular clipping");
   }
   auto a = m.map({box[0], box[1]});
@@ -106,9 +111,12 @@ Box formClip(const Matrix &m, const std::array<double, 4> &box, Box clip) {
 Scan imageSource(const Resources &r, const Object &image) {
   const auto &values = image.value.dictionary;
   keys(values, {"Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "Length", "Filter",
-                "Interpolate", "Name"});
+                "Interpolate", "Name", "Intent", "Decode", "DecodeParms", "SMaskInData"});
   if (const auto *interpolate = optional(values, "Interpolate")) {
-    if (interpolate->kind != Kind::BOOLEAN || interpolate->number != 0) {
+    if (interpolate->kind != Kind::BOOLEAN) {
+      fail(ErrorCode::INVALID, "Invalid PDF interpolation flag");
+    }
+    if (interpolate->number != 0) {
       fail(ErrorCode::UNSUPPORTED, "Interpolated PDF images are unsupported");
     }
   }
@@ -120,24 +128,44 @@ Scan imageSource(const Resources &r, const Object &image) {
   if (positive(r.resolve(required(values, "BitsPerComponent"))) != 8) {
     fail(ErrorCode::UNSUPPORTED, "Only 8-bit PDF images are supported");
   }
-  const auto &color = r.resolve(required(values, "ColorSpace"));
-  if (named(color, "DeviceRGB"))
-    scan.components = 3;
-  else if (named(color, "DeviceGray"))
-    scan.components = 1;
-  else
-    fail(ErrorCode::UNSUPPORTED, "Unsupported PDF image color space");
+  auto color = colorSpace(r, required(values, "ColorSpace"));
+  scan.components = color.components;
+  scan.palette = std::move(color.palette);
+  scan.indexed = color.indexed;
+  if (scan.indexed) {
+    scan.decode[1] = 255;
+  }
+  if (const auto *mapping = optional(values, "Decode")) {
+    auto mappingValues = numberArray(r, *mapping, 8);
+    if (mappingValues.size() != scan.components * 2) {
+      fail(ErrorCode::INVALID, "Invalid PDF image decode mapping");
+    }
+    std::copy(mappingValues.begin(), mappingValues.end(), scan.decode.begin());
+  }
   const auto count = byteCount(scan.width, scan.height, scan.components, r.budget.limits.maxDecodedBytes);
   if (const auto *filter = optional(values, "Filter")) {
-    if (named(*filter, "DCTDecode"))
+    const auto &v = r.resolve(*filter);
+    const auto &name = v.kind == Kind::ARRAY && v.array.size() == 1 ? r.resolve(v.array[0]) : v;
+    if (named(name, "DCTDecode")) {
       scan.encoding = ImageEncoding::JPEG;
-    else if (named(*filter, "FlateDecode"))
+    } else if (named(name, "FlateDecode")) {
       scan.encoding = ImageEncoding::FLATE;
-    else
+    } else if (named(name, "JPXDecode")) {
+      scan.encoding = ImageEncoding::JPX;
+    } else {
       fail(ErrorCode::UNSUPPORTED, "Unsupported PDF image filter");
+    }
   } else if (scan.length != count) {
     fail(ErrorCode::INVALID, "PDF image stream size mismatch");
   }
+  if (const auto *parameters = optional(values, "DecodeParms");
+      parameters && r.resolve(*parameters).kind != Kind::NULL_VALUE) {
+    fail(ErrorCode::UNSUPPORTED, "Unsupported PDF image decode parameters");
+  }
+  if (const auto *mask = optional(values, "SMaskInData"); mask && scalar(r, *mask) != 0) {
+    fail(ErrorCode::UNSUPPORTED, "Embedded JPEG 2000 alpha is unsupported");
+  }
+
   return scan;
 }
 
@@ -146,6 +174,7 @@ struct Frame {
   Path path;
   TextState text;
   std::vector<State> stack;
+  std::size_t markedDepth{}, compatibilityDepth{};
 };
 
 const Value &resource(const Resources &r, const Dictionary &local, std::string_view kind, std::string_view name) {
@@ -159,12 +188,12 @@ const Value &resource(const Resources &r, const Dictionary &local, std::string_v
 
 class Compiler {
 public:
-  Compiler(const Resources &r, Page &page, FontCache &cache)
+  Compiler(const Resources &r, Page &page, FontCache &cache, std::shared_ptr<std::set<const Object *>> activeForms = {})
       : r(r), page(page), charge([&r](std::size_t work, std::size_t bytes) {
           r.budget.charge(work);
           r.budget.allocate(bytes);
         }),
-        fonts(cache) {
+        fonts(cache), forms(activeForms ? std::move(activeForms) : std::make_shared<std::set<const Object *>>()) {
   }
 
   void run(const Dictionary &local, State state, std::string_view commands, std::size_t depth = 0) {
@@ -198,7 +227,8 @@ public:
       execute(op, args, local, f, depth);
       args.clear();
     }
-    if (!args.empty() || !f.stack.empty() || f.text.active || f.path.clipping || !f.path.contours.empty()) {
+    if (!args.empty() || !f.stack.empty() || f.text.active || f.path.clipping || !f.path.contours.empty() ||
+        f.markedDepth || f.compatibilityDepth) {
       fail(ErrorCode::UNSUPPORTED, "Unbalanced PDF content state");
     }
   }
@@ -208,7 +238,7 @@ private:
   Page &page;
   Charge charge;
   FontCache &fonts;
-  std::set<const Object *> forms;
+  std::shared_ptr<std::set<const Object *>> forms;
 
   Letter lookup(const Dictionary &local, std::string_view name, std::string_view bytes) {
     const auto &dictionary = r.dictionary(resource(r, local, "Font", name));
@@ -231,17 +261,35 @@ private:
         fail(ErrorCode::UNSUPPORTED, "Degenerate image matrix");
       }
       r.budget.allocate(2 * (sizeof(Scan) + sizeof(Item)));
-      page.scene.emplace_back(Placement{page.images.size(), style.ctm, style.clip});
+      page.scene.emplace_back(Placement{page.images.size(), style.ctm, style.clip, style.effects});
       page.images.push_back(imageSource(r, object));
       return;
     }
     if (!named(type, "Form"))
       fail(ErrorCode::UNSUPPORTED, "Unsupported PDF XObject");
-    keys(fields, {"Type", "Subtype", "FormType", "BBox", "Matrix", "Resources", "Length", "Filter", "Name"});
+    form(object, local, parent, depth);
+  }
+
+  void form(const Object &object, const Dictionary &local, const State &parent, std::size_t depth) {
+    const auto &fields = object.value.dictionary;
+    keys(fields, {"Type", "Subtype", "FormType", "BBox", "Matrix", "Resources", "Length", "Filter", "Name", "Group",
+                  "StructParents", "Metadata"});
+    if (const auto *group = optional(fields, "Group")) {
+      const auto &g = r.dictionary(*group);
+      keys(g, {"S", "CS", "I", "K", "Type"});
+      if (!named(r.resolve(required(g, "S")), "Transparency")) {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported PDF form group");
+      }
+      for (const auto key : {"I", "K"}) {
+        if (const auto *v = optional(g, key); v && (v->kind != Kind::BOOLEAN || v->number != 0)) {
+          fail(ErrorCode::UNSUPPORTED, "Isolated or knockout PDF groups are unsupported");
+        }
+      }
+    }
     if (const auto *formType = optional(fields, "FormType"); formType && positive(*formType) != 1) {
       fail(ErrorCode::UNSUPPORTED, "Unsupported PDF form type");
     }
-    if (!forms.insert(&object).second)
+    if (!forms->insert(&object).second)
       fail(ErrorCode::INVALID, "Recursive PDF form");
     auto state = parent;
     auto &style = state.graphics;
@@ -255,20 +303,244 @@ private:
     auto content = r.read(object);
     run(resources ? r.dictionary(*resources) : local, std::move(state),
         {reinterpret_cast<const char *>(content.data()), content.size()}, depth + 1);
-    forms.erase(&object);
+    forms->erase(&object);
+  }
+
+  void graphicsState(const Dictionary &local, const std::string &name, Frame &f, std::size_t depth) {
+    const auto &dict = r.dictionary(resource(r, local, "ExtGState", name));
+    keys(dict, {"Type", "LW", "LC", "LJ", "ML", "D", "RI", "OP", "op", "OPM", "SA", "SM", "AIS", "TK", "BM", "CA", "ca",
+                "SMask"});
+    auto &g = f.state.graphics;
+    if (const auto *v = optional(dict, "LW")) {
+      const auto n = scalar(r, *v);
+      pathOperator("w", std::span(&n, 1), f.path, g, page.scene, charge);
+    }
+    if (const auto *v = optional(dict, "LC")) {
+      const auto n = scalar(r, *v);
+      pathOperator("J", std::span(&n, 1), f.path, g, page.scene, charge);
+    }
+    if (const auto *v = optional(dict, "LJ")) {
+      const auto n = scalar(r, *v);
+      pathOperator("j", std::span(&n, 1), f.path, g, page.scene, charge);
+    }
+    if (const auto *v = optional(dict, "ML")) {
+      const auto n = scalar(r, *v);
+      pathOperator("M", std::span(&n, 1), f.path, g, page.scene, charge);
+    }
+    for (const auto key : {"CA", "ca"}) {
+      if (const auto *v = optional(dict, key)) {
+        const auto n = scalar(r, *v);
+        if (n < 0 || n > 1) {
+          fail(ErrorCode::INVALID, "PDF alpha is outside its unit range");
+        }
+        (key[0] == 'C' ? g.strokeAlpha : g.effects.alpha) = n;
+      }
+    }
+    if (const auto *v = optional(dict, "BM")) {
+      const auto &mode = r.resolve(*v);
+      if (named(mode, "Normal") || named(mode, "Compatible")) {
+        g.effects.multiply = false;
+      } else if (named(mode, "Multiply")) {
+        g.effects.multiply = true;
+      } else {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported PDF blend mode");
+      }
+    }
+    if (const auto *v = optional(dict, "SMask")) {
+      const auto &mask = r.resolve(*v);
+      if (named(mask, "None")) {
+        g.effects.mask.reset();
+      } else {
+        const auto &fields = r.dictionary(*v);
+        keys(fields, {"Type", "S", "G", "BC", "TR"});
+        const auto &subtype = r.resolve(required(fields, "S"));
+        if (!named(subtype, "Luminosity")) {
+          fail(ErrorCode::UNSUPPORTED, "Unsupported PDF soft mask subtype");
+        }
+        if (const auto *tr = optional(fields, "TR"); tr && !named(r.resolve(*tr), "Identity")) {
+          fail(ErrorCode::UNSUPPORTED, "Unsupported PDF soft mask transfer");
+        }
+        const auto &form = r.stream(required(fields, "G"));
+        auto maskPage = std::make_shared<Page>();
+        r.budget.allocate(sizeof(Page) + sizeof(SoftMask));
+        maskPage->crop = page.crop;
+        State state;
+        state.graphics.ctm = g.ctm;
+        state.graphics.clip = page.crop;
+        Compiler nested(r, *maskPage, fonts, forms);
+        nested.form(form, local, state, depth + 1);
+        auto result = std::make_shared<SoftMask>();
+        result->page = std::move(maskPage);
+        result->luminosity = true;
+        if (const auto *backdrop = optional(fields, "BC")) {
+          auto components = numberArray(r, *backdrop, 4);
+          result->backdrop = deviceColor(components);
+        }
+        g.effects.mask = std::move(result);
+      }
+    }
+  }
+
+  void shading(const Dictionary &local, const std::string &name, const Style &style) {
+    const auto &fields = r.dictionary(resource(r, local, "Shading", name));
+    keys(fields,
+         {"ShadingType", "ColorSpace", "Coords", "Domain", "Function", "Extend", "AntiAlias", "BBox", "Background"});
+    const auto type = positive(r.resolve(required(fields, "ShadingType")));
+    if (type != 2 && type != 3) {
+      fail(ErrorCode::UNSUPPORTED, "Unsupported PDF shading type");
+    }
+    Shading result;
+    result.clip = style.clip;
+    result.transform = style.ctm;
+    result.radial = type == 3;
+    result.effects = style.effects;
+    auto coordinates = numberArray(r, required(fields, "Coords"), 6);
+    if (coordinates.size() != (result.radial ? 6 : 4) ||
+        (result.radial && (coordinates[2] < 0 || coordinates[5] < 0))) {
+      fail(ErrorCode::INVALID, "Invalid PDF shading coordinates");
+    }
+    std::copy(coordinates.begin(), coordinates.end(), result.coordinates.begin());
+    if (const auto *extend = optional(fields, "Extend")) {
+      const auto &v = r.resolve(*extend);
+      if (v.kind != Kind::ARRAY || v.array.size() != 2 || v.array[0].kind != Kind::BOOLEAN ||
+          v.array[1].kind != Kind::BOOLEAN) {
+        fail(ErrorCode::INVALID, "Invalid PDF shading extension flags");
+      }
+      result.extendStart = v.array[0].number != 0;
+      result.extendEnd = v.array[1].number != 0;
+    }
+    auto domain =
+      optional(fields, "Domain") ? numberArray(r, *optional(fields, "Domain"), 2) : std::vector<double>{0, 1};
+    if (domain.size() != 2 || domain[0] >= domain[1]) {
+      fail(ErrorCode::INVALID, "Invalid PDF shading domain");
+    }
+    if (const auto *bbox = optional(fields, "BBox")) {
+      result.clip = formClip(style.ctm, numbers<4>(r, *bbox), result.clip);
+    }
+    const auto color = colorSpace(r, required(fields, "ColorSpace"));
+    r.budget.allocate(2 * sizeof(Item) + 1024 * sizeof(Color));
+    result.colors.reserve(1024);
+    const auto function = compileFunction(r, required(fields, "Function"));
+    for (unsigned i = 0; i < 1024; ++i) {
+      auto values = function.evaluate(domain[0] + (domain[1] - domain[0]) * i / 1023, r.budget);
+      result.colors.push_back(colorValue(color, values));
+    }
+    page.scene.emplace_back(std::move(result));
+  }
+
+  void dash(std::span<const TextOperand> args, Style &style) {
+    if (args.size() != 2 || args[0].kind != TextOperand::Kind::ARRAY || args[1].kind != TextOperand::Kind::NUMBER ||
+        args[0].array.size() > 64 || args[1].number < 0) {
+      fail(ErrorCode::INVALID, "Invalid PDF dash operands");
+    }
+    std::vector<double> pattern;
+    double total{};
+    for (const auto &v : args[0].array) {
+      if (v.kind != TextOperand::Kind::NUMBER || !std::isfinite(v.number) || v.number < 0 || v.number > 1e8) {
+        fail(ErrorCode::INVALID, "Invalid PDF dash length");
+      }
+      total += v.number;
+      pattern.push_back(v.number);
+    }
+    if (!pattern.empty() && total == 0) {
+      fail(ErrorCode::INVALID, "PDF dash lengths cannot all be zero");
+    }
+    r.budget.allocate(pattern.size() * sizeof(double));
+    style.dash = std::move(pattern);
+    style.dashPhase = args[1].number;
   }
 
   void execute(std::string_view op, std::span<const TextOperand> args, const Dictionary &local, Frame &f,
                std::size_t depth) {
     auto &state = f.state;
     auto &graphics = state.graphics;
+    if (op == "BDC" || op == "BMC" || op == "EMC" || op == "MP" || op == "DP") {
+      const auto count = op == "EMC" ? 0u : (op == "BMC" || op == "MP" ? 1u : 2u);
+      if (args.size() != count || (count && args[0].kind != TextOperand::Kind::NAME) ||
+          (count == 2 && args[1].kind != TextOperand::Kind::NAME && args[1].kind != TextOperand::Kind::DICTIONARY)) {
+        fail(ErrorCode::INVALID, "Invalid marked PDF content operands");
+      }
+      if (op == "EMC") {
+        if (!f.markedDepth) {
+          fail(ErrorCode::INVALID, "Unbalanced marked PDF content");
+        }
+        --f.markedDepth;
+      } else if (op == "BDC" || op == "BMC") {
+        if (++f.markedDepth > r.budget.limits.maxDepth) {
+          fail(ErrorCode::LIMIT, "PDF marked content depth exceeded");
+        }
+      }
+
+      return;
+    }
+    if (op == "BX" || op == "EX") {
+      if (!args.empty() || (op == "EX" && !f.compatibilityDepth)) {
+        fail(ErrorCode::INVALID, "Invalid PDF compatibility section");
+      }
+      if (op == "BX" && ++f.compatibilityDepth > r.budget.limits.maxDepth) {
+        fail(ErrorCode::LIMIT, "PDF compatibility depth exceeded");
+      }
+      if (op == "EX") {
+        --f.compatibilityDepth;
+      }
+
+      return;
+    }
+    if (op == "gs" || op == "sh" || op == "CS" || op == "cs") {
+      if (args.size() != 1 || args[0].kind != TextOperand::Kind::NAME) {
+        fail(ErrorCode::INVALID, "Invalid PDF resource operator");
+      }
+      if (op == "gs") {
+        graphicsState(local, args[0].text, f, depth);
+      } else if (op == "sh") {
+        shading(local, args[0].text, graphics);
+      } else {
+        Value direct;
+        direct.kind = Kind::NAME;
+        direct.text = args[0].text;
+        const auto &v = direct.text.starts_with("Device") ? direct : resource(r, local, "ColorSpace", direct.text);
+        (op == "CS" ? state.strokeSpace : state.fillSpace) = colorSpace(r, v);
+      }
+
+      return;
+    }
+    if (op == "sc" || op == "SC" || op == "scn" || op == "SCN") {
+      std::array<double, 4> components{};
+      if (args.size() > components.size()) {
+        fail(ErrorCode::UNSUPPORTED, "Unsupported PDF color operands");
+      }
+      for (std::size_t i = 0; i < args.size(); ++i) {
+        if (args[i].kind != TextOperand::Kind::NUMBER) {
+          fail(ErrorCode::INVALID, "Invalid PDF color operand");
+        }
+        components[i] = args[i].number;
+      }
+      const bool stroke = op[0] == 'S';
+      (stroke ? graphics.stroke : graphics.fill) =
+        colorValue(stroke ? state.strokeSpace : state.fillSpace, std::span(components).first(args.size()));
+
+      return;
+    }
+    if (op == "d") {
+      dash(args, graphics);
+
+      return;
+    }
+    if (op == "ri" || op == "i") {
+      if (args.size() != 1 ||
+          (op == "ri" ? args[0].kind != TextOperand::Kind::NAME : args[0].kind != TextOperand::Kind::NUMBER)) {
+        fail(ErrorCode::INVALID, "Invalid PDF rendering intent or flatness");
+      }
+
+      return;
+    }
     if (op == "q" || op == "Q") {
       if (!args.empty())
         fail(ErrorCode::INVALID, "Unexpected graphics state operands");
       if (op == "q") {
         if (f.stack.size() >= r.budget.limits.maxDepth)
           fail(ErrorCode::LIMIT, "PDF graphics stack exhausted");
-        r.budget.allocate(sizeof(State) * 2 + state.text.font.size());
+        r.budget.allocate(sizeof(State) * 2 + state.text.font.size() + 2 * state.graphics.dash.size() * sizeof(double));
         f.stack.push_back(state);
       } else {
         if (f.stack.empty())
@@ -294,9 +566,6 @@ private:
     if (f.text.active && op != "rg" && op != "RG" && op != "g" && op != "G" && op != "k" && op != "K" && op != "w") {
       fail(ErrorCode::UNSUPPORTED, "Unsupported PDF text object command");
     }
-    if (op == "d" && args.size() == 2 && args[0].kind == TextOperand::Kind::ARRAY && args[0].array.empty() &&
-        args[1].kind == TextOperand::Kind::NUMBER)
-      return;
     std::array<double, 6> values{};
     if (args.size() > values.size())
       fail(ErrorCode::UNSUPPORTED, "Unsupported PDF operator");
@@ -309,6 +578,10 @@ private:
       fail(ErrorCode::UNSUPPORTED, "Unsupported PDF content operator");
     }
     checkMatrix(graphics.ctm);
+    if (op == "rg" || op == "RG" || op == "g" || op == "G" || op == "k" || op == "K") {
+      const ColorSpace selected{op == "rg" || op == "RG" ? 3u : op == "k" || op == "K" ? 4u : 1u};
+      (op == "RG" || op == "G" || op == "K" ? state.strokeSpace : state.fillSpace) = selected;
+    }
   }
 };
 } // namespace
