@@ -1,6 +1,7 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "content_fixtures.hpp"
 #include "layered_fixture.hpp"
 #include "linearized_fixture.hpp"
 #include "reader_pdf/pdf.hpp"
@@ -332,7 +333,7 @@ void layeredStructure() {
     [&] {
       open(wrongLength);
     },
-    ErrorCode::UNSUPPORTED);
+    ErrorCode::INVALID);
   Limits limits;
   limits.maxDepth = 1;
   rejects(
@@ -371,9 +372,131 @@ void layeredStructure() {
   check(open(revision).title() == "Updated", "Latest revision did not override the prior info object");
   pixel(open(revision).renderPage(0, 2, 2), 0, 0, {255, 0, 0});
 
+  auto freed = std::string(classic.begin(), classic.end());
+  const auto freeIndex = freed.size();
+  freed += "xref\n1 1\n0000000000 00001 f \ntrailer\n<< /Size 7 /Root 1 0 R /Prev " + std::to_string(previous) +
+           " >>\nstartxref\n" + std::to_string(freeIndex) + "\n%%EOF\n";
+  rejects(
+    [&] {
+      open(freed);
+    },
+    ErrorCode::INVALID);
+  auto loop = revision;
+  const auto prevAt = loop.rfind("/Prev ") + 6;
+  loop.replace(prevAt, std::to_string(previous).size(), std::to_string(latest));
+  rejects(
+    [&] {
+      open(loop);
+    },
+    ErrorCode::INVALID);
+
   check(Document::open(pdf("/Annots []")).pages().size() == 1, "Empty annotations must be inert");
   const auto symbols = Document::open(pdf({}, {}, false, false, {}, {}, "<8092A0>"));
   check(symbols.title() == "\xe2\x80\xa2\xe2\x84\xa2\xe2\x82\xac", "PDFDocEncoding symbols changed");
+}
+
+void destinationsAndMetadata() {
+  using reader_pdf::test::classic;
+  const auto make = [](const std::string &nameTree, const std::string &destination) {
+    return classic(
+      {"<< /Type /Catalog /Pages 2 0 R /Names << /Dests 4 0 R >> /Outlines 6 0 R >>",
+       "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+       "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << >> "
+       "/Annots [<< /Subtype /Link /Border [0 0 0] /Rect [0 0 10 10] /A << /S /URI /URI (https://example.test/) >> >>] "
+       "/Thumb 9 0 R /StructParents 0 >>",
+       nameTree, "<< /Names [(opening) << /D [3 0 R /Fit] >>] /Limits [(opening) (opening)] >>",
+       "<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>",
+       "<< /Title (Opening) /Parent 6 0 R /Dest " + destination + " >>", "<< >>",
+       "<< /Type /XObject /Subtype /Image >>"});
+  };
+  auto input = make("<< /Kids [5 0 R] >>", "(opening)");
+  const auto open = [](const std::string &source, Limits limits = {}, const Inflate &inflate = {}) {
+    return Document::open({source.begin(), source.end()}, limits, {}, inflate);
+  };
+  const auto doc = open(input);
+  check(doc.outline().size() == 1 && doc.outline()[0].title == "Opening" && doc.outline()[0].page == 0,
+        "Named outline destination or inert link metadata changed");
+  rejects(
+    [&] {
+      open(make("<< /Kids [4 0 R] >>", "(opening)"));
+    },
+    ErrorCode::INVALID);
+  rejects(
+    [&] {
+      open(make("<< /Kids [5 0 R] >>", "(absent)"));
+    },
+    ErrorCode::INVALID);
+  rejects(
+    [&] {
+      open(make("<< /Names [(opening)] >>", "(opening)"));
+    },
+    ErrorCode::INVALID);
+}
+
+void packedRevisions() {
+  const auto input = reader_pdf::test::packed(
+    [](const std::string &bytes) {
+      return bytes;
+    },
+    false);
+  const auto open = [](const std::string &source, std::stop_token stop = {}, const Inflate &inflate = {}) {
+    return Document::open({source.begin(), source.end()}, {}, stop, inflate);
+  };
+  auto doc = open(input);
+  pixel(doc.renderPage(0, 1, 1), 0, 0, {0, 255, 0});
+  auto wrongSlot = input;
+  const auto payload = wrongSlot.rfind("\nstream\n") + 8;
+  wrongSlot[payload + 3 * 7 + 6] = 1;
+  rejects(
+    [&] {
+      open(wrongSlot);
+    },
+    ErrorCode::INVALID);
+
+  std::string updated = input;
+  const auto pageOffset = updated.size();
+  updated += "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 40] /Resources << >> >>\nendobj\n";
+  const auto xrefOffset = updated.size();
+  const auto previous = std::stoull(input.substr(input.rfind("startxref\n") + 10));
+  std::ostringstream table;
+  table << "xref\n3 1\n"
+        << std::setfill('0') << std::setw(10) << pageOffset << " 00000 n \n"
+        << "trailer\n<< /Size 7 /Root 1 0 R /Prev " << previous << " >>\nstartxref\n"
+        << xrefOffset << "\n%%EOF\n";
+  updated += table.str();
+  doc = open(updated);
+  check(doc.pages()[0].widthPoints == 60, "A new direct object did not replace an older packed object");
+  pixel(doc.renderPage(0, 1, 1), 0, 0, {255, 255, 255});
+
+  const auto filtered = reader_pdf::test::packed(
+    [](const std::string &bytes) {
+      return bytes;
+    },
+    true);
+  unsigned calls{};
+  Inflate failing = [&](auto bytes, std::size_t, std::stop_token) {
+    if (++calls == 2) {
+      throw std::logic_error("Packed stream callback");
+    }
+    return std::vector<std::uint8_t>(bytes.begin(), bytes.end());
+  };
+  bool propagated{};
+  try {
+    open(filtered, {}, failing);
+  } catch (const std::logic_error &) {
+    propagated = true;
+  }
+  check(propagated && calls == 2, "Packed stream callback failure was not propagated");
+  std::stop_source stop;
+  Inflate cancelling = [&](auto bytes, std::size_t, std::stop_token) {
+    stop.request_stop();
+    return std::vector<std::uint8_t>(bytes.begin(), bytes.end());
+  };
+  rejects(
+    [&] {
+      open(filtered, stop.get_token(), cancelling);
+    },
+    ErrorCode::CANCELLED);
 }
 
 void limitsAndCallbacks() {
@@ -580,6 +703,8 @@ int main() {
     profile();
     linearizedClassification();
     layeredStructure();
+    destinationsAndMetadata();
+    packedRevisions();
     limitsAndCallbacks();
     decodersAndConcurrency();
     std::cout << "Passed standalone PDF core contracts.\n";
