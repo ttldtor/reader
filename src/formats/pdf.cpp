@@ -784,6 +784,7 @@ using NativeDocument = std::variant<reader_pdf::Document, reader_pdf::IndexedDoc
 
 NativeDocument loadNative(const fs::path &path, Stamp source, const PdfOptions &options) {
   reader_pdf::Limits limits;
+  limits.basicStructureOnly = options.engine == PdfEngine::PREFER_NATIVE;
   limits.maxPages = std::min(limits.maxPages, options.maxPages);
   limits.maxOutlineEntries = std::min(limits.maxOutlineEntries, options.maxOutlineEntries);
 

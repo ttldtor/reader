@@ -46,6 +46,7 @@ struct Limits {
   std::size_t maxWorkUnits{64 * 1024 * 1024};    ///< Lexer or raster loop work.
   std::size_t maxDecodedBytes{64 * 1024 * 1024}; ///< Decoded samples per render or RGB raster.
   std::size_t maxOutlineEntries{100000}; ///< All visited outline nodes, including entries without a destination.
+  bool basicStructureOnly{}; ///< Decline revisions, page labels and annotations for eager compatibility selection.
 };
 
 /** @brief Local outline destination in document order. */

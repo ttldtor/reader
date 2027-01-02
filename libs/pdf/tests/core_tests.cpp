@@ -402,6 +402,17 @@ void layeredStructure() {
     ErrorCode::INVALID);
 
   check(Document::open(pdf("/Annots []")).pages().size() == 1, "Empty annotations must be inert");
+
+  Limits basic;
+  basic.basicStructureOnly = true;
+  rejects([&] { open(input, basic); }, ErrorCode::UNSUPPORTED);
+  rejects([&] { open(revision, basic); }, ErrorCode::UNSUPPORTED);
+  rejects([&] { Document::open(pdf("/Annots []"), basic); }, ErrorCode::UNSUPPORTED);
+  const auto labels = reader_pdf::test::classic({"<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [] >> >>",
+                                                 "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 20 20] >>",
+                                                 "<< /Type /Page /Parent 2 0 R >>"});
+  check(open(labels).pages().size() == 1, "Extended profile lost page labels");
+  rejects([&] { open(labels, basic); }, ErrorCode::UNSUPPORTED);
   const auto symbols = Document::open(pdf({}, {}, false, false, {}, {}, "<8092A0>"));
   check(symbols.title() == "\xe2\x80\xa2\xe2\x84\xa2\xe2\x82\xac", "PDFDocEncoding symbols changed");
 }

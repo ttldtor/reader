@@ -219,6 +219,10 @@ public:
       fail(ErrorCode::INVALID, "Missing PDF catalog type");
     }
 
+    if (data.limits.basicStructureOnly && optional(root, "PageLabels")) {
+      fail(ErrorCode::UNSUPPORTED, "Page labels require the extended PDF profile");
+    }
+
     if (const auto *form = optional(root, "AcroForm")) {
       const auto &fields = dictionary(*form);
       if (optional(fields, "XFA")) {
@@ -392,6 +396,9 @@ private:
       }
 
       const auto *previous = optional(trailer.dictionary, "Prev");
+      if (previous && data.limits.basicStructureOnly) {
+        fail(ErrorCode::UNSUPPORTED, "Multiple xref sections require the extended PDF profile");
+      }
       const auto previousOffset = previous ? std::optional(positive(*previous)) : std::nullopt;
 
       if (first) {
@@ -897,6 +904,9 @@ private:
     }
 
     if (const auto *annotations = optional(node, "Annots")) {
+      if (data.limits.basicStructureOnly) {
+        fail(ErrorCode::UNSUPPORTED, "Page annotations require the extended PDF profile");
+      }
       const auto &list = resolve(*annotations);
       if (list.kind != Kind::ARRAY) {
         fail(ErrorCode::INVALID, "Expected PDF annotation array");

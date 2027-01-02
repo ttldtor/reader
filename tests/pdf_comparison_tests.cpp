@@ -291,7 +291,7 @@ std::string deflateStream(const std::string &text) {
   return result;
 }
 
-void jpeg2000() {
+void jpeg2000(Fixtures &files) {
   using namespace reader::test_pdf;
   const auto jp2 = scanJpx();
   const std::span data(reinterpret_cast<const std::uint8_t *>(jp2.data()), jp2.size());
@@ -315,12 +315,18 @@ void jpeg2000() {
   std::stop_source stop;
   stop.request_stop();
   rejects([&] { decodeScanJpx(data, 4, 4, 3, stop.get_token()); }, ErrorCode::IO_ERROR, "JPX cancellation lost");
+
+  ScanPage page{4, 4, false, false, jp2};
+  page.jpx = true;
+  const auto path = files.write("solid-jp2.pdf", scanPdf({page}));
+  compare(path, PdfEngine::NATIVE_ONLY, 144, Comparison::UNIFORM);
+  cancellationAndLimits(path);
 }
 
 void fixtures() {
   using namespace reader::test_pdf;
   Fixtures files;
-  jpeg2000();
+  jpeg2000(files);
   const auto rgb = std::string("\x32\x78\xbe", 3);
   const auto gray = std::string("\x80", 1);
   const auto single = files.write("rgb.pdf", scanPdf({{1, 1, false, false, rgb}}));
