@@ -228,30 +228,26 @@ void emit(const Path &path, const Style &style, Scene &scene, bool stroke, bool 
   }
 
   double scale = 1;
-  double penAspect = 1;
-
+  Matrix pen;
   if (stroke) {
     const auto &m = style.ctm;
     const auto x = std::hypot(m.a, m.b), y = std::hypot(m.c, m.d);
     constexpr double RELATIVE_TRANSFORM_TOLERANCE = 1e-8;
-
-    if (x == 0 || y == 0 ||
-        std::abs((m.a / x) * (m.c / y) + (m.b / x) * (m.d / y)) > RELATIVE_TRANSFORM_TOLERANCE) {
-      unsupported("Degenerate or sheared PDF stroke");
+    if (x == 0 || y == 0) {
+      unsupported("Degenerate PDF stroke");
     }
-
-    scale = x;
-    if (std::abs(x - y) > RELATIVE_TRANSFORM_TOLERANCE * std::max(x, y)) {
+    const auto dot = (m.a / x) * (m.c / y) + (m.b / x) * (m.d / y);
+    const auto determinant = m.a * m.d - m.b * m.c;
+    if (std::abs(dot) <= RELATIVE_TRANSFORM_TOLERANCE &&
+        std::abs(x - y) <= RELATIVE_TRANSFORM_TOLERANCE * std::max(x, y)) {
+      scale = x;
+    } else {
       constexpr double MIN_STROKE_SCALE = 1e-8;
       if (style.basicStructureOnly || std::min(x, y) < MIN_STROKE_SCALE ||
-          !((m.b == 0 && m.c == 0) || (m.a == 0 && m.d == 0))) {
+          std::abs(determinant) <= RELATIVE_TRANSFORM_TOLERANCE * x * y) {
         unsupported("Unsupported nonuniform PDF stroke transform");
       }
-
-      // Normalize the pen to a circle before dashing and constructing
-      // joins. The path is already in page coordinates, including reflections.
-      scale = m.a == 0 ? x : y;
-      penAspect = (m.a == 0 ? y : x) / scale;
+      pen = {m.a, m.b, m.c, m.d, 0, 0};
     }
   }
 
@@ -269,14 +265,16 @@ void emit(const Path &path, const Style &style, Scene &scene, bool stroke, bool 
   shape.closed = path.closed;
   shape.color = stroke ? style.stroke : style.fill;
   shape.clip = style.clip;
-  if (penAspect != 1) {
-    shape.penAspect = penAspect;
-    shape.clip.left /= penAspect;
-    shape.clip.right /= penAspect;
+  if (pen.a != 1 || pen.b != 0 || pen.c != 0 || pen.d != 1) {
+    // Undo only the pen's linear transformation. The path was constructed
+    // in page coordinates and may include earlier changes of matrix.
+    shape.pen = pen;
+    const auto det = pen.a * pen.d - pen.b * pen.c;
+    const Matrix undo{pen.d / det, -pen.b / det, -pen.c / det, pen.a / det, 0, 0};
     for (auto &contour : shape.contours) {
       account(charge, contour.size());
       for (auto &point : contour) {
-        point.x /= penAspect;
+        point = undo.map(point);
         checked(point);
       }
     }
@@ -682,7 +680,8 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
 
         const auto sliceTop = nextLevel == levels.end() ? rowTop : std::min(rowTop, *nextLevel);
         const auto height = sliceTop - sliceBottom;
-        const auto samples = diagonal ? std::max(1u, static_cast<unsigned>(std::ceil(height * VERTICAL_SAMPLES))) : 1u;
+        const auto samples = diagonal ? std::max(1u, static_cast<unsigned>(std::ceil(height * VERTICAL_SAMPLES)))
+                                        : 1u;
         const auto weight = height / samples;
 
         for (unsigned sample = 0; sample < samples; ++sample) {
@@ -769,6 +768,7 @@ Shape dashedShape(const Shape &shape, const Charge &charge) {
   result.clip = shape.clip;
   result.stroke = true;
   result.lineWidth = shape.lineWidth;
+  result.pen = shape.pen;
   result.cap = shape.cap;
   result.join = shape.join;
   result.miterLimit = shape.miterLimit;
@@ -865,6 +865,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
 
     return;
   }
+  const auto penMatrix = matrix * shape.pen;
   if (shape.lineWidth == 0) {
     // Hairlines have one device-pixel width, even with unequal page raster scales.
     for (const auto &contour : shape.contours) {
@@ -878,7 +879,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
     for (auto &contour : raster.contours) {
       for (auto &point : contour) {
         account(charge, 1);
-        point = matrix.map(point);
+        point = penMatrix.map(point);
         checked(point);
       }
     }
@@ -901,6 +902,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
       return;
     }
 
+    raster.pen = {};
     raster.lineWidth = 1;
     stroke(image, raster, Matrix{}, charge, context);
     return;
@@ -935,7 +937,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
 
     if (points.size() < 2) {
       if (!points.empty() && shape.cap == 1 && (closed || input.size() > 1)) {
-        disk(outlines, points.front(), radius, matrix, charge);
+        disk(outlines, points.front(), radius, penMatrix, charge);
       }
 
       continue;
@@ -952,7 +954,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
 
       if (length == 0) {
         if (shape.cap == 1) {
-          disk(outlines, a, radius, matrix, charge);
+          disk(outlines, a, radius, penMatrix, charge);
         }
 
         continue;
@@ -967,11 +969,11 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
 
       if (!closed && shape.cap == 1) {
         if (i == 0) {
-          disk(outlines, a, radius, matrix, charge);
+          disk(outlines, a, radius, penMatrix, charge);
         }
 
         if (i + 1 == count) {
-          disk(outlines, b, radius, matrix, charge);
+          disk(outlines, b, radius, penMatrix, charge);
         }
       }
 
@@ -991,7 +993,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
       const auto turn = cross(tangent, nextTangent);
 
       if (shape.join == 1) {
-        disk(outlines, b, radius, matrix, charge);
+        disk(outlines, b, radius, penMatrix, charge);
       } else if (std::abs(turn) > 1e-12) {
         const auto side = turn > 0 ? -1.0 : 1.0;
         const auto outer = add(b, multiply(normal, side));
@@ -1009,6 +1011,15 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
     }
   }
 
+  if (shape.pen.a != 1 || shape.pen.b != 0 || shape.pen.c != 0 || shape.pen.d != 1) {
+    for (auto &contour : outlines) {
+      account(charge, contour.size());
+      for (auto &point : contour) {
+        point = shape.pen.map(point);
+        checked(point);
+      }
+    }
+  }
   FillBuffers buffers(charge);
   fill(image, outlines, shape.color, shape.clip, false, matrix, charge, buffers, nullptr, context);
 }
@@ -1157,6 +1168,51 @@ bool pathOperator(std::string_view op, std::span<const double> args, Path &path,
   return true;
 }
 
+namespace {
+// Font outlines are flattened in font space. At small text sizes many
+// successive chords project onto the same fraction of a pixel. Coalesce
+// only monotone runs whose full centerline stays within the device error.
+void simplifyStroke(Contour &points, const Matrix &device, const Charge &charge) {
+  constexpr std::size_t MAX_CHORDS = 32;
+  constexpr double MAX_PIXEL_ERROR = 1.0 / 8;
+  if (points.size() < MAX_CHORDS) {
+    return;
+  }
+  std::size_t output = 1;
+  for (std::size_t first = 0; first + 1 < points.size();) {
+    const auto start = device.map(points[first]);
+    std::size_t end = first + 1;
+    while (end + 1 < points.size() && end - first < MAX_CHORDS) {
+      const auto direction = subtract(device.map(points[end + 1]), start);
+      const auto length = std::hypot(direction.x, direction.y);
+      if (!std::isfinite(length) || length == 0) {
+        break;
+      }
+      const auto tangent = multiply(direction, 1 / length);
+      double previous{};
+      bool fits = true;
+      for (auto k = first + 1; k <= end; ++k) {
+        account(charge, 1);
+        const auto offset = subtract(device.map(points[k]), start);
+        const auto along = offset.x * tangent.x + offset.y * tangent.y;
+        if (along < previous || along > length || std::abs(cross(tangent, offset)) > MAX_PIXEL_ERROR) {
+          fits = false;
+          break;
+        }
+        previous = along;
+      }
+      if (!fits) {
+        break;
+      }
+      ++end;
+    }
+    points[output++] = points[end];
+    first = end;
+  }
+  points.resize(output);
+}
+} // namespace
+
 void paintText(Image &image, const GlyphRun &run, const Matrix &device, const Charge &charge,
                const PaintContext &context) {
   validateRaster(image);
@@ -1193,6 +1249,7 @@ void paintText(Image &image, const GlyphRun &run, const Matrix &device, const Ch
       for (auto point : source) {
         target.push_back(letter.transform.map(point));
       }
+      simplifyStroke(target, device, charge);
     }
     shape.stroke = true;
     shape.color = run.stroke;
@@ -1209,10 +1266,7 @@ void paintShape(Image &image, const Shape &shape, const Matrix &toPixels, const 
   validateRaster(image);
 
   if (shape.stroke) {
-    auto penToPixels = toPixels;
-    penToPixels.a *= shape.penAspect;
-    penToPixels.b *= shape.penAspect;
-    stroke(image, shape, penToPixels, charge, context);
+    stroke(image, shape, toPixels, charge, context);
   } else {
     FillBuffers buffers(charge);
     fill(image, shape.contours, shape.color, shape.clip, shape.evenOdd, toPixels, charge, buffers, nullptr, context);

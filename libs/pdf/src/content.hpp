@@ -127,7 +127,7 @@ struct Shape {
   bool evenOdd{};
   bool stroke{};
   double lineWidth{1};
-  double penAspect{1};
+  Matrix pen;
   unsigned cap{}, join{};
   double miterLimit{10};
   std::vector<bool> closed;

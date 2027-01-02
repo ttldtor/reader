@@ -798,17 +798,21 @@ NativeDocument loadNative(const fs::path &path, Stamp source, const PdfOptions &
 
   const bool indexed = source.bytes > limits.maxFileBytes;
 
-  if (indexed) {
-    // Compatibility selection must finish before publication. Only an explicit
-    // native request may defer classifying unsupported page-level features.
-    if (options.engine != PdfEngine::NATIVE_ONLY || source.bytes > options.maxIndexedBytes) {
-      throw reader_pdf::Error(reader_pdf::ErrorCode::UNSUPPORTED, "PDF exceeds the native file profile");
-    }
+  if (indexed && (options.engine != PdfEngine::NATIVE_ONLY || source.bytes > options.maxIndexedBytes)) {
+    throw reader_pdf::Error(reader_pdf::ErrorCode::UNSUPPORTED, "PDF exceeds the native file profile");
+  }
 
+  // A small compressed scan can contain more samples than a large file.
+  // Apply the same bounded work and storage profile on both sides of the
+  // size boundary for explicit native requests. Keep eager classification
+  // for small files and the original compatibility profile for automatic use.
+  if (options.engine == PdfEngine::NATIVE_ONLY) {
     constexpr std::size_t INDEX_STORAGE = 128 * 1024 * 1024;
     constexpr std::size_t INDEX_WORK = 256 * 1024 * 1024;
     constexpr std::size_t INDEX_VALUES = 256 * 1024;
-    limits.maxFileBytes = std::min(options.maxFileBytes, options.maxIndexedBytes);
+    if (indexed) {
+      limits.maxFileBytes = std::min(options.maxFileBytes, options.maxIndexedBytes);
+    }
     limits.maxSyntaxBytes = INDEX_STORAGE;
     limits.maxWorkUnits = INDEX_WORK;
     limits.maxObjects = INDEX_VALUES;
