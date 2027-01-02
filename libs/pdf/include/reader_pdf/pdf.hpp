@@ -78,7 +78,8 @@ struct Image {
 /** @brief Accepted optional image stream encoding. */
 enum class ImageEncoding {
   JPEG,
-  FLATE
+  FLATE,
+  JPX
 };
 
 /** @brief Synchronous optional stream decoder.

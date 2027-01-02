@@ -336,9 +336,9 @@ void curvesAndClipping() {
   unsupportedClip.op("m", {1, 1});
   unsupportedClip.op("l", {4, 2});
   unsupportedClip.op("l", {2, 4});
-  rejects(ErrorCode::UNSUPPORTED, [&] {
-    unsupportedClip.op("W");
-  });
+  unsupportedClip.op("W");
+  unsupportedClip.op("n");
+  check(unsupportedClip.style.effects.path != nullptr, "General clip was not retained");
 }
 
 void strokesAndColors() {
