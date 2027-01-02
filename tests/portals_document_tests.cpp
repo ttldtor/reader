@@ -1656,7 +1656,7 @@ public:
     if (fault == Fault::DUPLICATE_ADMISSION) {
       admit(12);
     }
-    auto *pixels = new RgbImage{{2, 2}, std::vector<std::uint8_t>(12, 72)};
+    auto *pixels = new RgbImage{{2, 2}, {3, 10, 50, 90, 150, 210, 235, 190, 172, 100, 4, 33}};
     ++allocations;
     auto result = std::shared_ptr<const RgbImage>(pixels, [this](const RgbImage *image) {
       delete image;
@@ -1686,6 +1686,73 @@ ImageViewportRequest pageRequest(const std::shared_ptr<ImageViewportSource> &sou
           {2, 2},
           {{1, 1}, 1, RasterGeometryProvenance::EXPLICIT_OVERRIDE, resources.raster->domainId()},
           {}};
+}
+
+void verticalTileReuse(bool oneFrame) {
+  Resources resources;
+  constexpr std::size_t TILE_BYTES = 7 * 5 * 3;
+
+  if (oneFrame) {
+    RasterOptions limits;
+    limits.budget = resources.root;
+    limits.max_resident_bytes = TILE_BYTES;
+    limits.max_resource_bytes = TILE_BYTES;
+    resources.raster = std::make_shared<RasterContext>(RasterContext::create(limits).value());
+  }
+
+  auto book = std::make_shared<MockPages>();
+  book->root = resources.root;
+  book->cache = SourceBudget::create({.maxBytes = SourceBudget::ROOT_METADATA_BYTES + 12}).value();
+  auto source = createPortalsPage(book, 0, resources.root, resources.raster, {}, {}, book->cache).value();
+  auto request = pageRequest(source, resources);
+  request.viewport = {7, 5};
+  request.settings.mode = ImageViewportMode::ACTUAL_SIZE;
+  request.settings.zoomPercent = 750;
+  const RgbImage original{{2, 2}, {3, 10, 50, 90, 150, 210, 235, 190, 172, 100, 4, 33}};
+  RasterImage pinned;
+  std::vector<std::uint8_t> first;
+
+  const auto move = [&](int x, int y) {
+    request.settings.pan = {x, y};
+    ++request.generation;
+    auto frame = worker([source, request] {
+      return source->prepare(request);
+    });
+
+    check(frame.has_value());
+    const auto &placement = (*frame)->placement;
+    const auto &area = placement.crop;
+    const auto size = placement.scaledExtent;
+    const auto expected = scaleCrop(original, {size.width, size.height}, area.x, area.y, {area.width, area.height});
+    const auto pixels = (*frame)->tile.pixels();
+
+    check(std::ranges::equal(pixels, expected.pixels));
+
+    if (!oneFrame && !pinned.valid()) {
+      pinned = (*frame)->tile;
+      first = expected.pixels;
+    }
+
+    check(!pinned.valid() || std::ranges::equal(pinned.pixels(), first));
+  };
+
+  move(0, 0);
+  move(0, 1);
+  move(0, 4);
+  move(0, 2);
+  move(0, 10);
+  move(1, 9);
+  request.settings.zoomPercent = 600;
+  move(1, 6);
+  request.viewport = {6, 4};
+  move(1, 5);
+
+  check(book->calls == 1);
+  source.reset();
+  check(book->destructions == 1 && book->destructionWasCharged);
+  check(resources.raster->usage().resident_bytes == (oneFrame ? 0 : TILE_BYTES));
+  pinned = {};
+  check(resources.raster->usage().resident_bytes == 0);
 }
 
 void pageAdmissionAndOwnership() {
@@ -2215,6 +2282,8 @@ int main(int argc, char **argv) {
     failedAdoptionRetainsCreditThroughDestruction();
     hiddenImageAnchorsAndHeading();
     pageAdmissionAndOwnership();
+    verticalTileReuse(false);
+    verticalTileReuse(true);
     spreadAdmissionAndOwnership();
     unavailableImageKeepsItsKind();
     decoderAllocationFailureIsNotAnUnavailableImage();

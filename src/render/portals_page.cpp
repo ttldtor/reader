@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <limits>
+#include <utility>
 
 namespace reader {
 namespace {
@@ -86,33 +88,30 @@ public:
           std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(request.crop.height) / 3) {
       return std::unexpected(SourceError::INVALID_ARGUMENT);
     }
-    const auto cropBytes = static_cast<std::size_t>(request.crop.width) * request.crop.height * 3;
-    const auto buffers = presentation_.twoPages ? std::size_t{2} : std::size_t{1};
-
-    if (cropBytes > (std::numeric_limits<std::size_t>::max() - PAGE_OWNER_BYTES) / buffers) {
-      return std::unexpected(SourceError::PAGE_TOO_LARGE);
-    }
-
-    auto work = root_->reserve({cropBytes * buffers + PAGE_OWNER_BYTES});
-    if (!work) {
-      return std::unexpected(work.error());
-    }
     try {
-      const PixelSize scaled{request.scaledExtent.width, request.scaledExtent.height};
-      const PixelSize visible{request.crop.width, request.crop.height};
-      auto crop = presentation_.twoPages
-                    ? pageSpreadCrop(*decoded_[0], decoded_[1].get(), scaled, request.crop.x, request.crop.y, visible,
-                                     presentation_.gutterPixels, presentation_.background)
-                    : scaleCrop(*decoded_[0], scaled, request.crop.x, request.crop.y, visible);
-      if (stop.stop_requested()) {
-        return std::unexpected(SourceError::CANCELLED);
+      // The SDK serializes samples per source. Only reuse rows from this
+      // immutable page and presentation at exactly the same sampling scale.
+      auto previous = std::exchange(previous_, {});
+
+      if (previous.image.valid() && previous.request.scaledExtent == request.scaledExtent &&
+          previous.request.crop.x == request.crop.x && previous.request.crop.width == request.crop.width &&
+          previous.request.crop.height == request.crop.height) {
+        const auto shift = request.crop.y - previous.request.crop.y;
+
+        if (shift && std::abs(shift) < request.crop.height) {
+          auto next = scroll(request, previous.image, shift, stop);
+
+          if (next || next.error() != SourceError::WOULD_BLOCK) {
+            return next;
+          }
+        }
       }
-      auto result = raster_->copyRgb(
-        {{crop.size.width, crop.size.height}, static_cast<std::size_t>(crop.size.width) * 3, crop.pixels});
-      if (!result) {
-        return std::unexpected(SourceError::WOULD_BLOCK);
-      }
-      return ImageViewportSample{1, std::move(*result)};
+
+      // Release the cache alias before the ordinary allocation path. A small
+      // raster domain may admit just one frame once its consumer releases it.
+      previous = {};
+
+      return fullSample(request, stop);
     } catch (const std::bad_alloc &) {
       return std::unexpected(SourceError::NO_MEMORY);
     } catch (const ReaderError &) {
@@ -121,6 +120,114 @@ public:
   }
 
 private:
+  struct PreviousTile {
+    ImageViewportSampleRequest request;
+    RasterImage image;
+  };
+
+  using Sample = std::expected<ImageViewportSample, SourceError>;
+
+  std::expected<SourceCredit, SourceError> reserveRows(int width, int rows) const {
+    const auto bytes = static_cast<std::size_t>(width) * rows * 3;
+    const auto buffers = presentation_.twoPages ? std::size_t{2} : std::size_t{1};
+
+    if (bytes > (std::numeric_limits<std::size_t>::max() - PAGE_OWNER_BYTES) / buffers) {
+      return std::unexpected(SourceError::PAGE_TOO_LARGE);
+    }
+
+    return root_->reserve({bytes * buffers + PAGE_OWNER_BYTES});
+  }
+
+  RgbImage sampleRows(const ImageViewportSampleRequest &request, int firstY, int rows) const {
+    const PixelSize scaled{request.scaledExtent.width, request.scaledExtent.height};
+    const PixelSize visible{request.crop.width, rows};
+
+    if (presentation_.twoPages) {
+      return pageSpreadCrop(*decoded_[0], decoded_[1].get(), scaled, request.crop.x, firstY, visible,
+                            presentation_.gutterPixels, presentation_.background);
+    }
+
+    return scaleCrop(*decoded_[0], scaled, request.crop.x, firstY, visible);
+  }
+
+  Sample publish(const ImageViewportSampleRequest &request, RasterImage image, std::stop_token stop) {
+    if (stop.stop_requested()) {
+      return std::unexpected(SourceError::CANCELLED);
+    }
+
+    if (request.scaledExtent.height > request.crop.height) {
+      // One shared handle, with all storage still charged to the raster domain.
+      previous_ = {request, image};
+    }
+
+    return ImageViewportSample{request.revision, std::move(image)};
+  }
+
+  Sample fullSample(const ImageViewportSampleRequest &request, std::stop_token stop) {
+    const auto &area = request.crop;
+    auto work = reserveRows(area.width, area.height);
+
+    if (!work) {
+      return std::unexpected(work.error());
+    }
+
+    const auto crop = sampleRows(request, area.y, area.height);
+
+    if (stop.stop_requested()) {
+      return std::unexpected(SourceError::CANCELLED);
+    }
+
+    auto result = raster_->copyRgb({{area.width, area.height}, static_cast<std::size_t>(area.width) * 3, crop.pixels});
+
+    if (!result) {
+      return std::unexpected(SourceError::WOULD_BLOCK);
+    }
+
+    return publish(request, std::move(*result), stop);
+  }
+
+  Sample scroll(const ImageViewportSampleRequest &request, const RasterImage &previous, int shift,
+                std::stop_token stop) {
+    const auto &area = request.crop;
+    const auto rows = std::abs(shift);
+    auto work = reserveRows(area.width, rows);
+
+    if (!work) {
+      return std::unexpected(work.error());
+    }
+
+    auto buffer = raster_->makeBuffer({area.width, area.height});
+
+    if (!buffer) {
+      return std::unexpected(SourceError::WOULD_BLOCK);
+    }
+
+    const auto keep = area.height - rows;
+    const auto firstY = shift > 0 ? area.y + keep : area.y;
+    const auto strip = sampleRows(request, firstY, rows);
+
+    if (stop.stop_requested()) {
+      return std::unexpected(SourceError::CANCELLED);
+    }
+
+    const auto stride = previous.stride();
+    const auto keptBytes = stride * keep;
+    const auto newBytes = stride * rows;
+    const auto output = buffer->pixels();
+    const auto input = previous.pixels();
+
+    std::memcpy(output.data() + (shift > 0 ? 0 : newBytes), input.data() + (shift > 0 ? newBytes : 0), keptBytes);
+    std::memcpy(output.data() + (shift > 0 ? keptBytes : 0), strip.pixels.data(), newBytes);
+
+    auto image = std::move(*buffer).seal();
+
+    if (!image) {
+      return std::unexpected(SourceError::CLOSED);
+    }
+
+    return publish(request, std::move(*image), stop);
+  }
+
   std::expected<void, SourceError> ensureDecoded(std::stop_token stop) {
     const auto count = presentation_.twoPages && page_ + 1 < book_->pages().size() ? std::size_t{2} : std::size_t{1};
 
@@ -215,6 +322,7 @@ private:
   PortalsPagePresentation presentation_;
   std::array<std::shared_ptr<const RgbImage>, 2> decoded_;
   std::array<std::size_t, 2> knownBytes_{};
+  PreviousTile previous_;
 };
 } // namespace
 

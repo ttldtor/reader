@@ -176,7 +176,7 @@ void nativeRasterPaletteWorkBudget() {
   SceneFrameWriterOptions writer;
   auto renderer = ReadingModel::require(reader::detail::createReaderRaster(writer, options), "palette encoder");
   auto context = ReadingModel::require(RasterContext::create(), "large raster context");
-  auto buffer = ReadingModel::require(context.makeBuffer({1280, 1080}), "large raster pixels");
+  auto buffer = ReadingModel::require(context.makeBuffer({1920, 1080}), "large raster pixels");
 
   for (std::size_t offset = 0; offset < buffer.pixels().size(); offset += 3) {
     buffer.pixels()[offset] = 46;
@@ -187,7 +187,7 @@ void nativeRasterPaletteWorkBudget() {
   auto image = ReadingModel::require(std::move(buffer).seal(), "large raster seal");
   const auto viewport = ReadingModel::require(CellRect::from({}, {1920, 1080}), "large raster viewport");
   const RasterPaintGeometry geometry{{1, 1}, 1, RasterGeometryProvenance::EXPLICIT_OVERRIDE, context.domainId()};
-  const RasterCommand command{image, {0, 0, 1280, 1080}, {0, 0, 1280, 1080}, {0, 0, 1280, 1080}, viewport, geometry};
+  const RasterCommand command{image, {0, 0, 1920, 1080}, {0, 0, 1920, 1080}, {0, 0, 1920, 1080}, viewport, geometry};
   auto withoutAnchors = options;
   withoutAnchors.exact_color_count = 0;
   const auto previous = reader::detail::readerRasterPreparationLimits(screen, {}, withoutAnchors);
@@ -198,7 +198,8 @@ void nativeRasterPaletteWorkBudget() {
 
   {
     RasterPreparation preparation(previous);
-    const auto rejected = renderer->prepare(command, preparation, {});
+    auto exact = ReadingModel::require(createSixelRenderer(writer.profile, options), "two-pass control");
+    const auto rejected = exact->prepare(command, preparation, {});
     check(!rejected && rejected.error().kind == SceneWriterErrorKind::WORK_LIMIT,
           "Previous allowance must expose the tall-image anchor-work regression");
   }
@@ -207,6 +208,31 @@ void nativeRasterPaletteWorkBudget() {
     RasterPreparation preparation(current);
     const auto encoded = renderer->prepare(command, preparation, {});
     check(encoded.has_value(), "Derived palette-work allowance must encode the same tall image");
+
+    // One node buffer and the final payload fit. A staging block cannot
+    // coexist with both, so this also exercises the exact-size retry.
+    auto tight = current;
+    tight.max_allocations = 2;
+    RasterPreparation constrained(tight);
+    const auto fallback = renderer->prepare(command, constrained, {});
+
+    check(fallback && std::ranges::equal(fallback->bytes(), encoded->bytes()),
+          "Constrained SIXEL output differs from the fast path");
+
+    auto referenceOptions = options;
+    referenceOptions.work_reservation_units = 1;
+    auto reference = ReadingModel::require(createSixelRenderer(writer.profile, referenceOptions), "reference encoder");
+    RasterPreparation baseline(current);
+    const auto exact = reference->prepare(command, baseline, {});
+
+    check(exact && std::ranges::equal(exact->bytes(), encoded->bytes()), "SIXEL staging changed output bytes");
+
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    RasterPreparation stopped(current);
+    const auto result = renderer->prepare(command, stopped, cancelled.get_token());
+
+    check(!result && result.error().kind == SceneWriterErrorKind::CANCELLED, "Cancelled SIXEL must stay cancelled");
   }
 
   bool overflowRejected = false;

@@ -27,6 +27,11 @@ inline portals::SixelRendererOptions readerRasterOptions(portals::CanvasPixelSiz
 
   portals::SixelRendererOptions options{pixels};
 
+  // A preparation encodes commands serially. Batch the SDK's accounting
+  // operations while keeping its 4096-unit cancellation interval and caps.
+  constexpr std::size_t WORK_RESERVATION_UNITS = 4096;
+  options.work_reservation_units = WORK_RESERVATION_UNITS;
+
   const auto addColor = [&](portals::RgbColor color) {
     const auto active = std::span(options.exact_colors).first(options.exact_color_count);
 
@@ -45,6 +50,41 @@ inline portals::SixelRendererOptions readerRasterOptions(portals::CanvasPixelSiz
   return options;
 }
 
+// A large opaque tile normally fits in the SDK's scratch pool. If another
+// preparation holds that space, use the exact two-pass path on the same ledger.
+// No bytes escape until the SDK returns a complete immutable payload.
+class ReaderRasterRenderer final : public portals::RasterRenderer {
+public:
+  ReaderRasterRenderer(std::shared_ptr<portals::RasterRenderer> exact, std::shared_ptr<portals::RasterRenderer> staged)
+      : exact_(std::move(exact)), staged_(std::move(staged)) {
+  }
+
+  portals::RasterWriterProfile profile() const noexcept override {
+    return exact_->profile();
+  }
+
+  std::expected<portals::RasterPayload, portals::SceneWriterError> prepare(const portals::RasterCommand &command,
+                                                                           portals::RasterPreparation &preparation,
+                                                                           std::stop_token stop) override {
+    constexpr std::int64_t MIN_STAGED_PIXELS = 128 * 1024;
+    const auto pixels = static_cast<std::int64_t>(command.clip.width) * command.clip.height;
+
+    if (!command.transparent_color && pixels >= MIN_STAGED_PIXELS) {
+      auto result = staged_->prepare(command, preparation, stop);
+
+      if (result || result.error().kind != portals::SceneWriterErrorKind::RESOURCE_LIMIT || stop.stop_requested()) {
+        return result;
+      }
+    }
+
+    return exact_->prepare(command, preparation, stop);
+  }
+
+private:
+  std::shared_ptr<portals::RasterRenderer> exact_;
+  std::shared_ptr<portals::RasterRenderer> staged_;
+};
+
 /** @brief Create the matched conservative renderer with stable palette registers.
  * @param writer Writer qualification updated only on successful creation.
  * @param options Owning immutable session palette and encoded extent.
@@ -55,9 +95,27 @@ createReaderRaster(portals::SceneFrameWriterOptions &writer, const portals::Sixe
   constexpr portals::RasterWriterProfile PROFILE{1, 1, true, true, true, true, false};
   auto renderer = portals::createSixelRenderer(PROFILE, options);
 
-  if (renderer) {
-    writer.profile = (*renderer)->profile();
+  if (!renderer) {
+    return renderer;
   }
+
+  if (!options.staging_chunk_bytes) {
+    // At most 64 blocks, all charged to the existing SDK scratch quota.
+    constexpr std::size_t STAGING_BYTES = 512 * 1024;
+    auto staged = options;
+    staged.staging_chunk_bytes = STAGING_BYTES;
+    auto fast = portals::createSixelRenderer(PROFILE, staged);
+
+    if (fast) {
+      try {
+        renderer = std::make_shared<ReaderRasterRenderer>(*renderer, std::move(*fast));
+      } catch (const std::bad_alloc &) {
+        // The original renderer remains usable without the optional fast path.
+      }
+    }
+  }
+
+  writer.profile = (*renderer)->profile();
 
   return renderer;
 }
@@ -87,14 +145,16 @@ configureReaderRaster(portals::SceneFrameWriterOptions &writer, portals::CanvasP
  * @return Existing byte/output limits with a checked size-dependent work allowance.
  * @throws ReaderError if dimensions/count are invalid or work arithmetic overflows.
  * Memory limits are unchanged. Additional exact-color work follows the SDK's
- * per-anchor, per-band contract and counts both passes when staging is disabled.
+ * per-anchor, per-band contract. A failed staging attempt retains its spent
+ * work, so allow one staged pass plus the two exact-size passes.
  */
 inline portals::RasterPreparationLimits readerRasterPreparationLimits(portals::CanvasPixelSize pixels,
                                                                       std::shared_ptr<portals::SourceBudget> budget,
                                                                       const portals::SixelRendererOptions &options) {
   constexpr std::size_t BASE_WORK_PER_PIXEL = 256;
   constexpr std::size_t BASE_WORK_PER_ROW = 2048;
-  constexpr std::size_t TWO_PASS_ENCODING = 2;
+  constexpr std::size_t EXACT_PASSES = 2;
+  constexpr std::size_t STAGED_PASSES = 1;
   const auto overflow = [] {
     throw ReaderError(ErrorCode::LIMIT_EXCEEDED, "Terminal graphics work allowance overflows.");
   };
@@ -124,11 +184,18 @@ inline portals::RasterPreparationLimits readerRasterPreparationLimits(portals::C
   add(multiply(height, BASE_WORK_PER_ROW));
   add(multiply(multiply(width, height), BASE_WORK_PER_PIXEL));
 
+  // A late scratch rejection may already have visited the complete tile.
+  // Reserve its non-palette work too, without increasing the byte limits.
+  if (!options.staging_chunk_bytes) {
+    add(multiply(height, BASE_WORK_PER_ROW / EXACT_PASSES));
+    add(multiply(multiply(width, height), BASE_WORK_PER_PIXEL / EXACT_PASSES));
+  }
+
   if (options.exact_color_count) {
     const auto band = static_cast<std::size_t>(portals::SIXEL_BAND_HEIGHT);
     // Include partial first and last bands for an arbitrary clip's pixel offset.
     const auto roundedHeight = multiply((height + 2 * (band - 1)) / band, band);
-    const auto passes = options.staging_chunk_bytes ? std::size_t{1} : TWO_PASS_ENCODING;
+    const auto passes = options.staging_chunk_bytes ? STAGED_PASSES : STAGED_PASSES + EXACT_PASSES;
     const auto colorWork = multiply(multiply(options.exact_color_count, portals::SIXEL_COLOR_WORK_PER_ANCHOR), passes);
 
     add(multiply(multiply(width, roundedHeight), colorWork));
