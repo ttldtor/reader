@@ -142,6 +142,21 @@ void graphicsPrograms() {
   check(pixelColor(image, 15, 5) == Color{255, 255, 255}, "General clipping painted its exterior");
   check(pixelColor(image, 19, 0) == Color{0, 0, 255}, "Restoring graphics state did not restore clipping");
 
+  auto reset = open(graphicsPdf("1 0 0 rg /DeviceGray cs 0 0 20 20 re f", ""));
+  check(pixelColor(reset.renderPage(0, 20, 20), 5, 5) == Color{0, 0, 0}, "Color space selection initial color");
+
+  auto grouped =
+    open(graphicsPdf("/A gs /F Do", "/ExtGState << /A << /ca 0.5 >> >> /XObject << /F 5 0 R >>",
+                     {streamBytes("1 0 0 rg 0 0 15 20 re f 5 0 15 20 re f",
+                                  "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Group << /S /Transparency >>")}));
+  image = grouped.renderPage(0, 20, 20);
+  check(pixelColor(image, 2, 2) == Color{255, 128, 128} && pixelColor(image, 10, 2) == Color{255, 128, 128},
+        "Transparency group alpha applied more than once");
+
+  auto stateDash = open(graphicsPdf("/A gs 0 10 m 20 10 l S", "/ExtGState << /A << /LW 2 /D [[4 2] 0] >> >>"));
+  image = stateDash.renderPage(0, 20, 20);
+  check(pixelColor(image, 1, 10)[0] == 0 && pixelColor(image, 4, 10)[0] == 255, "Graphics state dash entry");
+
   auto blend = open(graphicsPdf("1 0 0 rg 0 0 20 20 re f q /A gs 0 0 1 rg 0 0 10 20 re f Q "
                                 "q /M gs 0 1 1 rg 10 0 10 20 re f Q",
                                 "/ExtGState << /A << /ca 0.5 >> /M << /BM /Multiply >> >>"));
@@ -199,6 +214,38 @@ void graphicsPrograms() {
   check(pixelColor(image, 2, 2) == Color{0, 174, 239}, "Four-channel image conversion");
 }
 
+void boundedClipMasks() {
+  std::string source;
+  for (int i = 0; i < 100; ++i) {
+    const auto x = (i % 10) * 2, y = (i / 10) * 2;
+    source += "q " + std::to_string(x) + " " + std::to_string(y) + " m " + std::to_string(x + 1) + " " +
+              std::to_string(y) + " l " + std::to_string(x) + " " + std::to_string(y + 1) + " l h W n /S sh Q ";
+  }
+  Limits limits;
+  limits.maxWorkUnits = 2000000;
+  auto document = open(graphicsPdf(source, "/Shading << /S << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 20 0] "
+                                           "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> "
+                                           "/Extend [true true] >> >>"),
+                       limits);
+  const auto image = document.renderPage(0, 400, 400);
+  check(pixelColor(image, 1, 398) != Color{255, 255, 255}, "Small clipped shading disappeared");
+  check(pixelColor(image, 30, 390) == Color{255, 255, 255}, "Small clipped shading escaped");
+
+  // Reuse the same path node across a narrow rectangular clip, then restore
+  // the wider rectangle. Stale pixels from the first preparation must not leak.
+  auto reuse = open(graphicsPdf("q 0 0 m 20 0 l 0 20 l h W n "
+                                "q 0 0 4 20 re W n 1 0 0 rg 0 0 20 20 re f Q "
+                                "0 0 1 rg 0 0 20 20 re f Q",
+                                ""));
+  const auto repeated = reuse.renderPage(0, 20, 20);
+  check(pixelColor(repeated, 2, 15) == Color{0, 0, 255} && pixelColor(repeated, 10, 15) == Color{0, 0, 255} &&
+          pixelColor(repeated, 15, 5) == Color{255, 255, 255},
+        "Clip mask reuse region or clearing");
+
+  auto tinyRemainder = open(graphicsPdf("[2.376 1.584] 0 d 0.1 0.1 m 19.9 10.1 l 19.9 19.9 l 0.1 10.1 l S", ""));
+  check(!tinyRemainder.renderPage(0, 80, 80).pixels.empty(), "Dash boundary remainder rejected");
+}
+
 void outlineBudget() {
   const auto input = classic({"<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
                               "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 50 50] >>",
@@ -222,6 +269,7 @@ void content() {
   sharedFontPages();
   denseText();
   graphicsPrograms();
+  boundedClipMasks();
   const auto packedPage = open(packed(
     [](const std::string &s) {
       return s;
