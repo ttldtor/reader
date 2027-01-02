@@ -1,6 +1,7 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include "cff_names.hpp"
+#include "type1.hpp"
 #include "syntax.hpp"
 
 namespace reader_pdf::detail {
@@ -280,6 +281,8 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
     if ((cidType != "CIDFontType2" && cidType != "CIDFontType0") || (gidMap && name(resources, *gidMap) != "Identity"))
       fail(ErrorCode::UNSUPPORTED, "Unsupported CID font mapping");
   }
+  std::vector<std::uint8_t> type1;
+  std::size_t clearLength{}, encryptedLength{};
   FontSpec spec;
   spec.base = name(resources, required(font, "BaseFont"));
   spec.identity = identity;
@@ -299,16 +302,24 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
         fail(ErrorCode::UNSUPPORTED, "Unsupported embedded FontFile3 format");
       }
       spec.cff = resources.read(program);
-    } else if (optional(dict, "FontFile")) {
-      fail(ErrorCode::UNSUPPORTED, "Embedded Type1 programs are unsupported");
+    } else if (const auto *file = optional(dict, "FontFile")) {
+      if (resources.budget.limits.basicStructureOnly) {
+        fail(ErrorCode::UNSUPPORTED, "Type 1 outlines require the extended PDF profile");
+      }
+
+      const auto &program = resources.stream(*file);
+      const auto &fields = program.value.dictionary;
+      clearLength = positive(resolved(resources, required(fields, "Length1")));
+      encryptedLength = positive(resolved(resources, required(fields, "Length2")));
+      type1 = resources.read(program);
     }
   }
   if (identity && spec.truetype.empty() && spec.cff.empty())
     fail(ErrorCode::UNSUPPORTED, "CIDFont requires embedded outlines");
-  const bool missingTrueType = subtype == "TrueType" && spec.truetype.empty() && spec.cff.empty();
+  const bool missingTrueType = subtype == "TrueType" && spec.truetype.empty() && spec.cff.empty() && type1.empty();
   const bool symbol = spec.base == "Symbol";
   const bool dingbats = spec.base == "ZapfDingbats";
-  if (spec.truetype.empty() && spec.cff.empty() && !missingTrueType && !symbol && !dingbats) {
+  if (spec.truetype.empty() && spec.cff.empty() && type1.empty() && !missingTrueType && !symbol && !dingbats) {
     const auto base = spec.base;
     if (!(base == "Helvetica" || base == "Helvetica-Bold" || base == "Helvetica-Oblique" ||
           base == "Helvetica-BoldOblique" || base == "Courier" || base == "Courier-Bold" || base == "Courier-Oblique" ||
@@ -358,9 +369,9 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
     fail(ErrorCode::UNSUPPORTED, "Identity-H requires ToUnicode");
   const auto *toUnicode = optional(font, "ToUnicode");
   auto mapping = toUnicode ? cmap(resources, *toUnicode, identity) : std::map<unsigned, std::string>{};
-  const bool cff = !spec.cff.empty();
-  const bool standard = !cff && spec.truetype.empty();
-  if (cff) {
+  const bool encoded = !spec.cff.empty() || !type1.empty();
+  const bool standard = !encoded && spec.truetype.empty();
+  if (encoded) {
     for (const auto &[code, glyphName] : encoding.names) {
       (void)code;
       charge(1, sizeof(std::pair<const unsigned, std::string>) + 64 + glyphName.size());
@@ -391,10 +402,13 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
 
       fail(ErrorCode::UNSUPPORTED, "Visible outline requires an embedded font program");
     };
+  } else if (!type1.empty()) {
+    engine = makeType1(std::move(type1), clearLength, encryptedLength, std::move(spec.glyphNames), spec.pdfEncoding,
+                       spec.winAnsi, charge);
   } else {
     engine = makeFont(std::move(spec), charge);
   }
-  return [identity, cff, standard, encoding = std::move(encoding), widths = std::move(widths), defaultWidth,
+  return [identity, encoded, standard, encoding = std::move(encoding), widths = std::move(widths), defaultWidth,
           mapping = std::move(mapping), engine = std::move(engine), charge,
           cache = std::map<unsigned, std::shared_ptr<const Glyph>>{}](std::string_view bytes) mutable -> Letter {
     if (bytes.empty() || (identity && bytes.size() < 2))
@@ -425,7 +439,7 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
         charge(1, 4);
         utf8(text, scalar ? scalar : 0xfffd);
       }
-      if (!cff && !scalar) {
+      if (!encoded && !scalar) {
         fail(ErrorCode::UNSUPPORTED, "Missing Unicode glyph mapping");
       }
     } else if (text.empty()) {
@@ -435,7 +449,7 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
     auto entry = cache.find(c);
     if (entry == cache.end()) {
       charge(1, sizeof(Glyph) + 160);
-      auto glyph = engine(identity || cff ? c : scalar, charge);
+      auto glyph = engine(identity || encoded ? c : scalar, charge);
       if (const auto found = widths.find(c); found != widths.end()) {
         glyph.advance = found->second;
       } else if (identity) {
