@@ -192,11 +192,10 @@ void paintAligned(Image &out, const Scan &scan, std::span<const std::uint8_t> sa
 // Owners belong to the synchronous paint stack. A decoder may reenter the
 // document, while the immutable source remains held by renderPage.
 std::span<const std::uint8_t> imageSamplesForPaint(const Scan &scan, std::span<const std::uint8_t> source,
-                                                  const DecodeImage &decode, Budget &budget,
-                                                  std::size_t &remainingSamples,
-                                                  std::vector<std::uint8_t> &decoded,
-                                                  std::vector<std::uint8_t> &expanded) {
-  auto samples = scan.samples ? std::span<const std::uint8_t>(*scan.samples)
+                                                   const DecodeImage &decode, Budget &budget,
+                                                   std::size_t &remainingSamples, std::vector<std::uint8_t> &decoded,
+                                                   std::vector<std::uint8_t> &expanded) {
+  auto samples = scan.samples   ? std::span<const std::uint8_t>(*scan.samples)
                  : scan.encoded ? std::span<const std::uint8_t>(*scan.encoded)
                                 : source.subspan(scan.offset, scan.length);
   const auto count = byteCount(scan.width, scan.height, scan.components, budget.limits.maxDecodedBytes);
@@ -271,13 +270,17 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
   std::vector<std::uint8_t> decoded, expanded, alphaDecoded, alphaExpanded;
   const auto samples = imageSamplesForPaint(scan, source, decode, budget, remainingSamples, decoded, expanded);
   const auto alpha = scan.alpha ? imageSamplesForPaint(*scan.alpha, source, decode, budget, remainingSamples,
-                                                     alphaDecoded, alphaExpanded)
+                                                       alphaDecoded, alphaExpanded)
                                 : std::span<const std::uint8_t>{};
-  if (!scan.alpha && !scan.stencil && !scan.interpolate && toUnit.b == 0 && toUnit.c == 0 && toPage.b == 0 && toPage.c == 0) {
+  if (!scan.alpha && !scan.stencil && !scan.interpolate && toUnit.b == 0 && toUnit.c == 0 && toPage.b == 0 &&
+      toPage.c == 0) {
     paintAligned(out, scan, samples, area, clip, toPage, toUnit, budget, context);
     return;
   }
-  const auto samplesPerPixel = (scan.interpolate ? 4u : 1u) + (scan.alpha ? (scan.alpha->interpolate ? 4u : 1u) : 0u);
+  auto samplesPerPixel = scan.interpolate ? 4u : 1u;
+  if (scan.alpha) {
+    samplesPerPixel += scan.alpha->interpolate ? 4u : 1u;
+  }
   for (auto y = area.bottom; y < area.top; ++y) {
     for (unsigned tap = 0; tap < samplesPerPixel; ++tap) {
       budget.charge(area.right - area.left);
@@ -292,10 +295,16 @@ void paintImage(Image &out, const Placement &placement, const Scan &scan, const 
       if (!(uv.x >= 0 && uv.x < 1 && uv.y >= 0 && uv.y < 1)) {
         continue;
       }
-      const auto color = sampleImage(scan, samples, uv);
-      compositePixel(out, (y * out.width + x) * 3, scan.stencil ? placement.stencilColor : color,
-                     scan.stencil ? 1 - color[0] / 255.0 : scan.alpha ? sampleImage(*scan.alpha, alpha, uv)[0] / 255.0 : 1,
-                     context);
+      auto color = sampleImage(scan, samples, uv);
+      double coverage = 1;
+      if (scan.stencil) {
+        coverage = 1 - color[0] / 255.0;
+        color = placement.stencilColor;
+      } else if (scan.alpha) {
+        coverage = sampleImage(*scan.alpha, alpha, uv)[0] / 255.0;
+      }
+
+      compositePixel(out, (y * out.width + x) * 3, color, coverage, context);
     }
   }
 }
@@ -377,7 +386,11 @@ void paintShading(Image &out, const Shading &shade, const Matrix &device, Budget
 }
 
 Effects itemEffects(const Page &page, const Item &item) {
-  auto effects = std::visit([](const auto &value) { return value.effects; }, item);
+  auto effects = std::visit(
+    [](const auto &value) {
+      return value.effects;
+    },
+    item);
   if (const auto *placement = std::get_if<Placement>(&item); placement && page.images.at(placement->image).alpha) {
     // An image SMask overrides the current graphics-state soft mask. A path
     // clip still applies, as do the current constant alpha and blend mode.
