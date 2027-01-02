@@ -130,7 +130,7 @@ void embeddedCff() {
   check(!face(std::string(1, char(167))).glyph->contours.empty());
   check(face(std::string(1, char(12))).utf8 == "\xef\xbf\xbd" &&
         face(std::string(1, char(12))).glyph->contours.size() == 2);
-  check(face(std::string(1, char(141))).utf8 == "\xef\xbf\xbd");
+  check(face(std::string(1, char(141))).utf8 == "\xe2\x80\xa2");
 
   for (const auto *alias : {"Century-Light", "AB260+Century-Light", "FranklinGothic-DemiCndItal",
                             "NewCenturySchlbk-Roman", "Calibri,Bold", "Times New Roman,Italic"}) {
@@ -158,6 +158,12 @@ void embeddedCff() {
   face = loadFace(resources, dictionary);
   check(face(std::string(1, char(31))).utf8 == "\xe2\x88\x92" &&
         face(std::string(1, char(31))).glyph->contours.size() == 1);
+
+  dictionary = parse("<< /Subtype /Type1 /BaseFont /ZapfDingbats "
+                     "/Encoding << /Differences [1 /a73] >> /FirstChar 1 /Widths [761] >>")
+                 .dictionary;
+  const auto square = loadFace(resources, dictionary)(std::string(1, char(1)));
+  check(square.utf8 == "\xe2\x96\xa0" && square.glyph->contours.size() == 1 && square.glyph->advance == .761);
 
   auto invalid = parse("<< /Subtype /Type1 /BaseFont /Helvetica "
                        "/Encoding << /Differences [/A] >> >>")

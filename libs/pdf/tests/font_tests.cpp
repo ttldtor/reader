@@ -1,7 +1,9 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "../src/cff_names.hpp"
 #include "../src/content.hpp"
+#include "../src/win_ansi.hpp"
 #include "test_cff_fixture.hpp"
 #include "test_font_fixture.hpp"
 
@@ -452,6 +454,24 @@ void runTests() {
       makeFont(punct, charge)(0x2014, charge);
     },
     ErrorCode::UNSUPPORTED);
+
+  FontSpec bulletCff;
+  bulletCff.cff = reader_pdf::test::makeCff();
+  bulletCff.pdfEncoding = true;
+  bulletCff.winAnsi = true;
+  const std::uint8_t charset[] = {0, 0, 34, 0, 35};
+  const auto table = std::search(bulletCff.cff.begin(), bulletCff.cff.end(), std::begin(charset), std::end(charset));
+  require(table != bulletCff.cff.end(), "Missing CFF charset fixture");
+  const auto bulletSid = std::find(std::begin(CFF_STANDARD_STRINGS), std::end(CFF_STANDARD_STRINGS), "bullet") -
+                         std::begin(CFF_STANDARD_STRINGS);
+  table[1] = static_cast<std::uint8_t>(bulletSid >> 8);
+  table[2] = static_cast<std::uint8_t>(bulletSid);
+  const auto cffBullet = makeFont(bulletCff, charge);
+  for (const auto code : {127u, 129u, 141u, 143u, 144u, 157u}) {
+    require(winAnsiScalar(code) == 0x2022, "WinAnsi bullet slot");
+    checkOutline(cffBullet(code, charge));
+  }
+  require(winAnsiScalar(12) == 0, "WinAnsi control slot must remain undefined");
 
   macCmap(charge);
 

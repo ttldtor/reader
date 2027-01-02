@@ -4,6 +4,7 @@
 #include "mac_roman.hpp"
 #include "type1.hpp"
 #include "syntax.hpp"
+#include "win_ansi.hpp"
 
 namespace reader_pdf::detail {
 namespace {
@@ -138,11 +139,6 @@ std::map<unsigned, std::string> cmap(const Resources &r, const Value &value, boo
   return result;
 }
 
-constexpr std::array<std::uint16_t, 32> CP1252 = {0x20ac, 0,      0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
-                                                  0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0,      0x017d, 0,
-                                                  0,      0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
-                                                  0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0,      0x017e, 0x0178};
-
 struct Encoding {
   bool builtin{true};
   bool winAnsi{};
@@ -188,7 +184,7 @@ Encoding readEncoding(const Resources &r, const Value *value) {
     for (unsigned c = 32; c < 256; ++c) {
       const auto scalar = c < 128 ? c : MAC_ROMAN[c - 128];
       const auto glyph = unicodeGlyphName(scalar);
-      if (glyph != ".notdef") {
+      if (!glyph.empty() && glyph != ".notdef") {
         r.budget.charge();
         r.budget.allocate(96 + glyph.size());
         result.names.emplace(c, glyph);
@@ -240,7 +236,7 @@ std::uint32_t glyphScalar(std::string_view glyph) {
     return 0x2032;
   if (glyph == "H11006")
     return 0x25cf;
-  if (glyph == "H11022")
+  if (glyph == "a73" || glyph == "H11022")
     return 0x25a0;
   if (glyph == "visiblespace")
     return 0x2423;
@@ -502,11 +498,19 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
   if ((missingTrueType && substitute.empty()) || ((symbol || dingbats) && standard)) {
     // Whitespace has no outline. A PDF may select an unembedded font solely
     // to insert a measured space between two embedded font runs.
-    engine = [symbol](std::uint32_t scalar, const Charge &glyphCharge) {
+    engine = [symbol, dingbats, extended = !budget.limits.basicStructureOnly](std::uint32_t scalar,
+                                                                              const Charge &glyphCharge) {
       glyphCharge(1, sizeof(Glyph));
       Glyph glyph;
       if (scalar == 32) {
         glyph.advance = .25;
+        return glyph;
+      }
+
+      if (dingbats && extended && scalar == 0x25a0) {
+        glyphCharge(1, sizeof(Contour) + 5 * sizeof(Point));
+        glyph.advance = .761;
+        glyph.contours.push_back({{.06, 0}, {.70, 0}, {.70, .7}, {.06, .7}, {.06, 0}});
         return glyph;
       }
 
@@ -532,8 +536,9 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
       };
     }
   }
-  return [substituted = !substitute.empty(), builtinTrueType, identity, encoded, standard, encoding = std::move(encoding),
-          widths = std::move(widths), defaultWidth, mapping = std::move(mapping), engine = std::move(engine), charge,
+  return [substituted = !substitute.empty(), builtinTrueType, basicProfile = budget.limits.basicStructureOnly, identity,
+          encoded, standard, encoding = std::move(encoding), widths = std::move(widths), defaultWidth,
+          mapping = std::move(mapping), engine = std::move(engine), charge,
           cache = std::map<unsigned, std::shared_ptr<const Glyph>>{}](std::string_view bytes) mutable -> Letter {
     if (bytes.empty() || (identity && bytes.size() < 2))
       fail(ErrorCode::INVALID, "Truncated PDF character code");
@@ -554,15 +559,18 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
         scalar = glyphScalar(named->second);
       } else if (encoding.macRoman && c >= 128) {
         scalar = MAC_ROMAN[c - 128];
-      } else if (encoding.winAnsi && c >= 128 && c < 160) {
-        scalar = CP1252[c - 128];
+      } else if (encoding.winAnsi) {
+        if (basicProfile && (c == 127 || c == 129 || c == 141 || c == 143 || c == 144 || c == 157)) {
+          fail(ErrorCode::UNSUPPORTED, "WinAnsi bullet aliases require the extended font profile");
+        }
+
+        scalar = winAnsiScalar(c);
       } else if (!encoding.builtin && !encoding.winAnsi) {
         scalar = standard && c >= 32 && c <= 126 ? c : glyphScalar(standardEncodingName(c));
       } else if (c < 32 || (!encoding.winAnsi && c > 126)) {
         scalar = 0;
       }
-      if (substituted && encoding.winAnsi && !encoding.names.contains(c) &&
-          (c < 32 || c == 127 || (c >= 128 && c < 160 && !CP1252[c - 128]))) {
+      if (substituted && encoding.winAnsi && !encoding.names.contains(c) && !winAnsiScalar(c)) {
         scalar = 0xfffd;
       }
 
