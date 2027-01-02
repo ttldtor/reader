@@ -726,12 +726,61 @@ std::vector<std::uint8_t> decodeScan(std::span<const std::uint8_t> data, reader_
   return decodeScanJpeg(data, width, height, components, stop);
 }
 
-reader_pdf::Document loadScan(const fs::path &path, Stamp source, const PdfOptions &options) {
+// Inflate in fixed chunks so compressed streams cannot dictate an unbounded allocation.
+std::vector<std::uint8_t> inflatePdf(std::span<const std::uint8_t> input, std::size_t limit, std::stop_token stop) {
+  stopped(stop);
+  if (input.size() > std::numeric_limits<unsigned>::max()) {
+    fail(ErrorCode::LIMIT_EXCEEDED, "Compressed PDF stream exceeds the decoder limit");
+  }
+
+  mz_stream state{};
+  state.next_in = input.data();
+  state.avail_in = static_cast<unsigned>(input.size());
+  if (mz_inflateInit(&state) != MZ_OK) {
+    throw std::bad_alloc();
+  }
+
+  struct End {
+    mz_stream &state;
+
+    ~End() {
+      mz_inflateEnd(&state);
+    }
+  } end{state};
+
+  std::array<std::uint8_t, 16384> chunk;
+  std::vector<std::uint8_t> output;
+  for (;;) {
+    stopped(stop);
+    state.next_out = chunk.data();
+    state.avail_out = static_cast<unsigned>(chunk.size());
+    const auto remaining = state.avail_in;
+    const auto result = mz_inflate(&state, MZ_NO_FLUSH);
+    const auto produced = chunk.size() - state.avail_out;
+
+    if (produced > limit - output.size()) {
+      fail(ErrorCode::LIMIT_EXCEEDED, "Decoded PDF stream exceeds the content limit");
+    }
+    output.insert(output.end(), chunk.data(), chunk.data() + produced);
+    if (result == MZ_STREAM_END && !state.avail_in) {
+      return output;
+    }
+    if (result == MZ_MEM_ERROR) {
+      throw std::bad_alloc();
+    }
+    if (result != MZ_OK || (!produced && remaining == state.avail_in)) {
+      fail(ErrorCode::INVALID_DOCUMENT, "Cannot decode PDF Flate stream");
+    }
+  }
+}
+
+reader_pdf::Document loadNative(const fs::path &path, Stamp source, const PdfOptions &options) {
   reader_pdf::Limits limits;
   limits.maxPages = std::min(limits.maxPages, options.maxPages);
+  limits.maxOutlineEntries = std::min(limits.maxOutlineEntries, options.maxOutlineEntries);
 
   if (source.bytes > limits.maxFileBytes) {
-    throw reader_pdf::Error(reader_pdf::ErrorCode::UNSUPPORTED, "PDF exceeds the native scan file profile");
+    throw reader_pdf::Error(reader_pdf::ErrorCode::UNSUPPORTED, "PDF exceeds the native file profile");
   }
 
   std::ifstream input(path, std::ios::binary);
@@ -741,13 +790,13 @@ reader_pdf::Document loadScan(const fs::path &path, Stamp source, const PdfOptio
     fail(ErrorCode::IO_ERROR, "Cannot read PDF scan source");
   }
 
-  return reader_pdf::Document::open(std::move(bytes), limits);
+  return reader_pdf::Document::open(std::move(bytes), limits, {}, inflatePdf);
 }
 
-class ScanPdfSource final : public IndexedPdfSource {
+class NativePdfSource final : public IndexedPdfSource {
 public:
-  ScanPdfSource(fs::path path, PdfOptions options)
-      : IndexedPdfSource(std::move(path), options), document_(loadScan(path_, sourceStamp_, options_)) {
+  NativePdfSource(fs::path path, PdfOptions options)
+      : IndexedPdfSource(std::move(path), options), document_(loadNative(path_, sourceStamp_, options_)) {
     MetadataBudget budget(options_.maxMetadataBytes);
     const auto pages = document_.pages();
 
@@ -756,7 +805,7 @@ public:
 
       if (page.widthPoints > std::numeric_limits<float>::max() ||
           page.heightPoints > std::numeric_limits<float>::max()) {
-        fail(ErrorCode::LIMIT_EXCEEDED, "PDF scan dimensions are unrepresentable");
+        fail(ErrorCode::LIMIT_EXCEEDED, "Native PDF dimensions are unrepresentable");
       }
 
       FS_SIZEF points{static_cast<float>(page.widthPoints), static_cast<float>(page.heightPoints)};
@@ -770,6 +819,14 @@ public:
     budget.take(document_.title().size());
     title_ = document_.title();
     defaultTitle(budget);
+    const auto bookmarks = document_.outline();
+    if (bookmarks.size() > options_.maxOutlineEntries) {
+      fail(ErrorCode::LIMIT_EXCEEDED, "PDF outline exceeds the configured entry limit");
+    }
+    for (const auto &item : bookmarks) {
+      budget.take(sizeof(PageOutline) + item.title.size());
+      outline_.push_back({item.title, item.page, item.depth});
+    }
     checkStamp();
   }
 
@@ -841,7 +898,7 @@ std::shared_ptr<const PageSource> openPdf(const fs::path &path, PdfOptions optio
 
     if (options.engine != PdfEngine::PDFIUM) {
       try {
-        return std::make_shared<ScanPdfSource>(canonical, options);
+        return std::make_shared<NativePdfSource>(canonical, options);
       } catch (const reader_pdf::Error &error) {
         if (options.engine != PdfEngine::PREFER_NATIVE || error.code() != reader_pdf::ErrorCode::UNSUPPORTED) {
           scanFailure(error);

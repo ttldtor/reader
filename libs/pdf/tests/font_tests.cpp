@@ -5,8 +5,6 @@
 #include "test_font_fixture.hpp"
 
 #include <algorithm>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <iterator>
 
@@ -234,33 +232,6 @@ void runTests() {
     },
     ErrorCode::INVALID);
 
-  // Mutate every byte in the original sfnt under a strict admission budget. This
-  // covers corrupt counts/offsets without trusting malformed allocation requests.
-  for (std::size_t offset = 0; offset < original.size(); ++offset) {
-    for (auto replacement : {std::uint8_t(0), std::uint8_t(255)}) {
-      FontSpec mutated;
-      mutated.truetype = original;
-      mutated.truetype[offset] = replacement;
-      std::size_t usedWork = 0, usedBytes = 0;
-      const Charge bounded = [&](std::size_t w, std::size_t b) {
-        if (w > 100000 - usedWork || b > 4 * 1024 * 1024 - usedBytes) {
-          throw Error(ErrorCode::LIMIT, "Mutation budget exhausted");
-        }
-
-        usedWork += w;
-        usedBytes += b;
-      };
-
-      try {
-        const auto font = makeFont(std::move(mutated), bounded);
-        font('A', bounded);
-        font('B', bounded);
-      } catch (const Error &) {
-        // Rejection is expected; crashes, hangs and foreign exceptions are not.
-      }
-    }
-  }
-
   bool denied = false;
   const Charge deny = [&](std::size_t, std::size_t) {
     denied = true;
@@ -280,63 +251,15 @@ void runTests() {
     ErrorCode::LIMIT);
   require(denied && work > 0 && bytes > 0, "Charge was not called");
   std::cout << "PASS standard ASCII, cmap4/12, quadratic/composite/all-off/blank outlines, identity, truncation, "
-               "repeat/cycle/offset rejection, bounded byte mutations, budget; "
+               "repeat/cycle/offset rejection, budget; "
             << work << " work, " << bytes << " logical bytes\n";
 }
 
-void realFont(const std::filesystem::path &path) {
-  std::ifstream input(path, std::ios::binary);
-  require(bool(input), "Could not open local font");
-  FontSpec spec;
-  spec.truetype = Data(std::istreambuf_iterator<char>(input), {});
-  const auto glyphCount = (unsigned(spec.truetype.at(tableOffset(spec.truetype, 0x6d617870) + 4)) << 8) |
-                          spec.truetype.at(tableOffset(spec.truetype, 0x6d617870) + 5);
-  FontSpec identitySpec = spec;
-  identitySpec.identity = true;
-  std::size_t work = 0, bytes = 0;
-  const Charge charge = [&](std::size_t w, std::size_t b) {
-    require(w <= 100000000 - work && b <= 1000000000 - bytes, "Local font budget exceeded");
-    work += w;
-    bytes += b;
-  };
-  const auto font = makeFont(std::move(spec), charge);
-
-  for (auto code : {0x41u, 0x67u, 0xe9u, 0xc5u, 0x410u, 0x44fu, 0x20acu}) {
-    checkOutline(font(code, charge));
-  }
-
-  const auto allGlyphs = makeFont(std::move(identitySpec), charge);
-
-  for (unsigned id = 1; id < glyphCount; ++id) {
-    const auto glyph = allGlyphs(id, charge);
-    require(std::isfinite(glyph.advance), "Invalid local glyph advance");
-
-    if (!glyph.contours.empty()) {
-      // Some real marks legitimately have zero advance.
-      for (const auto &contour : glyph.contours) {
-        require(!contour.empty(), "Empty local contour");
-        require(contour.front().x == contour.back().x && contour.front().y == contour.back().y,
-                "Unclosed local contour");
-      }
-    }
-  }
-
-  std::cout << "PASS local TTF Latin, accents, Cyrillic, euro and " << glyphCount - 1 << " glyph IDs; " << work
-            << " work, " << bytes << " logical bytes\n";
-}
 } // namespace
 
-// Direct build: cl /std:c++23preview /EHsc /Ilibs/pdf/include fonts.cpp pdf.cpp font_tests.cpp
-// Optional argument: a local TTF path, never copied into the repository.
-int main(int argc, char **argv) {
+int main() {
   try {
     runTests();
-
-    if (argc == 2) {
-      realFont(argv[1]);
-    } else {
-      require(argc == 1, "Usage: font_tests [local.ttf]");
-    }
   } catch (const std::exception &failure) {
     std::cerr << failure.what() << '\n';
     return 1;

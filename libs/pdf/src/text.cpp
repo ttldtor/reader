@@ -42,8 +42,8 @@ double strokeScale(const Matrix &matrix) {
   const double y = std::hypot(matrix.c, matrix.d);
   const double dot = matrix.a * matrix.c + matrix.b * matrix.d;
   require(std::isfinite(x) && std::isfinite(y) && std::isfinite(dot));
-  const double tolerance = 1e-10 * (std::max)(1.0, (std::max)(x, y));
-  if (std::abs(x - y) > tolerance || std::abs(dot) > tolerance * (std::max)(1.0, (std::max)(x, y))) {
+  const double tolerance = 1e-10 * (std::max)(x, y);
+  if (!x || std::abs(x - y) > tolerance || std::abs(dot) > tolerance * x) {
     throw Error(ErrorCode::UNSUPPORTED, "Nonuniform PDF text stroke transform is unsupported");
   }
   return x;
@@ -67,72 +67,48 @@ void moveLine(TextState &state, double x, double y, std::string &output, const C
 void show(std::string_view bytes, TextState &state, const TextStyle &text, const Style &style, const Lookup &lookup,
           Scene &scene, std::string &output, const Charge &charge) {
   require(!text.font.empty());
+  GlyphRun run;
+  run.clip = style.clip;
+  run.fill = style.fill;
+  run.stroke = style.stroke;
+  run.mode = text.mode;
+  run.cap = style.cap;
+  run.join = style.join;
+  run.miterLimit = style.miterLimit;
+  run.lineWidth = (text.mode == 1 || text.mode == 2) ? style.width * strokeScale(style.ctm) : style.width;
+  require(std::isfinite(run.lineWidth));
+
   while (!bytes.empty()) {
     charge(1, 0);
     auto letter = lookup(text.font, bytes);
     require(letter.consumed > 0 && letter.consumed <= bytes.size());
-    require(std::isfinite(letter.glyph.advance));
+    require(letter.glyph && std::isfinite(letter.glyph->advance));
     const bool word = letter.consumed == 1 && bytes.front() == ' ';
     Matrix glyphMatrix = style.ctm * state.matrix * Matrix{text.size * text.scale, 0, 0, text.size, 0, text.rise};
     finite(glyphMatrix);
     const auto nextMatrix =
       state.matrix *
-      translate((letter.glyph.advance * text.size + text.spacing + (word ? text.wordSpacing : 0)) * text.scale, 0);
+      translate((letter.glyph->advance * text.size + text.spacing + (word ? text.wordSpacing : 0)) * text.scale, 0);
     finite(nextMatrix);
-    if (text.mode != 3 && !letter.glyph.contours.empty()) {
-      std::size_t points = 0;
-      for (const auto &contour : letter.glyph.contours) {
-        require(contour.size() <= (std::numeric_limits<std::size_t>::max)() - points);
-        points += contour.size();
-        for (auto point : contour) {
-          require(std::isfinite(point.x) && std::isfinite(point.y));
+    if (text.mode != 3 && !letter.glyph->contours.empty()) {
+      for (const auto &contour : letter.glyph->contours) {
+        charge(contour.size(), 0);
+        for (const auto point : contour) {
           const auto mapped = glyphMatrix.map(point);
           require(std::isfinite(mapped.x) && std::isfinite(mapped.y));
         }
       }
-      require(points <= (std::numeric_limits<std::size_t>::max)() / sizeof(Point));
-      const double strokeWidth =
-        (text.mode == 1 || text.mode == 2) ? style.width * strokeScale(style.ctm) : style.width;
-      require(std::isfinite(strokeWidth));
-      const unsigned copies = text.mode == 2 ? 2 : 1;
-      for (unsigned pass = 0; pass < copies; ++pass) {
-        const bool stroke = text.mode == 1 || (text.mode == 2 && pass == 1);
-        require(letter.glyph.contours.size() <=
-                (std::numeric_limits<std::size_t>::max)() / (sizeof(Contour) + sizeof(bool)));
-        const auto contourBytes = letter.glyph.contours.size() * (sizeof(Contour) + sizeof(bool));
-        require(contourBytes <= (std::numeric_limits<std::size_t>::max)() - sizeof(Shape));
-        require(points * sizeof(Point) <= (std::numeric_limits<std::size_t>::max)() - contourBytes - sizeof(Shape));
-        charge(points, points * sizeof(Point) + contourBytes + sizeof(Shape));
-        Shape shape;
-        shape.color = stroke ? style.stroke : style.fill;
-        shape.clip = style.clip;
-        shape.stroke = stroke;
-        shape.lineWidth = stroke ? strokeWidth : style.width;
-        require(std::isfinite(shape.lineWidth));
-        shape.cap = style.cap;
-        shape.join = style.join;
-        shape.miterLimit = style.miterLimit;
-        shape.contours.reserve(letter.glyph.contours.size());
-        shape.closed.reserve(letter.glyph.contours.size());
-        for (const auto &source : letter.glyph.contours) {
-          Contour contour;
-          contour.reserve(source.size());
-          for (auto point : source) {
-            require(std::isfinite(point.x) && std::isfinite(point.y));
-            const auto mapped = glyphMatrix.map(point);
-            require(std::isfinite(mapped.x) && std::isfinite(mapped.y));
-            contour.push_back(mapped);
-          }
-          shape.contours.push_back(std::move(contour));
-          shape.closed.push_back(true);
-        }
-        scene.emplace_back(std::move(shape));
-      }
+      charge(1, 2 * sizeof(PositionedGlyph));
+      run.letters.push_back({std::move(letter.glyph), glyphMatrix});
     }
     charge(letter.utf8.size(), letter.utf8.size());
     output += letter.utf8;
     state.matrix = nextMatrix;
     bytes.remove_prefix(letter.consumed);
+  }
+  if (!run.letters.empty()) {
+    charge(1, 2 * sizeof(Item));
+    scene.emplace_back(std::move(run));
   }
 }
 } // namespace

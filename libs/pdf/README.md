@@ -1,45 +1,43 @@
 # Reader PDF core
 
-A standalone C++23 library for a deliberately bounded PDF scan profile. It has no
-Reader, UI, PDFium, filesystem, network or process dependency. Its immutable source
-is an owning byte vector. Independent rendering calls own their decoder state and
-return owning RGB24 images.
+ReaderPdfCore 0.2 is a standalone C++23 library. It has no Reader, UI, PDFium,
+filesystem, network or process dependency. It owns the source bytes and prepares
+all pages at open. Each render returns an independent RGB24 image.
 
 ## Supported document profile
 
-The current implementation accepts a single classic xref revision with ordinary
-indirect objects, a Catalog and a page tree. Page resources and geometry may be
-inherited. The MediaBox starts at zero. CropBox must equal MediaBox. Rotation is a
-quarter turn. The optional Info Title supports ASCII PDF strings and UTF-16BE,
-with control whitespace collapsed and NUL terminating the displayed metadata.
+- One revision with a classic cross-reference table or a cross-reference stream,
+  including compressed objects and PNG row predictors for cross-reference data.
+  Page geometry and resources can be inherited. The renderer applies CropBox,
+  nonzero origins and quarter-turn rotation.
+- One content stream or a sequence of streams, including Flate compression.
+  Graphics state spans stream boundaries. Form and image XObjects, text and
+  paths are painted in content order. The embedding application supplies an
+  optional synchronous Inflate callback to the four-argument open overload.
+  It must enforce the supplied output limit during expansion.
+- Lines, rectangles, cubic curves, nonzero and even-odd fills, solid strokes,
+  joins, caps, affine placement and rectangular clipping. Strokes need a
+  uniform orthogonal transform. DeviceGray, DeviceRGB and approximate
+  DeviceCMYK colors are supported. Edges are not antialiased.
+- Unmasked, noninterpolated 8-bit RGB or grayscale images use nearest-neighbor
+  sampling at output pixel centers. Encoded images require the caller's JPEG
+  or Flate decoder. Missing decoders are reported before pixel admission.
+- Text matrices, spacing, leading, rise, horizontal scaling, string and array
+  operators and rendering modes 0 through 3. The twelve Helvetica, Times
+  and Courier variants use [standard advances](NOTICE.md) and original
+  approximate geometric outlines for printable ASCII. Embedded TrueType
+  supports simple and composite glyf outlines without executing hint programs.
+  Supported mappings include simple WinAnsi fonts and horizontal Identity-H
+  CIDFontType2 with identity glyph mapping and ToUnicode bfchar/bfrange.
+- Document::pageText returns borrowed UTF-8 in content order. Line breaks
+  and spaces can be inferred from positioning. There is no OCR or reconstruction
+  of reading order across columns. Document::outline exposes local page
+  destinations. Keep the document alive while using either borrowed result.
 
-Each page must contain exactly one complete, unmasked, noninterpolated 8-bit
-DeviceGray or DeviceRGB image, with this complete content stream.
-
-~~~text
-q
-W 0 0 H 0 0 cm
-/Im0 Do
-Q
-~~~
-
-W and H must equal the MediaBox dimensions. Whitespace, comments and escaped
-PDF names are accepted. There must be exactly one XObject resource with the
-referenced name. The image stream can be raw samples, DCTDecode JPEG or
-FlateDecode. A synchronous caller-supplied decoder is required for encoded
-images. The decoder returns the authored number of top-down component samples.
-No decoder is bundled with the library.
-
-The rasterizer uses nearest-neighbor sampling at output pixel centers and preserves the four page
-rotations. It does not promise pixel identity with a different interpolation
-kernel in another renderer.
-
-Unknown rendering properties, multiple content streams, alternate transforms,
-annotation appearances, fonts, masks, transparency, optional content, other
-colors, extra drawing commands, object streams, incremental revisions and
-encryption do not enter the supported profile. They require a compatible engine.
-A missing render-time decoder also returns UNSUPPORTED before pixel admission.
-An unsupported result must never be treated as a successful blank page.
+Unsupported features include incremental revisions, encryption, annotation
+appearances, transparency, masks, gradients, general clipping paths, dashed
+strokes, CFF and vertical text. The core does not execute PDF actions.
+Use a compatible renderer when a document is outside this profile.
 
 ## Build and use
 
@@ -69,7 +67,8 @@ auto raster = document.renderPage(
 Output dimensions are selected by the caller, after page rotation. For PDF points,
 DPI conversion is ceil(points * dpi / 72). The library's limits independently
 bound the source vector, object/value count, cumulative syntax charges, page
-count, depth, work and decoded images. Depth has an implementation ceiling of 256.
+count, depth, work and decoded images. Decoded image bytes accumulate across
+placements in one render, separately from the returned RGB raster. Depth has an implementation ceiling of 256.
 Source and decoded raster bytes remain separate owners. These limits are not a
 process RSS limit. The callback must enforce declared decoder dimensions before
 allocating its own sample buffer.
@@ -89,16 +88,17 @@ with the caller's limits and cancellation retained.
 
 ## Verification
 
-The standalone contracts cover RGB and Gray, image orientation, page rotation,
+The standalone contracts cover text, font mappings, glyphs, paths, mixed pages,
+forms, object streams, outlines, image orientation, page rotation,
 multiple pages, Unicode metadata, strict profile rejection, byte/depth/resource
 limits, cancellation, decoder output size, admission ordering, callback exceptions,
 reentrant replacement, concurrent rendering and escaped output ownership.
 The tests generate their own ordinary PDF fixtures and need no external programs.
 
-This is an experimental scan renderer. It does not replace a general PDF
-interpreter. The embedding reader is responsible for preserving bookmarks,
-source identity, metadata limits and broader document compatibility.
+The embedding reader manages source identity, reading positions and compatibility.
 
-Primary references are [ISO 32000-2](https://pdfa.org/resource/iso-32000-2/) and its
-[syntax errata](https://pdf-issues.pdfa.org/32000-2-2020/clause07.html). No part of
-the library executes PDF actions or supplies script interpreters.
+See [ISO 32000-2](https://pdfa.org/resource/iso-32000-2/) and corrections for
+[syntax](https://pdf-issues.pdfa.org/32000-2-2020/clause07.html),
+[graphics](https://pdf-issues.pdfa.org/32000-2-2020/clause08.html),
+[text](https://pdf-issues.pdfa.org/32000-2-2020/clause09.html) and
+[outlines](https://pdf-issues.pdfa.org/32000-2-2020/clause12.html).

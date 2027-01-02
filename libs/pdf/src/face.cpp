@@ -241,7 +241,8 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
   const bool winAnsi =
     !identity && optional(font, "Encoding") && name(resources, *optional(font, "Encoding")) == "WinAnsiEncoding";
   return [identity, winAnsi, widths = std::move(widths), defaultWidth, mapping = std::move(mapping),
-          engine = std::move(engine), charge](std::string_view bytes) -> Letter {
+          engine = std::move(engine), charge,
+          cache = std::map<unsigned, std::shared_ptr<const Glyph>>{}](std::string_view bytes) mutable -> Letter {
     if (bytes.empty() || (identity && bytes.size() < 2))
       fail(ErrorCode::INVALID, "Truncated PDF character code");
     unsigned c = static_cast<unsigned char>(bytes[0]);
@@ -268,12 +269,18 @@ Face loadFace(const Resources &resources, const Dictionary &font) {
         utf8(text, scalar);
       }
     }
-    auto glyph = engine(identity ? c : scalar, charge);
-    if (auto found = widths.find(c); found != widths.end())
-      glyph.advance = found->second;
-    else if (identity)
-      glyph.advance = defaultWidth;
-    return {std::move(glyph), std::move(text), identity ? 2u : 1u};
+    auto entry = cache.find(c);
+    if (entry == cache.end()) {
+      charge(1, sizeof(Glyph) + 160);
+      auto glyph = engine(identity ? c : scalar, charge);
+      if (const auto found = widths.find(c); found != widths.end()) {
+        glyph.advance = found->second;
+      } else if (identity) {
+        glyph.advance = defaultWidth;
+      }
+      entry = cache.emplace(c, std::make_shared<const Glyph>(std::move(glyph))).first;
+    }
+    return {entry->second, std::move(text), identity ? 2u : 1u};
   };
 }
 } // namespace reader_pdf::detail

@@ -1,11 +1,13 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #include "../src/content.hpp"
-#include <cassert>
 #include <cmath>
 #include <iostream>
+#include <stdexcept>
 using namespace reader_pdf;
 using namespace reader_pdf::detail;
+
+void check(bool value);
 
 TextOperand num(double n) {
   TextOperand a;
@@ -19,6 +21,11 @@ TextOperand str(std::string s, TextOperand::Kind k = TextOperand::Kind::STRING) 
   a.kind = k;
   a.text = std::move(s);
   return a;
+}
+
+void check(bool value) {
+  if (!value)
+    throw std::runtime_error("PDF text contract failed");
 }
 
 int main() {
@@ -35,67 +42,67 @@ int main() {
     charged += work + bytes;
   };
   Lookup lookup = [](std::string_view font, std::string_view bytes) {
-    assert(font == "F1");
+    check(font == "F1");
     Letter l;
     l.consumed = 1;
     l.utf8 = std::string(bytes.substr(0, 1));
-    l.glyph.advance = .5;
-    l.glyph.contours = {{{0, 0}, {1, 0}, {0, 1}}};
+    l.glyph = std::make_shared<const Glyph>(Glyph{.5, {{{0, 0}, {1, 0}, {0, 1}}}});
     return l;
   };
   auto op = [&](std::string_view name, std::initializer_list<TextOperand> args = {}) {
     return textOperator(name, args, state, text, style, lookup, scene, output, charge);
   };
-  assert(op("Tf", {str("F1", TextOperand::Kind::NAME), num(10)}));
-  assert(op("BT"));
-  assert(op("Tm", {num(1), num(0), num(0), num(1), num(3), num(4)}));
-  assert(op("Tj", {str("A")}));
-  assert(output == "A" && scene.size() == 1);
-  auto shape = std::get<Shape>(scene[0]);
-  assert(shape.color == style.fill);
-  assert(shape.contours[0][0].x == 16 && shape.contours[0][0].y == 28);
-  assert(shape.contours[0][1].x == 36);
-  assert(std::abs(state.matrix.e - 8) < 1e-9);
-  assert(op("TL", {num(12)}));
-  assert(op("T*"));
-  assert(op("Tj", {str("B")}));
-  assert(output == "A\nB");
+  check(op("Tf", {str("F1", TextOperand::Kind::NAME), num(10)}));
+  check(op("BT"));
+  check(op("Tm", {num(1), num(0), num(0), num(1), num(3), num(4)}));
+  check(op("Tj", {str("A")}));
+  check(output == "A" && scene.size() == 1);
+  const auto &run = std::get<GlyphRun>(scene[0]);
+  check(run.fill == style.fill);
+  const auto matrix = run.letters.front().transform;
+  check(matrix.map({0, 0}).x == 16 && matrix.map({0, 0}).y == 28);
+  check(matrix.map({1, 0}).x == 36);
+  check(std::abs(state.matrix.e - 8) < 1e-9);
+  check(op("TL", {num(12)}));
+  check(op("T*"));
+  check(op("Tj", {str("B")}));
+  check(output == "A\nB");
   TextOperand array;
   array.kind = TextOperand::Kind::ARRAY;
   array.array = {str("C"), num(-300), str("D")};
-  assert(op("TJ", {array}));
-  assert(output == "A\nBC D");
-  assert(op("Tr", {num(2)}));
-  assert(op("Tj", {str("E")}));
-  assert(scene.size() == 6);
-  assert(std::get<Shape>(scene.back()).stroke && std::get<Shape>(scene.back()).color == style.stroke);
-  assert(op("Tr", {num(3)}));
+  check(op("TJ", {array}));
+  check(output == "A\nBC D");
+  check(op("Tr", {num(2)}));
+  check(op("Tj", {str("E")}));
+  check(scene.size() == 5);
+  check(std::get<GlyphRun>(scene.back()).mode == 2 && std::get<GlyphRun>(scene.back()).stroke == style.stroke);
+  check(op("Tr", {num(3)}));
   auto count = scene.size();
-  assert(op("Tj", {str("F")}));
-  assert(scene.size() == count);
+  check(op("Tj", {str("F")}));
+  check(scene.size() == count);
   bool unsupported = false;
   try {
     op("Tr", {num(4)});
   } catch (const Error &e) {
     unsupported = e.code() == ErrorCode::UNSUPPORTED;
   }
-  assert(unsupported);
-  assert(op("T*"));
-  assert(op("ET"));
-  assert(output.back() != '\n');
-  assert(op("BT"));
-  assert(op("Tj", {str("G")}));
-  assert(output.ends_with("\nG"));
-  assert(op("ET"));
-  assert(!op("unknown"));
-  assert(charged > 0);
+  check(unsupported);
+  check(op("T*"));
+  check(op("ET"));
+  check(output.back() != '\n');
+  check(op("BT"));
+  check(op("Tj", {str("G")}));
+  check(output.ends_with("\nG"));
+  check(op("ET"));
+  check(!op("unknown"));
+  check(charged > 0);
   bool bad = false;
   try {
     op("Tj", {str("X")});
   } catch (const Error &e) {
     bad = e.code() == ErrorCode::INVALID;
   }
-  assert(bad);
+  check(bad);
   TextState limitedState;
   TextStyle limitedText;
   Style limitedStyle;
@@ -115,12 +122,12 @@ int main() {
   } catch (const Error &e) {
     limited = e.code() == ErrorCode::LIMIT;
   }
-  assert(limited && limitedScene.empty() && limitedOutput.empty());
+  check(limited && limitedScene.empty() && limitedOutput.empty());
   limitedText.mode = 1;
   limitedStyle.ctm = {2, 0, 0, 2, 0, 0};
   textOperator("Tj", std::array{str("X")}, limitedState, limitedText, limitedStyle, lookup, limitedScene, limitedOutput,
                charge);
-  assert(std::get<Shape>(limitedScene.back()).lineWidth == 2);
+  check(std::get<GlyphRun>(limitedScene.back()).lineWidth == 2);
   limitedScene.clear();
   limitedStyle.ctm.c = 1;
   unsupported = false;
@@ -130,12 +137,12 @@ int main() {
   } catch (const Error &e) {
     unsupported = e.code() == ErrorCode::UNSUPPORTED;
   }
-  assert(unsupported && limitedScene.empty());
+  check(unsupported && limitedScene.empty());
   limitedStyle.ctm = {};
   Lookup badPoint = [](std::string_view, std::string_view) {
     Letter letter;
     letter.consumed = 1;
-    letter.glyph.contours = {{{INFINITY, 0}}};
+    letter.glyph = std::make_shared<const Glyph>(Glyph{0, {{{INFINITY, 0}}}});
     return letter;
   };
   bad = false;
@@ -145,6 +152,6 @@ int main() {
   } catch (const Error &e) {
     bad = e.code() == ErrorCode::INVALID;
   }
-  assert(bad && limitedScene.empty());
+  check(bad && limitedScene.empty());
   std::cout << "text tests passed\n";
 }

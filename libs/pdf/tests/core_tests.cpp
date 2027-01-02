@@ -170,8 +170,7 @@ void rotations() {
 }
 
 void profile() {
-  for (const auto &extra :
-       {"/Annots []", "/Group << /S /Transparency >>", "/UserUnit 2", "/CropBox [0 0 36 36]", "/Dur 5"}) {
+  for (const auto &extra : {"/Annots []", "/Group << /S /Transparency >>", "/UserUnit 2", "/Dur 5"}) {
     rejects(
       [&] {
         Document::open(pdf(extra));
@@ -193,11 +192,15 @@ void profile() {
       Document::open(pdf({}, {}, false, false, "q 72 0 0 72 0 0 cm /Im0 Do Q 0 0 m"));
     },
     ErrorCode::UNSUPPORTED);
-  rejects(
-    [] {
-      Document::open(pdf({}, {}, false, false, "q 36 0 0 72 0 0 cm /Im0 Do Q"));
-    },
-    ErrorCode::UNSUPPORTED);
+  const auto partial = Document::open(pdf({}, {}, false, false, "q 36 0 0 72 0 0 cm /Im0 Do Q"));
+  const auto painted = partial.renderPage(0, 4, 2);
+  pixel(painted, 0, 0, {255, 0, 0});
+  pixel(painted, 1, 0, {0, 255, 0});
+  pixel(painted, 2, 0, {255, 255, 255});
+
+  const auto cropped = Document::open(pdf("/CropBox [0 0 36 36]"));
+  check(cropped.pages()[0].widthPoints == 36 && cropped.pages()[0].heightPoints == 36, "Visible box mismatch");
+  pixel(cropped.renderPage(0, 2, 2), 0, 0, {0, 0, 255});
   rejects(
     [] {
       Document::open(pdf({}, {}, false, false, {}, "/Outlines 3 0 R"));
@@ -372,6 +375,15 @@ void decodersAndConcurrency() {
     }
     check(thrown && !decoded, "Rejected admission must precede decoding");
     pixel(doc.renderPage(0, 2, 2, decode), 0, 0, {255, 0, 0});
+    Limits exact;
+    exact.maxWorkUnits = 4096;
+    auto bounded = Document::open(pdf({}, "/Filter " + std::string(filter)), exact);
+    pixel(bounded.renderPage(0, 64, 64, decode), 0, 0, {255, 0, 0});
+    rejects(
+      [&] {
+        bounded.renderPage(0, 65, 64, decode);
+      },
+      ErrorCode::LIMIT);
     DecodeImage wrong = [](auto, auto, auto, auto, auto, auto) {
       return std::vector<std::uint8_t>{};
     };

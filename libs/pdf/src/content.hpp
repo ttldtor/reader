@@ -65,7 +65,24 @@ struct Placement {
   Box clip;
 };
 
-using Item = std::variant<Shape, Placement>;
+struct Glyph;
+
+struct PositionedGlyph {
+  std::shared_ptr<const Glyph> outline;
+  Matrix transform;
+};
+
+// Keep one immutable outline per used glyph. Repeating text stores only its
+// positions, without expanding all contours at document-open time.
+struct GlyphRun {
+  Box clip;
+  Color fill, stroke;
+  double lineWidth{}, miterLimit{};
+  unsigned mode{}, cap{}, join{};
+  std::vector<PositionedGlyph> letters;
+};
+
+using Item = std::variant<Shape, Placement, GlyphRun>;
 using Scene = std::vector<Item>;
 
 // Synchronous calls charge cumulative work and logical storage, in that order.
@@ -102,7 +119,7 @@ struct TextOperand {
 };
 
 struct Letter {
-  Glyph glyph;
+  std::shared_ptr<const Glyph> glyph;
   std::string utf8;
   std::size_t consumed{};
 };

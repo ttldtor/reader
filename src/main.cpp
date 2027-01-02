@@ -97,7 +97,7 @@ void printHelp() {
        "  --state-dir DIR    Store positions, recent books and preferences in DIR (default: per-user).\n"
        "  --no-state         Disable state I/O and implicit keymap.xml loading.\n"
        "  --djvu-subsample N  DjVu source reduction: auto or 1-16 (default: auto).\n"
-       "  --pdf-engine MODE  pdfium (default), prefer-native (fallback), native (scans only).\n"
+       "  --pdf-engine MODE  pdfium (default), prefer-native (fallback), native (strict subset).\n"
        "  --pdf-dpi N        PDF source raster DPI, 36-300 (default: 144).\n"
        "  --                 End options; allows a BOOK name beginning with '-'.\n\n"
        "BOOK is a local TXT/TEXT, Markdown, HTML/XHTML, DOC/DOCX/CHM, ODT, RTF, FB2, FB2.ZIP, EPUB, "
