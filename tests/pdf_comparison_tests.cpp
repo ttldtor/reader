@@ -185,7 +185,7 @@ void compare(const fs::path &path, PdfEngine candidate, int dpi, bool exact, boo
         }
       }
 
-      require(diff.mean <= 35.0, "Patterned scan mean error exceeded its interpolation allowance");
+      require(diff.mean <= 12.0, "Patterned scan mean error exceeded its interpolation allowance");
     } else if (exact) {
       require(diff.maximum == 0, "Fallback raster differs from PDFium");
     } else if (enforceTolerance) {

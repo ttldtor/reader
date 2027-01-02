@@ -11,7 +11,7 @@ outline metadata, image dimensions, RGB allocation admission, maximum and mean
 per-channel error. The generated scans allow a maximum channel error of 12 and
 a mean channel error of 2.0. These bounds cover small decoder or sampling
 differences. The four-color scan checks individual corner positions and allows
-a mean difference of 35 for interpolation. This is not a claim of pixel-identical
+a mean difference of 12 for interpolation. This is not a claim of pixel-identical
 rendering for arbitrary images. The vector fixture must be
 rejected by `NATIVE_ONLY`. `PREFER_NATIVE` must retain the PDFium result, including
 its local outline. The tests also check pre-cancellation and source and pixel
