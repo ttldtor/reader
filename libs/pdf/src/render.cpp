@@ -1,6 +1,7 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "process_color.hpp"
 #include "syntax.hpp"
 
 namespace reader_pdf::detail {
@@ -89,9 +90,7 @@ Color imageColor(const Scan &scan, std::span<const std::uint8_t> samples, std::s
     return static_cast<std::uint8_t>(std::lround(255 * std::clamp(value, 0.0, 1.0)));
   };
   if (scan.components == 4) {
-    return {channel(1 - std::min(1.0, components[0] + components[3])),
-            channel(1 - std::min(1.0, components[1] + components[3])),
-            channel(1 - std::min(1.0, components[2] + components[3]))};
+    return processColor(components);
   }
 
   return {channel(components[0]), channel(components[scan.components == 1 ? 0 : 1]),

@@ -1,6 +1,7 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "process_color.hpp"
 #include "content.hpp"
 
 #include <algorithm>
@@ -918,9 +919,7 @@ bool pathOperator(std::string_view op, std::span<const double> args, Path &path,
     Color color;
 
     if (*count == 4) {
-      color = {channel(1 - std::min(1.0, std::clamp(args[0], 0.0, 1.0) + std::clamp(args[3], 0.0, 1.0))),
-               channel(1 - std::min(1.0, std::clamp(args[1], 0.0, 1.0) + std::clamp(args[3], 0.0, 1.0))),
-               channel(1 - std::min(1.0, std::clamp(args[2], 0.0, 1.0) + std::clamp(args[3], 0.0, 1.0)))};
+      color = processColor(args);
     } else {
       color = {channel(args[0]), channel(args[*count == 3 ? 1 : 0]), channel(args[*count == 3 ? 2 : 0])};
     }

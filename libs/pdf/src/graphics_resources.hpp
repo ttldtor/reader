@@ -1,6 +1,7 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 #pragma once
+#include "process_color.hpp"
 #include "syntax.hpp"
 
 namespace reader_pdf::detail {
@@ -51,9 +52,7 @@ Color deviceColor(std::span<const double> v) {
     return static_cast<std::uint8_t>(std::lround(255 * std::clamp(x, 0.0, 1.0)));
   };
   if (v.size() == 4) {
-    return {channel(1 - std::min(1.0, std::clamp(v[0], 0.0, 1.0) + std::clamp(v[3], 0.0, 1.0))),
-            channel(1 - std::min(1.0, std::clamp(v[1], 0.0, 1.0) + std::clamp(v[3], 0.0, 1.0))),
-            channel(1 - std::min(1.0, std::clamp(v[2], 0.0, 1.0) + std::clamp(v[3], 0.0, 1.0)))};
+    return processColor(v);
   }
   if (v.size() != 1 && v.size() != 3) {
     fail(ErrorCode::UNSUPPORTED, "Unsupported PDF process color component count");

@@ -180,7 +180,7 @@ void graphicsPrograms() {
     open(graphicsPdf("/CS cs 1 scn 0 0 20 20 re f", "/ColorSpace << /CS [/Separation /Ink /DeviceCMYK 5 0 R] >>",
                      {streamBytes("{0 0 0 4 -1 roll}", "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]")}));
   image = spot.renderPage(0, 20, 20);
-  check(pixelColor(image, 5, 5) == Color{0, 0, 0}, "Separation calculator mapping");
+  check(pixelColor(image, 5, 5) == Color{35, 31, 32}, "Separation calculator mapping");
 
   const std::string rgb{char(40), char(100), char(200)};
   auto indexed = open(graphicsPdf(
@@ -196,7 +196,7 @@ void graphicsPrograms() {
                      {streamBytes(std::string{char(255), 0, 0, 0}, "/Type /XObject /Subtype /Image /Width 1 /Height 1 "
                                                                    "/BitsPerComponent 8 /ColorSpace /DeviceCMYK")}));
   image = cmyk.renderPage(0, 20, 20);
-  check(pixelColor(image, 2, 2) == Color{0, 255, 255}, "Four-channel image conversion");
+  check(pixelColor(image, 2, 2) == Color{0, 174, 239}, "Four-channel image conversion");
 }
 
 void outlineBudget() {
