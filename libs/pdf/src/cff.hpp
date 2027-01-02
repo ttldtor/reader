@@ -4,6 +4,7 @@
 
 #include "cff_names.hpp"
 #include "content.hpp"
+#include "win_ansi.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -399,14 +400,7 @@ public:
       if (named != names_.end()) {
         id = namedGlyph(named->second, charge);
       } else if (pdfEncoding_) {
-        auto scalar = code;
-        if (winAnsi_ && code >= 128 && code < 160) {
-          constexpr std::array<std::uint32_t, 32> CP1252{0x20ac, 0,      0x201a, 0x192,  0x201e, 0x2026, 0x2020, 0x2021,
-                                                         0x2c6,  0x2030, 0x160,  0x2039, 0x152,  0,      0x17d,  0,
-                                                         0,      0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
-                                                         0x2dc,  0x2122, 0x161,  0x203a, 0x153,  0,      0x17e,  0x178};
-          scalar = CP1252[code - 128];
-        }
+        const auto scalar = winAnsi_ ? winAnsiScalar(code) : code;
         id = namedGlyph(winAnsi_ ? unicodeGlyphName(scalar) : standardEncodingName(code), charge);
       } else {
         if (code > 255) {
