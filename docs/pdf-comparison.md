@@ -20,6 +20,7 @@ limits.
 The executable is also a local diagnostic. Its `--help` describes the command,
 inputs, outputs, exit codes, and side effects in English and Russian. To compare
 a separate supported local document, use `reader_pdf_comparison_tests --file FILE`.
+On Windows with MSVC, the path is received as UTF-16 to preserve Unicode names.
 The program prints page metadata, RGB differences and per-engine open and render
 timings. The diagnostic does not establish a performance benchmark, and the
 reported timings include one observation per operation. An unsupported native

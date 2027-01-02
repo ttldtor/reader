@@ -279,14 +279,14 @@ void help() {
 }
 } // namespace
 
-int main(int argc, char **argv) {
-  if (argc == 2 && std::string_view(argv[1]) == "--help") {
+template <class Character> int run(int argc, Character **argv) {
+  if (argc == 2 && fs::path(argv[1]) == fs::path("--help")) {
     help();
 
     return 0;
   }
 
-  if (argc != 1 && !(argc == 3 && std::string_view(argv[1]) == "--file")) {
+  if (argc != 1 && !(argc == 3 && fs::path(argv[1]) == fs::path("--file"))) {
     help();
 
     return 2;
@@ -306,3 +306,13 @@ int main(int argc, char **argv) {
     return 1;
   }
 }
+
+#if defined(_WIN32) && defined(_MSC_VER)
+int wmain(int argc, wchar_t **argv) {
+  return run(argc, argv);
+}
+#else
+int main(int argc, char **argv) {
+  return run(argc, argv);
+}
+#endif
