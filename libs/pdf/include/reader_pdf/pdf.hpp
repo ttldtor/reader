@@ -1,7 +1,9 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
-/** @file @brief Bounded, independent PDF scan parsing and RGB24 page rendering. */
+/** @file
+ * @brief Bounded, independent PDF scan parsing and RGB24 page rendering.
+ */
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -15,7 +17,12 @@
 
 namespace reader_pdf {
 /** @brief Failure category. Unsupported inputs may use a compatible PDF engine. */
-enum class ErrorCode { INVALID, UNSUPPORTED, LIMIT, CANCELLED };
+enum class ErrorCode {
+  INVALID,
+  UNSUPPORTED,
+  LIMIT,
+  CANCELLED
+};
 
 /** @brief Owning diagnostic with a stable failure category. */
 class Error : public std::runtime_error {
@@ -24,37 +31,41 @@ public:
   Error(ErrorCode code, std::string message);
   /** @return The original failure category. */
   ErrorCode code() const noexcept;
+
 private:
   ErrorCode code_;
 };
 
 /** @brief Independent parser, syntax, source and decoded-pixel limits. */
 struct Limits {
-  std::size_t maxFileBytes{32 * 1024 * 1024}; ///< Owning source bytes.
-  std::size_t maxObjects{100000}; ///< Xref entries and syntax values.
-  std::size_t maxPages{10000}; ///< Accepted pages.
-  std::size_t maxDepth{64}; ///< Object syntax and page-tree depth.
-  std::size_t maxSyntaxBytes{16 * 1024 * 1024}; ///< Conservative cumulative syntax charges.
-  std::size_t maxWorkUnits{64 * 1024 * 1024}; ///< Lexer or raster loop work.
+  std::size_t maxFileBytes{32 * 1024 * 1024};    ///< Owning source bytes.
+  std::size_t maxObjects{100000};                ///< Xref entries and syntax values.
+  std::size_t maxPages{10000};                   ///< Accepted pages.
+  std::size_t maxDepth{64};                      ///< Object syntax and page-tree depth, 1..256.
+  std::size_t maxSyntaxBytes{16 * 1024 * 1024};  ///< Conservative cumulative syntax charges.
+  std::size_t maxWorkUnits{64 * 1024 * 1024};    ///< Lexer or raster loop work.
   std::size_t maxDecodedBytes{64 * 1024 * 1024}; ///< A decoded image or returned RGB raster.
 };
 
 /** @brief Immutable page geometry in PDF points before clockwise rotation. */
 struct PageInfo {
-  double widthPoints{}; ///< Positive MediaBox width, 72 points per inch.
+  double widthPoints{};  ///< Positive MediaBox width, 72 points per inch.
   double heightPoints{}; ///< Positive MediaBox height.
-  unsigned rotation{}; ///< Clockwise quarter-turn rotation, 0, 90, 180 or 270.
+  unsigned rotation{};   ///< Clockwise quarter-turn rotation, 0, 90, 180 or 270.
 };
 
 /** @brief Complete owning, tightly packed top-down RGB24 raster. */
 struct Image {
-  std::size_t width{}; ///< Width in pixels.
-  std::size_t height{}; ///< Height in pixels.
+  std::size_t width{};              ///< Width in pixels.
+  std::size_t height{};             ///< Height in pixels.
   std::vector<std::uint8_t> pixels; ///< Exactly width * height * 3 bytes.
 };
 
 /** @brief Accepted optional image stream encoding. */
-enum class ImageEncoding { JPEG, FLATE };
+enum class ImageEncoding {
+  JPEG,
+  FLATE
+};
 
 /** @brief Synchronous optional stream decoder.
  * Arguments are encoded bytes, encoding, authored image width, height, components
@@ -63,8 +74,8 @@ enum class ImageEncoding { JPEG, FLATE };
  * byte view are borrowed only during renderPage. Exceptions propagate unchanged.
  * The callback must enforce the supplied dimensions before allocating its output.
  */
-using DecodeImage = std::function<std::vector<std::uint8_t>(
-  std::span<const std::uint8_t>, ImageEncoding, std::size_t, std::size_t, unsigned, std::stop_token)>;
+using DecodeImage = std::function<std::vector<std::uint8_t>(std::span<const std::uint8_t>, ImageEncoding, std::size_t,
+                                                            std::size_t, unsigned, std::stop_token)>;
 
 /** @brief Synchronous admission of width * height * 3 output bytes, before allocation.
  * The callback may throw or reenter the library. It is not retained. The renderer
@@ -91,26 +102,27 @@ public:
   static Document open(std::vector<std::uint8_t> bytes, Limits limits = {}, std::stop_token stop = {});
   /** @return Geometry borrowed while this document or one of its copies lives. */
   std::span<const PageInfo> pages() const noexcept;
-  /** @return Decoded PDF Title metadata, or empty text, borrowed as pages(). */
+  /** @return Decoded PDF Title with collapsed control whitespace, or empty text, borrowed as pages(). */
   const std::string &title() const noexcept;
   /** @brief Render a classified page to an explicitly selected raster size.
    * @param index Checked zero-based page index.
-   * @param width Positive output width after page rotation.
-   * @param height Positive output height after page rotation.
+   * @param width Positive output width after page rotation, at most INT32_MAX.
+   * @param height Positive output height after page rotation, at most INT32_MAX.
    * @param decode Optional JPEG/Flate image decoder, synchronous and borrowed.
    * @param admit Optional output-byte admission, called exactly once before allocation.
    * @param stop Cooperative cancellation between raster rows.
    * @return Complete owning RGB24 image with top-down rows and no retained alias.
    * Throws Error or a callback exception. Missing decoders are reported before
-   * admit. Decoder samples have a separate maxDecodedBytes limit. This API is
+   * admit. Decoding starts after successful admission. Decoder samples have a
+   * separate maxDecodedBytes limit. This API is
    * not a process RSS limit.
    */
   Image renderPage(std::size_t index, std::size_t width, std::size_t height, const DecodeImage &decode = {},
                    const AdmitPixels &admit = {}, std::stop_token stop = {}) const;
+
 private:
   struct Impl;
   explicit Document(std::shared_ptr<const Impl> impl);
   std::shared_ptr<const Impl> impl_;
 };
 } // namespace reader_pdf
-
