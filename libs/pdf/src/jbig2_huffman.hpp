@@ -14,6 +14,10 @@ public:
   Bits(std::span<const std::uint8_t> bytes, Budget &budget) : bytes_(bytes), budget_(budget) {
   }
 
+  void charge(std::size_t count) {
+    budget_.charge(count);
+  }
+
   std::uint32_t read(unsigned count) {
     budget_.charge(count);
     if (count > 32 || count > bytes_.size() * 8 - position_) {
@@ -49,6 +53,7 @@ public:
   Huffman() = default;
 
   Huffman(std::span<const HuffmanRow> rows, Budget &budget) {
+    budget.charge(rows.size() * 33);
     budget.allocate(rows.size() * sizeof(HuffmanRow));
     rows_.assign(rows.begin(), rows.end());
     std::array<unsigned, 33> counts{};
@@ -80,6 +85,7 @@ public:
     std::uint32_t code{};
     for (unsigned length = 1; length <= 32; ++length) {
       code = (code << 1) | bits.read(1);
+      bits.charge(rows_.size());
       for (const auto &row : rows_) {
         if (row.length == length && row.code == code) {
           if (row.kind == 2)
