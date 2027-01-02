@@ -1,6 +1,7 @@
 // Copyright (c) 2027 ttldtor.
 // SPDX-License-Identifier: BSL-1.0
 
+#include "cff.hpp"
 #include "content.hpp"
 #include "fonts_metrics.hpp"
 #include "standard_glyphs.hpp"
@@ -947,6 +948,16 @@ struct StandardFont {
 
 // Own the font bytes and metadata; neither callback nor caller views are retained.
 Font makeFont(FontSpec spec, const Charge &charge) {
+  if (!spec.cff.empty()) {
+    charge(1, spec.cff.size() + sizeof(cff::Program) * 2);
+    auto font = std::make_shared<const cff::Program>(std::move(spec.cff), spec.identity, std::move(spec.glyphNames),
+                                                     charge, spec.pdfEncoding, spec.winAnsi);
+
+    return [font = std::move(font)](std::uint32_t code, const Charge &glyphCharge) {
+      return font->glyph(code, glyphCharge);
+    };
+  }
+
   if (!spec.truetype.empty()) {
     charge(1, spec.truetype.size() + sizeof(TrueType) * 2);
     auto font = std::make_shared<const TrueType>(std::move(spec.truetype), spec.identity, charge);
