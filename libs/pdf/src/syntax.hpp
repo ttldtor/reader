@@ -521,6 +521,7 @@ struct Scan {
   FaxOptions faxOptions;
   bool jbig2{};
   std::shared_ptr<const std::vector<std::uint8_t>> jbig2Globals;
+  std::shared_ptr<const Scan> alpha;
   std::shared_ptr<const std::vector<std::uint8_t>> samples;
   std::shared_ptr<const std::vector<std::uint8_t>> encoded;
   std::array<double, 8> decode{0, 1, 0, 1, 0, 1, 0, 1};

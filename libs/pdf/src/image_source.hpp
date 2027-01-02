@@ -276,12 +276,16 @@ void unwrapImageJpeg(const Resources &r, const Object &image, Scan &scan, unsign
   scan.encoded = std::make_shared<const std::vector<std::uint8_t>>(std::move(encoded));
 }
 
-Scan imageSource(const Resources &r, const Object &image) {
+Scan imageSource(const Resources &r, const Object &image, bool maskImage = false) {
   const auto &values = image.value.dictionary;
   keys(values, {"Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "Length", "Filter",
-                "Interpolate", "Name", "Intent", "Decode", "DecodeParms", "SMaskInData", "ImageMask", "Metadata"});
-  if (r.budget.limits.basicStructureOnly && (optional(values, "ImageMask") || optional(values, "Metadata"))) {
+                "Interpolate", "Name", "Intent", "Decode", "DecodeParms", "SMaskInData", "ImageMask", "Metadata", "SMask"});
+  if (r.budget.limits.basicStructureOnly && (optional(values, "ImageMask") || optional(values, "Metadata") || optional(values, "SMask"))) {
     fail(ErrorCode::UNSUPPORTED, "Image masks require the extended PDF image profile");
+  }
+
+  if (maskImage && (optional(values, "SMask") || !named(r.resolve(required(values, "ColorSpace")), "DeviceGray"))) {
+    fail(ErrorCode::UNSUPPORTED, "PDF image soft mask requires plain DeviceGray without a nested mask");
   }
 
   Scan scan;
@@ -358,6 +362,25 @@ Scan imageSource(const Resources &r, const Object &image) {
   if (const auto *mask = optional(values, "SMaskInData"); mask && scalar(r, *mask) != 0) {
     fail(ErrorCode::UNSUPPORTED, "Embedded JPEG 2000 alpha is unsupported");
   }
+
+  if (const auto *mask = optional(values, "SMask"); mask && !named(*mask, "None")) {
+    if (scan.stencil || maskImage) {
+      fail(ErrorCode::UNSUPPORTED, "Unsupported nested or stencil image soft mask");
+    }
+
+    const auto &object = r.stream(*mask);
+    const auto *subtype = optional(object.value.dictionary, "Subtype");
+    if (!subtype || !named(r.resolve(*subtype), "Image")) {
+      fail(ErrorCode::UNSUPPORTED, "PDF image soft mask must be an image");
+    }
+
+    r.budget.allocate(sizeof(Scan) + 64);
+    scan.alpha = std::make_shared<const Scan>(imageSource(r, object, true));
+    if (scan.alpha->stencil) {
+      fail(ErrorCode::UNSUPPORTED, "PDF image soft mask cannot be a stencil");
+    }
+  }
+
   if (scan.jbig2) {
     jbig2Parameters(r, values, scan, static_cast<unsigned>(bits));
     return scan;
