@@ -355,14 +355,60 @@ public:
   }
 };
 
+void validateRaster(const Image &image) {
+  if (image.width == 0 || image.height == 0 ||
+      image.width > std::numeric_limits<std::size_t>::max() / image.height / 3 ||
+      image.pixels.size() != image.width * image.height * 3) {
+    invalid("Invalid PDF raster storage");
+  }
+}
+
+// A text run paints one glyph at a time. Reuse actual vector capacity so the
+// cumulative budget pays for each buffer growth, not every use of a buffer.
+struct FillBuffers {
+  std::vector<Edge> edges;
+  std::vector<std::pair<double, double>> rowBands;
+  std::vector<Crossing> crossings;
+  std::vector<double> levels;
+  std::vector<const Edge *> rowEdges;
+};
+
+template <class T>
+void resetBuffer(std::vector<T> &buffer, std::size_t count, const Charge &charge) {
+  buffer.clear();
+  if (count > buffer.capacity()) {
+    if (count > buffer.max_size()) {
+      throw Error(ErrorCode::LIMIT, "PDF fill buffer limit exceeded");
+    }
+    account(charge, 1, count * sizeof(T));
+    buffer.reserve(count);
+  }
+}
+
 // Integrate horizontal spans on a small number of scanlines. Splitting at
 // contour vertices and clip boundaries preserves bands thinner than a sample.
 // Storage covers only the touched columns, never a supersampled full page.
 void fill(Image &image, const std::vector<Contour> &contours, Color color, Box clip, bool evenOdd,
-          const Matrix &toPixels, const Charge &charge) {
+          const Matrix &toPixels, const Charge &charge, FillBuffers &buffers, const Matrix *glyph = nullptr) {
   constexpr unsigned VERTICAL_SAMPLES = 4;
-  std::vector<Edge> edges;
-  std::vector<std::pair<double, double>> rowBands;
+  auto &[edges, rowBands, crossings, levels, rowEdges] = buffers;
+  std::size_t count{};
+  for (const auto &contour : contours) {
+    account(charge, 1);
+    if (contour.size() >= 3) {
+      if (contour.size() > edges.max_size() - count) {
+        throw Error(ErrorCode::LIMIT, "PDF edge count exceeded");
+      }
+      count += contour.size();
+    }
+  }
+
+  rowEdges.clear();
+  resetBuffer(edges, count, charge);
+  resetBuffer(rowBands, contours.size(), charge);
+  const auto mapPoint = [&](Point p) {
+    return toPixels.map(glyph ? glyph->map(p) : p);
+  };
   double minX = static_cast<double>(image.width), maxX = 0;
   double minY = static_cast<double>(image.height), maxY = 0;
   bool diagonal{};
@@ -377,11 +423,11 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
     double contourBottom = static_cast<double>(image.height), contourTop = 0;
 
     for (std::size_t i = 0; i < contour.size(); ++i) {
-      const auto a = toPixels.map(contour[i]), b = toPixels.map(contour[(i + 1) % contour.size()]);
+      const auto a = mapPoint(contour[i]), b = mapPoint(contour[(i + 1) % contour.size()]);
 
       checked(a);
       checked(b);
-      account(charge, 1, 2 * sizeof(Edge));
+      account(charge, 1);
       edges.push_back({a, b});
       minX = std::min({minX, a.x, b.x});
       maxX = std::max({maxX, a.x, b.x});
@@ -392,7 +438,6 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
       contourTop = std::max({contourTop, a.y, b.y});
     }
 
-    account(charge, 1, 2 * sizeof(decltype(rowBands)::value_type));
     rowBands.emplace_back(contourBottom, contourTop);
   }
 
@@ -457,21 +502,17 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
 
   rowBands.resize(bandCount);
 
-  std::vector<Crossing> crossings;
-  std::vector<double> levels;
   CoverageRow coverage(charge);
-
-  account(charge, 1, edges.size() * (sizeof(Crossing) + 2 * sizeof(double)));
-  crossings.reserve(edges.size());
-  levels.reserve(2 * edges.size());
+  resetBuffer(crossings, edges.size(), charge);
+  resetBuffer(levels, edges.size(), charge);
+  resetBuffer(rowEdges, edges.size(), charge);
 
   account(charge, edges.size());
 
   for (const auto &edge : edges) {
-    for (const auto y : {edge.a.y, edge.b.y}) {
-      if (y > bottom && y < top) {
-        levels.push_back(y);
-      }
+    // Each end vertex is also the start of the next edge, including the wrap.
+    if (edge.a.y > bottom && edge.a.y < top) {
+      levels.push_back(edge.a.y);
     }
   }
 
@@ -489,6 +530,16 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
       const auto rowTop = std::min(top, static_cast<double>(y) + 1);
       auto sliceBottom = std::max(bottom, static_cast<double>(y));
 
+      // Freeze the edge vector before borrowing from it. Only edges that
+      // overlap this pixel row can intersect any of its sample lines.
+      rowEdges.clear();
+      for (const auto &edge : edges) {
+        account(charge, 1);
+        if (std::min(edge.a.y, edge.b.y) < rowTop && std::max(edge.a.y, edge.b.y) > sliceBottom) {
+          rowEdges.push_back(&edge);
+        }
+      }
+
       while (sliceBottom < rowTop) {
         while (nextLevel != levels.end() && *nextLevel <= sliceBottom) {
           ++nextLevel;
@@ -505,8 +556,9 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
 
           const auto scanY = sliceBottom + (sample + 0.5) * weight;
 
-          for (const auto &edge : edges) {
+          for (const auto *candidate : rowEdges) {
             account(charge, 1);
+            const auto &edge = *candidate;
 
             if ((edge.a.y <= scanY && edge.b.y > scanY) || (edge.b.y <= scanY && edge.a.y > scanY)) {
               const auto x = edge.a.x + (scanY - edge.a.y) / (edge.b.y - edge.a.y) * (edge.b.x - edge.a.x);
@@ -738,7 +790,8 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
     }
   }
 
-  fill(image, outlines, shape.color, shape.clip, false, matrix, charge);
+  FillBuffers buffers;
+  fill(image, outlines, shape.color, shape.clip, false, matrix, charge, buffers);
 }
 } // namespace
 
@@ -855,19 +908,57 @@ bool pathOperator(std::string_view op, std::span<const double> args, Path &path,
   return true;
 }
 
+void paintText(Image &image, const GlyphRun &run, const Matrix &device, const Charge &charge) {
+  validateRaster(image);
+  if (run.mode == 3) {
+    return;
+  }
+
+  FillBuffers buffers;
+  for (const auto &letter : run.letters) {
+    account(charge, 1);
+    if (run.mode != 1) {
+      fill(image, letter.outline->contours, run.fill, run.clip, false, device, charge, buffers, &letter.transform);
+    }
+    if (run.mode != 1 && run.mode != 2) {
+      continue;
+    }
+
+    // Strokes require a centerline in page coordinates before expansion.
+    Shape shape;
+    shape.clip = run.clip;
+    shape.cap = run.cap;
+    shape.join = run.join;
+    shape.lineWidth = run.lineWidth;
+    shape.miterLimit = run.miterLimit;
+    const auto &outlines = letter.outline->contours;
+    account(charge, 1, outlines.size() * (sizeof(Contour) + sizeof(bool)));
+    shape.closed.assign(outlines.size(), true);
+    shape.contours.reserve(outlines.size());
+    for (const auto &source : outlines) {
+      account(charge, source.size(), source.size() * sizeof(Point));
+      auto &target = shape.contours.emplace_back();
+      target.reserve(source.size());
+      for (auto point : source) {
+        target.push_back(letter.transform.map(point));
+      }
+    }
+    shape.stroke = true;
+    shape.color = run.stroke;
+    paintShape(image, shape, device, charge);
+  }
+}
+
 void paintShape(Image &image, const Shape &shape, const Matrix &toPixels, const Charge &charge) {
   account(charge, 1);
 
-  if (image.width == 0 || image.height == 0 ||
-      image.width > std::numeric_limits<std::size_t>::max() / image.height / 3 ||
-      image.pixels.size() != image.width * image.height * 3) {
-    invalid("Invalid PDF raster storage");
-  }
+  validateRaster(image);
 
   if (shape.stroke) {
     stroke(image, shape, toPixels, charge);
   } else {
-    fill(image, shape.contours, shape.color, shape.clip, shape.evenOdd, toPixels, charge);
+    FillBuffers buffers;
+    fill(image, shape.contours, shape.color, shape.clip, shape.evenOdd, toPixels, charge, buffers);
   }
 }
 } // namespace reader_pdf::detail

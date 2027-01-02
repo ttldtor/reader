@@ -148,5 +148,6 @@ struct Path {
 
 bool pathOperator(std::string_view op, std::span<const double> args, Path &path, Style &style, Scene &scene,
                   const Charge &charge);
+void paintText(Image &image, const GlyphRun &run, const Matrix &device, const Charge &charge);
 void paintShape(Image &image, const Shape &shape, const Matrix &toPixels, const Charge &charge);
 } // namespace reader_pdf::detail
