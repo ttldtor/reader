@@ -64,6 +64,188 @@ template <class F> void rejects(ErrorCode code, F call) {
   throw std::runtime_error("Expected a path failure");
 }
 
+unsigned value(const Image &image, unsigned x, unsigned y, unsigned component = 0) {
+  return image.pixels[(y * image.width + x) * 3 + component];
+}
+
+void coverageAndCompositing() {
+  Fixture aligned;
+
+  aligned.op("re", {2, 3, 4, 5});
+  aligned.op("f");
+
+  const auto solid = aligned.render(Matrix{});
+
+  for (unsigned y = 0; y < 20; ++y) {
+    for (unsigned x = 0; x < 20; ++x) {
+      check(value(solid, x, y) == (x >= 2 && x < 6 && y >= 3 && y < 8 ? 0u : 255u),
+            "Integral rectangle must keep exact RGB samples");
+    }
+  }
+
+  Image wide{100000, 20, std::vector<std::uint8_t>(100000 * 20 * 3, 255)};
+  const auto storageBefore = aligned.bytes;
+  paintShape(wide, std::get<Shape>(aligned.scene.front()), Matrix{}, aligned.charge);
+  check(aligned.bytes - storageBefore < 4096, "Coverage scratch must depend on touched columns, not full raster width");
+
+  for (const auto stroke : {false, true}) {
+    Fixture sparse;
+
+    sparse.style.clip.right = 100000;
+
+    if (stroke) {
+      sparse.op("w", {1});
+      sparse.op("m", {2.25, 2.25});
+      sparse.op("l", {2.25, 4.25});
+      sparse.op("m", {99996.25, 2.25});
+      sparse.op("l", {99996.25, 4.25});
+      sparse.op("S");
+    } else {
+      sparse.op("re", {1.25, 2.25, 1.5, 1.5});
+      sparse.op("re", {99996.25, 2.25, 1.5, 1.5});
+      sparse.op("f");
+    }
+
+    auto raster = wide;
+    std::fill(raster.pixels.begin(), raster.pixels.end(), 255);
+    const auto workBefore = sparse.work;
+    const auto bytesBefore = sparse.bytes;
+
+    paintShape(raster, std::get<Shape>(sparse.scene.front()), Matrix{}, sparse.charge);
+    check(value(raster, 2, 3) < 255 && value(raster, 99996, 3) < 255 && value(raster, 50000, 3) == 255,
+          "Distant contours must render without filling the empty gap");
+    check(sparse.work - workBefore < 2000 && sparse.bytes - bytesBefore < 4096,
+          "Sparse fill and stroke coverage must avoid bounding-box-wide scratch and traversal");
+  }
+
+  for (const auto stroke : {false, true}) {
+    Fixture sparse;
+
+    sparse.style.clip.top = 100000;
+
+    if (stroke) {
+      sparse.op("w", {1});
+      sparse.op("m", {2.25, 2.25});
+      sparse.op("l", {2.25, 4.25});
+      sparse.op("m", {2.25, 99996.25});
+      sparse.op("l", {2.25, 99998.25});
+      sparse.op("S");
+    } else {
+      sparse.op("re", {2.25, 1.25, 1.5, 1.5});
+      sparse.op("re", {2.25, 99996.25, 1.5, 1.5});
+      sparse.op("f");
+    }
+
+    Image raster{20, 100000, std::vector<std::uint8_t>(20 * 100000 * 3, 255)};
+    const auto workBefore = sparse.work;
+    const auto bytesBefore = sparse.bytes;
+
+    paintShape(raster, std::get<Shape>(sparse.scene.front()), Matrix{}, sparse.charge);
+    check(value(raster, 2, 2) < 255 && value(raster, 2, 99997) < 255 && value(raster, 2, 50000) == 255,
+          "Vertically separated contours must keep the empty gap");
+    check(sparse.work - workBefore < 2000 && sparse.bytes - bytesBefore < 4096,
+          "Distant contours must skip untouched rows");
+  }
+
+  Fixture fractional;
+
+  fractional.op("re", {2.25, 3.25, 1.5, 1.5});
+  fractional.op("f");
+
+  const auto square = fractional.render(Matrix{});
+
+  check(value(square, 2, 3) == 112 && value(square, 3, 4) == 112 && value(square, 1, 3) == 255,
+        "Fractional rectangle must integrate horizontal and vertical coverage");
+
+  for (const auto size : {0.01, 0.05, 0.1}) {
+    Fixture thin;
+
+    thin.op("re", {5.2, 7.2, 1, size});
+    thin.op("f");
+
+    const auto strip = thin.render(Matrix{});
+    const auto expected = static_cast<unsigned>(std::lround(255 * (1 - 0.8 * size)));
+
+    check(value(strip, 5, 7) == expected, "A thin band between vertical samples must retain its area");
+  }
+
+  Fixture tiny;
+
+  tiny.op("re", {2.2, 3.2, 0.1, 0.1});
+  tiny.op("f");
+  check(value(tiny.render(Matrix{}), 2, 3) == 252, "A tiny shape must contribute partial coverage");
+
+  Fixture triangle;
+
+  triangle.op("m", {2, 2});
+  triangle.op("l", {4, 2});
+  triangle.op("l", {2, 4});
+  triangle.op("f");
+
+  const auto diagonal = triangle.render(Matrix{});
+
+  check(value(diagonal, 2, 2) == 0 && value(diagonal, 3, 2) == 128 && value(diagonal, 3, 3) == 255,
+        "Diagonal edges must produce intermediate coverage");
+
+  for (const auto rule : {"f", "f*"}) {
+    Fixture hole;
+
+    hole.op("re", {1.25, 1.25, 8.5, 8.5});
+    hole.op("re", {3.25, 6.75, 3.5, -3.5});
+    hole.op(rule);
+
+    const auto image = hole.render(Matrix{});
+
+    check(value(image, 4, 4) == 255 && value(image, 3, 4) == 191 && value(image, 2, 4) == 0,
+          "Antialiasing must preserve holes and their fractional edges");
+  }
+
+  Fixture clipping;
+
+  clipping.op("re", {4.25, 2, 0.5, 10});
+  clipping.op("W");
+  clipping.op("n");
+  clipping.op("re", {0, 0, 20, 20});
+  clipping.op("f");
+  check(value(clipping.render(Matrix{}), 4, 5) == 128, "Fractional clipping must contribute coverage");
+
+  Fixture color;
+
+  color.op("re", {2, 2, 0.5, 1});
+  color.op("f");
+
+  auto shape = std::get<Shape>(color.scene.front());
+  shape.color = {50, 100, 200};
+  Image background{20, 20, std::vector<std::uint8_t>(1200)};
+
+  for (std::size_t offset = 0; offset < background.pixels.size(); offset += 3) {
+    background.pixels[offset] = 200;
+    background.pixels[offset + 1] = 150;
+    background.pixels[offset + 2] = 50;
+  }
+
+  paintShape(background, shape, Matrix{}, color.charge);
+  check(value(background, 2, 2) == 125 && value(background, 2, 2, 1) == 125 && value(background, 2, 2, 2) == 125,
+        "Coverage must blend each component against the existing page color");
+
+  Fixture once, twice;
+
+  for (auto *fixture : {&once, &twice}) {
+    fixture->op("w", {1});
+    fixture->op("m", {2.25, 4.25});
+    fixture->op("l", {12.25, 4.25});
+
+    if (fixture == &twice) {
+      fixture->op("l", {2.25, 4.25});
+    }
+
+    fixture->op("S");
+  }
+
+  check(once.render(Matrix{}).pixels == twice.render(Matrix{}).pixels,
+        "Overlapping pieces of one stroke must be blended as one union");
+}
+
 void fillsAndTransforms() {
   Fixture f;
 
@@ -172,7 +354,7 @@ void strokesAndColors() {
     const auto image = f.render();
 
     check(black(image, 10, 10), "Stroke body missing");
-    check(black(image, 3, 10) == (cap != 0), "Line cap mismatch");
+    check((value(image, 3, 10) < 255) == (cap != 0), "Line cap mismatch");
     check(!black(image, 10, 6), "Stroke width mismatch");
   }
 
@@ -265,7 +447,7 @@ void strokesAndColors() {
   check(afterClose.path.contours.size() == 2 && afterClose.path.closed[0] && !afterClose.path.closed[1],
         "A segment after closepath must preserve the previous closed subpath");
   afterClose.op("S");
-  check(black(afterClose.render(), 12, 7), "Segment after closepath must start at the initial point");
+  check(value(afterClose.render(), 12, 7) < 255, "Segment after closepath must start at the initial point");
 
   Fixture hairline;
 
@@ -276,8 +458,8 @@ void strokesAndColors() {
 
   const auto hairlineImage = hairline.render({0.1, 0, 0, -1, 0, 20});
 
-  check(black(hairlineImage, 0, 10) && !black(hairlineImage, 1, 10),
-        "Hairline must retain one device-pixel width with unequal raster scales");
+  check(value(hairlineImage, 0, 10) == 128 && value(hairlineImage, 1, 10) == 128,
+        "Hairline must retain one device-pixel of coverage with unequal raster scales");
 
   Fixture tinyNonuniform;
 
@@ -348,6 +530,7 @@ void errorsAndCancellation() {
 
 int main() {
   try {
+    coverageAndCompositing();
     fillsAndTransforms();
     curvesAndClipping();
     strokesAndColors();

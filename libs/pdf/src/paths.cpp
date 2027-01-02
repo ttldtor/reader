@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <numbers>
 #include <utility>
 
@@ -256,12 +257,115 @@ struct Crossing {
   int winding;
 };
 
-// Raster traversal is clipped before integer conversion. Even enormous authored
-// off-page geometry cannot cause off-page iteration or integer overflow.
+// Reuse small coverage blocks across rows. The list records only blocks touched
+// by this row, so distant subpaths never cause traversal of the gap between them.
+class CoverageRow {
+  static constexpr std::size_t TILE_WIDTH = 16;
+
+  struct Tile {
+    std::array<double, TILE_WIDTH> samples{};
+    std::size_t row{std::numeric_limits<std::size_t>::max()};
+  };
+
+  using Tiles = std::map<std::size_t, Tile>;
+
+  static Tiles makeTiles(const Charge &charge) {
+    // Some standard libraries allocate a complete sentinel node for an empty map.
+    account(charge, 1, sizeof(Tile) + sizeof(std::size_t) + 4 * sizeof(void *));
+    return {};
+  }
+
+  Tiles tiles_;
+  std::vector<std::pair<std::size_t, Tile *>> active_;
+  std::size_t row_{};
+
+public:
+  explicit CoverageRow(const Charge &charge) : tiles_(makeTiles(charge)) {
+  }
+
+  void begin(std::size_t row) {
+    row_ = row;
+    active_.clear();
+  }
+
+  void add(double begin, double end, double weight, const Charge &charge) {
+    auto from = static_cast<std::size_t>(std::floor(begin));
+    const auto to = static_cast<std::size_t>(std::ceil(end));
+
+    account(charge, to - from);
+
+    while (from < to) {
+      const auto index = from / TILE_WIDTH;
+      auto found = tiles_.find(index);
+
+      if (found == tiles_.end()) {
+        // Include the map node and amortized growth of the active pointer list.
+        account(charge, 1,
+                sizeof(Tile) + sizeof(std::size_t) + 4 * sizeof(void *) + 2 * sizeof(decltype(active_)::value_type));
+        found = tiles_.try_emplace(index).first;
+      }
+
+      auto &tile = found->second;
+
+      if (tile.row != row_) {
+        account(charge, 1);
+        tile.samples.fill(0);
+        tile.row = row_;
+        active_.emplace_back(index, &tile);
+      }
+
+      const auto offset = index * TILE_WIDTH;
+      const auto limit = std::min(to, offset + TILE_WIDTH);
+
+      for (; from < limit; ++from) {
+        tile.samples[from - offset] +=
+          weight * (std::min(end, static_cast<double>(from) + 1) - std::max(begin, static_cast<double>(from)));
+      }
+    }
+  }
+
+  void paint(Image &image, Color color, const Charge &charge) const {
+    for (const auto &[index, tile] : active_) {
+      account(charge, TILE_WIDTH);
+
+      const auto first = index * TILE_WIDTH;
+      const auto count = std::min(TILE_WIDTH, image.width - first);
+
+      for (std::size_t x = 0; x < count; ++x) {
+        const auto alpha = std::clamp(tile->samples[x], 0.0, 1.0);
+
+        if (alpha == 0) {
+          continue;
+        }
+
+        const auto offset = (row_ * image.width + first + x) * 3;
+
+        if (alpha == 1) {
+          std::copy(color.begin(), color.end(), image.pixels.begin() + offset);
+          continue;
+        }
+
+        for (unsigned c = 0; c < 3; ++c) {
+          const auto original = image.pixels[offset + c];
+          image.pixels[offset + c] =
+            static_cast<std::uint8_t>(std::lround(original + (static_cast<double>(color[c]) - original) * alpha));
+        }
+      }
+    }
+  }
+};
+
+// Integrate horizontal spans on a small number of scanlines. Splitting at
+// contour vertices and clip boundaries preserves bands thinner than a sample.
+// Storage covers only the touched columns, never a supersampled full page.
 void fill(Image &image, const std::vector<Contour> &contours, Color color, Box clip, bool evenOdd,
           const Matrix &toPixels, const Charge &charge) {
+  constexpr unsigned VERTICAL_SAMPLES = 4;
   std::vector<Edge> edges;
+  std::vector<std::pair<double, double>> rowBands;
+  double minX = static_cast<double>(image.width), maxX = 0;
   double minY = static_cast<double>(image.height), maxY = 0;
+  bool diagonal{};
 
   for (const auto &contour : contours) {
     account(charge, 1);
@@ -270,6 +374,8 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
       continue;
     }
 
+    double contourBottom = static_cast<double>(image.height), contourTop = 0;
+
     for (std::size_t i = 0; i < contour.size(); ++i) {
       const auto a = toPixels.map(contour[i]), b = toPixels.map(contour[(i + 1) % contour.size()]);
 
@@ -277,9 +383,17 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
       checked(b);
       account(charge, 1, 2 * sizeof(Edge));
       edges.push_back({a, b});
+      minX = std::min({minX, a.x, b.x});
+      maxX = std::max({maxX, a.x, b.x});
       minY = std::min({minY, a.y, b.y});
       maxY = std::max({maxY, a.y, b.y});
+      diagonal |= a.x != b.x && a.y != b.y;
+      contourBottom = std::min({contourBottom, a.y, b.y});
+      contourTop = std::max({contourTop, a.y, b.y});
     }
+
+    account(charge, 1, 2 * sizeof(decltype(rowBands)::value_type));
+    rowBands.emplace_back(contourBottom, contourTop);
   }
 
   if (edges.empty() || clip.left >= clip.right || clip.bottom >= clip.top) {
@@ -302,73 +416,158 @@ void fill(Image &image, const std::vector<Contour> &contours, Color color, Box c
     unsupported("Raster clip requires a quarter-turn page transformation");
   }
 
-  const auto firstY = std::max({0.0, std::ceil(minY - 0.5), std::ceil(pixels.bottom - 0.5)});
-  const auto lastY = std::min({static_cast<double>(image.height), std::ceil(maxY - 0.5), std::ceil(pixels.top - 0.5)});
-  std::vector<Crossing> crossings;
+  const auto left = std::max({0.0, minX, pixels.left});
+  const auto right = std::min({static_cast<double>(image.width), maxX, pixels.right});
+  const auto bottom = std::max({0.0, minY, pixels.bottom});
+  const auto top = std::min({static_cast<double>(image.height), maxY, pixels.top});
 
-  account(charge, 1, edges.size() * sizeof(Crossing));
-  crossings.reserve(edges.size());
+  // Intersect in floating point before conversion, including enormous off-page paths.
+  if (left >= right || bottom >= top) {
+    return;
+  }
 
-  for (auto y = firstY; y < lastY; ++y) {
+  // Merge affected integer row intervals before traversal. Disconnected stroke
+  // pieces can be far apart vertically as well as horizontally.
+  for (auto &band : rowBands) {
+    const auto start = std::max(bottom, band.first);
+    const auto finish = std::min(top, band.second);
+    band = start < finish ? std::pair{std::floor(start), std::ceil(finish)} : std::pair{0.0, 0.0};
+  }
+
+  std::sort(rowBands.begin(), rowBands.end(), [&](const auto &a, const auto &b) {
     account(charge, 1);
-    crossings.clear();
+    return a.first < b.first;
+  });
 
-    const auto scanY = y + 0.5;
+  std::size_t bandCount{};
 
-    for (const auto &edge : edges) {
-      account(charge, 1);
+  for (const auto band : rowBands) {
+    account(charge, 1);
 
-      if ((edge.a.y <= scanY && edge.b.y > scanY) || (edge.b.y <= scanY && edge.a.y > scanY)) {
-        const auto x = edge.a.x + (scanY - edge.a.y) / (edge.b.y - edge.a.y) * (edge.b.x - edge.a.x);
-
-        crossings.push_back({x, edge.b.y > edge.a.y ? 1 : -1});
-      }
+    if (band.first == band.second) {
+      continue;
     }
 
-    std::sort(crossings.begin(), crossings.end(), [&](const auto &a, const auto &b) {
-      account(charge, 1);
-      return a.x < b.x;
-    });
+    if (bandCount && band.first <= rowBands[bandCount - 1].second) {
+      rowBands[bandCount - 1].second = std::max(rowBands[bandCount - 1].second, band.second);
+    } else {
+      rowBands[bandCount++] = band;
+    }
+  }
 
-    int winding{};
-    double start{};
+  rowBands.resize(bandCount);
 
-    for (const auto hit : crossings) {
-      const bool wasInside = evenOdd ? (winding % 2 != 0) : winding != 0;
+  std::vector<Crossing> crossings;
+  std::vector<double> levels;
+  CoverageRow coverage(charge);
 
-      winding += evenOdd ? 1 : hit.winding;
+  account(charge, 1, edges.size() * (sizeof(Crossing) + 2 * sizeof(double)));
+  crossings.reserve(edges.size());
+  levels.reserve(2 * edges.size());
 
-      const bool inside = evenOdd ? (winding % 2 != 0) : winding != 0;
+  account(charge, edges.size());
 
-      if (!wasInside && inside) {
-        start = hit.x;
-      } else if (wasInside && !inside) {
-        const auto firstX = std::max({0.0, std::ceil(start - 0.5), std::ceil(pixels.left - 0.5)});
-        const auto lastX =
-          std::min({static_cast<double>(image.width), std::ceil(hit.x - 0.5), std::ceil(pixels.right - 0.5)});
-
-        for (auto x = firstX; x < lastX; ++x) {
-          account(charge, 1);
-
-          const auto offset = (static_cast<std::size_t>(y) * image.width + static_cast<std::size_t>(x)) * 3;
-
-          std::copy(color.begin(), color.end(), image.pixels.begin() + offset);
-        }
+  for (const auto &edge : edges) {
+    for (const auto y : {edge.a.y, edge.b.y}) {
+      if (y > bottom && y < top) {
+        levels.push_back(y);
       }
+    }
+  }
+
+  std::sort(levels.begin(), levels.end(), [&](double a, double b) {
+    account(charge, 1);
+    return a < b;
+  });
+  levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
+  auto nextLevel = levels.begin();
+
+  for (const auto band : rowBands) {
+    for (auto y = static_cast<std::size_t>(band.first); y < static_cast<std::size_t>(band.second); ++y) {
+      coverage.begin(y);
+
+      const auto rowTop = std::min(top, static_cast<double>(y) + 1);
+      auto sliceBottom = std::max(bottom, static_cast<double>(y));
+
+      while (sliceBottom < rowTop) {
+        while (nextLevel != levels.end() && *nextLevel <= sliceBottom) {
+          ++nextLevel;
+        }
+
+        const auto sliceTop = nextLevel == levels.end() ? rowTop : std::min(rowTop, *nextLevel);
+        const auto height = sliceTop - sliceBottom;
+        const auto samples = diagonal ? std::max(1u, static_cast<unsigned>(std::ceil(height * VERTICAL_SAMPLES))) : 1u;
+        const auto weight = height / samples;
+
+        for (unsigned sample = 0; sample < samples; ++sample) {
+          account(charge, 1);
+          crossings.clear();
+
+          const auto scanY = sliceBottom + (sample + 0.5) * weight;
+
+          for (const auto &edge : edges) {
+            account(charge, 1);
+
+            if ((edge.a.y <= scanY && edge.b.y > scanY) || (edge.b.y <= scanY && edge.a.y > scanY)) {
+              const auto x = edge.a.x + (scanY - edge.a.y) / (edge.b.y - edge.a.y) * (edge.b.x - edge.a.x);
+              crossings.push_back({x, edge.b.y > edge.a.y ? 1 : -1});
+            }
+          }
+
+          std::sort(crossings.begin(), crossings.end(), [&](const auto &a, const auto &b) {
+            account(charge, 1);
+            return a.x < b.x;
+          });
+
+          int winding{};
+          double start{};
+
+          for (const auto hit : crossings) {
+            const bool wasInside = evenOdd ? (winding % 2 != 0) : winding != 0;
+            winding += evenOdd ? 1 : hit.winding;
+            const bool inside = evenOdd ? (winding % 2 != 0) : winding != 0;
+
+            if (!wasInside && inside) {
+              start = hit.x;
+            } else if (wasInside && !inside) {
+              const auto begin = std::max(left, start);
+              const auto end = std::min(right, hit.x);
+
+              if (begin >= end) {
+                continue;
+              }
+
+              coverage.add(begin, end, weight, charge);
+            }
+          }
+        }
+
+        sliceBottom = sliceTop;
+      }
+
+      coverage.paint(image, color, charge);
     }
   }
 }
 
-void polygon(Image &image, std::initializer_list<Point> points, const Shape &shape, const Matrix &matrix,
-             const Charge &charge) {
-  account(charge, 1, 2 * sizeof(Contour) + points.size() * sizeof(Point));
+// Consistent winding makes overlapping stroke pieces a single filled union.
+// Blend that union once, including at caps and joins.
+void polygon(std::vector<Contour> &contours, std::initializer_list<Point> points, const Charge &charge) {
+  account(charge, 1, 2 * sizeof(Contour) + 2 * points.size() * sizeof(Point));
 
-  const std::vector<Contour> contours{Contour(points)};
+  auto &contour = contours.emplace_back(points);
+  double area{};
 
-  fill(image, contours, shape.color, shape.clip, false, matrix, charge);
+  for (std::size_t i = 0; i < contour.size(); ++i) {
+    area += cross(contour[i], contour[(i + 1) % contour.size()]);
+  }
+
+  if (area < 0) {
+    std::reverse(contour.begin(), contour.end());
+  }
 }
 
-void disk(Image &image, Point center, double radius, const Shape &shape, const Matrix &matrix, const Charge &charge) {
+void disk(std::vector<Contour> &contours, Point center, double radius, const Matrix &matrix, const Charge &charge) {
   constexpr unsigned MAX_ROUND_SEGMENTS = 4096;
   constexpr double ROUND_PIXEL_TOLERANCE = 0.25;
 
@@ -383,17 +582,15 @@ void disk(Image &image, Point center, double radius, const Shape &shape, const M
 
   const auto segments = std::max(12u, static_cast<unsigned>(needed));
 
-  account(charge, 1, sizeof(Contour));
+  account(charge, 1, 2 * sizeof(Contour));
 
-  std::vector<Contour> contours(1);
+  auto &contour = contours.emplace_back();
 
   for (unsigned i = 0; i < segments; ++i) {
     const auto angle = 2 * std::numbers::pi * i / segments;
 
-    append(contours.front(), {center.x + radius * std::cos(angle), center.y + radius * std::sin(angle)}, charge);
+    append(contour, {center.x + radius * std::cos(angle), center.y + radius * std::sin(angle)}, charge);
   }
-
-  fill(image, contours, shape.color, shape.clip, false, matrix, charge);
 }
 
 void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge &charge) {
@@ -439,6 +636,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
   }
 
   const auto radius = shape.lineWidth / 2;
+  std::vector<Contour> outlines;
 
   for (std::size_t index = 0; index < shape.contours.size(); ++index) {
     account(charge, 1);
@@ -466,7 +664,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
 
     if (points.size() < 2) {
       if (!points.empty() && shape.cap == 1 && (closed || input.size() > 1)) {
-        disk(image, points.front(), radius, shape, matrix, charge);
+        disk(outlines, points.front(), radius, matrix, charge);
       }
 
       continue;
@@ -483,7 +681,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
 
       if (length == 0) {
         if (shape.cap == 1) {
-          disk(image, a, radius, shape, matrix, charge);
+          disk(outlines, a, radius, matrix, charge);
         }
 
         continue;
@@ -494,16 +692,15 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
       const auto start = !closed && i == 0 && shape.cap == 2 ? subtract(a, multiply(tangent, radius)) : a;
       const auto end = !closed && i + 1 == count && shape.cap == 2 ? add(b, multiply(tangent, radius)) : b;
 
-      polygon(image, {add(start, normal), add(end, normal), subtract(end, normal), subtract(start, normal)}, shape,
-              matrix, charge);
+      polygon(outlines, {add(start, normal), add(end, normal), subtract(end, normal), subtract(start, normal)}, charge);
 
       if (!closed && shape.cap == 1) {
         if (i == 0) {
-          disk(image, a, radius, shape, matrix, charge);
+          disk(outlines, a, radius, matrix, charge);
         }
 
         if (i + 1 == count) {
-          disk(image, b, radius, shape, matrix, charge);
+          disk(outlines, b, radius, matrix, charge);
         }
       }
 
@@ -523,7 +720,7 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
       const auto turn = cross(tangent, nextTangent);
 
       if (shape.join == 1) {
-        disk(image, b, radius, shape, matrix, charge);
+        disk(outlines, b, radius, matrix, charge);
       } else if (std::abs(turn) > 1e-12) {
         const auto side = turn > 0 ? -1.0 : 1.0;
         const auto outer = add(b, multiply(normal, side));
@@ -533,13 +730,15 @@ void stroke(Image &image, const Shape &shape, const Matrix &matrix, const Charge
         const auto tip = add(outer, multiply(tangent, distance));
 
         if (shape.join == 0 && std::hypot(tip.x - b.x, tip.y - b.y) <= shape.miterLimit * radius) {
-          polygon(image, {b, outer, tip, nextOuter}, shape, matrix, charge);
+          polygon(outlines, {b, outer, tip, nextOuter}, charge);
         } else {
-          polygon(image, {b, outer, nextOuter}, shape, matrix, charge);
+          polygon(outlines, {b, outer, nextOuter}, charge);
         }
       }
     }
   }
+
+  fill(image, outlines, shape.color, shape.clip, false, matrix, charge);
 }
 } // namespace
 
